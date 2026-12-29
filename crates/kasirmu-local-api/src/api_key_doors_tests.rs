@@ -355,3 +355,204 @@ fn list_and_revoke_all_refuse_a_blank_store() {
     // The refusal revoked nothing.
     assert_eq!(list_keys(&global, "store-1").unwrap().len(), 1);
 }
+
+fn empty_conn() -> rusqlite::Connection {
+    rusqlite::Connection::open_in_memory().unwrap()
+}
+
+/// The id-addressed fetch the shell authorizes against: a live
+/// key round-trips without plaintext/hash, an unknown id is
+/// `None` (not an error), and a missing table is `Internal`.
+#[test]
+fn get_key_roundtrip_unknown_and_database_failure() {
+    let global = kasirmu_core::migrations::fresh_db();
+    let created = create(&global, "store-1", Some("dashboard"), None, false).unwrap();
+    let fetched = get_key(&global, &created.key.id).unwrap().unwrap();
+    assert_eq!(fetched, created.key);
+    assert!(get_key(&global, "no-such-key").unwrap().is_none());
+    assert!(get_key(&global, "").unwrap().is_none());
+
+    let err = get_key(&empty_conn(), &created.key.id).unwrap_err();
+    assert!(matches!(err, KeyDoorError::Internal(_)), "{err:?}");
+}
+
+/// A missing `api_keys` table is a backend failure on every
+/// door — `Internal`, never `Invalid` and never a silent empty
+/// list / zero revocations that reads as "no keys".
+#[test]
+fn database_failures_are_internal_not_invalid() {
+    let global = kasirmu_core::migrations::fresh_db();
+    let created = create(&global, "store-1", Some("dashboard"), None, false).unwrap();
+    global.execute_batch("DROP TABLE api_keys").unwrap();
+    for err in [
+        create(&global, "store-1", Some("dashboard"), None, false).unwrap_err(),
+        list_keys(&global, "store-1").unwrap_err(),
+        get_key(&global, &created.key.id).unwrap_err(),
+        revoke_key(&global, &created.key.id, now()).unwrap_err(),
+        revoke_all_keys(&global, "store-1", now()).unwrap_err(),
+    ] {
+        assert!(matches!(err, KeyDoorError::Internal(_)), "{err:?}");
+    }
+}
+
+/// Display renders the carried message for both kinds, and the
+/// `From<ApiKeyError>` mapping keeps backend failures
+/// (`Internal`) distinct from caller refusals (`Invalid`).
+#[test]
+fn door_error_display_and_api_key_error_mapping() {
+    assert_eq!(KeyDoorError::Invalid("nope".into()).to_string(), "nope");
+    assert_eq!(KeyDoorError::Internal("boom".into()).to_string(), "boom");
+    let db_err = empty_conn()
+        .execute_batch("SELECT * FROM missing_table")
+        .unwrap_err();
+    for backend in [
+        ApiKeyError::DuplicateHash,
+        ApiKeyError::CorruptPermissions,
+        ApiKeyError::Database(db_err),
+    ] {
+        let err = KeyDoorError::from(backend);
+        assert!(matches!(err, KeyDoorError::Internal(_)), "{err:?}");
+    }
+    for caller in [
+        ApiKeyError::InvalidStoreId,
+        ApiKeyError::InvalidCreatedBy,
+        ApiKeyError::InvalidExpiry,
+        ApiKeyError::EmptyPermissions,
+    ] {
+        let err = KeyDoorError::from(caller);
+        assert!(matches!(err, KeyDoorError::Invalid(_)), "{err:?}");
+    }
+}
+
+/// Caller-fixable creation refusals stay `Invalid` and mint
+/// nothing: blank/control name, store or creator, and an
+/// unknown preset naming the expected vocabulary. A padded
+/// preset spelling is paste noise and resolves.
+#[test]
+fn create_refusals_are_invalid_and_padded_preset_resolves() {
+    let global = kasirmu_core::migrations::fresh_db();
+    for (name, store_id, created_by) in [
+        ("", "store-1", "user-owner"),
+        ("   ", "store-1", "user-owner"),
+        ("sync\u{7}key", "store-1", "user-owner"),
+        ("sync key", "", "user-owner"),
+        ("sync key", "store\u{7}1", "user-owner"),
+        ("sync key", "store-1", ""),
+        ("sync key", "store-1", "user\u{7}owner"),
+    ] {
+        let err = create_key(
+            &global,
+            name,
+            store_id,
+            Some("dashboard"),
+            None,
+            false,
+            None,
+            created_by,
+            now(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, KeyDoorError::Invalid(_)),
+            "{name:?}/{store_id:?}/{created_by:?}: {err:?}"
+        );
+    }
+    let err = create(&global, "store-1", Some("superuser"), None, false).unwrap_err();
+    assert!(err.to_string().contains("superuser"), "{err}");
+    assert!(err.to_string().contains("dashboard"), "{err}");
+    assert!(list_keys(&global, "store-1").unwrap().is_empty());
+
+    let created = create(&global, "store-1", Some("  dashboard  "), None, false).unwrap();
+    assert_eq!(created.key.store_id, "store-1");
+    assert!(!created.key.permissions.is_empty());
+}
+
+/// Control-carrying store spellings refuse on list and
+/// revoke-all exactly like blank ones, revoking nothing.
+#[test]
+fn list_and_revoke_all_refuse_a_control_carrying_store() {
+    let global = kasirmu_core::migrations::fresh_db();
+    let created = create(&global, "store-1", Some("dashboard"), None, false).unwrap();
+    assert!(matches!(
+        list_keys(&global, "store\u{7}1"),
+        Err(KeyDoorError::Invalid(_))
+    ));
+    assert!(matches!(
+        revoke_all_keys(&global, "store\u{7}1", now()),
+        Err(KeyDoorError::Invalid(_))
+    ));
+    let listed = list_keys(&global, "store-1").unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].revoked_at.is_none());
+    assert_eq!(listed[0].id, created.key.id);
+}
+
+/// The revoke-all audit writer names the store and the count
+/// with no single-key target; the key audit writer carries the
+/// count when supplied; and both report a missing `audit_log`
+/// as an error naming the action instead of dropping the row.
+#[test]
+fn revoke_all_audit_count_details_and_audit_write_failures() {
+    let global = kasirmu_core::migrations::fresh_db();
+    let store_db = kasirmu_core::migrations::fresh_db();
+    let created = create(&global, "store-1", Some("dashboard"), None, false).unwrap();
+
+    write_revoke_all_audit(&store_db, "user-owner", "store-1", 3).unwrap();
+    write_key_audit(
+        &store_db,
+        "user-owner",
+        ACTION_KEY_REVOKE_ALL,
+        None,
+        Some(3),
+    )
+    .unwrap();
+    write_key_audit(
+        &store_db,
+        "user-owner",
+        ACTION_KEY_REVOKE,
+        Some(&created.key),
+        Some(1),
+    )
+    .unwrap();
+
+    let mut stmt = store_db
+        .prepare("SELECT action, target_type, target_id, details FROM audit_log ORDER BY rowid")
+        .unwrap();
+    type AuditRow = (String, Option<String>, Option<String>, String);
+    let rows: Vec<AuditRow> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].0, "local_api.key.revoke_all");
+    assert_eq!(rows[0].1.as_deref(), Some("api_key"));
+    assert_eq!(rows[0].2, None);
+    let details: serde_json::Value = serde_json::from_str(&rows[0].3).unwrap();
+    assert_eq!(details["store_id"], "store-1");
+    assert_eq!(details["revoked_count"], 3);
+    assert!(details.get("key_id").is_none(), "{details}");
+    let details: serde_json::Value = serde_json::from_str(&rows[1].3).unwrap();
+    assert_eq!(details["revoked_count"], 3);
+    assert!(details["store_id"].is_null(), "{details}");
+    let details: serde_json::Value = serde_json::from_str(&rows[2].3).unwrap();
+    assert_eq!(details["key_id"], created.key.id);
+    assert_eq!(details["revoked_count"], 1);
+    for row in &rows {
+        assert!(!row.3.contains(&created.plaintext), "{}", row.3);
+    }
+
+    let broken = kasirmu_core::migrations::fresh_db();
+    broken.execute_batch("DROP TABLE audit_log").unwrap();
+    let err = write_key_audit(
+        &broken,
+        "user-owner",
+        ACTION_KEY_CREATE,
+        Some(&created.key),
+        None,
+    )
+    .unwrap_err();
+    assert!(err.contains(ACTION_KEY_CREATE), "{err}");
+    let err = write_revoke_all_audit(&broken, "user-owner", "store-1", 1).unwrap_err();
+    assert!(err.contains(ACTION_KEY_REVOKE_ALL), "{err}");
+}

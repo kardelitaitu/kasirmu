@@ -689,3 +689,809 @@ fn requeue_across_stores_finds_bound_store_and_not_found_shape() {
     assert_eq!(store_id, "store-b");
     assert_eq!(delivery.status, "pending");
 }
+
+/// A destination that revalidation refuses at ping time (the
+/// endpoint was registered before the port became one of the
+/// desktop's own listeners) is a caller-fixable refusal, not a
+/// backend failure: the door must answer `Invalid`, matching the
+/// `From<WebhookError>` mapping every other door uses.
+#[tokio::test]
+async fn ping_destination_revalidation_refusal_is_invalid_not_internal() {
+    let global = conn();
+    let store = conn();
+    let created = create_webhook(
+        &global,
+        "store-1",
+        "local hook",
+        "http://127.0.0.1:4001/hook",
+        "private",
+        vec!["ping".into()],
+        "user-owner",
+        &[3099],
+        Some(5),
+        now(),
+    )
+    .unwrap();
+    let sender = Arc::new(RecordingSender::default());
+    let cfg = DrainConfig {
+        own_ports: vec![4001],
+        ..DrainConfig::default()
+    };
+    let err = ping_webhook(
+        &global,
+        &store,
+        "store-1",
+        &created.endpoint.id,
+        &sender,
+        &cfg,
+        now(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
+    assert!(sender.requests.lock().unwrap().is_empty());
+}
+
+fn empty_conn() -> Connection {
+    Connection::open_in_memory().unwrap()
+}
+
+fn assert_invalid<T: std::fmt::Debug>(result: Result<T, WebhookDoorError>) -> WebhookDoorError {
+    let err = result.unwrap_err();
+    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
+    err
+}
+
+fn assert_internal<T: std::fmt::Debug>(result: Result<T, WebhookDoorError>) -> WebhookDoorError {
+    let err = result.unwrap_err();
+    assert!(matches!(err, WebhookDoorError::Internal(_)), "{err:?}");
+    err
+}
+
+/// Every store-addressed door resolves the store the same way:
+/// blank or control-carrying spellings refuse as `Invalid` before
+/// any row is read or written, so a padded/blank spelling can
+/// never address a different store than creation bound.
+#[tokio::test]
+async fn blank_and_control_store_refused_by_every_store_addressed_door() {
+    let global = conn();
+    let created = create(&global, "store-1", Some(5)).unwrap();
+    let id = created.endpoint.id.as_str();
+    for bad_store in ["", "   ", "store\u{7}1"] {
+        let err = assert_invalid(create(&global, bad_store, Some(5)));
+        assert!(err.to_string().contains("store_id"), "{err}");
+        assert_invalid(list_webhooks(&global, bad_store));
+        assert_invalid(update_webhook(
+            &global,
+            bad_store,
+            id,
+            "renamed",
+            "https://example.com/x",
+            "public_https",
+            vec!["ping".into()],
+            &[3099],
+            now(),
+        ));
+        assert_invalid(set_webhook_active(
+            &global,
+            bad_store,
+            id,
+            false,
+            None,
+            Some(5),
+            now(),
+        ));
+        assert_invalid(rotate_webhook_secret(&global, bad_store, id, now()));
+        assert_invalid(delete_webhook(&global, bad_store, id));
+        let store = conn();
+        let sender = Arc::new(RecordingSender::default());
+        assert_invalid(
+            ping_webhook(&global, &store, bad_store, id, &sender, &drain_cfg(), now()).await,
+        );
+        assert!(sender.requests.lock().unwrap().is_empty());
+    }
+    // Nothing was created, renamed, parked, rotated or deleted.
+    let listed = list_webhooks(&global, "store-1").unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].active);
+    assert_eq!(listed[0].secret_prefix, created.endpoint.secret_prefix);
+    // An unknown destination class on update refuses before the
+    // store or the row is consulted.
+    let err = assert_invalid(update_webhook(
+        &global,
+        "store-1",
+        id,
+        "renamed",
+        "https://example.com/x",
+        "carrier_pigeon",
+        vec!["ping".into()],
+        &[3099],
+        now(),
+    ));
+    assert!(err.to_string().contains("destination class"), "{err}");
+}
+
+/// Enabling an unknown or foreign endpoint answers the not-found
+/// shape (never a cap refusal that would leak the count), and
+/// disabling one refuses the same way instead of reporting a park
+/// that never happened. A control-carrying pause reason refuses.
+#[test]
+fn set_active_unknown_foreign_and_bad_pause_reason_refuse() {
+    let global = conn();
+    let created = create(&global, "store-1", Some(5)).unwrap();
+    for (store, target) in [
+        ("store-1", "nope"),
+        ("store-2", created.endpoint.id.as_str()),
+    ] {
+        // Cap 0 would refuse an enable anyway; not-found must win
+        // so the tier state of another store never leaks.
+        let err = assert_invalid(set_webhook_active(
+            &global,
+            store,
+            target,
+            true,
+            None,
+            Some(0),
+            now(),
+        ));
+        assert_eq!(err.to_string(), NOT_FOUND);
+        let err = assert_invalid(set_webhook_active(
+            &global,
+            store,
+            target,
+            false,
+            None,
+            Some(5),
+            now(),
+        ));
+        assert_eq!(err.to_string(), NOT_FOUND);
+    }
+    let err = assert_invalid(set_webhook_active(
+        &global,
+        "store-1",
+        &created.endpoint.id,
+        false,
+        Some("parked\u{7}now"),
+        Some(5),
+        now(),
+    ));
+    assert!(!err.to_string().contains('\u{7}'), "{err}");
+    assert!(list_webhooks(&global, "store-1").unwrap()[0].active);
+}
+
+/// A missing registry table is a backend failure on every door —
+/// `Internal`, never the caller-fixable `Invalid` shape, and never
+/// a silent empty list / `false` that reads as "no endpoints".
+#[test]
+fn registry_database_failures_are_internal_not_invalid() {
+    let global = conn();
+    global
+        .execute_batch("DROP TABLE webhook_endpoints_local")
+        .unwrap();
+    // Cap check counts first when a positive cap is supplied.
+    assert_internal(create(&global, "store-1", Some(5)));
+    assert_internal(create(&global, "store-1", None));
+    assert_internal(list_webhooks(&global, "store-1"));
+    assert_internal(get_webhook(&global, "any-id"));
+    assert_internal(update_webhook(
+        &global,
+        "store-1",
+        "any-id",
+        "renamed",
+        "https://example.com/x",
+        "public_https",
+        vec!["ping".into()],
+        &[3099],
+        now(),
+    ));
+    assert_internal(set_webhook_active(
+        &global,
+        "store-1",
+        "any-id",
+        true,
+        None,
+        Some(5),
+        now(),
+    ));
+    assert_internal(set_webhook_active(
+        &global,
+        "store-1",
+        "any-id",
+        false,
+        None,
+        Some(5),
+        now(),
+    ));
+    assert_internal(rotate_webhook_secret(&global, "store-1", "any-id", now()));
+    assert_internal(delete_webhook(&global, "store-1", "any-id"));
+    assert_internal(webhook_registry_has_endpoints(&global));
+}
+
+/// A tampered registry row fails closed as `Internal` on the
+/// id-addressed and list doors; a stored URL that no longer
+/// parses still lists (empty host) so the operator can fix or
+/// delete the endpoint instead of it vanishing.
+#[test]
+fn corrupt_endpoint_row_fails_closed_and_bad_url_lists_with_empty_host() {
+    let global = conn();
+    let created = create(&global, "store-1", Some(5)).unwrap();
+    let id = &created.endpoint.id;
+    // Simulate a tampered/legacy row the CHECK constraints would
+    // refuse today — the read-side CorruptRow guard is the defence.
+    global
+        .execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    global
+        .execute(
+            "UPDATE webhook_endpoints_local SET destination_class = 'bogus' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    assert_internal(get_webhook(&global, id));
+    assert_internal(list_webhooks(&global, "store-1"));
+    global
+        .execute(
+            "UPDATE webhook_endpoints_local SET destination_class = 'public_https', active = 7 \
+             WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    assert_internal(get_webhook(&global, id));
+    global
+        .execute(
+            "UPDATE webhook_endpoints_local SET active = 1, url = '::not a url' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    let listed = list_webhooks(&global, "store-1").unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].host, "");
+    assert_eq!(get_webhook(&global, id).unwrap().unwrap().host, "");
+}
+
+/// Display renders the carried message for both kinds, and the
+/// `From<WebhookError>` mapping keeps backend failures
+/// (`Internal`) distinct from caller refusals (`Invalid`), with
+/// not-found collapsed to the one oracle-free message.
+#[test]
+fn door_error_display_and_webhook_error_mapping() {
+    assert_eq!(WebhookDoorError::Invalid("nope".into()).to_string(), "nope");
+    assert_eq!(
+        WebhookDoorError::Internal("boom".into()).to_string(),
+        "boom"
+    );
+    let db_err = empty_conn()
+        .execute_batch("SELECT * FROM missing_table")
+        .unwrap_err();
+    for backend in [
+        WebhookError::CorruptRow("active"),
+        WebhookError::SecretSealFailed,
+        WebhookError::SecretOpenFailed,
+        WebhookError::Database(db_err),
+    ] {
+        let err = WebhookDoorError::from(backend);
+        assert!(matches!(err, WebhookDoorError::Internal(_)), "{err:?}");
+    }
+    let err = WebhookDoorError::from(WebhookError::NotFound);
+    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
+    assert_eq!(err.to_string(), NOT_FOUND);
+    let err = WebhookDoorError::from(WebhookError::InvalidStoreId);
+    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
+}
+
+#[derive(Clone, Default)]
+struct FailingSender;
+
+impl Sender for FailingSender {
+    fn send<'a>(
+        &'a self,
+        _req: SendRequest,
+    ) -> Pin<Box<dyn Future<Output = SendOutcome> + Send + 'a>> {
+        Box::pin(async {
+            SendOutcome::HttpFailure {
+                status: 500,
+                retry_after: None,
+            }
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct PanickingSender;
+
+impl Sender for PanickingSender {
+    fn send<'a>(
+        &'a self,
+        _req: SendRequest,
+    ) -> Pin<Box<dyn Future<Output = SendOutcome> + Send + 'a>> {
+        Box::pin(async { panic!("sender exploded") })
+    }
+}
+
+/// A receiver answering 500 is a delivered=false ping carrying
+/// the stable reason code — not an error, and the reason never
+/// carries the URL or its query. A store DB that cannot record
+/// the ping event is `Internal`.
+#[tokio::test]
+async fn ping_http_failure_reports_reason_and_store_failure_is_internal() {
+    let global = conn();
+    let store = conn();
+    let created = create(&global, "store-1", Some(5)).unwrap();
+    let sender = Arc::new(FailingSender);
+    let ping = ping_webhook(
+        &global,
+        &store,
+        "store-1",
+        &created.endpoint.id,
+        &sender,
+        &drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap();
+    assert!(ping.validated);
+    assert!(!ping.delivered);
+    assert_eq!(ping.reason, "http_500");
+    assert!(!ping.reason.contains("query-secret"));
+
+    let broken_store = empty_conn();
+    let sender = Arc::new(RecordingSender::default());
+    assert_internal(
+        ping_webhook(
+            &global,
+            &broken_store,
+            "store-1",
+            &created.endpoint.id,
+            &sender,
+            &drain_cfg(),
+            now(),
+        )
+        .await,
+    );
+    assert!(sender.requests.lock().unwrap().is_empty());
+}
+
+/// The shell-facing thread wrappers own their connections and
+/// answer on a `Send` future: ping delivers, the tick cheap-skips
+/// with no endpoints and drains when one exists, and a panicking
+/// sender is absorbed as a failed attempt instead of hanging.
+#[tokio::test]
+async fn thread_wrappers_ping_drain_and_surface_sender_panic() {
+    let global = conn();
+    let created = create(&global, "store-1", Some(5)).unwrap();
+    let sender = Arc::new(RecordingSender::default());
+    let ping = ping_webhook_on_thread(
+        global,
+        conn(),
+        "store-1".into(),
+        created.endpoint.id.clone(),
+        Arc::clone(&sender),
+        drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap();
+    assert!(ping.delivered, "reason: {}", ping.reason);
+    assert_eq!(ping.reason, "");
+
+    // No endpoints anywhere: the tick wrapper cheap-skips.
+    let skipped = drain_webhook_tick_on_thread(
+        conn(),
+        vec![("store-1".into(), conn())],
+        Arc::clone(&sender),
+        drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap();
+    assert!(skipped.is_none());
+
+    // One endpoint + one captured event: the tick wrapper drains.
+    let global = conn();
+    create(&global, "store-1", Some(5)).unwrap();
+    let store = conn();
+    store
+        .execute(
+            "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+             VALUES ('evt-1', 'sale.completed', 'sale-1', NULL, 'store-1', ?1, '{\"id\":\"x\"}')",
+            [now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()],
+        )
+        .unwrap();
+    let reports = drain_webhook_tick_on_thread(
+        global,
+        vec![("store-1".into(), store)],
+        Arc::clone(&sender),
+        drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap()
+    .expect("endpoints exist: tick drains");
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].1.as_ref().unwrap().delivered, 1);
+
+    // A sender that panics mid-ping is absorbed by the engine as
+    // a failed attempt: the door answers delivered=false with the
+    // stable no_attempt code instead of hanging or erroring.
+    let global = conn();
+    let created = create(&global, "store-1", Some(5)).unwrap();
+    let ping = ping_webhook_on_thread(
+        global,
+        conn(),
+        "store-1".into(),
+        created.endpoint.id,
+        Arc::new(PanickingSender),
+        drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap();
+    assert!(ping.validated);
+    assert!(!ping.delivered);
+    assert_eq!(ping.reason, "no_attempt");
+}
+
+/// `drain_config` carries the shell's own ports through and
+/// pauses only in the read-only licence state.
+#[test]
+fn drain_config_carries_ports_and_pause_verdict() {
+    use kasirmu_core::subscription::SubscriptionLifecycleState as S;
+    let cfg = drain_config(vec![3099, 3100], &S::Expired);
+    assert_eq!(cfg.own_ports, [3099, 3100]);
+    assert!(cfg.paused);
+    let cfg = drain_config(vec![3099], &S::Active);
+    assert_eq!(cfg.own_ports, [3099]);
+    assert!(!cfg.paused);
+}
+
+/// Delete-reach cancel transitions only pending/delivering rows
+/// for the named endpoint, and a store DB without the ledger is
+/// `Internal` at this door (the best-effort wrapper swallows it).
+#[test]
+fn cancel_deliveries_transitions_pending_only_and_db_error_is_internal() {
+    let store = conn();
+    seed_delivery(
+        &store,
+        "del-pending",
+        "ep-1",
+        "evt-a",
+        "pending",
+        "2026-12-30T12:00:00.000Z",
+    );
+    seed_delivery(
+        &store,
+        "del-done",
+        "ep-1",
+        "evt-b",
+        "delivered",
+        "2026-12-30T12:01:00.000Z",
+    );
+    seed_delivery(
+        &store,
+        "del-other",
+        "ep-2",
+        "evt-c",
+        "pending",
+        "2026-12-30T12:02:00.000Z",
+    );
+    assert_eq!(cancel_webhook_deliveries(&store, "ep-1", now()).unwrap(), 1);
+    assert_eq!(
+        get_webhook_delivery(&store, "del-pending")
+            .unwrap()
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+    assert_eq!(
+        get_webhook_delivery(&store, "del-done")
+            .unwrap()
+            .unwrap()
+            .status,
+        "delivered"
+    );
+    assert_eq!(
+        get_webhook_delivery(&store, "del-other")
+            .unwrap()
+            .unwrap()
+            .status,
+        "pending"
+    );
+    // Second cancel is a no-op, not an error.
+    assert_eq!(cancel_webhook_deliveries(&store, "ep-1", now()).unwrap(), 0);
+    assert_internal(cancel_webhook_deliveries(&empty_conn(), "ep-1", now()));
+}
+
+/// The delivery ledger fails closed: a missing ledger and a
+/// corrupt (wrong-type) value in any projected column surface as
+/// `Internal` naming the ledger, never a partial row or a panic.
+#[test]
+fn delivery_ledger_missing_or_corrupt_rows_fail_closed() {
+    let broken = empty_conn();
+    assert_internal(list_webhook_deliveries(&broken, None, None));
+    assert_internal(get_webhook_delivery(&broken, "del-1"));
+    assert_internal(requeue_webhook_delivery(&broken, "del-1", now()));
+
+    // (table, column, corrupt SQL value) for every projected
+    // column of the ledger join.
+    let corruptions: [(&str, &str, &str); 11] = [
+        ("webhook_deliveries", "id", "X'FF'"),
+        ("webhook_deliveries", "endpoint_id", "X'FF'"),
+        ("webhook_deliveries", "event_id", "X'FF'"),
+        ("webhook_events", "type", "X'FF'"),
+        ("webhook_events", "entity_id", "X'FF'"),
+        ("webhook_deliveries", "status", "X'FF'"),
+        ("webhook_deliveries", "attempts", "'not-a-number'"),
+        ("webhook_deliveries", "next_attempt_at", "X'FF'"),
+        ("webhook_deliveries", "last_error", "X'FF'"),
+        ("webhook_deliveries", "created_at", "X'FF'"),
+        ("webhook_deliveries", "updated_at", "X'FF'"),
+    ];
+    for (table, column, value) in corruptions {
+        let store = conn();
+        seed_delivery(
+            &store,
+            "del-1",
+            "ep-1",
+            "evt-1",
+            "dead_letter",
+            "2026-12-30T12:00:00.000Z",
+        );
+        // Tampered-row simulation: bypass CHECK/FK guards the
+        // write path enforces, as a legacy or edited DB could.
+        store
+            .execute_batch(&format!(
+                "PRAGMA ignore_check_constraints = ON; \
+                 PRAGMA foreign_keys = OFF; \
+                 UPDATE {table} SET {column} = {value}"
+            ))
+            .unwrap();
+        if column == "event_id" {
+            // Keep the join matching so the corrupt value is
+            // actually projected instead of filtering the row out.
+            store
+                .execute_batch("UPDATE webhook_events SET id = X'FF'")
+                .unwrap();
+        }
+        let err = assert_internal(list_webhook_deliveries(&store, None, None));
+        assert!(
+            err.to_string().contains("webhook delivery ledger"),
+            "{table}.{column}: {err}"
+        );
+    }
+}
+
+/// Requeue races and ledger failures: a row that stops being
+/// dead-lettered between the read and the write refuses as
+/// `Invalid`, a row that vanishes after the write is `Internal`
+/// (the requeue claimed success it cannot show), and a ledger
+/// write failure is `Internal`. Triggers inject the interleavings
+/// a second connection would produce.
+#[test]
+fn requeue_race_vanish_and_write_failure_shapes() {
+    // Lost race: the UPDATE matches nothing.
+    let store = conn();
+    seed_delivery(
+        &store,
+        "del-1",
+        "ep-1",
+        "evt-1",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    store
+        .execute_batch(
+            "CREATE TRIGGER race BEFORE UPDATE ON webhook_deliveries \
+             BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .unwrap();
+    let err = assert_invalid(requeue_webhook_delivery(&store, "del-1", now()));
+    assert!(err.to_string().contains("dead_letter"), "{err}");
+
+    // Vanished after the write: success cannot be shown.
+    let store = conn();
+    seed_delivery(
+        &store,
+        "del-1",
+        "ep-1",
+        "evt-1",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    store
+        .execute_batch(
+            "CREATE TRIGGER vanish AFTER UPDATE ON webhook_deliveries \
+             BEGIN DELETE FROM webhook_deliveries WHERE id = OLD.id; END",
+        )
+        .unwrap();
+    let err = assert_internal(requeue_webhook_delivery(&store, "del-1", now()));
+    assert_eq!(err.to_string(), DELIVERY_NOT_FOUND);
+
+    // Ledger row corrupts between the write and the read-back.
+    let store = conn();
+    seed_delivery(
+        &store,
+        "del-1",
+        "ep-1",
+        "evt-1",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    store
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON; \
+             CREATE TRIGGER corrupt_ledger AFTER UPDATE ON webhook_deliveries \
+             BEGIN UPDATE webhook_deliveries SET status = X'FF' WHERE id = OLD.id; END",
+        )
+        .unwrap();
+    assert_internal(requeue_webhook_delivery(&store, "del-1", now()));
+
+    // Ledger write failure.
+    let store = conn();
+    seed_delivery(
+        &store,
+        "del-1",
+        "ep-1",
+        "evt-1",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    store
+        .execute_batch(
+            "CREATE TRIGGER boom BEFORE UPDATE ON webhook_deliveries \
+             BEGIN SELECT RAISE(ABORT, 'ledger on fire'); END",
+        )
+        .unwrap();
+    assert_internal(requeue_webhook_delivery(&store, "del-1", now()));
+}
+
+/// The across-stores requeue propagates a broken store DB as
+/// `Internal` instead of silently skipping to the not-found
+/// shape, and a found-but-not-dead-lettered row refuses naming
+/// its status.
+#[test]
+fn requeue_across_stores_propagates_db_error_and_status_refusal() {
+    let err =
+        requeue_delivery_across_stores(vec![("store-a".into(), empty_conn())], "del-1", now())
+            .unwrap_err();
+    assert!(matches!(err, WebhookDoorError::Internal(_)), "{err:?}");
+
+    let store = conn();
+    seed_delivery(
+        &store,
+        "del-1",
+        "ep-1",
+        "evt-1",
+        "pending",
+        "2026-12-30T12:00:00.000Z",
+    );
+    let err = requeue_delivery_across_stores(vec![("store-a".into(), store)], "del-1", now())
+        .unwrap_err();
+    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
+    assert!(err.to_string().contains("pending"), "{err}");
+
+    // No stores at all is the plain not-found shape.
+    let err = requeue_delivery_across_stores(vec![], "del-1", now()).unwrap_err();
+    assert_eq!(err.to_string(), DELIVERY_NOT_FOUND);
+}
+
+/// Delete-reach cancel is best-effort: it cancels pending rows
+/// in the bound store, and both an unopenable store id and a
+/// broken ledger are swallowed (logged) so a delete is never
+/// blocked — the drain sweep is the backstop.
+#[test]
+fn cancel_deliveries_best_effort_cancels_and_swallows_failures() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-webhook-cancel");
+    let manager = platform_core::StoreDatabaseManager::new(
+        scratch.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    let (store_conn, _path) = crate::open_store_connection(&manager, "store-1").unwrap();
+    seed_delivery(
+        &store_conn,
+        "del-1",
+        "ep-1",
+        "evt-1",
+        "pending",
+        "2026-12-30T12:00:00.000Z",
+    );
+    drop(store_conn);
+    cancel_deliveries_best_effort(&manager, "store-1", "ep-1", now());
+    let (store_conn, _path) = crate::open_store_connection(&manager, "store-1").unwrap();
+    assert_eq!(
+        get_webhook_delivery(&store_conn, "del-1")
+            .unwrap()
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+    // Broken ledger: swallowed, no panic, delete proceeds.
+    store_conn
+        .execute_batch("DROP TABLE webhook_deliveries")
+        .unwrap();
+    drop(store_conn);
+    cancel_deliveries_best_effort(&manager, "store-1", "ep-1", now());
+    // Unopenable store id: swallowed the same way.
+    cancel_deliveries_best_effort(&manager, "../escape", "ep-1", now());
+}
+
+/// Daemon registry reads fail as `Internal` when their tables
+/// are missing or corrupt, and the tick propagates that instead
+/// of cheap-skipping a drain that should have run.
+#[tokio::test]
+async fn registry_reads_and_tick_database_failures_are_internal() {
+    let global = conn();
+    global.execute_batch("DROP TABLE locations").unwrap();
+    assert_internal(registered_store_ids(&global));
+
+    let global = conn();
+    global
+        .execute_batch(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) \
+             VALUES (X'FF', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+        )
+        .unwrap();
+    assert_internal(registered_store_ids(&global));
+
+    let sender = Arc::new(RecordingSender::default());
+    assert_internal(
+        drain_webhook_tick(
+            &empty_conn(),
+            vec![("store-1".into(), conn())],
+            &sender,
+            &drain_cfg(),
+            now(),
+        )
+        .await,
+    );
+    assert!(sender.requests.lock().unwrap().is_empty());
+}
+
+/// The requeue audit row carries endpoint host/class/events plus
+/// the delivery identity — never the secret, URL or query — and
+/// both audit writers report a missing `audit_log` as an error
+/// naming the action instead of silently dropping the row.
+#[test]
+fn requeue_audit_details_and_audit_write_failures() {
+    let global = conn();
+    let created = create(&global, "store-1", Some(5)).unwrap();
+    let store = conn();
+    seed_delivery(
+        &store,
+        "del-1",
+        &created.endpoint.id,
+        "evt-1",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    let delivery = get_webhook_delivery(&store, "del-1").unwrap().unwrap();
+    write_webhook_requeue_audit(&store, "user-owner", &created.endpoint, &delivery).unwrap();
+    let (action, target_type, target_id, details): (String, String, String, String) = store
+        .query_row(
+            "SELECT action, target_type, target_id, details FROM audit_log ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(action, ACTION_WEBHOOK_REQUEUE);
+    assert_eq!(target_type, "webhook_delivery");
+    assert_eq!(target_id, "del-1");
+    assert!(details.contains("example.com"), "{details}");
+    assert!(details.contains("evt-1"), "{details}");
+    assert!(details.contains("sale.completed"), "{details}");
+    assert!(!details.contains(&created.secret), "{details}");
+    assert!(!details.contains("query-secret"), "{details}");
+
+    let broken = conn();
+    broken.execute_batch("DROP TABLE audit_log").unwrap();
+    let err = write_webhook_audit(
+        &broken,
+        "user-owner",
+        ACTION_WEBHOOK_CREATE,
+        &created.endpoint,
+    )
+    .unwrap_err();
+    assert!(err.contains(ACTION_WEBHOOK_CREATE), "{err}");
+    let err = write_webhook_requeue_audit(&broken, "user-owner", &created.endpoint, &delivery)
+        .unwrap_err();
+    assert!(err.contains(ACTION_WEBHOOK_REQUEUE), "{err}");
+}

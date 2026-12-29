@@ -450,6 +450,11 @@ pub async fn ping_webhook<S: Sender + 'static>(
         .map_err(|e| match e {
             DeliveryError::NotFound => WebhookDoorError::Invalid(NOT_FOUND.to_string()),
             DeliveryError::Invalid(why) => WebhookDoorError::Invalid(why.to_string()),
+            // Registry refusals keep the classification every other
+            // door gives them: a destination revalidation refusal is
+            // caller-fixable (Invalid), a corrupt row or registry DB
+            // failure is Internal.
+            DeliveryError::Registry(e) => WebhookDoorError::from(e),
             other => WebhookDoorError::Internal(other.to_string()),
         })?;
     Ok(WebhookPingDto {
