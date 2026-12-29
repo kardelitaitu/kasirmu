@@ -383,8 +383,9 @@ documentation and benchmark ranges, reserved space, the unspecified address,
 (`2002::/16`) and NAT64 (`64:ff9b::/96`) addresses are judged by the IPv4 they embed;
 local-use NAT64 (`64:ff9b:1::/48`), Teredo (`2001::/32`) and the deprecated
 IPv4-compatible `::/96` range are blocked whole, even with public-looking tails. The
-classifier lives in `foundation::webhook_destination`; the cloud sender still carries
-its own identical copy pending migration to the shared module. Mixed DNS answers — any answer
+classifier lives in `foundation::webhook_destination`, shared by the local
+sender and the cloud sender (`apps/cloud-server/src/outbound_webhooks.rs`
+delegates to it), so both judge addresses by one verdict table. Mixed DNS answers — any answer
 outside the endpoint's class — refuse the send. Userinfo in the URL is refused;
 fragments are refused; URL length is capped; query strings are permitted (receivers
 with tokenised paths exist) but never logged or audited.

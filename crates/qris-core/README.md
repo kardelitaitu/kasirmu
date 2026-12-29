@@ -22,6 +22,7 @@ QRIS is Indonesia's national QR payment standard, built on the
 - **Render** a QRIS payload to PNG or SVG (`render` feature), with optional logo overlay
 - **CRC-16/CCITT** verified on parse and recalculated on every serialisation
 - **NMID parsing** — splits into country code, acquirer code, merchant number
+- **Notification parsing** — `parse_notification` accepts only exact, case-sensitive known bank/e-wallet package names (case-variant and prefix spoofs are refused) and refuses wallet top-up phrasing (`top up`/`top-up`/`topup`, `isi saldo`), so the account holder funding their own wallet cannot auto-confirm a sale; refused notifications fall back to manual confirmation
 - **MCC lookup** — human-readable descriptions for 100+ Merchant Category Codes
 
 ## Quick start
