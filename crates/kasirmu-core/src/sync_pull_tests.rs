@@ -905,3 +905,40 @@ fn snapshot_boolean_number_refuses_by_field_name() {
         );
     }
 }
+
+#[test]
+fn apply_snapshot_refuses_out_of_bounds_stamps_and_normalizes_offsets() {
+    let conn = crate::migrations::fresh_db();
+    let store = Store::new(&conn);
+    for bad in [
+        "not-a-stamp",
+        "9999-01-01T00:00:00Z",
+        "1999-01-01T00:00:00Z",
+    ] {
+        let snapshot = snapshot_from_json(&format!(
+            r#"{{"version":1,"products":[
+                {{"id":"p1","sku":"STAMP-BAD","name":"Bad","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,"updated_at":"{bad}"}}],
+                "tax_rates":[],"users":[]}}"#
+        ));
+        assert!(
+            apply_snapshot(&store, &snapshot).is_err(),
+            "updated_at={bad} must refuse"
+        );
+    }
+    let snapshot = snapshot_from_json(
+        r#"{"version":1,"products":[
+            {"id":"p1","sku":"STAMP-OK","name":"Ok","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,
+             "created_at":"2026-01-01T07:00:00+07:00","updated_at":"2026-01-02T07:00:00+07:00"}],
+            "tax_rates":[],"users":[]}"#,
+    );
+    apply_snapshot(&store, &snapshot).unwrap();
+    let (created, updated): (String, String) = conn
+        .query_row(
+            "SELECT created_at, updated_at FROM products WHERE sku = 'STAMP-OK'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(created, "2026-01-01T00:00:00.000Z");
+    assert_eq!(updated, "2026-01-02T00:00:00.000Z");
+}

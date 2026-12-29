@@ -323,6 +323,17 @@ pub(crate) enum RederiveError {
     /// `payment_method`): a blank day-bucket source or tender name is
     /// malformed, not a value to materialize.
     BlankEnrichedField(&'static str),
+    /// A creation stamp does not parse or is out of bounds
+    /// (pre-floor / beyond the future skew tolerance). The sale
+    /// stamp is the day-bucket source and the refund stamp orders
+    /// the netting; a garbage or far-future one materializes the
+    /// money into a day that does not exist.
+    InvalidTimestamp {
+        /// Which stamp field (e.g. `created_at`, `lines.created_at`).
+        field: &'static str,
+        /// Line index, when the stamp is per-line.
+        line: Option<usize>,
+    },
 }
 
 impl std::fmt::Display for RederiveError {
@@ -373,6 +384,10 @@ impl std::fmt::Display for RederiveError {
                 "tax_total_minor {tax_total_minor} != sum of line tax_minor {lines_tax_minor}"
             ),
             Self::BlankEnrichedField(field) => write!(f, "blank {field}"),
+            Self::InvalidTimestamp { field, line } => match line {
+                Some(line) => write!(f, "line {line} {field} is not a bounded RFC 3339 timestamp"),
+                None => write!(f, "{field} is not a bounded RFC 3339 timestamp"),
+            },
         }
     }
 }
@@ -422,10 +437,23 @@ pub(crate) fn validate_refund_sale_payload(
     check_sale_id(&payload.sale_id)?;
     check_identity("id", None, &payload.id)?;
     check_identity("processed_by", None, &payload.processed_by)?;
+    check_materialize_stamp("created_at", None, &payload.created_at)?;
     for (line, item) in payload.lines.iter().enumerate() {
         check_identity("lines.id", Some(line), &item.id)?;
         check_identity("lines.sale_line_id", Some(line), &item.sale_line_id)?;
+        check_materialize_stamp("lines.created_at", Some(line), &item.created_at)?;
     }
+    Ok(())
+}
+
+/// One materialize stamp, bounded by the shared seam.
+fn check_materialize_stamp(
+    field: &'static str,
+    line: Option<usize>,
+    stamp: &str,
+) -> Result<(), RederiveError> {
+    foundation::timestamp::bounded_stamp(stamp)
+        .map_err(|_| RederiveError::InvalidTimestamp { field, line })?;
     Ok(())
 }
 
@@ -491,6 +519,11 @@ pub(crate) fn rederive_sale_totals(
         if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
             return Err(RederiveError::BlankEnrichedField(field));
         }
+    }
+    // Present sale stamp must bound: it is the day-bucket source,
+    // and the queue row's restamped envelope must never substitute.
+    if let Some(created_at) = &payload.created_at {
+        check_materialize_stamp("created_at", None, created_at)?;
     }
 
     let mut subtotal_minor: i64 = 0;
@@ -697,8 +730,14 @@ pub(crate) enum LocationPayloadError {
     /// location (double-counting quota) and a padded delete would
     /// miss the real row.
     InvalidId,
-    /// A timestamp field does not parse as RFC 3339.
+    /// A timestamp field does not parse as RFC 3339, or is out of
+    /// bounds (pre-floor / beyond the future skew tolerance): a
+    /// far-future `updated_at` would win the monotonic guard
+    /// against every legitimate later write, forever.
     InvalidTimestamp(&'static str),
+    /// `created_at` is after `updated_at`: the row contradicts
+    /// itself about its own lifetime.
+    CreatedAfterUpdated,
     /// `currency` is present but not a 3-letter ISO-4217 code.
     InvalidCurrency(String),
 }
@@ -710,8 +749,9 @@ impl std::fmt::Display for LocationPayloadError {
             Self::BlankField(field) => write!(f, "blank location {field}"),
             Self::InvalidId => f.write_str("location id must be non-blank without whitespace"),
             Self::InvalidTimestamp(field) => {
-                write!(f, "location {field} is not an RFC 3339 timestamp")
+                write!(f, "location {field} is not a bounded RFC 3339 timestamp")
             }
+            Self::CreatedAfterUpdated => f.write_str("location created_at is after updated_at"),
             Self::InvalidCurrency(code) => write!(f, "invalid location currency {code:?}"),
         }
     }
@@ -723,19 +763,14 @@ impl std::error::Error for LocationPayloadError {}
 /// the monotonic guard is a time comparison for every accepted stamp
 /// (offsets and fractional precision cannot misorder it).
 fn normalize_stamp(stamp: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(stamp)
-        .map(|ts| {
-            ts.with_timezone(&chrono::Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        })
-        .unwrap_or_else(|_| stamp.to_owned())
+    foundation::timestamp::normalize_stamp(stamp).unwrap_or_else(|| stamp.to_owned())
 }
 
 fn check_stamp(field: &'static str, stamp: &str) -> Result<(), LocationPayloadError> {
     if stamp.trim().is_empty() {
         return Err(LocationPayloadError::BlankField(field));
     }
-    chrono::DateTime::parse_from_rfc3339(stamp)
+    foundation::timestamp::bounded_stamp(stamp)
         .map_err(|_| LocationPayloadError::InvalidTimestamp(field))?;
     Ok(())
 }
@@ -766,6 +801,15 @@ pub(crate) fn validate_location_payload(
     check_stamp("updated_at", &payload.updated_at)?;
     if let Some(created_at) = &payload.created_at {
         check_stamp("created_at", created_at)?;
+        // Both stamps bounded above, so both parse; compare the
+        // instants, not the spellings (offsets misorder as text).
+        let created = foundation::timestamp::parse_stamp(created_at);
+        let updated = foundation::timestamp::parse_stamp(&payload.updated_at);
+        if let (Some(created), Some(updated)) = (created, updated)
+            && created > updated
+        {
+            return Err(LocationPayloadError::CreatedAfterUpdated);
+        }
     }
     if let Some(currency) = &payload.currency
         && trimmed_identity(payload.currency.clone()).is_some()

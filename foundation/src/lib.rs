@@ -130,6 +130,7 @@ pub mod sync_dto;
 pub mod sync_wire;
 pub mod tax;
 pub mod terminal;
+pub mod timestamp;
 pub mod timezone;
 pub mod topology;
 pub mod topology_envelope;

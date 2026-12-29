@@ -3100,3 +3100,46 @@ fn money_ceiling_import_snapshot_rejects_over_ceiling_price_boundary_accepted() 
     assert_eq!(import_snapshot(&store, &at_max).unwrap(), 1);
     assert!(verify_product_sku_exists("MAX-PRICE", &store));
 }
+
+#[test]
+fn import_snapshot_refuses_out_of_bounds_stamps_and_normalizes_offsets() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    for bad in [
+        "not-a-stamp",
+        "9999-01-01T00:00:00Z",
+        "1999-01-01T00:00:00Z",
+    ] {
+        let mut p = product("STAMP-BAD", "Bad Stamp", 100);
+        p.updated_at = Some(bad.into());
+        let snapshot = transport::SyncSnapshotResponse {
+            version: 1,
+            products: vec![p],
+            tax_rates: vec![],
+            users: vec![],
+        };
+        assert!(
+            import_snapshot(&store, &snapshot).is_err(),
+            "updated_at={bad} must refuse"
+        );
+    }
+    let mut p = product("STAMP-OK", "Offset Stamp", 100);
+    p.created_at = Some("2026-01-01T07:00:00+07:00".into());
+    p.updated_at = Some("2026-01-02T07:00:00+07:00".into());
+    let snapshot = transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![p],
+        tax_rates: vec![],
+        users: vec![],
+    };
+    import_snapshot(&store, &snapshot).unwrap();
+    let (created, updated): (String, String) = conn
+        .query_row(
+            "SELECT created_at, updated_at FROM products WHERE sku = 'STAMP-OK'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(created, "2026-01-01T00:00:00.000Z");
+    assert_eq!(updated, "2026-01-02T00:00:00.000Z");
+}

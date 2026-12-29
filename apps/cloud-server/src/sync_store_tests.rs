@@ -2468,7 +2468,7 @@ async fn sqlite_pull_returns_an_item_pushed_behind_a_peers_persisted_anchor() {
         .unwrap();
     assert_eq!(page.len(), 1);
     let newest = page.iter().map(|i| i.created_at.clone()).max().unwrap();
-    assert_eq!(newest, "2026-06-01T12:00:00Z");
+    assert_eq!(newest, "2026-06-01T12:00:00.000Z");
     let cursor = (newest.as_str(), first.id.as_str());
 
     // Cycle 2: the older, lower-priority backlog row from the same terminal.
@@ -3712,9 +3712,13 @@ fn restamp_places_a_malformed_stamp_after_a_valid_mark() {
     let mark = "2026-06-01T12:00:00Z";
     let out = restamp_against_mark(&[restamp_item("zzz")], Some(mark), ceiling);
     let stamp = &out[0].created_at;
+    // Canonical spelling: text order against the canonical mark is
+    // time order (the legacy second-precision mark itself sorts
+    // above its own millisecond spelling, which is exactly why
+    // stored stamps canonicalize).
     assert!(
-        stamp.as_str() > mark,
-        "{stamp} must sort after the mark as text"
+        stamp.as_str() > "2026-06-01T12:00:00.000Z",
+        "{stamp} must sort after the canonical mark as text"
     );
     let parsed = chrono::DateTime::parse_from_rfc3339(stamp).expect("still RFC 3339");
     assert!(parsed > chrono::DateTime::parse_from_rfc3339(mark).unwrap());
@@ -3728,7 +3732,10 @@ fn restamp_treats_a_malformed_mark_as_no_mark() {
     let ceiling = chrono::Utc::now() + chrono::Duration::seconds(300);
     let valid = "2026-06-01T12:00:00.123Z";
     let out = restamp_against_mark(&[restamp_item(valid)], Some("zzz"), ceiling);
-    assert_eq!(out[0].created_at, valid, "a valid stamp is kept verbatim");
+    assert_eq!(
+        out[0].created_at, valid,
+        "a canonical stamp keeps its instant"
+    );
 }
 
 // ── Locations quota materialize (slice 3) ────────────────────────────────
@@ -5075,4 +5082,113 @@ async fn dead_pg_store_refuses_instead_of_answering_empty() {
         .await
         .expect_err("a store that cannot connect must abort the page, not verdict rows");
     assert!(!err.is_empty());
+}
+
+/// Offset and precision spellings of one instant must not misorder the
+/// text cursor (or the settings LWW stamp the envelope carries): every
+/// stored stamp is canonical UTC millis, compared as an instant.
+#[test]
+fn restamp_normalizes_offset_and_precision_spellings() {
+    let ceiling = chrono::DateTime::parse_from_rfc3339("2026-06-02T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    // 01:00+01:00 is 00:00Z: BEHIND the 00:30Z mark in time, ahead of
+    // it as text. It must be restamped after the mark, not kept.
+    let out = restamp_against_mark(
+        &[restamp_item("2026-06-01T01:00:00+01:00")],
+        Some("2026-06-01T00:30:00.000Z"),
+        ceiling,
+    );
+    assert_eq!(out[0].created_at, "2026-06-01T00:30:00.001Z");
+    // 23:00-02:00 is 01:00Z the next day: AHEAD of the mark in time,
+    // behind it as text. It must keep its instant, canonicalized.
+    let out = restamp_against_mark(
+        &[restamp_item("2026-05-31T23:00:00-02:00")],
+        Some("2026-06-01T00:30:00.000Z"),
+        ceiling,
+    );
+    assert_eq!(out[0].created_at, "2026-06-01T01:00:00.000Z");
+    // Second precision canonicalizes even with no mark to beat.
+    let out = restamp_against_mark(&[restamp_item("2026-06-01T12:00:00Z")], None, ceiling);
+    assert_eq!(out[0].created_at, "2026-06-01T12:00:00.000Z");
+}
+
+/// The settings envelope stamp IS the LWW anchor on receiving
+/// terminals: a garbage / far-future one must be refused per-item,
+/// never restamped to receipt time where it would win against
+/// every legitimate write. Siblings still land.
+#[tokio::test]
+async fn sqlite_push_refuses_settings_item_with_unbelieved_envelope_stamp() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    for (id, stamp) in [
+        ("set-garbage", "zzzz"),
+        ("set-future", "9999-01-01T00:00:00Z"),
+        ("set-ancient", "1999-01-01T00:00:00Z"),
+    ] {
+        let mut item = sample_item(id);
+        item.action = "settings.update".into();
+        item.payload = r#"{"key":"pos.volume","value":"5","terminal_id":"t1"}"#.into();
+        item.created_at = stamp.into();
+        let outcome = store.push_item(&item, "tenant-set").await.unwrap();
+        assert!(
+            matches!(outcome, PushOutcome::Rejected { .. }),
+            "{stamp} settings envelope must be refused, got {outcome:?}"
+        );
+    }
+    // A believed stamp lands, canonicalized.
+    let mut ok = sample_item("set-ok");
+    ok.action = "settings.update".into();
+    ok.payload = r#"{"key":"pos.volume","value":"5","terminal_id":"t1"}"#.into();
+    ok.created_at = "2026-06-01T07:00:00+07:00".into();
+    assert!(matches!(
+        store.push_item(&ok, "tenant-set").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+    let page = store
+        .pull_items("tenant-set", None, None, None, 501)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1, "only the believed settings item is stored");
+    assert_eq!(page[0].created_at, "2026-06-01T00:00:00.000Z");
+}
+
+/// Snapshot stamps bound at the producer: an offset spelling is
+/// served canonical, a garbage/far-future cloud row fails the
+/// snapshot instead of poisoning every recovering branch.
+#[tokio::test]
+async fn sqlite_snapshot_bounds_and_canonicalizes_row_stamps() {
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, \
+                                        created_at, updated_at, price_updated_at) \
+                 VALUES ('p1', 'SKU-1', 'One', 100, 'IDR', 'tenant-snap', \
+                         '2026-01-01T07:00:00+07:00', '2026-01-02T07:00:00+07:00', \
+                         '2026-01-02T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let (products, ..) = store.snapshot_all("tenant-snap").await.unwrap();
+    assert_eq!(products[0]["created_at"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(products[0]["updated_at"], "2026-01-02T00:00:00.000Z");
+    assert_eq!(products[0]["price_updated_at"], "2026-01-02T00:00:00.000Z");
+
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "UPDATE products SET updated_at = '9999-01-01T00:00:00Z' WHERE id = 'p1'",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(
+        store.snapshot_all("tenant-snap").await.is_err(),
+        "a far-future snapshot stamp must fail the snapshot, not be served"
+    );
 }

@@ -885,6 +885,15 @@ async fn push_handler(
     Ok(axum::Json(PushResponse { results }))
 }
 
+/// Bound + canonicalize a pull anchor/cursor stamp. The bound is
+/// the push path's delivery clamp (`MAX_CLOCK_SKEW_SECS` in
+/// `sync_store`): every legitimate anchor is a server stamp at or
+/// below receipt + 300s, so anything further ahead is poisoned
+/// persisted state, not clock skew.
+fn bounded_pull_stamp(stamp: &str) -> Option<String> {
+    foundation::timestamp::bounded_stamp_at(stamp, chrono::Utc::now(), 300).ok()
+}
+
 /// `POST /api/sync/pull` — return items changed since the given timestamp.
 ///
 /// Supports cursor-based pagination (P-3): the client passes an opaque
@@ -904,51 +913,91 @@ async fn pull_handler(
     let store = state.store();
     let db_start = std::time::Instant::now();
 
-    // P-1 retention: if the client's anchor (`since`) is older than the
-    // oldest retained row, the requested data has been pruned. Skip this
-    // check when using a cursor (subsequent pages don't re-check anchor).
-    if req.cursor.is_none()
-        && let Some(ref since) = req.since
-    {
-        let oldest_ts = store.oldest_created_at(tenant_id).await;
-        // Two ways the anchor can be past retention. (a) Rows are retained but
-        // the anchor is older than the oldest one: the explicit, ordinary 410.
-        // (b) NOTHING is retained. An empty queue used to be read as "nothing
-        // new" and answered 200 — but the rows the client is missing may have
-        // been pruned (a peer pushed while it was away, and those rows aged
-        // out), so a stale anchor would silently skip them forever. Fail
-        // closed when the anchor predates the horizon; an empty queue with a
-        // fresh anchor still means genuinely nothing to pull.
-        match oldest_ts {
-            Some(oldest_ts) if since.as_str() < oldest_ts.as_str() => {
-                metrics::SYNC_ANCHOR_EXPIRED_TOTAL.inc();
-                return Err((
-                    axum::http::StatusCode::GONE,
-                    serde_json::json!({
-                        "error": "anchor_expired",
-                        "oldest_available": oldest_ts,
-                    })
-                    .to_string(),
-                ));
+    // Anchor + cursor validation, fail closed. Both are persisted
+    // client state compared as TEXT in the pull query, so a garbage
+    // or far-future value sorts above every real stamp: the pull
+    // answered an empty 200 and the client believed it was current
+    // forever, silently skipping everything. A cursor without the
+    // `|` separator was likewise dropped, restarting the stream
+    // without saying so. None of these can be ordered, so all take
+    // the recoverable 410: snapshot recovery resets the anchor,
+    // where a 400 would wedge the persisted state on every retry.
+    // Legitimate anchors are server stamps the push path already
+    // clamped to receipt + MAX_CLOCK_SKEW_SECS, so the same bound
+    // applies here; spellings canonicalize so the query compares
+    // instants, not offset/precision variants.
+    let oldest_raw = if req.since.is_some() || req.cursor.is_some() {
+        store.oldest_created_at(tenant_id).await
+    } else {
+        None
+    };
+    // The oldest retained stamp, canonicalized — or `None` when the
+    // queue is empty OR the stored stamp itself cannot be believed
+    // (garbage / pre-floor / far-future legacy row): handing that
+    // back as `oldest_available` would poison the client's reset
+    // anchor with the very value that cannot be ordered.
+    let oldest_ts = oldest_raw.as_deref().and_then(bounded_pull_stamp);
+    let anchor_expired = |oldest: Option<&str>| {
+        metrics::SYNC_ANCHOR_EXPIRED_TOTAL.inc();
+        let body = match oldest {
+            Some(oldest) => serde_json::json!({
+                "error": "anchor_expired",
+                "oldest_available": oldest,
+            }),
+            None => serde_json::json!({"error": "anchor_expired"}),
+        };
+        (axum::http::StatusCode::GONE, body.to_string())
+    };
+    if oldest_raw.is_some() && oldest_ts.is_none() {
+        return Err(anchor_expired(None));
+    }
+
+    let since = match req.since.as_deref() {
+        None => None,
+        Some(raw) => match bounded_pull_stamp(raw) {
+            Some(canonical) => Some(canonical),
+            None => return Err(anchor_expired(oldest_ts.as_deref())),
+        },
+    };
+    // P-3: decode cursor if present. Format: "created_at|id".
+    let (cursor_ts, cursor_id) = match req.cursor.as_deref() {
+        None => (None, None),
+        Some(raw) => {
+            let decoded = raw.split_once('|').and_then(|(ts, id)| {
+                let ts = bounded_pull_stamp(ts)?;
+                foundation::identity::classify_identity(id).ok()?;
+                Some((ts, id.to_owned()))
+            });
+            match decoded {
+                Some((ts, id)) => (Some(ts), Some(id)),
+                None => return Err(anchor_expired(oldest_ts.as_deref())),
             }
-            None if crate::prune::anchor_predates_retention(since) => {
-                metrics::SYNC_ANCHOR_EXPIRED_TOTAL.inc();
-                // No `oldest_available`: the queue holds nothing to hand out,
-                // so the client must resynchronise from scratch.
-                return Err((
-                    axum::http::StatusCode::GONE,
-                    serde_json::json!({"error": "anchor_expired"}).to_string(),
-                ));
+        }
+    };
+
+    // P-1 retention: if the client's resume point (anchor or
+    // cursor, whichever it carries) is older than the oldest
+    // retained row, the requested data has been pruned. A cursor
+    // does not skip this check: rows can age out between pages,
+    // and resuming past the gap would skip them silently.
+    // NOTHING retained is the same shape: the rows the client is
+    // missing may have been pruned, so a resume point predating
+    // the horizon fails closed, while a fresh one against an empty
+    // queue still means genuinely nothing to pull.
+    for resume in [since.as_deref(), cursor_ts.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        match oldest_ts.as_deref() {
+            Some(oldest) if resume < oldest => {
+                return Err(anchor_expired(Some(oldest)));
+            }
+            None if crate::prune::anchor_predates_retention(resume) => {
+                return Err(anchor_expired(None));
             }
             _ => {}
         }
     }
-
-    // P-3: decode cursor if present. Format: "created_at|id".
-    let (cursor_ts, cursor_id) = match req.cursor.as_deref().and_then(|c| c.split_once('|')) {
-        Some((ts, id)) => (Some(ts.to_owned()), Some(id.to_owned())),
-        None => (None, None),
-    };
 
     // Build paginated query. Fetch one extra row (501) to detect more pages.
     let limit = 501i64;
@@ -968,7 +1017,7 @@ async fn pull_handler(
         .pull_items(
             tenant_id,
             claims.terminal_id.as_deref(),
-            req.since.as_deref(),
+            since.as_deref(),
             cursor,
             limit,
         )

@@ -955,3 +955,67 @@ fn location_deleted_payload_and_non_location_actions() {
     assert!(parse_location_item("complete_sale", "{}").is_none());
     assert!(parse_location_item("product.created", "{}").is_none());
 }
+
+#[test]
+fn location_payload_refuses_out_of_bounds_stamps() {
+    for (payload, why) in [
+        (
+            json!({"id": "default", "name": "Main", "updated_at": "9999-01-01T00:00:00Z"}),
+            "far-future updated_at would win the monotonic guard forever",
+        ),
+        (
+            json!({"id": "default", "name": "Main",
+                   "created_at": "2026-01-03T00:00:00Z",
+                   "updated_at": "2026-01-02T00:00:00Z"}),
+            "created_at after updated_at",
+        ),
+        (
+            json!({"id": "default", "name": "Main", "updated_at": "1999-12-31T23:59:59Z"}),
+            "pre-2000 updated_at",
+        ),
+    ] {
+        let parsed = parse_location_item("location.updated", &payload.to_string());
+        assert!(
+            matches!(parsed, Some(Err(_))),
+            "{why} must be refused, got {parsed:?}"
+        );
+    }
+    let parsed = parse_location_item(
+        "location.deleted",
+        &json!({"id": "default", "updated_at": "9999-01-01T00:00:00Z"}).to_string(),
+    );
+    assert!(
+        matches!(parsed, Some(Err(_))),
+        "far-future delete stamp must be refused, got {parsed:?}"
+    );
+}
+
+#[test]
+fn materialize_refuses_out_of_bounds_sale_and_refund_stamps() {
+    let mut sale: CompleteSalePayload = serde_json::from_value(json!({
+        "sale_id": "sale-1", "total_minor": 100, "currency": "IDR",
+        "customer_id": null, "line_items": [],
+        "created_at": "9999-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    assert!(
+        rederive_sale_totals(&sale).is_err(),
+        "far-future sale created_at"
+    );
+    sale.created_at = Some("not-a-stamp".into());
+    assert!(
+        rederive_sale_totals(&sale).is_err(),
+        "garbage sale created_at"
+    );
+
+    let refund: RefundSalePayload = serde_json::from_value(json!({
+        "id": "ref-1", "sale_id": "sale-1", "total_minor": 100, "currency": "IDR",
+        "reason": "x", "note": "", "processed_by": "u1",
+        "created_at": "9999-01-01T00:00:00Z", "lines": []
+    }))
+    .unwrap();
+    assert!(
+        validate_refund_sale_payload(&refund).is_err(),
+        "far-future refund created_at"
+    );
+}

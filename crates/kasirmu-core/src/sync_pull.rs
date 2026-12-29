@@ -352,6 +352,20 @@ fn snapshot_barcode(raw: Option<&str>) -> Option<String> {
 /// (trim, three ASCII letters, canonical uppercase), and this path
 /// must not store the payload bytes verbatim. The sku/name ceilings
 /// are the local door's (`create_product_with_attributes`).
+/// One snapshot row's stamps, bounded — the twin of platform-sync's
+/// `snapshot_stamps_are_bounded`. Present stamps must parse, sit
+/// at/after the floor, not be beyond the future skew tolerance,
+/// and `created_at` must not postdate `updated_at`; absent stays
+/// absent. Whole-snapshot refusal, like every guard here.
+fn snapshot_stamps_are_bounded(
+    row: &str,
+    stamps: &[(&str, Option<&str>)],
+) -> Result<(), CoreError> {
+    foundation::timestamp::bounded_stamps(stamps)
+        .map_err(|(field, fault)| CoreError::Internal(format!("snapshot {row} {field} {fault}")))
+}
+
+/// Validate a snapshot before applying it (see the module policy above).
 fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
     let mut seen_product_skus = std::collections::HashSet::new();
     let mut seen_product_ids = std::collections::HashSet::new();
@@ -407,6 +421,14 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
                 p.sku
             )));
         }
+        snapshot_stamps_are_bounded(
+            &format!("product '{}'", p.sku),
+            &[
+                ("created_at", p.created_at.as_deref()),
+                ("updated_at", p.updated_at.as_deref()),
+                ("price_updated_at", p.price_updated_at.as_deref()),
+            ],
+        )?;
     }
     let mut seen_tax_rate_ids = std::collections::HashSet::new();
     for r in &snapshot.tax_rates {
@@ -434,6 +456,13 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
                 "snapshot tax rate has noncanonical {field} '{value}'"
             )));
         }
+        snapshot_stamps_are_bounded(
+            &format!("tax rate '{}'", r.id),
+            &[
+                ("created_at", r.created_at.as_deref()),
+                ("updated_at", r.updated_at.as_deref()),
+            ],
+        )?;
     }
     let mut seen_usernames = std::collections::HashSet::new();
     let mut seen_user_ids = std::collections::HashSet::new();
@@ -462,6 +491,13 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
                 u.username
             )));
         }
+        snapshot_stamps_are_bounded(
+            &format!("user '{}'", u.username),
+            &[
+                ("created_at", u.created_at.as_deref()),
+                ("updated_at", u.updated_at.as_deref()),
+            ],
+        )?;
     }
     Ok(())
 }
@@ -569,9 +605,9 @@ fn upsert_products(
             currency,
             p.category_id,
             barcode.as_deref(),
-            p.created_at,
-            p.updated_at,
-            p.price_updated_at,
+            foundation::timestamp::canonical_optional_stamp(p.created_at.as_deref()),
+            foundation::timestamp::canonical_optional_stamp(p.updated_at.as_deref()),
+            foundation::timestamp::canonical_optional_stamp(p.price_updated_at.as_deref()),
             now,
             i64::from(p.track_serial),
             p.store_id,
@@ -701,8 +737,8 @@ fn upsert_tax_rates(
             r.rate_bps,
             i64::from(r.is_default),
             i64::from(r.is_inclusive),
-            r.created_at,
-            r.updated_at,
+            foundation::timestamp::canonical_optional_stamp(r.created_at.as_deref()),
+            foundation::timestamp::canonical_optional_stamp(r.updated_at.as_deref()),
             now,
             r.legal_entity_id,
             r.location_id,
@@ -780,14 +816,14 @@ fn upsert_users(tx: &rusqlite::Transaction<'_>, rows: &[SnapshotUser]) -> Result
             u.id.clone()
                 .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         stmt.execute(rusqlite::params![
-            id,                            // ?1
-            u.username,                    // ?2
+            id,                                                                       // ?1
+            u.username,                                                               // ?2
             SNAPSHOT_PIN_HASH_PLACEHOLDER, // ?3 — never a real verifier
             u.display_name,                // ?4
             u.role_id,                     // ?5
             i64::from(u.is_active),        // ?6
-            u.created_at,                  // ?7
-            u.updated_at,                  // ?8
+            foundation::timestamp::canonical_optional_stamp(u.created_at.as_deref()), // ?7
+            foundation::timestamp::canonical_optional_stamp(u.updated_at.as_deref()), // ?8
             now,                           // ?9 — default for created_at / updated_at
         ])?;
     }
