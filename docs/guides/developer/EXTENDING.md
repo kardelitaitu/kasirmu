@@ -314,6 +314,16 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
 
 All 401s carry `WWW-Authenticate: Bearer`.
 
+The structured `error` code decides classification in the legacy sync
+client: on 401 only `token_expired` is refresh-worthy — any other structured
+code (`invalid_token`, `missing_token`, `token_revoked`, …) or a garbled
+non-string code is a credential problem that must not be refreshed over — and
+on 403 only a structured `plan_required` is the terminal plan gate. Prose in
+a `message` field mentioning another code cannot flip either verdict; only a
+body with no structured code (older server/proxy) keeps the legacy substring
+reading, and a bare 401 still reads as expired so refresh-and-retry keeps
+working.
+
 ## 5. Authorization tiers
 
 ### 5.1 Read tiers (spec 0047)

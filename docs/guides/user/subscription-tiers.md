@@ -252,8 +252,9 @@ carried it before the ruling) and from Plus's. A zero cap with nothing in it is 
 a category a tier does not include.
 
 \* Max staff users — **enforced** (`enforce_staff_quota`, C1.1: "§9 pre-launch item 1:
-prevents revenue leakage from unlimited Free/Plus team accounts"). Counts active staff
-users with the owner excluded.
+prevents revenue leakage from unlimited Free/Plus team accounts"). Counts live staff users (active and not trashed) with the owner excluded;
+a trashed-but-active row consumes no quota and does not count toward
+last-owner protection.
 
 \*\* Sales history cap — **enforced in BOTH clients**, and the mechanism is shared rather
 than duplicated per shell. `list_sales_scoped` in both shells
