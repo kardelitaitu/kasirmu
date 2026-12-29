@@ -2651,7 +2651,7 @@
    "path": "docs/decisions/2026-12-29-adr88-local-api-lan-exposure.md",
    "class": "claims",
    "title": "ADR-88: Local API LAN exposure",
-   "lines": 547,
+   "lines": 555,
    "headings": [
     "ADR-88: Local API LAN exposure",
     "1. Context",
@@ -2662,7 +2662,7 @@
     "6. Slice sequence",
     "7. Supersession and amendment notes"
    ],
-   "keywords": "address admin already any audit auth bind cashier certificate channel client cloud crates credential default discovery door empty every exists fail fingerprint host http identity integration kasir kasirmu key legacy lib limits listener loopback mode mount must named network never nothing peer port pos psk public rate read record refused register rotation route scope scoped settings shop src surface tenant terminal test tls token unchanged v1 write"
+   "keywords": "address admin already any audit auth bind cashier certificate channel client cloud copy crates credential default discovery door empty every exists fail fingerprint host http identity integration kasir kasirmu key legacy lib limits listener loopback mode mount must named network never nothing peer port pos psk public rate read record refused register rotation route scope scoped settings shop src surface tenant terminal test tls token v1 write"
   },
   {
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
@@ -2694,7 +2694,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented index jeda key kuota langganan migration option owner pause penjualan phase plan quota read refund retur row ruling sale scope scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v1 v2 v3",
+   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented index jeda key kuota lan langganan option owner pause penjualan phase plan quota read refund retur row ruling sale scope scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v1 v2 v3",
    "audited": "2026-12-08"
   },
   {
@@ -2978,7 +2978,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "apply because bindings call cart cashier dev diskon error every fail field function install invocation kasirmu key load loaded log lua mode must name never open pajak pos read refused refuses register scripts signature tax time v1 write",
+   "keywords": "any apply because bindings call cart cashier dev diskon entry error every fail field function kasirmu key load loaded log lua mode must name never open pajak pos read refused refuses register scripts signature tax time v1 write",
    "audited": "2026-10-11"
   },
   {

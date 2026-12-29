@@ -24,7 +24,7 @@ namespace, and the manifest says what it is allowed to do.
 | `PluginDb` | Namespace-isolated SQL access, validated by compiled regexes. |
 | `PluginGrants`, `ungranted` | Operator grants for plugin permissions (C2 / D7). |
 | `signature` | Plugin signature verification (C2 / D7). |
-| `package` | `.kasirpkg` package format handling; ambiguous entry identity (normalised/case-folded duplicates, manifest lookalikes, NFD names, file/directory ancestor pairs) and entry names carrying Windows-illegal, control, or bidi-formatting characters are refused at open; a non-regular archive path (FIFO, device, directory) is likewise refused at open instead of blocking. |
+| `package` | `.kasirpkg` package format handling; ambiguous entry identity (normalised/case-folded duplicates, manifest lookalikes, NFD names, file/directory ancestor pairs) entry names carrying Windows-illegal, control, or bidi-formatting characters, reserved Windows device names (`CONIN$`/`CONOUT$`/`COM0`/`LPT0` included), unsanitised directory names, non-regular unix entry types, and entries over the exact 100× compression-ratio cap are refused at open (limits: 512 entries, 8 MiB compressed / 16 MiB uncompressed per entry, 64 MiB total); a non-regular archive path (FIFO, device, directory) is likewise refused at open instead of blocking. |
 | `PluginError` | Error type. |
 
 ## Invariants

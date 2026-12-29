@@ -2,15 +2,23 @@
 num: 88
 area: api
 title: "ADR-88: Local API LAN exposure — a keys-only TLS listener beside loopback, never a widened loopback"
-status: ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 (LAN exposure) on 2026-12-29; the defaults in this record were presented to the owner without objection the same day; not yet implemented — slice sequence in §6
+status: ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 (LAN exposure) on 2026-12-29; the defaults in this record were presented to the owner without objection the same day; implementation in progress 2026-12-29/30 — Slice 2 (`MountSurface`, keys-only Lan surface, `lan_spec`), Slice 3 (TLS identity: sealed key, fingerprint pairing) and the door TLS accept loop have landed, with further slices landing; LAN mode is not yet a documented, user-reachable bind — slice sequence in §6
 ---
 
 # ADR-88: Local API LAN exposure
 
 **Status:** ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 on 2026-12-29 and the
-defaults recorded here were presented without objection. This record is that decision; no
-slice has landed yet. One default is explicitly commercial and remains vetoable before it
+defaults recorded here were presented without objection. This record is that decision;
+implementation is in progress (Slices 2–3 and the door TLS accept loop landed
+2026-12-29/30, further slices landing), but LAN mode is not yet a documented,
+user-reachable bind. One default is explicitly commercial and remains vetoable before it
 is built into UI copy or pricing pages: the tier split in D10.
+
+Implementation note (Slice 3): the sealed key is `settings.local_api.lan_tls_key` under
+`AtRestFamily::LanTlsKey`, registered in `SECRET_KEY_DENY_LIST`; the certificate is
+`settings.local_api.lan_tls_cert`, registered in `NON_EXPORTABLE_DEVICE_KEYS` only
+(public pairing material, readable). Database copies strip both rows, including
+case-variant/padded spellings.
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api lanes own enforcement
 **Related:** ADR-87 (scoped integration surface; this record is its Phase 3 LAN half —

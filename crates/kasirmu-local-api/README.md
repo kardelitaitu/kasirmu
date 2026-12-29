@@ -24,6 +24,8 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `LocalApiRotateResult` | Rotation outcome returned over IPC: status plus the revoked-key count. |
 | `rotate_secret` / `load_or_create_secret` | Manage the per-install signing secret. |
 | `StoreAuditSink` | Writes request auditing into the served store's `audit_log`. |
+| `tls_identity` | LAN TLS identity (ADR-88 D3): generate/seal/store, fail-closed load, fingerprint/PEM pairing, rotation; groundwork, not yet a user-reachable LAN bind. |
+| `webhooks` / `webhook_destination` / `webhook_doors` | Webhook endpoint registry store (ADR-89 D4), registration destination shape validation (D5), and the door service with tier cap and validation-only ping (D9); capture/delivery not landed, nothing is sent. |
 | `SETTINGS_*` constants | Keys listed below. |
 
 ## Settings keys (global DB, device-level)
@@ -34,11 +36,15 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `local_api.port` | TCP port. Default `3099`. |
 | `local_api.secret` | Per-install random hex, generated on first enable. Signs tokens and doubles as the operator admin key. |
 | `local_api.store_id` | The store to serve. Unset = the primary store. |
+| `local_api.lan_tls_cert` | LAN TLS certificate PEM — public pairing material, non-exportable device key. |
+| `local_api.lan_tls_key` | Sealed LAN TLS private key — deny-listed, never exported. |
 
 ## Invariants
 
-- **Loopback only.** Mirrors the `lan_server` precedent: settings-driven,
-  default-off, bound to `127.0.0.1`.
+- **Loopback only (served listener).** Mirrors the `lan_server` precedent:
+  settings-driven, default-off, bound to `127.0.0.1`. The crate also holds the
+  ADR-88/89 LAN-identity and webhook-registry groundwork, not yet exposed as a
+  user-reachable LAN bind or local event push.
 - **One store at a time.** The store id resolves on the global DB and the file is
   opened as a dedicated WAL connection to `store-{id}.sqlite` — the same file the
   scoped Tauri commands read, so a script sees what the register shows.
