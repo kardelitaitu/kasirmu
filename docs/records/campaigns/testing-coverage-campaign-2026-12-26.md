@@ -18752,3 +18752,14 @@ Method: mutate production code by hand, run the single test, expect RED, restore
 | none (control) | `requeue_skips_a_store_whose_database_cannot_be_opened` | passed, so the harness is green rather than always-red |
 
 **Two lessons.** (1) A mutation that does not compile proves nothing — the first sync attempt left `secret` unbound (`E0425`) and the run produced no verdict at all; a mutation must keep the crate building. (2) `git checkout -- <path>` is not a safe revert while another lane holds `.git/index.lock` — the restore failed and left the mutation in the tree. The reliable shape is `git show HEAD:<path> > <path>` (never touches the index) followed by the hash comparison above.
+### Round 374 — the browser hand-off really opens a browser, so the gate got the test (2026-12-30)
+
+`commands/browser.rs` was 9/18 lines: every existing case stops at the bridge's refusal, so both the https validation and the opener hand-off were unexecuted. This round pinned the **validation** and deliberately stopped there.
+
+Measured, not assumed: calling `open_in_browser("https://example.com/...") ` in a test process does **not** fail — it returned `Ok`, having really asked the OS to open the default browser. The arm is therefore a true boundary: covering it would launch a tab on every test run. Recorded so no later sweep counts those three lines (`:48-:50`) as headroom.
+
+**One case** (`55ffb0a69`): `the_browser_gate_refuses_every_non_https_scheme_before_the_opener` drives `http://`, `file://`, `javascript:`, a plain string and the empty string, and requires each to come back as `Internal` naming the https rule — the gate runs **before** the opener, which is what the shim exists for.
+
+Measured on a same-filter pair (`-- 'commands::browser'`): `commands/browser.rs` **9/18 = 50.0% -> 13/18 = 72.2%** (+4). The five dark lines left are the opener call itself, its `map_err`, and the two decorator/signature lines.
+
+Also observed at HEAD (foreign, left alone): `commands/settings_tests.rs:477` carries an unused `kasirmu_hal::ReceiptPrinter` import that surfaces as a lib-test warning.
