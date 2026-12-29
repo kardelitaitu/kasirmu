@@ -522,3 +522,107 @@ fn from_payload_without_merchant_account_needs_an_nmid() {
     assert_eq!(parsed.nmid(), "ID1020001234567");
     assert_eq!(parsed.merchant_name, "Test");
 }
+
+#[test]
+fn builder_refuses_known_duplicate_or_unemittable_extra_tags() {
+    // validate() refuses known/duplicate tags in `extra`, but build()
+    // carried `extra` from from_payload unchecked: a smuggled tag 54
+    // built fine and serialised as a SECOND amount after the typed
+    // 50000 -- first-vs-last ambiguous for the payer app (pay 1 or
+    // 50000) and refused by our own strict parser. Same for a smuggled
+    // merchant slot, a repeated unknown tag, a tag past the two-digit
+    // wire format, and known/unemittable nested extra sub-tags.
+    let dynamic = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+            .amount("50000")
+            .reference_label("INV-1")
+            .build()
+            .unwrap()
+    };
+    for (tag, value) in [(TAG_AMOUNT, "1"), (26, "x"), (TAG_CRC, "ABCD"), (100, "x")] {
+        let mut p = dynamic();
+        p.extra.push((tag, value.to_string()));
+        assert!(
+            QrisBuilder::from_payload(p).build().is_err(),
+            "extra tag {tag} must refuse at build"
+        );
+    }
+    let mut p = dynamic();
+    p.extra.push((64, "a".to_string()));
+    p.extra.push((64, "b".to_string()));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "duplicate unknown extra tag must refuse at build"
+    );
+    let mut p = dynamic();
+    p.additional_data
+        .as_mut()
+        .unwrap()
+        .extra
+        .push((SUB_TAG_REFERENCE_LABEL, "INV-2".to_string()));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "known additional-data sub-tag in extra must refuse at build"
+    );
+    let mut p = dynamic();
+    p.additional_data
+        .as_mut()
+        .unwrap()
+        .extra
+        .push((100, "x".to_string()));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "unemittable additional-data sub-tag must refuse at build"
+    );
+    // Legitimate unknown extra tags build and round-trip verbatim.
+    let mut p = dynamic();
+    p.extra.push((64, "top-ext".to_string()));
+    p.extra.push((99, "edge".to_string()));
+    let built = QrisBuilder::from_payload(p).build().unwrap();
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.extra, built.extra);
+    assert_eq!(reparsed.amount.as_deref(), Some("50000"));
+}
+
+#[test]
+fn from_payload_preserves_primary_slot_extra_sub_tags() {
+    // from_payload decomposed slot 0 into typed fields and silently
+    // dropped its unknown sub-tags, while extra slots, additional
+    // data, and top-level extra all round-tripped. A mutation through
+    // the builder must not lose acquirer sub-tags -- and a known
+    // sub-tag smuggled there (a second NMID) must refuse, not drop
+    // or emit.
+    let mut p = QrisBuilder::new()
+        .nmid("ID1020001234567")
+        .merchant_name("Test")
+        .merchant_city("Jakarta")
+        .merchant_category_code("5812")
+        .build()
+        .unwrap();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "acq-ext".to_string()));
+    let built = QrisBuilder::from_payload(p).build().unwrap();
+    assert_eq!(
+        built.merchant_accounts[0].extra_sub_tags,
+        vec![(4, "acq-ext".to_string())]
+    );
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(
+        reparsed.merchant_accounts[0].extra_sub_tags,
+        built.merchant_accounts[0].extra_sub_tags
+    );
+
+    let mut p = built;
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((SUB_TAG_NMID, "ID9999007654321".to_string()));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "second NMID in slot 0 extra_sub_tags must refuse at build"
+    );
+}

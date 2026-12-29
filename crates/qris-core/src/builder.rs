@@ -33,6 +33,8 @@ pub struct QrisBuilder {
     guid: Option<String>,
     merchant_pan: Option<String>,
     criteria: Option<String>,
+    // Unknown sub-tags of slot 0, carried through from_payload
+    extra_sub_tags: Vec<(u8, String)>,
     extra_accounts: Vec<MerchantAccountInfo>,
 
     // Payment / transaction fields
@@ -62,7 +64,7 @@ impl QrisBuilder {
 
     /// Pre-fill the builder from an existing [`QrisPayload`] for mutation.
     pub fn from_payload(mut p: QrisPayload) -> Self {
-        let (nmid, guid, merchant_pan, criteria, extra_accounts) =
+        let (nmid, guid, merchant_pan, criteria, extra_sub_tags, extra_accounts) =
             if !p.merchant_accounts.is_empty() {
                 let first = p.merchant_accounts.remove(0);
                 (
@@ -70,10 +72,11 @@ impl QrisBuilder {
                     Some(first.guid),
                     first.merchant_pan,
                     first.criteria,
+                    first.extra_sub_tags,
                     p.merchant_accounts,
                 )
             } else {
-                (None, None, None, None, Vec::new())
+                (None, None, None, None, Vec::new(), Vec::new())
             };
 
         Self {
@@ -81,6 +84,7 @@ impl QrisBuilder {
             guid,
             merchant_pan,
             criteria,
+            extra_sub_tags,
             extra_accounts,
             merchant_category_code: Some(p.merchant_category_code),
             currency: Some(p.currency),
@@ -348,6 +352,16 @@ impl QrisBuilder {
                 _ => Ok(()),
             }
         }
+        fn refuse_unemittable(tag: u8, value: &str) -> Result<(), QrisError> {
+            if tag > 99 {
+                return Err(QrisError::InvalidTagValue {
+                    tag,
+                    value: value.to_owned(),
+                    reason: "tag must fit the two-digit wire format (00-99)",
+                });
+            }
+            Ok(())
+        }
         refuse_empty(&self.merchant_pan, TAG_MERCHANT_INFO_START)?;
         refuse_empty(&self.criteria, TAG_MERCHANT_INFO_START)?;
         if let Some(pc) = &self.postal_code
@@ -405,6 +419,41 @@ impl QrisBuilder {
             {
                 return Err(QrisError::DuplicateTag(account.tag));
             }
+            for (t, v) in &account.extra_sub_tags {
+                refuse_unemittable(*t, v)?;
+            }
+        }
+
+        // The extra vecs carried through from_payload were emitted
+        // unchecked, unlike validate(): a known tag there duplicates
+        // the typed field (a second amount 54 after the real one --
+        // first-vs-last ambiguous for the payer, refused by strict
+        // parse), a repeated unknown tag likewise fails re-parse, and
+        // a tag past 99 cannot be emitted at all. Slot 0 unknown
+        // sub-tags are now preserved instead of silently dropped, so
+        // they get the same known/unemittable refusal as extra slots,
+        // as do additional-data extra sub-tags.
+        for (t, v) in &self.extra_sub_tags {
+            if matches!(*t, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
+                return Err(QrisError::DuplicateTag(*t));
+            }
+            refuse_unemittable(*t, v)?;
+        }
+        for (t, v) in &self.additional_data.extra {
+            if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(t) {
+                return Err(QrisError::DuplicateTag(*t));
+            }
+            refuse_unemittable(*t, v)?;
+        }
+        let mut seen_extra_tags: Vec<u8> = Vec::new();
+        for (t, v) in &self.extra {
+            let known = matches!(*t, TAG_PAYLOAD_FORMAT | TAG_INITIATION_METHOD)
+                || (TAG_MERCHANT_INFO_START..=TAG_CRC).contains(t);
+            if known || seen_extra_tags.contains(t) {
+                return Err(QrisError::DuplicateTag(*t));
+            }
+            seen_extra_tags.push(*t);
+            refuse_unemittable(*t, v)?;
         }
 
         // Validate amount/tip strings in wire format, so builder output
@@ -440,7 +489,7 @@ impl QrisBuilder {
             merchant_pan: self.merchant_pan,
             nmid,
             criteria: self.criteria,
-            extra_sub_tags: Vec::new(),
+            extra_sub_tags: self.extra_sub_tags,
         }];
         merchant_accounts.extend(self.extra_accounts);
 
