@@ -430,11 +430,14 @@ fn eof_never_blocks_a_poll_that_has_nothing_buffered() {
     // immediately instead of spinning until the deadline.
     let mut port = ScriptedPort::new(Vec::new());
     let mut reader = BarcodeReader::new();
-    let started = std::time::Instant::now();
     assert!(reader.next_barcode(&mut port, 5_000).unwrap().is_none());
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "an empty, answered read must not spin for the whole timeout"
+    // Exactly one read: the old elapsed<1s slack let a spin-to-deadline
+    // loop (thousands of reads over 5 s, or any deadline mutant under
+    // the slack) pass unnoticed.
+    assert_eq!(
+        port.read_count(),
+        1,
+        "an empty, answered read must end the poll, not spin to the deadline"
     );
 }
 
@@ -489,16 +492,41 @@ fn default_cap_matches_the_public_constant() {
 
 #[test]
 fn poll_does_not_block_past_its_timeout() {
-    // A port that never has data: every read returns 0 immediately. The loop
-    // must spin only until the deadline, never forever.
+    // A silent port: the first would-block ends an empty poll at once.
+    // The old elapsed<2s assertion against a 50 ms timeout could not
+    // see a halved, doubled, or spin-to-deadline loop; the read count
+    // pins the behaviour exactly.
     let mut port = ScriptedPort::new(vec![Step::WouldBlock]);
     let mut reader = BarcodeReader::new();
-    let started = std::time::Instant::now();
     let out = reader.next_barcode(&mut port, 50).unwrap();
     assert!(out.is_none());
+    assert_eq!(
+        port.read_count(),
+        1,
+        "a silent port must end the empty poll on the first would-block"
+    );
+}
+
+#[test]
+fn partial_code_poll_honours_the_deadline_not_half_or_double() {
+    // Production time here is std::time::Instant (blocking serial
+    // thread), so no paused clock can drive it. Instead each scripted
+    // would-block sleeps a fixed 5 ms like a port blocking to its read
+    // timeout, making the read count a clock: a 200 ms deadline admits
+    // roughly 29-40 would-block reads after the partial code (the range
+    // covers sleep granularity, ~7 ms on macOS vs ~5 ms on Linux). A
+    // halved deadline admits at most ~21, a doubled one at least ~57;
+    // the old slack-elapsed assertions saw neither.
+    let mut steps = vec![bytes("HALF")];
+    steps.extend((0..200).map(|_| Step::WouldBlock));
+    let mut port = ScriptedPort::new(steps);
+    let mut reader = BarcodeReader::new();
+    let code = reader.next_barcode(&mut port, 200).unwrap().unwrap();
+    assert_eq!(code.code, "HALF");
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "poll must respect its timeout"
+        (23..=44).contains(&port.read_count()),
+        "200 ms deadline at 5 ms per would-block read must take ~30-40 reads, got {}",
+        port.read_count()
     );
 }
 
