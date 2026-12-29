@@ -2891,7 +2891,7 @@
     "commands::products (15)",
     "commands::productsimages (3)",
     "commands::promotions (7)",
-    "commands::purchasing (12)",
+    "commands::purchasing (10)",
     "commands::qrisauto — Dynamic QRIS (2)",
     "commands::qrislistener (3)",
     "commands::refunds (3)",
@@ -16822,7 +16822,9 @@
     "Round 363 — the fiscal/legal 0% scare, a durable mount, and the app floor ratchet (2026-12-30)",
     "Floor ratchet: kasirmu-app 50.5 -> 80.0 (6103c199d)",
     "Round 364 — both enable-audit rollback arms, and a red shell-size gate on HEAD (2026-12-30)",
-    "Round 365 — the LAN boot refusal arms, and the tier arm that debug cannot reach (2026-12-30)"
+    "Round 365 — the LAN boot refusal arms, and the tier arm that debug cannot reach (2026-12-30)",
+    "Round 366 — the LAN rollback arms, and the deadlock a coverage test exposed (2026-12-30)",
+    "Round 367 — the served-change restart and the double-start failure (2026-12-30)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk tauri tmp toko v1"
   },

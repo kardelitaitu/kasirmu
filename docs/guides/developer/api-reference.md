@@ -713,7 +713,7 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 - **`list_promotions_scoped`** [D+T] — List promotions for the store resolved from a session token. ADR #7. Requires `sales:process` or `promotions:edit`.
 - **`update_promotion_scoped`** [D+T] — Update a promotion in the store resolved from a session token. ADR #7. The same promotion-window validation as create applies.
 
-### `commands::purchasing` (12)
+### `commands::purchasing` (10)
 
 - **`create_purchase_order_scoped`** [D+T] — Scoped variant of `create_purchase_order` (ADR #7). PO line SKUs are trimmed at creation before the catalog lookup, storage, and the returned line, so a padded spelling of a known SKU is stored canonically and receiving can resolve it; a blank or unknown trimmed SKU still refuses with `Validation` on `sku` and writes nothing.
 - **`create_supplier_scoped`** [D+T] — Scoped variant of `create_supplier` (ADR #7).
