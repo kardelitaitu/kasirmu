@@ -174,8 +174,6 @@ pub async fn require_permission_for_session_resource(
 // `AppError` variant-for-variant so the wire shape is untouched.
 // ---------------------------------------------------------------------------
 
-use tauri::Manager as _;
-
 use kasirmu_bridge::ctx::BridgeCtx;
 use kasirmu_bridge::error::BridgeError;
 
