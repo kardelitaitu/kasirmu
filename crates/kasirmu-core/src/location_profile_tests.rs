@@ -37,7 +37,7 @@ fn location_profile_empty_address() {
         address: String::new(),
         ..default_profile()
     };
-    assert!(p.address.is_empty());
+    assert_eq!(p.address, "");
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn location_profile_empty_tax_id() {
         tax_id: String::new(),
         ..default_profile()
     };
-    assert!(p.tax_id.is_empty());
+    assert_eq!(p.tax_id, "");
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn location_profile_serde_json_field_names() {
 #[test]
 fn location_profile_debug() {
     let p = default_profile();
-    assert!(!format!("{p:?}").is_empty());
+    assert_ne!(format!("{p:?}"), "");
 }
 
 #[test]

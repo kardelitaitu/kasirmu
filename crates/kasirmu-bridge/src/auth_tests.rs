@@ -123,7 +123,7 @@ fn timing_mask_degrades_to_a_non_constant_seed() {
 
         // The mask itself must be present, or this assertion is vacuous for that copy.
         assert!(
-            compact.contains(".map(|d|d.subsec_nanos())"),
+            compact.contains("|d|d.subsec_nanos()"),
             "{name} no longer computes the STAFF-06 timing mask from subsec_nanos; if the mask \
              moved, move this assertion with it rather than deleting it"
         );
@@ -141,8 +141,8 @@ fn timing_mask_degrades_to_a_non_constant_seed() {
         // `|_|{tracing::warn!(...);return12345;` -- walked straight past it. Asserting the
         // ABSENCE of the construct is what makes this robust to where the statement sits.
         let arm_start = compact
-            .find(".unwrap_or_else(|_|{")
-            .unwrap_or_else(|| panic!("{name} has no .unwrap_or_else(|_|{{ ... }}) clock arm"));
+            .find(".map_or_else(|_|{")
+            .unwrap_or_else(|| panic!("{name} has no .map_or_else(|_|{{ ... }}) clock arm"));
         // TAKE A FIXED WINDOW, not "up to the first `);`" — my first attempt searched for
         // the arm's close and stopped at the `);` that ends the `tracing::warn!` INSIDE
         // it, truncating the slice before the injected `return`. A fixed window past the
@@ -1406,7 +1406,7 @@ async fn refresh_picker_ticket_returns_fresh_ticket() {
     let result = refresh_picker_ticket(&app.ctx(), &session_token).unwrap();
 
     // The fresh ticket must be a valid, non-empty HMAC ticket.
-    assert!(!result.picker_ticket.is_empty());
+    assert_ne!(result.picker_ticket, "");
 
     // Verify it against the process secret — must bind the same user.
     let now = SystemTime::now()
@@ -1524,7 +1524,7 @@ async fn refreshed_picker_ticket_can_be_used_for_create_session() {
 
     assert_eq!(result.context.user_id, "user-owner");
     assert_eq!(result.context.role_id, "role-owner");
-    assert!(!result.session_token.is_empty());
+    assert_ne!(result.session_token, "");
 }
 
 // ── S1: PIN minimum length enforcement ──────────────────────────────
@@ -1908,7 +1908,7 @@ async fn destroy_session_with_an_unknown_token_records_nothing() {
     // wiring.
     let app = login_app(Some("premium"));
     destroy_session(&app.ctx(), "never-issued").await.unwrap();
-    assert!(audit_rows(&app).await.is_empty());
+    assert_eq!(audit_rows(&app).await, []);
 }
 
 #[tokio::test]
@@ -2525,7 +2525,7 @@ async fn l194_switch_organization_happy_path_returns_label_and_token() {
         .await
         .unwrap();
 
-    assert!(!switched.session_token.is_empty());
+    assert_ne!(switched.session_token, "");
     assert_eq!(switched.context.org_label.as_deref(), Some("Alpha Co"));
     assert_eq!(app.sessions().read().unwrap().len(), 1);
     assert!(
@@ -4210,7 +4210,10 @@ fn s19a_device_registry_recovers_from_malformed_and_missing_rows() {
     let conn = crate::testing::temp_conn();
 
     // Nothing registered yet.
-    assert!(read_registered_device_ids(&conn, "user-owner").is_empty());
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        [] as [std::string::String; 0]
+    );
     assert_eq!(accept_registered_device(&conn, "user-owner", None), None);
     assert_eq!(
         accept_registered_device(&conn, "user-owner", Some("dev-1")),
@@ -4221,7 +4224,10 @@ fn s19a_device_registry_recovers_from_malformed_and_missing_rows() {
     // A malformed registry value reads as empty (the safe direction:
     // mint fresh, never adopt), and issuing over it repairs the row.
     Settings::set(&conn, &device_registry_key("user-owner"), "not-json{").unwrap();
-    assert!(read_registered_device_ids(&conn, "user-owner").is_empty());
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        [] as [std::string::String; 0]
+    );
     let minted = issue_device_id(&conn, "user-owner");
     assert_eq!(
         read_registered_device_ids(&conn, "user-owner"),
@@ -4276,7 +4282,10 @@ fn s19a_device_registry_survives_a_broken_settings_table() {
     let conn = crate::testing::temp_conn();
     conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE settings;")
         .unwrap();
-    assert!(read_registered_device_ids(&conn, "user-owner").is_empty());
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        [] as [std::string::String; 0]
+    );
     let minted = issue_device_id(&conn, "user-owner");
     assert!(!minted.is_empty(), "a device id is still issued");
 }
@@ -4341,7 +4350,7 @@ async fn s19a_staff_login_empty_device_claim_is_no_claim() {
     let result = staff_login(&app.ctx(), &device_args(Some("")))
         .await
         .unwrap();
-    assert!(!result.device_id.is_empty());
+    assert_ne!(result.device_id, "");
     let second = staff_login(&app.ctx(), &device_args(Some(&result.device_id)))
         .await
         .unwrap();
@@ -4736,7 +4745,7 @@ async fn s20a_staff_login_canonicalises_username_but_not_the_device_claim() {
         result.device_id, "   ",
         "a whitespace claim is never adopted as the device identity"
     );
-    assert!(!result.device_id.trim().is_empty());
+    assert_ne!(result.device_id.trim(), "");
 
     let second = staff_login(
         &app.ctx(),
@@ -6223,6 +6232,10 @@ async fn s28b_impersonate_clock_refusal_records_and_mints_nothing() {
         matches!(&err, BridgeError::Internal(m) if m.contains("session store lock poisoned")),
         "got {err:?}"
     );
+    // Scoped so the session-store read guard is dropped at the end of
+    // the block, before the `audit_rows` await below
+    // (`clippy::await_holding_lock` cannot see through an explicit
+    // `drop(map)`).
     {
         let sessions = app.sessions();
         let map = sessions

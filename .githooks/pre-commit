@@ -588,7 +588,17 @@ if [ -n "$DRIFT_TRIGGER" ]; then
         "scripts/db/check-write-transactions.py" \
         "scripts/verify/verify-redirect-policy.py" \
         "scripts/verify/verify-holder-liveness.py"; do
-        if ! in_commit_tree "$PYTHON" "$COMMIT_TREE/$drift_gate"; then
+        # check-write-transactions.py censuses HEAD git blobs by default;
+        # in this section HEAD is the parent commit, so it would grade the
+        # parent census against the commit baseline and false-red every
+        # commit that re-anchors a door (and every merge). --from-disk
+        # grades the materialized commit tree, as this section claims.
+        if [ "$drift_gate" = "scripts/db/check-write-transactions.py" ]; then
+            drift_args="--from-disk $COMMIT_TREE"
+        else
+            drift_args=""
+        fi
+        if ! in_commit_tree "$PYTHON" "$COMMIT_TREE/$drift_gate" $drift_args; then
             printf '%s\n' "error: drift gate $drift_gate failed on the commit tree. Fix the drift (or re-bank its baseline with attribution) in this commit. Aborting commit." >&2
             exit 1
         fi

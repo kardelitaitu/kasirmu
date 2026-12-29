@@ -26,7 +26,7 @@ fn invalid_retention_days_display() {
 #[test]
 fn debug_output() {
     let err = LoggingError::InitFailed("test".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

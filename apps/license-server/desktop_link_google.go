@@ -172,6 +172,53 @@ func authenticateDevice(app core.App, e *core.RequestEvent, machineID string) (*
 
 // ── POST /api/v1/desktop/link/google/start ─────────────────────────
 
+// desktopLinkStartRequest is the /start body: the device identity plus the
+// PKCE/state/loopback triple the consent round-trip carries.
+type desktopLinkStartRequest struct {
+	MachineID     string `json:"machine_id"`
+	CodeVerifier  string `json:"code_verifier"`
+	State         string `json:"state"`
+	RedirectURI   string `json:"redirect_uri"`
+	PreActivation bool   `json:"pre_activation"`
+}
+
+// resolveDesktopLinkStartTenant names the tenant a /start belongs to: a
+// pre-activation caller may name one with a bearer api_key (checked again
+// at the callback when it names none), every other caller proves the
+// device. proceed=false means the refusal response is already sent.
+func resolveDesktopLinkStartTenant(app core.App, e *core.RequestEvent, req desktopLinkStartRequest) (*core.Record, string, bool, error) {
+	if req.PreActivation {
+		if strings.TrimSpace(req.MachineID) == "" {
+			return nil, "", false, e.JSON(http.StatusBadRequest, map[string]any{"error": "machine_id is required"})
+		}
+		if token, err := extractBearerToken(e); err == nil && token != "" {
+			if tenant, err := findTenantByAPIKey(app, token); err == nil && tenant != nil {
+				return tenant, tenant.Id, true, nil
+			}
+		}
+		return nil, "", true, nil
+	}
+	tenant, ok := authenticateDevice(app, e, req.MachineID)
+	if !ok {
+		return nil, "", false, nil // response already sent
+	}
+	return tenant, tenant.Id, true, nil
+}
+
+// desktopLinkStartRequestError is the first shape refusal for a /start
+// body, or "" when the loopback/state/verifier triple is well-formed.
+func desktopLinkStartRequestError(req desktopLinkStartRequest) string {
+	switch {
+	case !loopbackRedirect(req.RedirectURI):
+		return "redirect_uri must be a loopback http URL with an explicit port"
+	case !validOpaqueToken(req.State):
+		return "state must be 16-64 characters of [A-Za-z0-9_-]"
+	case len(req.CodeVerifier) < 43 || len(req.CodeVerifier) > 128:
+		return "code_verifier must be 43-128 characters"
+	}
+	return ""
+}
+
 // handleDesktopLinkStart records a pending link and answers with the consent URL.
 func handleDesktopLinkStart(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
@@ -181,35 +228,13 @@ func handleDesktopLinkStart(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, webMaxBodyBytes)
-		var req struct {
-			MachineID     string `json:"machine_id"`
-			CodeVerifier  string `json:"code_verifier"`
-			State         string `json:"state"`
-			RedirectURI   string `json:"redirect_uri"`
-			PreActivation bool   `json:"pre_activation"`
-		}
+		var req desktopLinkStartRequest
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
-		var tenantID string
-		var tenant *core.Record
-		if req.PreActivation {
-			if strings.TrimSpace(req.MachineID) == "" {
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": "machine_id is required"})
-			}
-			if token, err := extractBearerToken(e); err == nil && token != "" {
-				if t, err := findTenantByAPIKey(app, token); err == nil && t != nil {
-					tenant = t
-					tenantID = t.Id
-				}
-			}
-		} else {
-			var ok bool
-			tenant, ok = authenticateDevice(app, e, req.MachineID)
-			if !ok {
-				return nil // response already sent
-			}
-			tenantID = tenant.Id
+		tenant, tenantID, proceed, err := resolveDesktopLinkStartTenant(app, e, req)
+		if err != nil || !proceed {
+			return err // response already sent when proceed is false
 		}
 		// The link ends in a sync-terminal credential, so it is a
 		// credential-issuing door like the emailed-code link and
@@ -220,16 +245,8 @@ func handleDesktopLinkStart(app core.App) func(e *core.RequestEvent) error {
 		if tenant != nil && tenant.GetString("status") != "active" {
 			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
 		}
-		if !loopbackRedirect(req.RedirectURI) {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "redirect_uri must be a loopback http URL with an explicit port",
-			})
-		}
-		if !validOpaqueToken(req.State) {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "state must be 16-64 characters of [A-Za-z0-9_-]"})
-		}
-		if len(req.CodeVerifier) < 43 || len(req.CodeVerifier) > 128 {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "code_verifier must be 43-128 characters"})
+		if msg := desktopLinkStartRequestError(req); msg != "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": msg})
 		}
 		if !desktopLinkState.put(req.State, &desktopLinkPending{
 			tenantID:    tenantID,

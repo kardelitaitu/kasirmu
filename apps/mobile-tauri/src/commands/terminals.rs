@@ -262,6 +262,16 @@ pub async fn set_device_binding_scoped(
     args: SetDeviceBindingArgs,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    // Validate before session, source read, or keyring construction
+    // (bridge parity): a blank bound id must refuse as Invalid, not
+    // reach the OS keyring — whose Linux construction spawns a runtime
+    // and panics inside one.
+    validate_identity("terminal_id", &args.terminal_id)
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("bound_store_id", &args.bound_store_id)
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("bound_instance_id", &args.bound_instance_id)
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
     let session = state.resolve_session(&session_token)?;
     // Read the store-registered terminal the UI named BEFORE taking the global
     // lock (lock order), so its `device_id` can key the global row the boot

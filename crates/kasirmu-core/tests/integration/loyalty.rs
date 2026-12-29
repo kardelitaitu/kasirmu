@@ -502,7 +502,7 @@ fn earn_basis_falls_back_to_the_sale_total_without_the_snapshot() {
 
 /// WHAT THE SERVER DOES NOT DO, pinned so the trust gap is an executable
 /// statement rather than a comment. `base_total_minor` is written by the client
-/// (pos/checkout.rs:427) and no server read re-derives it, so the row is BELIEVED.
+/// (pos/checkout.rs:747 and :1087) and no server read re-derives it, so the row is BELIEVED.
 ///
 /// This is a KNOWN, TRACKED item rather than a live surprise. The review checklist
 /// records it verbatim under C15, in its "What is NOT covered" clause:

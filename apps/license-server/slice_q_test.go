@@ -650,6 +650,25 @@ func TestSliceQ_RevenueLedgerFaults(t *testing.T) {
 	defer app.Cleanup()
 	tenantID, _ := seedDashboardTenant(t, app, "revq@test.com")
 
+	checkRevenueEventFaults(t, app, tenantID)
+	checkRevenueAdjustmentFaults(t, app, tenantID)
+
+	// The no-rows classifier: nil is not "no rows", a genuine query
+	// failure is not "no rows" — only the not-found shapes are.
+	if isNoRowsError(nil) {
+		t.Error("isNoRowsError(nil) must be false")
+	}
+	if isNoRowsError(errors.New("database is locked")) {
+		t.Error("isNoRowsError must not swallow real failures")
+	}
+	if !isNoRowsError(errors.New("sql: no rows in result set")) {
+		t.Error("isNoRowsError must recognise the sql no-rows shape")
+	}
+}
+
+// checkRevenueEventFaults pins saveRevenueEvent fault arms.
+func checkRevenueEventFaults(t *testing.T, app core.App, tenantID string) {
+	t.Helper()
 	event := func(id string) revenueEvent {
 		return revenueEvent{
 			Provider: "paddle", EventID: id, TenantID: tenantID,
@@ -682,6 +701,11 @@ func TestSliceQ_RevenueLedgerFaults(t *testing.T) {
 		}
 	}
 
+}
+
+// checkRevenueAdjustmentFaults pins saveRevenueAdjustment fault arms.
+func checkRevenueAdjustmentFaults(t *testing.T, app core.App, tenantID string) {
+	t.Helper()
 	adjustment := func(id string) revenueAdjustment {
 		return revenueAdjustment{
 			Provider: "paddle", EventID: id, TenantID: tenantID,
@@ -689,7 +713,7 @@ func TestSliceQ_RevenueLedgerFaults(t *testing.T) {
 		}
 	}
 	adjLookupFault := &sliceQFaultApp{App: app, failData: "revenue_adjustments"}
-	saved, err = saveRevenueAdjustment(adjLookupFault, adjustment("adj-q-lookup-fault"))
+	saved, err := saveRevenueAdjustment(adjLookupFault, adjustment("adj-q-lookup-fault"))
 	if err != nil || !saved {
 		t.Fatalf("adjustment lookup fault: saved=%v err=%v, want recorded", saved, err)
 	}
@@ -705,18 +729,6 @@ func TestSliceQ_RevenueLedgerFaults(t *testing.T) {
 		if row, _ := app.FindFirstRecordByData("revenue_adjustments", "event_id", id); row != nil {
 			t.Errorf("adjustment %s fault still recorded a row", name)
 		}
-	}
-
-	// The no-rows classifier: nil is not "no rows", a genuine query
-	// failure is not "no rows" — only the not-found shapes are.
-	if isNoRowsError(nil) {
-		t.Error("isNoRowsError(nil) must be false")
-	}
-	if isNoRowsError(errors.New("database is locked")) {
-		t.Error("isNoRowsError must not swallow real failures")
-	}
-	if !isNoRowsError(errors.New("sql: no rows in result set")) {
-		t.Error("isNoRowsError must recognise the sql no-rows shape")
 	}
 }
 
