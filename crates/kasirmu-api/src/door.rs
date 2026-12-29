@@ -96,6 +96,20 @@ pub const MAX_HTTP2_STREAMS: u32 = 32;
 /// handshake slowloris.
 pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Concurrent TLS-handshake ceiling on the LAN listener (ADR-88
+/// D6). The layers nest: the connection ceiling (64 on the LAN
+/// door) bounds every accepted socket, this ceiling bounds how
+/// many of those may be mid-handshake at once, and
+/// [`TLS_HANDSHAKE_TIMEOUT`] bounds how long each handshake may
+/// take. A connection past the handshake ceiling is shed (closed
+/// immediately) rather than parked, so a slow-loris handshake
+/// flood cannot occupy the whole connection ceiling with peers
+/// that never finish — established connections keep their slots.
+/// The permit is held only for the handshake and released before
+/// HTTP serving, so a long-lived keep-alive connection never
+/// blocks a new peer's handshake.
+pub const MAX_CONCURRENT_TLS_HANDSHAKES: usize = 16;
+
 /// Accept-loop limits for one mount. The request-level limits above are
 /// shared; the connection ceiling differs by door (a loopback register
 /// API and the public cloud server do not face the same flood).
@@ -107,6 +121,10 @@ pub struct DoorLimits {
     pub max_connections: usize,
     /// Header-block deadline; see [`HEADER_READ_TIMEOUT`].
     pub header_read_timeout: Duration,
+    /// Concurrent TLS-handshake ceiling; see
+    /// [`MAX_CONCURRENT_TLS_HANDSHAKES`]. Only the TLS door reads
+    /// it — the plain door has no handshake to bound.
+    pub max_concurrent_tls_handshakes: usize,
     /// How long shutdown waits for in-flight connections to finish
     /// before abandoning them.
     pub drain_timeout: Duration,
@@ -119,6 +137,7 @@ impl DoorLimits {
         Self {
             max_connections,
             header_read_timeout: HEADER_READ_TIMEOUT,
+            max_concurrent_tls_handshakes: MAX_CONCURRENT_TLS_HANDSHAKES,
             drain_timeout: Duration::from_secs(10),
         }
     }
@@ -251,7 +270,13 @@ pub async fn serve_with_limits(
 /// handshake runs inside the connection permit under
 /// `handshake_timeout` ([`TLS_HANDSHAKE_TIMEOUT`] in production), so
 /// a slow or silent handshake occupies a counted slot and is shed at
-/// the deadline instead of parking an unbounded task.
+/// the deadline instead of parking an unbounded task. Inside that,
+/// [`DoorLimits::max_concurrent_tls_handshakes`]
+/// ([`MAX_CONCURRENT_TLS_HANDSHAKES`] by default) bounds how many
+/// handshakes run at once: past it a connection is shed on accept,
+/// before any handshake work, and the permit is released the
+/// moment the handshake completes — HTTP serving holds only the
+/// connection permit.
 pub async fn serve_tls_with_limits(
     listener: TcpListener,
     app: Router,
@@ -296,6 +321,10 @@ async fn serve_loop(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let connections = Arc::new(Semaphore::new(limits.max_connections));
+    // Inner ceiling for the TLS door only; the plain door never
+    // acquires from it. Sized from the limits so tests can shrink
+    // it, defaulting to MAX_CONCURRENT_TLS_HANDSHAKES.
+    let handshakes = Arc::new(Semaphore::new(limits.max_concurrent_tls_handshakes));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     tokio::spawn(async move {
         shutdown.await;
@@ -326,6 +355,25 @@ async fn serve_loop(
                     drop(stream);
                     continue;
                 };
+                // Handshake ceiling (TLS door only): shed on accept
+                // rather than spawn a task that parks mid-handshake.
+                // The connection permit drops with the shed, so a
+                // handshake flood holds neither ceiling's slots.
+                let handshake_permit = match transport {
+                    DoorTransport::Plain => None,
+                    DoorTransport::Tls { .. } => {
+                        match Arc::clone(&handshakes).try_acquire_owned() {
+                            Ok(permit) => Some(permit),
+                            Err(_saturated) => {
+                                tracing::warn!(%peer,
+                                    max_concurrent_tls_handshakes = limits.max_concurrent_tls_handshakes,
+                                    "TLS handshake ceiling reached; shedding connection");
+                                drop(stream);
+                                continue;
+                            }
+                        }
+                    }
+                };
                 let app = app.clone();
                 let transport = transport.clone();
                 let mut conn_shutdown = shutdown_rx.clone();
@@ -348,8 +396,11 @@ async fn serve_loop(
                                 peer,
                                 app,
                                 limits,
-                                &acceptor,
-                                handshake_timeout,
+                                TlsHandshake {
+                                    acceptor: &acceptor,
+                                    timeout: handshake_timeout,
+                                    permit: handshake_permit,
+                                },
                                 &mut conn_shutdown,
                             )
                             .await;
@@ -388,16 +439,25 @@ async fn serve_loop(
 /// listener, never a panic or a warning-worthy event. Shutdown
 /// during the handshake closes it immediately rather than waiting
 /// out the deadline inside the drain.
+/// The TLS preamble of one accepted connection: the acceptor, its
+/// deadline, and the handshake-ceiling permit held until the
+/// handshake completes (see [`MAX_CONCURRENT_TLS_HANDSHAKES`]).
+struct TlsHandshake<'a> {
+    acceptor: &'a tokio_rustls::TlsAcceptor,
+    timeout: Duration,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
 async fn serve_tls_connection(
     stream: tokio::net::TcpStream,
     peer: SocketAddr,
     app: Router,
     limits: DoorLimits,
-    acceptor: &tokio_rustls::TlsAcceptor,
-    handshake_timeout: Duration,
+    tls: TlsHandshake<'_>,
     shutdown: &mut watch::Receiver<bool>,
 ) {
-    let handshake = tokio::time::timeout(handshake_timeout, acceptor.accept(stream));
+    let handshake_timeout = tls.timeout;
+    let handshake = tokio::time::timeout(handshake_timeout, tls.acceptor.accept(stream));
     let tls_stream = tokio::select! {
         result = handshake => match result {
             Ok(Ok(tls_stream)) => tls_stream,
@@ -416,6 +476,11 @@ async fn serve_tls_connection(
         },
         _ = shutdown.changed() => return,
     };
+    // Handshake done: release the inner ceiling before HTTP
+    // serving, so established connections never block new
+    // handshakes. Only the outer connection permit is held from
+    // here on.
+    drop(tls.permit);
     serve_connection(tls_stream, peer, app, limits, shutdown).await;
 }
 

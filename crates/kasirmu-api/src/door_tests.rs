@@ -475,3 +475,97 @@ async fn silent_handshake_is_cut_at_the_deadline_and_frees_its_permit() {
     assert!(buf.ends_with("127.0.0.1"), "unexpected response: {buf}");
     let _ = shutdown.send(());
 }
+
+#[test]
+fn tls_handshake_ceiling_default_is_sixteen() {
+    assert_eq!(MAX_CONCURRENT_TLS_HANDSHAKES, 16);
+    assert_eq!(
+        DoorLimits::new(64).max_concurrent_tls_handshakes,
+        MAX_CONCURRENT_TLS_HANDSHAKES,
+        "the LAN door (64 connections) inherits the handshake ceiling"
+    );
+}
+
+/// ADR-88 D6: below the connection ceiling sits a tighter
+/// concurrent-handshake ceiling. Silent peers parked mid-handshake
+/// fill it, and the next connection — even a valid TLS client — is
+/// shed (closed immediately) instead of parking another handshake
+/// task; once the silent peers go away the door serves again.
+#[tokio::test]
+async fn handshake_ceiling_sheds_past_the_limit_instead_of_parking() {
+    use tokio_rustls::rustls::pki_types::ServerName;
+
+    let mut limits = DoorLimits::new(8);
+    limits.max_concurrent_tls_handshakes = 2;
+    // Long handshake deadline: the shed must come from the ceiling,
+    // not the deadline cutting the silent peers first.
+    let (addr, connector, shutdown) = spawn_tls_door(limits, StdDuration::from_secs(10)).await;
+
+    // Park both handshake slots with peers that never speak.
+    let silent_a = TcpStream::connect(addr).await.unwrap();
+    let silent_b = TcpStream::connect(addr).await.unwrap();
+    tokio::time::sleep(StdDuration::from_millis(200)).await;
+
+    // A valid TLS client is shed promptly: its handshake fails on a
+    // closed connection rather than completing or hanging.
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let server_name = ServerName::IpAddress(std::net::IpAddr::from([127, 0, 0, 1]).into());
+    let attempt = tokio::time::timeout(
+        StdDuration::from_secs(3),
+        connector.connect(server_name, tcp),
+    )
+    .await;
+    match attempt {
+        Ok(Err(_shed)) => {}
+        Ok(Ok(_tls)) => panic!("handshake past the ceiling must be shed, not served"),
+        Err(_elapsed) => panic!("shed handshake must close promptly, not hang"),
+    }
+
+    // The ceiling is a bound, not a wedge: freeing the silent peers
+    // lets an honest TLS request through again.
+    drop(silent_a);
+    drop(silent_b);
+    tokio::time::sleep(StdDuration::from_millis(200)).await;
+    let buf = tls_get_peer(addr, &connector).await;
+    assert!(buf.contains("200"), "unexpected response: {buf}");
+    let _ = shutdown.send(());
+}
+
+/// The handshake permit is released before HTTP serving: with a
+/// ceiling of one, a connection that finished its handshake and is
+/// now dripping headers must not block the next handshake.
+#[tokio::test]
+async fn handshake_permit_is_released_before_http_serving() {
+    use tokio_rustls::rustls::pki_types::ServerName;
+
+    let mut limits = DoorLimits::new(8);
+    limits.max_concurrent_tls_handshakes = 1;
+    limits.header_read_timeout = StdDuration::from_secs(30);
+    let (addr, connector, shutdown) = spawn_tls_door(limits, TLS_HANDSHAKE_TIMEOUT).await;
+
+    // Complete one handshake, then hold the connection open with a
+    // partial header block.
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let server_name = ServerName::IpAddress(std::net::IpAddr::from([127, 0, 0, 1]).into());
+    let mut held = tokio::time::timeout(
+        StdDuration::from_secs(3),
+        connector.connect(server_name, tcp),
+    )
+    .await
+    .expect("first handshake must complete")
+    .expect("first handshake must be accepted");
+    held.write_all(b"GET /peer HTTP/1.1\r\nhost: local")
+        .await
+        .unwrap();
+    tokio::time::sleep(StdDuration::from_millis(100)).await;
+
+    // The single handshake slot is free again even though the first
+    // connection is still open: a second client handshakes and is
+    // served.
+    let buf = tls_get_peer(addr, &connector).await;
+    assert!(buf.contains("200"), "unexpected response: {buf}");
+    assert!(buf.ends_with("127.0.0.1"), "unexpected response: {buf}");
+
+    drop(held);
+    let _ = shutdown.send(());
+}
