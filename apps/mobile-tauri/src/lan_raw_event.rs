@@ -42,20 +42,30 @@ pub(crate) fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
             _ => {}
         }
     }
-    let non_blank = |key: &str| {
+    // Shape fields must look like what the producers emit (UUID/cart
+    // id, canonical course name, ISO currency code): non-blank and
+    // control-free, so a malformed id never rides the verbatim
+    // CourseFired payload into the tablet UI.
+    let clean_field = |key: &str| {
         obj.get(key)
             .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
+            .is_some_and(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
     };
-    if !non_blank("sale_id") {
+    if !clean_field("sale_id") {
         return RawLanEvent::Other;
     }
-    if non_blank("course_id") && obj.get("items").is_some_and(|v| v.is_array()) {
+    if clean_field("course_id") && obj.get("items").is_some_and(|v| v.is_array()) {
         return RawLanEvent::CourseFired(value);
     }
+    // `total_minor` is an `i64` of minor units on the producer: a
+    // negative, fractional, float-spelled or out-of-range total is a
+    // shape no sale emits and must not fire the refresh.
     if obj.get("line_items").is_some_and(|v| v.is_array())
-        && obj.get("total_minor").is_some_and(|v| v.is_number())
-        && non_blank("currency")
+        && obj
+            .get("total_minor")
+            .and_then(|v| v.as_i64())
+            .is_some_and(|total| total >= 0)
+        && clean_field("currency")
     {
         return RawLanEvent::SaleCompleted;
     }

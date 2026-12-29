@@ -168,3 +168,33 @@ fn unrecognised_type_does_not_mask_event_tag() {
     assert_sale_completed(r#"{"type":"pos.event","event":"sale.completed"}"#);
     assert_course_fired(r#"{"type":"order.course_fired","event":"sale.completed"}"#);
 }
+
+/// The untagged sale shape is a heuristic match against the producer's
+/// `SaleCompleted` payload, whose `total_minor` is an `i64` of minor
+/// units: a negative, fractional, float-spelled or out-of-`i64`-range
+/// total is a shape no producer emits, so it must not fire the KDS
+/// refresh. Zero (fully discounted) and the `i64` ceiling stay valid.
+#[test]
+fn sale_shape_with_malformed_total_minor_is_other() {
+    for total in ["-1", "1.5", "15000.0", "9223372036854775808"] {
+        assert_other(&format!(
+            r#"{{"sale_id":"s-1","line_items":[],"total_minor":{total},"currency":"IDR"}}"#
+        ));
+    }
+    assert_sale_completed(
+        r#"{"sale_id":"s-1","line_items":[],"total_minor":9223372036854775807,"currency":"IDR"}"#,
+    );
+}
+
+/// Shape identity fields carrying control characters are not producer
+/// ids (UUID/cart id, canonical course name, ISO currency code): a
+/// control-char sale/course id would otherwise ride the verbatim
+/// CourseFired payload into the tablet UI, and a control-char currency
+/// would fire the sale refresh on a shape no producer emits.
+#[test]
+fn shape_with_control_char_identity_fields_is_other() {
+    assert_other(r#"{"sale_id":"s\u0001-1","course_id":"main","items":[]}"#);
+    assert_other(r#"{"sale_id":"s-1","course_id":"ma\u001bin","items":[]}"#);
+    assert_other(r#"{"sale_id":"s\n-1","line_items":[],"total_minor":1,"currency":"IDR"}"#);
+    assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":1,"currency":"ID\u0007R"}"#);
+}
