@@ -294,3 +294,367 @@ async fn sender_refuses_unusable_store_id_without_connecting() {
         );
     }
 }
+
+// ── Coverage slice B: refusal/error arms ─────────────────────────
+
+#[test]
+fn send_request_debug_redacts_url_and_secret() {
+    let mut request = req(
+        "https://hooks.example.com/hook?token=query-secret",
+        DestinationClass::PublicHttps,
+    );
+    request.secret = "whsec_do_not_log".to_string();
+    let debug = format!("{request:?}");
+    assert!(!debug.contains("query-secret"), "{debug}");
+    assert!(!debug.contains("hooks.example.com"), "{debug}");
+    assert!(!debug.contains("whsec_do_not_log"), "{debug}");
+    assert!(debug.contains("sale.completed"), "{debug}");
+    assert!(debug.contains("store-1"), "{debug}");
+    assert!(debug.contains("body_len"), "{debug}");
+}
+
+#[test]
+fn error_code_is_stable_per_outcome() {
+    assert_eq!(SendOutcome::Delivered { status: 204 }.error_code(), None);
+    assert_eq!(
+        SendOutcome::HttpFailure {
+            status: 503,
+            retry_after: None
+        }
+        .error_code()
+        .as_deref(),
+        Some("http_503")
+    );
+    assert_eq!(
+        SendOutcome::Refused {
+            code: "address_not_allowed"
+        }
+        .error_code()
+        .as_deref(),
+        Some("address_not_allowed")
+    );
+    assert_eq!(
+        SendOutcome::Transport { code: "timeout" }
+            .error_code()
+            .as_deref(),
+        Some("timeout")
+    );
+}
+
+#[test]
+fn verify_signature_rejects_malformed_headers_and_window_edges() {
+    let header = signature_header("whsec_test", b"body", now());
+    // Exactly at the ±300 s window edge still verifies; one
+    // second past it does not, in either direction.
+    for offset in [-300, 300] {
+        assert!(
+            verify_signature(
+                "whsec_test",
+                b"body",
+                &header,
+                now() + chrono::Duration::seconds(offset)
+            ),
+            "offset {offset}"
+        );
+    }
+    for offset in [-301, 301] {
+        assert!(
+            !verify_signature(
+                "whsec_test",
+                b"body",
+                &header,
+                now() + chrono::Duration::seconds(offset)
+            ),
+            "offset {offset}"
+        );
+    }
+    let v1 = header.split("v1=").nth(1).unwrap();
+    for bad in [
+        String::new(),
+        "garbage".to_string(),
+        format!("v1={v1}"),                             // no timestamp
+        format!("t={}", now().timestamp()),             // no signature
+        format!("t=notanumber,v1={v1}"),                // unparseable t
+        format!("t={},v1=", now().timestamp()),         // empty v1
+        format!("t={},v1=abcd", now().timestamp()),     // short v1
+        format!("t={},v1={}00", now().timestamp(), v1), // long v1
+        // A later unparseable t overwrites the good one: refuse.
+        format!("t={},v1={v1},t=oops", now().timestamp()),
+    ] {
+        assert!(
+            !verify_signature("whsec_test", b"body", &bad, now()),
+            "header {bad:?} must not verify"
+        );
+    }
+    // Unknown extra parts are ignored (forward compatibility),
+    // the signed parts still decide.
+    assert!(verify_signature(
+        "whsec_test",
+        b"body",
+        &format!("{header},v0=legacy"),
+        now()
+    ));
+}
+
+#[test]
+fn classify_answers_table_across_classes_and_schemes() {
+    let cases: &[(&str, DestinationClass, &str, bool)] = &[
+        // PublicHttps: only public answers, any scheme string.
+        (
+            "93.184.216.34",
+            DestinationClass::PublicHttps,
+            "https",
+            true,
+        ),
+        ("10.0.0.5", DestinationClass::PublicHttps, "https", false),
+        ("127.0.0.1", DestinationClass::PublicHttps, "https", false),
+        ("[::1]", DestinationClass::PublicHttps, "https", false),
+        ("100.64.1.1", DestinationClass::PublicHttps, "https", false),
+        ("0.0.0.0", DestinationClass::PublicHttps, "https", false),
+        ("224.0.0.1", DestinationClass::PublicHttps, "https", false),
+        // Private + https: public and private both allowed,
+        // always-blocked never.
+        ("93.184.216.34", DestinationClass::Private, "https", true),
+        ("172.16.0.9", DestinationClass::Private, "https", true),
+        ("[fd00::1]", DestinationClass::Private, "https", true),
+        ("169.254.169.254", DestinationClass::Private, "https", false),
+        ("[fe80::1]", DestinationClass::Private, "https", false),
+        // Private + http: private/loopback only — a public answer
+        // is a rebind, blocked space stays blocked.
+        ("127.0.0.1", DestinationClass::Private, "http", true),
+        ("192.168.0.2", DestinationClass::Private, "http", true),
+        ("[::1]", DestinationClass::Private, "http", true),
+        ("93.184.216.34", DestinationClass::Private, "http", false),
+        ("100.64.1.1", DestinationClass::Private, "http", false),
+        // IPv4-mapped IPv6 classifies as the embedded IPv4.
+        (
+            "[::ffff:127.0.0.1]",
+            DestinationClass::Private,
+            "http",
+            true,
+        ),
+        (
+            "[::ffff:169.254.169.254]",
+            DestinationClass::Private,
+            "https",
+            false,
+        ),
+    ];
+    for (raw, class, scheme, allowed) in cases {
+        let ip: IpAddr = raw.trim_matches(['[', ']']).parse().unwrap();
+        let verdict = classify_answers(*class, scheme, &[ip]);
+        assert_eq!(
+            verdict.is_ok(),
+            *allowed,
+            "{raw} class {class:?} scheme {scheme}: {verdict:?}"
+        );
+        if !allowed {
+            assert_eq!(verdict, Err("address_not_allowed"));
+        }
+    }
+    // One blocked answer anywhere in the set refuses the whole
+    // send, even trailing a good first answer (any-answer rule).
+    let good: IpAddr = "93.184.216.34".parse().unwrap();
+    let blocked: IpAddr = "169.254.169.254".parse().unwrap();
+    assert_eq!(
+        classify_answers(DestinationClass::Private, "https", &[good, blocked]),
+        Err("address_not_allowed")
+    );
+}
+
+#[test]
+fn parse_retry_after_delta_date_and_garbage() {
+    assert_eq!(
+        parse_retry_after("120", now()),
+        Some(Duration::from_secs(120))
+    );
+    assert_eq!(parse_retry_after(" 0 ", now()), Some(Duration::ZERO));
+    // HTTP-date form, future and past.
+    let future = (now() + chrono::Duration::seconds(90)).to_rfc2822();
+    assert_eq!(
+        parse_retry_after(&future, now()),
+        Some(Duration::from_secs(90))
+    );
+    let past = (now() - chrono::Duration::seconds(90)).to_rfc2822();
+    assert_eq!(parse_retry_after(&past, now()), None);
+    assert_eq!(
+        parse_retry_after(&now().to_rfc2822(), now()),
+        Some(Duration::ZERO)
+    );
+    for garbage in ["", "soon", "-5", "1.5", "120s"] {
+        assert_eq!(parse_retry_after(garbage, now()), None, "{garbage:?}");
+    }
+}
+
+#[tokio::test]
+async fn system_resolver_resolves_localhost_and_refuses_unknown() {
+    let answers = SystemResolver.resolve("localhost", 443).await.unwrap();
+    assert!(!answers.is_empty());
+    assert!(
+        answers.iter().all(|ip| ip.is_loopback()),
+        "localhost answers: {answers:?}"
+    );
+    assert!(
+        SystemResolver
+            .resolve("no-such-host.invalid", 443)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sender_dns_failures_are_transport_not_refusal() {
+    // Resolver error and empty answer set both surface as the
+    // retryable `unresolvable` transport code, never a policy
+    // refusal (the ledger code stays honest).
+    let mut answers = HashMap::new();
+    answers.insert("empty.example.com".to_string(), Vec::new());
+    let sender = ReqwestSender::new(FakeResolver {
+        answers: Arc::new(answers),
+    });
+    for host in ["missing.example.com", "empty.example.com"] {
+        let out = sender
+            .send(req(
+                &format!("https://{host}/hook"),
+                DestinationClass::PublicHttps,
+            ))
+            .await;
+        assert_eq!(
+            out,
+            SendOutcome::Transport {
+                code: "unresolvable"
+            },
+            "{host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sender_refuses_shape_and_blank_store_before_dns() {
+    // Shape refusal passes the destination code through; a
+    // whitespace-only store id is a valid header value but not a
+    // usable binding, so it refuses too. Neither touches DNS:
+    // the resolver table is empty and would answer Err.
+    let sender = ReqwestSender::new(FakeResolver::default());
+    let out = sender
+        .send(req(
+            "ftp://hooks.example.com/hook",
+            DestinationClass::Private,
+        ))
+        .await;
+    assert!(
+        matches!(out, SendOutcome::Refused { .. }),
+        "shape refusal expected, got {out:?}"
+    );
+    let mut request = req("http://127.0.0.1:9/hook", DestinationClass::Private);
+    request.store_id = "   ".to_string();
+    assert_eq!(
+        sender.send(request).await,
+        SendOutcome::Refused {
+            code: "invalid_store_id"
+        }
+    );
+}
+
+#[tokio::test]
+async fn sender_pins_vetted_hostname_answers() {
+    // A hostname (not a literal) resolving to loopback in the
+    // private class delivers through the pinned client; duplicate
+    // answers dedupe instead of breaking the pin.
+    let (port, captured) = receiver(204, "").await;
+    let mut answers = HashMap::new();
+    answers.insert(
+        "hooks.local".to_string(),
+        vec!["127.0.0.1".parse().unwrap(), "127.0.0.1".parse().unwrap()],
+    );
+    let sender = ReqwestSender::new(FakeResolver {
+        answers: Arc::new(answers),
+    });
+    let out = sender
+        .send(req(
+            &format!("http://hooks.local:{port}/hook"),
+            DestinationClass::Private,
+        ))
+        .await;
+    assert_eq!(out, SendOutcome::Delivered { status: 204 });
+    assert!(captured.lock().unwrap().contains("host: hooks.local"));
+}
+
+#[tokio::test]
+async fn sender_connect_refused_is_transport_failure() {
+    // Bind then drop to get a port nothing listens on.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let sender = ReqwestSender::new(SystemResolver);
+    let out = sender
+        .send(req(
+            &format!("http://127.0.0.1:{port}/hook"),
+            DestinationClass::Private,
+        ))
+        .await;
+    assert_eq!(
+        out,
+        SendOutcome::Transport {
+            code: "connect_failed"
+        }
+    );
+}
+
+#[tokio::test]
+async fn sender_caps_response_body_and_ignores_garbage_retry_after() {
+    // A body far past the 64 KiB cap is read to the cap and
+    // discarded; status still decides. A garbage Retry-After on
+    // a 503 parses to None rather than failing the attempt.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let _ = sock.read(&mut buf).await;
+            let body = "x".repeat(256 * 1024);
+            let resp = format!(
+                "HTTP/1.1 503 X\r\ncontent-length: {}\r\nretry-after: soon\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    let sender = ReqwestSender::new(SystemResolver);
+    let out = sender
+        .send(req(
+            &format!("http://127.0.0.1:{port}/hook"),
+            DestinationClass::Private,
+        ))
+        .await;
+    assert_eq!(
+        out,
+        SendOutcome::HttpFailure {
+            status: 503,
+            retry_after: None
+        }
+    );
+}
+
+#[tokio::test]
+async fn sender_surfaces_retry_after_http_date() {
+    let when = (now() + chrono::Duration::seconds(180)).to_rfc2822();
+    // Leak is fine in a test: receiver wants a 'static header.
+    let header: &'static str = Box::leak(format!("retry-after: {when}\r\n").into_boxed_str());
+    let (port, _c) = receiver(503, header).await;
+    let sender = ReqwestSender::new(SystemResolver);
+    let out = sender
+        .send(req(
+            &format!("http://127.0.0.1:{port}/hook"),
+            DestinationClass::Private,
+        ))
+        .await;
+    assert_eq!(
+        out,
+        SendOutcome::HttpFailure {
+            status: 503,
+            retry_after: Some(Duration::from_secs(180))
+        }
+    );
+}

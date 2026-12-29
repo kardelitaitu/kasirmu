@@ -349,3 +349,535 @@ fn legacy_disabled_endpoint_backfills_interval_on_transition() {
     assert_eq!(windows[0].from, fmt(at(10)));
     assert_eq!(windows[0].until.as_deref(), Some(fmt(at(30)).as_str()));
 }
+
+// ── Coverage slice B: refusal/error arms ─────────────────────────
+
+#[test]
+fn error_display_and_source_cover_every_variant() {
+    use std::error::Error as _;
+    let destination = validate_destination_shape(
+        "http://example.com/hook?token=query-secret",
+        DestinationClass::PublicHttps,
+        &[3099],
+    )
+    .unwrap_err();
+    let database = Connection::open_in_memory()
+        .unwrap()
+        .query_row("SELECT * FROM no_such_table", [], |r| r.get::<_, i64>(0))
+        .unwrap_err();
+    let cases: Vec<(WebhookError, &str, bool)> = vec![
+        (
+            WebhookError::InvalidName("must not be empty"),
+            "invalid webhook endpoint name: must not be empty",
+            false,
+        ),
+        (
+            WebhookError::InvalidStoreId,
+            "invalid webhook endpoint store_id",
+            false,
+        ),
+        (
+            WebhookError::InvalidCreatedBy,
+            "invalid webhook endpoint created_by",
+            false,
+        ),
+        (
+            WebhookError::InvalidPauseReason,
+            "invalid webhook pause reason",
+            false,
+        ),
+        (
+            WebhookError::EmptyEventTypes,
+            "webhook endpoint must subscribe to at least one event type",
+            false,
+        ),
+        (
+            WebhookError::RejectedEventTypes(vec![
+                "stock.adjusted".to_string(),
+                "order.created".to_string(),
+            ]),
+            "event types outside the v1 vocabulary: stock.adjusted, order.created",
+            false,
+        ),
+        (WebhookError::InvalidDestination(destination), "", true),
+        (WebhookError::NotFound, "webhook endpoint not found", false),
+        (
+            WebhookError::CorruptRow("active"),
+            "stored webhook endpoint is corrupt (active); refusing",
+            false,
+        ),
+        (
+            WebhookError::SecretSealFailed,
+            "could not seal the webhook signing secret; refusing",
+            false,
+        ),
+        (
+            WebhookError::SecretOpenFailed,
+            "could not open the stored webhook signing secret",
+            false,
+        ),
+        (WebhookError::Database(database), "", true),
+    ];
+    for (error, expected, has_source) in cases {
+        let shown = error.to_string();
+        if expected.is_empty() {
+            assert!(!shown.is_empty(), "{error:?}");
+            assert!(!shown.contains("query-secret"), "{shown}");
+        } else {
+            assert_eq!(shown, expected);
+        }
+        assert_eq!(error.source().is_some(), has_source, "{error:?}");
+    }
+    // From conversions land in the right variants.
+    let destination = validate_destination_shape(
+        "http://example.com/hook",
+        DestinationClass::PublicHttps,
+        &[3099],
+    )
+    .unwrap_err();
+    assert!(matches!(
+        WebhookError::from(destination),
+        WebhookError::InvalidDestination(_)
+    ));
+}
+
+#[test]
+fn create_validates_store_and_creator_identity() {
+    let conn = conn();
+    for bad_store in ["", "   ", "store\u{7}1"] {
+        let mut r = req();
+        r.store_id = bad_store.to_string();
+        assert!(
+            matches!(
+                create_on(&conn, r, now()),
+                Err(WebhookError::InvalidStoreId)
+            ),
+            "store_id {bad_store:?}"
+        );
+    }
+    for bad_creator in ["", "  ", "user\u{1b}"] {
+        let mut r = req();
+        r.created_by = bad_creator.to_string();
+        assert!(
+            matches!(
+                create_on(&conn, r, now()),
+                Err(WebhookError::InvalidCreatedBy)
+            ),
+            "created_by {bad_creator:?}"
+        );
+    }
+    assert!(list_on(&conn, "store-1").unwrap().is_empty());
+    // Boundary: a 64-char multibyte name is accepted (chars, not
+    // bytes), 65 is refused.
+    let mut r = req();
+    r.name = "é".repeat(MAX_NAME_CHARS);
+    assert!(create_on(&conn, r, now()).is_ok());
+    let mut r = req();
+    r.name = "é".repeat(MAX_NAME_CHARS + 1);
+    assert!(matches!(
+        create_on(&conn, r, now()),
+        Err(WebhookError::InvalidName(_))
+    ));
+    // Rejected types dedupe before reporting, in request order.
+    let mut r = req();
+    r.event_types = vec![
+        "stock.adjusted".to_string(),
+        "stock.adjusted".to_string(),
+        "ping".to_string(),
+    ];
+    match create_on(&conn, r, now()) {
+        Err(WebhookError::RejectedEventTypes(rejected)) => {
+            assert_eq!(rejected, vec!["stock.adjusted".to_string()]);
+        }
+        other => panic!("expected RejectedEventTypes, got {other:?}"),
+    }
+}
+
+#[test]
+fn pause_reason_validation_boundaries() {
+    let conn = conn();
+    let created = create_on(&conn, req(), now()).unwrap();
+    let id = &created.endpoint.id;
+    for bad in [
+        "",
+        "   ",
+        "off\u{7}",
+        &"x".repeat(MAX_PAUSE_REASON_CHARS + 1),
+    ] {
+        assert!(
+            matches!(
+                set_active_on(&conn, "store-1", id, false, Some(bad), now()),
+                Err(WebhookError::InvalidPauseReason)
+            ),
+            "reason {bad:?}"
+        );
+    }
+    // Refusals left the endpoint active.
+    assert!(get_on(&conn, "store-1", id).unwrap().unwrap().active);
+    let longest = "x".repeat(MAX_PAUSE_REASON_CHARS);
+    let paused = set_active_on(&conn, "store-1", id, false, Some(&longest), now()).unwrap();
+    assert_eq!(paused.pause_reason.as_deref(), Some(longest.as_str()));
+    // No reason at all is fine, and trims like other labels.
+    let resumed = set_active_on(&conn, "store-1", id, true, None, now()).unwrap();
+    assert!(resumed.active);
+    let paused =
+        set_active_on(&conn, "store-1", id, false, Some("  maintenance  "), now()).unwrap();
+    assert_eq!(paused.pause_reason.as_deref(), Some("maintenance"));
+}
+
+#[test]
+fn corrupt_row_variants_fail_closed() {
+    // Tampered rows: bad destination class and bad active flag
+    // need the CHECK constraints lifted to simulate a row written
+    // outside the registry; malformed event JSON needs no help.
+    for (label, mutate) in [
+        (
+            "destination_class",
+            "UPDATE webhook_endpoints_local SET destination_class = 'lan'",
+        ),
+        ("active", "UPDATE webhook_endpoints_local SET active = 2"),
+        (
+            "event_types",
+            "UPDATE webhook_endpoints_local SET event_types = 'not json'",
+        ),
+        (
+            "event_types",
+            "UPDATE webhook_endpoints_local SET event_types = '[]'",
+        ),
+        (
+            "event_types",
+            "UPDATE webhook_endpoints_local SET event_types = '[1,2]'",
+        ),
+    ] {
+        let conn = conn();
+        let created = create_on(&conn, req(), now()).unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        conn.execute(mutate, []).unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+            .unwrap();
+        match list_on(&conn, "store-1") {
+            Err(WebhookError::CorruptRow(why)) => assert_eq!(why, label, "{mutate}"),
+            other => panic!("{mutate}: expected CorruptRow({label}), got {other:?}"),
+        }
+        assert!(
+            matches!(
+                get_on(&conn, "store-1", &created.endpoint.id),
+                Err(WebhookError::CorruptRow(_))
+            ),
+            "{mutate}: get must fail closed too"
+        );
+    }
+}
+
+#[test]
+fn decrypt_refuses_tampered_ciphertext_and_unknown_id() {
+    let conn = conn();
+    let created = create_on(&conn, req(), now()).unwrap();
+    assert!(matches!(
+        decrypt_secret_on(&conn, "store-1", "wh-missing"),
+        Err(WebhookError::NotFound)
+    ));
+    conn.execute(
+        "UPDATE webhook_endpoints_local SET secret_ciphertext = 'tampered' WHERE id = ?1",
+        [&created.endpoint.id],
+    )
+    .unwrap();
+    assert!(matches!(
+        decrypt_secret_on(&conn, "store-1", &created.endpoint.id),
+        Err(WebhookError::SecretOpenFailed)
+    ));
+}
+
+#[test]
+fn registry_ops_on_unmigrated_db_are_database_errors() {
+    // Every door surfaces a missing schema as Database, never a
+    // panic or a misleading NotFound.
+    let bare = Connection::open_in_memory().unwrap();
+    assert!(matches!(
+        create_on(&bare, req(), now()),
+        Err(WebhookError::Database(_))
+    ));
+    assert!(matches!(
+        list_on(&bare, "store-1"),
+        Err(WebhookError::Database(_))
+    ));
+    assert!(matches!(
+        get_on(&bare, "store-1", "wh-1"),
+        Err(WebhookError::Database(_))
+    ));
+    assert!(matches!(
+        count_active_on(&bare, "store-1"),
+        Err(WebhookError::Database(_))
+    ));
+    assert!(matches!(
+        delete_on(&bare, "store-1", "wh-1"),
+        Err(WebhookError::Database(_))
+    ));
+    assert!(matches!(
+        disabled_intervals_on(&bare, "store-1"),
+        Err(WebhookError::Database(_))
+    ));
+    assert!(matches!(
+        decrypt_secret_on(&bare, "store-1", "wh-1"),
+        Err(WebhookError::Database(_))
+    ));
+    let update = UpdateWebhook {
+        name: "renamed".to_string(),
+        url: "https://hooks.example.com/kasir".to_string(),
+        class: DestinationClass::PublicHttps,
+        event_types: vec!["ping".to_string()],
+        own_ports: vec![3099],
+    };
+    assert!(matches!(
+        update_on(&bare, "store-1", "wh-1", update, now()),
+        Err(WebhookError::Database(_))
+    ));
+    assert!(matches!(
+        set_active_on(&bare, "store-1", "wh-1", false, None, now()),
+        Err(WebhookError::Database(_))
+    ));
+    assert!(matches!(
+        rotate_on(&bare, "store-1", "wh-1", now()),
+        Err(WebhookError::Database(_))
+    ));
+}
+
+#[test]
+fn update_validates_fields_after_existence_check() {
+    let conn = conn();
+    let created = create_on(&conn, req(), now()).unwrap();
+    let id = &created.endpoint.id;
+    let base = UpdateWebhook {
+        name: "renamed".to_string(),
+        url: "https://hooks.example.com/kasir".to_string(),
+        class: DestinationClass::PublicHttps,
+        event_types: vec!["ping".to_string()],
+        own_ports: vec![3099],
+    };
+    let mut bad_name = base.clone();
+    bad_name.name = " ".to_string();
+    assert!(matches!(
+        update_on(&conn, "store-1", id, bad_name, now()),
+        Err(WebhookError::InvalidName(_))
+    ));
+    let mut bad_events = base.clone();
+    bad_events.event_types = vec![];
+    assert!(matches!(
+        update_on(&conn, "store-1", id, bad_events, now()),
+        Err(WebhookError::EmptyEventTypes)
+    ));
+    // Unknown id wins over invalid fields: no validation oracle.
+    let mut bad_name = base;
+    bad_name.name = " ".to_string();
+    assert!(matches!(
+        update_on(&conn, "store-1", "wh-missing", bad_name, now()),
+        Err(WebhookError::NotFound)
+    ));
+    // Row untouched by the refusals.
+    assert_eq!(
+        get_on(&conn, "store-1", id).unwrap().unwrap().name,
+        "accounting hook"
+    );
+}
+
+#[test]
+fn concurrent_delete_between_check_and_write_is_notfound() {
+    // A BEFORE UPDATE trigger deleting the row simulates another
+    // writer removing the endpoint after the existence check:
+    // update/rotate/set_active must answer NotFound, not Ok.
+    let update = UpdateWebhook {
+        name: "renamed".to_string(),
+        url: "https://hooks.example.com/kasir".to_string(),
+        class: DestinationClass::PublicHttps,
+        event_types: vec!["ping".to_string()],
+        own_ports: vec![3099],
+    };
+    for op in ["update", "rotate", "set_active"] {
+        let conn = conn();
+        let created = create_on(&conn, req(), now()).unwrap();
+        let id = created.endpoint.id.clone();
+        conn.execute_batch(
+            "CREATE TRIGGER vanish BEFORE UPDATE ON webhook_endpoints_local \
+             BEGIN DELETE FROM webhook_endpoints_local WHERE id = OLD.id; END;",
+        )
+        .unwrap();
+        let verdict = match op {
+            "update" => update_on(&conn, "store-1", &id, update.clone(), now()).map(|_| ()),
+            "rotate" => rotate_on(&conn, "store-1", &id, now()).map(|_| ()),
+            _ => set_active_on(&conn, "store-1", &id, false, None, now()).map(|_| ()),
+        };
+        assert!(
+            matches!(verdict, Err(WebhookError::NotFound)),
+            "{op}: {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn legacy_disabled_transitions_record_intervals() {
+    let conn = conn();
+    let created = create_on(&conn, req(), now()).unwrap();
+    let id = &created.endpoint.id;
+    let at = |s: i64| now() + chrono::Duration::seconds(s);
+    let fmt = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    // Disabled before the ledger existed; disabling again opens
+    // the window from the last lifecycle edit, not from now.
+    conn.execute(
+        "UPDATE webhook_endpoints_local SET active = 0, updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![fmt(at(10)), id],
+    )
+    .unwrap();
+    set_active_on(&conn, "store-1", id, false, Some("still off"), at(50)).unwrap();
+    let windows = disabled_intervals_on(&conn, "store-1").unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].from, fmt(at(10)));
+    assert_eq!(windows[0].until, None);
+    // Re-enable closes that same window.
+    set_active_on(&conn, "store-1", id, true, None, at(60)).unwrap();
+    let windows = disabled_intervals_on(&conn, "store-1").unwrap();
+    assert_eq!(windows[0].until.as_deref(), Some(fmt(at(60)).as_str()));
+
+    // Clock skew: a legacy-disabled row whose updated_at is not
+    // before the re-enable records no (negative) window.
+    let skewed = kasirmu_core::migrations::fresh_db();
+    let created = create_on(&skewed, req(), now()).unwrap();
+    let id = &created.endpoint.id;
+    skewed
+        .execute(
+            "UPDATE webhook_endpoints_local SET active = 0, updated_at = ?1 WHERE id = ?2",
+            rusqlite::params![fmt(at(100)), id],
+        )
+        .unwrap();
+    set_active_on(&skewed, "store-1", id, true, None, at(50)).unwrap();
+    assert!(
+        disabled_intervals_on(&skewed, "store-1")
+            .unwrap()
+            .is_empty()
+    );
+    // And a legacy disable stamped in the future clamps its
+    // window start to now rather than opening in the future.
+    skewed
+        .execute(
+            "UPDATE webhook_endpoints_local SET active = 0, updated_at = ?1 WHERE id = ?2",
+            rusqlite::params![fmt(at(100)), id],
+        )
+        .unwrap();
+    set_active_on(&skewed, "store-1", id, false, None, at(50)).unwrap();
+    let windows = disabled_intervals_on(&skewed, "store-1").unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].from, fmt(at(50)));
+}
+
+#[test]
+fn wrapper_store_full_lifecycle_and_debug() {
+    let store = WebhookStore::from_connection(conn());
+    assert_eq!(format!("{store:?}"), "WebhookStore { .. }");
+    let created = store.create(req(), now()).unwrap();
+    let id = created.endpoint.id.clone();
+    let updated = store
+        .update(
+            "store-1",
+            &id,
+            UpdateWebhook {
+                name: "renamed".to_string(),
+                url: "https://hooks.example.com/kasir".to_string(),
+                class: DestinationClass::PublicHttps,
+                event_types: vec!["ping".to_string()],
+                own_ports: vec![3099],
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(updated.name, "renamed");
+    let paused = store
+        .set_active("store-1", &id, false, Some("off"), now())
+        .unwrap();
+    assert!(!paused.active);
+    assert_eq!(store.count_active("store-1").unwrap(), 0);
+    let rotated = store.rotate("store-1", &id, now()).unwrap();
+    assert_ne!(rotated.secret, created.secret);
+    assert_eq!(
+        store.get("store-1", &id).unwrap().unwrap().secret_prefix,
+        rotated.endpoint.secret_prefix
+    );
+    assert!(store.delete("store-1", &id).unwrap());
+}
+
+#[test]
+fn wrapper_store_open_on_migrated_file_and_bad_path() {
+    let dir =
+        std::env::temp_dir().join(format!("kasirmu-webhook-store-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("global.db");
+    {
+        let mut migrated = Connection::open(&path).unwrap();
+        kasirmu_core::migrations::run(&mut migrated).unwrap();
+    }
+    let store = WebhookStore::open(&path).unwrap();
+    let created = store.create(req(), now()).unwrap();
+    assert_eq!(store.list("store-1").unwrap().len(), 1);
+    assert!(
+        store
+            .get("store-1", &created.endpoint.id)
+            .unwrap()
+            .is_some()
+    );
+    drop(store);
+    // A path in a missing directory is a Database error.
+    assert!(matches!(
+        WebhookStore::open(&dir.join("missing").join("global.db")),
+        Err(WebhookError::Database(_))
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wrapper_store_recovers_poisoned_lock() {
+    // A holder panicking mid-operation poisons the mutex; the
+    // store takes the lock anyway (every write is one
+    // transaction) instead of stalling forever.
+    let store = std::sync::Arc::new(WebhookStore::from_connection(conn()));
+    store.create(req(), now()).unwrap();
+    let poisoner = std::sync::Arc::clone(&store);
+    let handle = std::thread::spawn(move || {
+        let _guard = poisoner.conn.lock().unwrap();
+        panic!("simulated holder panic");
+    });
+    assert!(handle.join().is_err());
+    assert_eq!(store.list("store-1").unwrap().len(), 1);
+    assert_eq!(store.count_active("store-1").unwrap(), 1);
+}
+
+#[test]
+fn delete_after_write_before_reread_is_notfound() {
+    // An AFTER UPDATE trigger deleting the row simulates a
+    // concurrent delete landing between the write commit and
+    // the re-read: the doors answer NotFound, not a stale Ok.
+    let update = UpdateWebhook {
+        name: "renamed".to_string(),
+        url: "https://hooks.example.com/kasir".to_string(),
+        class: DestinationClass::PublicHttps,
+        event_types: vec!["ping".to_string()],
+        own_ports: vec![3099],
+    };
+    for op in ["update", "rotate", "set_active"] {
+        let conn = conn();
+        let created = create_on(&conn, req(), now()).unwrap();
+        let id = created.endpoint.id.clone();
+        conn.execute_batch(
+            "CREATE TRIGGER vanish_after AFTER UPDATE ON webhook_endpoints_local \
+             BEGIN DELETE FROM webhook_endpoints_local WHERE id = OLD.id; END;",
+        )
+        .unwrap();
+        let verdict = match op {
+            "update" => update_on(&conn, "store-1", &id, update.clone(), now()).map(|_| ()),
+            "rotate" => rotate_on(&conn, "store-1", &id, now()).map(|_| ()),
+            _ => set_active_on(&conn, "store-1", &id, false, None, now()).map(|_| ()),
+        };
+        assert!(
+            matches!(verdict, Err(WebhookError::NotFound)),
+            "{op}: {verdict:?}"
+        );
+    }
+}
