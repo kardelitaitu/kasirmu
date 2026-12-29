@@ -482,3 +482,37 @@ fn get_product_maps_every_column_to_its_own_field() {
     assert_eq!(p.default_supplier_id.as_deref(), Some("sup-9"));
     assert_eq!(p.image_hash.as_deref(), Some("deadbeef"));
 }
+
+/// Stored `track_serial` outside {0, 1} (no schema CHECK) must refuse,
+/// never project as serial-tracking via `!= 0`: core checkout lookups
+/// already refuse it, so this mapper disagreeing would enable serial
+/// behaviour the checkout door rejects as corrupt.
+#[test]
+fn non_boolean_track_serial_refuses_on_get_product() {
+    let conn = fresh();
+    seed_product(&conn, "p-serial", "SKU-SERIAL", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE products SET track_serial = ?1 WHERE id = 'p-serial'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo.get_product("p-serial").unwrap_err();
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "track_serial"),
+            "stored track_serial={bad} must refuse, got {err:?}"
+        );
+    }
+    for (stored, tracking) in [(1_i64, true), (0, false)] {
+        conn.execute(
+            "UPDATE products SET track_serial = ?1 WHERE id = 'p-serial'",
+            rusqlite::params![stored],
+        )
+        .unwrap();
+        assert_eq!(
+            repo.get_product("p-serial").unwrap().unwrap().track_serial,
+            tracking
+        );
+    }
+}

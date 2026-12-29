@@ -102,7 +102,7 @@ impl Store<'_> {
         )?;
         let rows = stmt.query_map(params![limit, offset], row_to_product_with_details)?;
         let mut products = rows
-            .map(|r| exact_stored_is_active(r?))
+            .map(|r| exact_stored_product(r?))
             .collect::<Result<Vec<_>, _>>()?;
         self.attach_images(&mut products)?;
         self.attach_recipe_stock(&mut products)?;
@@ -144,7 +144,7 @@ impl Store<'_> {
         )?;
         let rows = stmt.query_map(params![store_id], row_to_product_with_details)?;
         let mut products = rows
-            .map(|r| exact_stored_is_active(r?))
+            .map(|r| exact_stored_product(r?))
             .collect::<Result<Vec<_>, _>>()?;
         self.attach_images(&mut products)?;
         self.attach_recipe_stock(&mut products)?;
@@ -176,7 +176,7 @@ impl Store<'_> {
         )?;
         let rows = stmt.query_map([], row_to_product_with_details)?;
         let mut products = rows
-            .map(|r| exact_stored_is_active(r?))
+            .map(|r| exact_stored_product(r?))
             .collect::<Result<Vec<_>, _>>()?;
         self.attach_images(&mut products)?;
         Ok(products)
@@ -210,7 +210,7 @@ impl Store<'_> {
              ORDER BY p.name",
         )?;
         let rows = stmt.query_map(params![location_id], row_to_product_with_details)?;
-        rows.map(|r| exact_stored_is_active(r?)).collect()
+        rows.map(|r| exact_stored_product(r?)).collect()
     }
 
     /// Look up a single product by SKU, including category and stock.
@@ -244,7 +244,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![sku], row_to_product_with_details);
         let mut product = match result {
-            Ok(p) => Some(exact_stored_is_active(p)?),
+            Ok(p) => Some(exact_stored_product(p)?),
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(e) => return Err(e.into()),
         };
@@ -290,7 +290,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![barcode.trim()], row_to_product_with_details);
         let mut product = match result {
-            Ok(p) => Some(exact_stored_is_active(p)?),
+            Ok(p) => Some(exact_stored_product(p)?),
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(e) => return Err(e.into()),
         };
@@ -944,7 +944,7 @@ impl Store<'_> {
                 "SELECT id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at, price_updated_at, track_serial, product_type, version, cost_minor, brand, rack_location, notes, unit, is_active, default_supplier_id, popularity_score, image_hash
                  FROM products WHERE sku = ?1",
             )?;
-            exact_stored_is_active(stmt.query_row(params![sku], row_to_product)?)?
+            exact_stored_product(stmt.query_row(params![sku], row_to_product)?)?
         };
 
         // CLI-PRODUCT-TYPE-SWITCH-STOCK-01: reconcile stock rows with the new
@@ -1089,7 +1089,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![barcode.trim()], row_to_product);
         match result {
-            Ok(p) => Ok(Some(exact_stored_is_active(p)?)),
+            Ok(p) => Ok(Some(exact_stored_product(p)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }

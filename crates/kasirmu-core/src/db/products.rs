@@ -25,7 +25,7 @@ use crate::error::CoreError;
 use crate::money::Currency;
 use crate::{Money, Product, ProductVariant, Sku};
 
-use super::{Store, exact_stored_is_active, row_to_product};
+use super::{Store, exact_stored_is_active, exact_stored_product, row_to_product};
 
 // F-011 split: cohesive impl-Store groups moved to sibling part files;
 // child-module wiring below keeps every downstream path unchanged.
@@ -111,8 +111,10 @@ impl ProductWithDetails {
     }
 }
 
-fn row_to_product_with_details(row: &rusqlite::Row) -> rusqlite::Result<(ProductWithDetails, i64)> {
-    let (product, is_active) = row_to_product(row)?;
+fn row_to_product_with_details(
+    row: &rusqlite::Row,
+) -> rusqlite::Result<(ProductWithDetails, i64, i64)> {
+    let (product, is_active, track_serial) = row_to_product(row)?;
     let details = ProductWithDetails {
         product,
         category_name: row.get("category_name")?,
@@ -120,7 +122,7 @@ fn row_to_product_with_details(row: &rusqlite::Row) -> rusqlite::Result<(Product
         popularity_score: row.get("popularity_score")?,
         images: Vec::new(), // populated by the list/get loaders
     };
-    Ok((details, is_active))
+    Ok((details, is_active, track_serial))
 }
 
 /// An immutable row in the stock movements delta ledger (ADR #6).

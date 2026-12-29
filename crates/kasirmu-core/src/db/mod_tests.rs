@@ -118,7 +118,7 @@ fn row_to_product_maps_full_row() {
         .unwrap();
     let mut rows = stmt.query([]).unwrap();
     let row = rows.next().unwrap().unwrap();
-    let (product, raw_is_active) = row_to_product(row).unwrap();
+    let (product, raw_is_active, _raw_track_serial) = row_to_product(row).unwrap();
     assert_eq!(raw_is_active, 1, "mapper carries the raw is_active out");
 
     assert_eq!(product.id, "p-1");
@@ -160,7 +160,7 @@ fn row_to_product_defaults_optional_columns() {
         .unwrap();
     let mut rows = stmt.query([]).unwrap();
     let row = rows.next().unwrap().unwrap();
-    let (product, raw_is_active) = row_to_product(row).unwrap();
+    let (product, raw_is_active, _raw_track_serial) = row_to_product(row).unwrap();
     assert_eq!(raw_is_active, 1, "mapper carries the raw is_active out");
 
     assert_eq!(product.sku.as_str(), "SKU-2");

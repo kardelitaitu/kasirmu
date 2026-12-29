@@ -136,7 +136,16 @@ impl<'a> InventoryRepository<'a> {
             // tracking off, supplier/brand/rack/notes/unit dropped.
             // Same ruling as kasirmu-core's `row_to_product`; pinned
             // column-by-column in repository_tests.rs.
-            track_serial: row.get::<_, i64>(10)? != 0,
+            track_serial: match row.get::<_, i64>(10)? {
+                0 => false,
+                1 => true,
+                bad => {
+                    return Err(InventoryError::validation(
+                        "track_serial",
+                        format!("0 or 1, got {bad}"),
+                    ));
+                }
+            },
             product_type,
             version: row.get(12)?,
             cost_minor: row.get(13)?,

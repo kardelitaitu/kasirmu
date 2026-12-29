@@ -675,12 +675,16 @@ pub(crate) fn exact_stored_is_active<T>((value, is_active): (T, i64)) -> Result<
     exact_bool("is_active", is_active).map(|_| value)
 }
 
-/// Build a [`crate::Product`] from a `rusqlite::Row`, plus its raw
-/// `is_active` for [`exact_stored_is_active`]. All `products` columns
-/// must be present in the result set.
-pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<(crate::Product, i64)> {
+/// Both product booleans exact, like checkout's `track_serial` lookups.
+pub(crate) fn exact_stored_product<T>((v, a, t): (T, i64, i64)) -> Result<T, CoreError> {
+    exact_bool("track_serial", t)?;
+    exact_stored_is_active((v, a))
+}
+
+/// Build a [`crate::Product`] plus raw `is_active`/`track_serial` for
+/// [`exact_stored_product`]; all `products` columns must be present.
+pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<(crate::Product, i64, i64)> {
     let sku_str: String = row.get("sku")?;
-    let cur_str: String = row.get("currency")?;
     let barcode_raw: Option<String> = row.get("barcode")?;
     // Use Option<String> for nullable column — reads NULL as None
     // rather than swallowing errors via .ok().
@@ -694,36 +698,24 @@ pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<(crate::Pr
         &sku_str,
         "db::row_to_product",
     );
-    let is_active: i64 = row.get("is_active")?;
+    let (is_active, track_serial): (i64, i64) = (row.get("is_active")?, row.get("track_serial")?);
     let product = crate::Product {
         id: row.get("id")?,
         sku: crate::Sku::new(sku_str),
         name: row.get("name")?,
         price: Money {
             minor_units: row.get("price_minor")?,
-            currency: cur_str.parse::<Currency>().map_err(|e| {
-                rusqlite::Error::ToSqlConversionFailure(
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-                )
-            })?,
+            currency: row_currency(row)?,
         },
         category_id: row.get("category_id")?,
         barcode: barcode_raw.and_then(|s| foundation::Barcode::new(&s).ok()),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
         price_updated_at: row.get("price_updated_at")?,
-        // Every column the `products` table declares NOT NULL ... DEFAULT is read
-        // with `?`, not `unwrap_or`. rusqlite maps NULL to `None` for an
-        // `Option<T>` target and to the target's own type otherwise, so the
-        // `.unwrap_or(..)` forms bought nothing for a NULL — they only ever
-        // fired on a real error (a missing column, a type mismatch, a corrupt
-        // page) and replaced it with a plausible default. That is the worst
-        // shape in this family: `row_to_product` maps EVERY product in every
-        // listing, so one bad read would have produced a product silently
-        // carrying `cost_minor: 0` or `is_active: false` rather than an error.
-        // The nullable TEXT columns likewise need no help — `Option<String>`
-        // already reads NULL as `None`, which the comment above already says.
-        track_serial: row.get::<_, i64>("track_serial")? != 0,
+        // NOT NULL ... DEFAULT columns read with `?`, never `unwrap_or`:
+        // a default only ever fired on a real read error and invented a
+        // plausible product (cost 0, inactive) for every listing.
+        track_serial: track_serial == 1,
         product_type,
         version: row.get("version")?,
         cost_minor: row.get("cost_minor")?,
@@ -735,7 +727,7 @@ pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<(crate::Pr
         default_supplier_id: row.get("default_supplier_id")?,
         image_hash: row.get("image_hash")?,
     };
-    Ok((product, is_active))
+    Ok((product, is_active, track_serial))
 }
 
 #[cfg(test)]
