@@ -18615,3 +18615,19 @@ name that lies about what it drove.
 rollback arms (:388-:424, :466-:532) need a listener that binds and then fails to
 persist, and the rest are decorators. Those rollback arms are the last non-wall
 headroom in the module.
+### Round 366 — the LAN rollback arms, and the deadlock a coverage test exposed (2026-12-30)
+
+Three cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs` (11 -> 14 green). Two reach the persist-failure rollbacks with a `settings` trigger that blocks exactly the three persisted config keys (`local_api.lan_enabled`, `_bind`, `_port`); the TLS identity keys are deliberately left writable because `start_lan_and_store` mints and stores those before the persist step runs.
+
+| Case | Arm it drives |
+|---|---|
+| `a_failed_first_enable_persist_stops_the_listener_it_just_started` | `update_config_door` None-running branch: start, persist fails, `stop_lan`; status reports `!enabled && !running` |
+| `a_failed_restart_persist_puts_the_previous_listener_back` | Some(old) branch: stop A, start B, persist fails, stop B, restart A; status running on port A with a base_url on A |
+| `a_refused_rotation_restores_the_listener_and_keeps_the_certificate` | `rotate_identity_door` refused-rotation arm: listener restored, fingerprint unchanged |
+
+**The third case hung, and the hang was a production deadlock, not a bad test.** `rotate_identity_door` held `state.db` across the restore call (`start_lan_and_store`) that takes the same `tokio::sync::Mutex`; the mutex is not reentrant, so every rotation that failed while LAN was running deadlocked the app instead of restoring the listener. No test had ever rotated with the listener up, which is exactly why the arm was dark. Repaired in the same commit by returning the rotation `Result` out of the lock block and matching on it afterwards: `192bd13d7` `fix(desktop): release the settings lock before restoring a LAN listener`.
+
+Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **351/440 = 79.8% -> 369/441 = 83.7%** (+18; the denominator grew by one line because the restructure split the match). Remaining dark: 63 lines — six decorators at :589-:652, the boot path at :207-:245, and the rotate restore-after-restart-failure block at :499-:537, which needs a start that fails *after* a successful rotation.
+
+Lesson recorded: **a hang during a coverage attempt is evidence.** The first instinct was "my trigger broke something"; the sample and the process state (no TCP sockets, 11 minutes elapsed) pointed at the door, and reading the lock scopes found a reentrant-lock deadlock that no assertion could have found.
+
