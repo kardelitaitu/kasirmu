@@ -4123,16 +4123,17 @@
    "path": "docs/operations/lan-noise-pinning.md",
    "class": "claims",
    "title": "LAN peer pinning (noise-psk-v2)",
-   "lines": 76,
+   "lines": 80,
    "headings": [
     "LAN peer pinning (noise-psk-v2)",
     "The setting",
     "States",
     "How to pin",
+    "Tablet dial refusal on an unreadable key",
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted any apply array byte closed crates desktop device empty enrolment handshake hex identity json kasirmu key list logs loopback open passphrase pending pinned public read refused salt server src static v1 value",
+   "keywords": "accepted any apply array byte closed crates desktop device empty enrolment exists handshake hex identity json kasirmu list logs loopback open passphrase pending pinned public read refused salt server src static v1 value",
    "audited": "2026-12-26"
   },
   {
