@@ -18738,3 +18738,17 @@ The corrected ranking's residue list was narrowed further this round: `sync_boot
 Measured on a same-filter pair (`-- 'sync_bootstrap'`, `clean --profraw-only` before each): `sync_bootstrap.rs` **187/202 = 92.57% -> 192/202 = 95.05%** (+5, zero newly dark).
 
 **Fixture note:** `kasirmu_bridge::health::get_device_id()` must be read before the trigger is installed (the fixture's own resolve has to answer `None` first), and `legacy_pairing_id` produces **32 hex characters**, not a dashed UUID — the first draft asserted 36 and failed loudly.
+### Round 373 — the newest suites put under mutation (2026-12-30)
+
+No new tests this round: the three suites added in rounds 370-372 were checked for **bite** — if a test cannot fail when the behaviour it names is inverted, it is decoration, and the campaign has been adding lines fast enough that this is the right moment to ask.
+
+Method: mutate production code by hand, run the single test, expect RED, restore the file from `HEAD` and confirm `git hash-object` equals `git rev-parse HEAD:<path>`.
+
+| Mutation | Test | Result |
+|---|---|---|
+| `still_resolves` forced `false` (reuse arm disabled) | `a_stored_pairing_that_still_resolves_is_reused_without_registering` | **FAILED** as required |
+| error text `and restore failed` -> `and restore ignored` | `update_audit_failure_reports_the_restore_it_could_not_finish` | **FAILED** as required |
+| `ports.push(handle.port)` dropped from the first arm | `own_ports_carries_a_bound_port_that_diverged_from_the_setting` | **FAILED** as required |
+| none (control) | `requeue_skips_a_store_whose_database_cannot_be_opened` | passed, so the harness is green rather than always-red |
+
+**Two lessons.** (1) A mutation that does not compile proves nothing — the first sync attempt left `secret` unbound (`E0425`) and the run produced no verdict at all; a mutation must keep the crate building. (2) `git checkout -- <path>` is not a safe revert while another lane holds `.git/index.lock` — the restore failed and left the mutation in the tree. The reliable shape is `git show HEAD:<path> > <path>` (never touches the index) followed by the hash comparison above.
