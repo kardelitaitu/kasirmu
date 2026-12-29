@@ -487,7 +487,10 @@ handler's terminal-identity check is its gate).
 - **Money is always integer minor units.** JSON shape:
   `{"minor_units": 19900, "currency": "IDR"}`. Never floats. IDR/JPY/KRW
   have exponent 0 (minor unit *is* the rupiah/yen). Source:
-  `foundation/src/money.rs`.
+  `foundation/src/money.rs`. The object form is the only accepted shape —
+  a positional array (`[19900,"IDR"]`) is refused. Currency codes are
+  three-letter alphabetic, canonicalised to uppercase on serialise; a
+  minted code that cannot canonicalise refuses instead of emitting verbatim.
 - **Rates:** tax in basis points (`rate_bps`, 1000 = 10 %). Exchange rates
   in 6-decimal fixed point (`rate_millionths`, 16000000 = 16.0). Exchange-rate
   `effective_date` values are canonicalized to zero-padded `YYYY-MM-DD` on

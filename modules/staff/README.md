@@ -39,6 +39,11 @@ The Staff module owns the staff management vertical. It handles user CRUD, role 
 
 Apart from the policy bodies above, these files remain in their original locations while the module boundary is transitional. The production security boundary is already session-scoped: legacy staff CRUD IPC commands are disabled and unregistered. Physical migration of the remaining pieces into `modules/staff/` remains a separate architectural phase.
 
+## Policy invariants
+
+- **Org-global reach requires a live preset role.** Unrestricted staff reach (`caller_staff_reach` returning `None`) is reserved for a caller whose effective role (assignment first, `users.role_id` fallback) is the builtin Owner or Admin **and** that role row is live (`deleted_at IS NULL`). A trashed Owner/Admin role confers no org-global reach; the caller is held to their assignment reach, and a caller with no readable assignment is refused with the staff-scope refusal.
+- **Last-owner protection reads both role spellings.** A target counts as Owner for the demote/deactivate guard when either `users.role_id` or their assignment row names the builtin Owner role, so an assignment-spelled sole Owner cannot be demoted or deactivated leaving no active Owner.
+
 ## Lifecycle
 
 The module implements `foundation::contracts::Module`. **Its lifecycle hooks are currently stubs** — each logs a message and returns `Ok(())`; none touches the database or event bus yet (`modules/staff/src/lib.rs`):

@@ -46,6 +46,15 @@ wired at the bottom of each production file. Property tests are the
 - **Money is `i64` minor units.** The arithmetic in `money.rs` and `percentage.rs`
   is overflow-checked (`checked_*`), currency mismatch returns `None`, and
   `format_minor` is safe for `i64::MIN`.
+- **Money wire shape is a named map, currency canonical-or-refuse.** `Money`
+  serialises as `{"minor_units": <i64>, "currency": "<CODE>"}` and
+  deserialises from that map only — the positional seq form (`[5,"USD"]`)
+  refuses; unknown fields are tolerated, duplicate or missing
+  `minor_units`/`currency` refuse. `Currency` bytes are public, so
+  serialisation re-parses them: a minted lowercase code emits canonical
+  uppercase (`usd` → `USD`), and bytes that are not a three-letter
+  alphabetic code refuse at serialise time rather than writing money that
+  reads back as a different currency or not at all.
 - **Cart totals conserve.** `subtotal == total + discount_amount`; a persisted
   negative fixed discount reads as no fixed discount in both `total` and
   `discount_amount`, and the fixed-discount cap is floored at zero so it can
