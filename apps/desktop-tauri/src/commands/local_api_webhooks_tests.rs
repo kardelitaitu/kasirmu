@@ -964,3 +964,67 @@ async fn requeue_door_dead_letter_only_audited_and_branch_scoped() {
         "dead_letter"
     );
 }
+
+#[tokio::test]
+async fn enable_rolls_a_parked_endpoint_back_when_the_audit_write_fails() {
+    // Enable is fail-closed on audit: the transition already happened, so a
+    // failed audit row must restore the PRIOR parked state (including its
+    // pause reason). An endpoint that was already active needs no revert —
+    // it simply stays active while the door still errors.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    let id = seeded.endpoint.id.clone();
+
+    // Park it through the door first (its audit is best-effort and lands).
+    let parked = set_webhook_active_door(
+        &state,
+        "editor-token",
+        &id,
+        false,
+        Some("quiet hours".to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(!parked.active);
+    assert_eq!(parked.pause_reason.as_deref(), Some("quiet hours"));
+
+    block_audit(&state, "store-1").await;
+    let err = set_webhook_active_door(&state, "editor-token", &id, true, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Internal(m) if m.contains("endpoint left as it was")),
+        "{err:?}"
+    );
+    let after = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert!(
+        !after[0].active,
+        "a blocked audit must not leave it enabled"
+    );
+    assert_eq!(after[0].pause_reason.as_deref(), Some("quiet hours"));
+}
+
+#[tokio::test]
+async fn enable_audit_failure_leaves_an_already_active_endpoint_alone() {
+    // The other arm: prior.active == true means there is nothing to revert,
+    // so only the error surfaces.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    let id = seeded.endpoint.id.clone();
+    assert!(seeded.endpoint.active);
+
+    block_audit(&state, "store-1").await;
+    let err = set_webhook_active_door(&state, "editor-token", &id, true, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    let after = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert!(after[0].active, "an active endpoint stays active");
+    assert_eq!(after[0].pause_reason, None);
+}
