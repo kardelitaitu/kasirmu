@@ -17603,3 +17603,30 @@ Goal round 69. A refreshed full sweep (8011/9922 = 80.7%) put state/db_open.rs a
 /Volumes/External/kasirmu-tmp/dbopen68b.json (file), /Volumes/External/kasirmu-tmp/full68b.json (sweep).
 
 Commit: test(coverage): drive the store-database opener and its two failure wordings.
+
+## Round 333 - the LAN setup helpers that take a plain connection
+
+Goal round 70. setup_lan.rs reads 55% because its configure(&mut tauri::App) is one long Wry-runtime function - but four of the helpers it drives take only a Connection or a cache lock, and none of them had a test: resolve_lan_bind_addr, unix_now_secs, collect_kds_tickets, apply_uplink_kds_event and apply_kds_snapshot_rebuild.
+
+### What landed: 353/642 -> 366/642 (55.0% -> 57.0%), 5/5 green (new setup_lan_db_tests.rs, tail-mounted as mod db_tests)
+
+1. resolve_lan_bind_addr fails closed: an external literal is honoured ONLY with an operator PSK, loopback is always allowed, "localhost" is normalised, and unparseable values ("", "example.com", "10.0.0.1:9180", "::zzz") fall back to 127.0.0.1:9180 rather than widening the listener.
+2. unix_now_secs is a plausible epoch (2020..2100), which catches a 0 or a microsecond duration before it reaches a lease comparison.
+3. collect_kds_tickets answers an EMPTY queue with Ok(vec![]), not an error.
+4. Every replicated KDS event is absorbed without panicking on unknown rows: a line bump whose line is not on the named ticket is refused before any write; a ready for an unknown ticket is a replay, not a fault; a LINE-scoped recall is refused rather than escalated to whole-ticket; a whole-ticket recall on an unknown ticket warns; placement carries no receiving-side state.
+5. A snapshot rebuild is published ONLY when every store answered: an empty per_store read keeps the previous snapshot, a partial Err keeps it, and a complete rebuild with a genuinely empty queue IS published.
+
+### Traps
+
+- kasirmu_lan does not export kds_sync as a module; the event structs are re-exported at the crate root.
+- KdsOrderPlaced's store_id is Option<String> and ticket_prefix is a plain String (not Option).
+
+### Remaining
+
+The 276 dark lines are configure() itself plus the PSK/pin material paths that need an App or a keyring; the pure helpers around them are now covered.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/lan69.json.
+
+Commit: test(coverage): drive the LAN bind, KDS-event and snapshot-rebuild helpers.
