@@ -300,9 +300,13 @@ func isTrialSubscription(sub *core.Record) bool {
 
 // formatTrialMilestoneBody renders a milestone template. Day-7 bodies
 // carry %s/%d placeholders; day-14 bodies carry none, and Sprintf with
-// surplus args would append %!(EXTRA ...) garbage to the email.
+// surplus args would append %!(EXTRA ...) garbage to the email. The
+// guard keys on the %s usage placeholders, not any percent sign, so a
+// template carrying a literal percent (e.g. "20% off", the shape the
+// win-back templates already use) passes through untouched instead of
+// being garbled into %!o(...) format noise.
 func formatTrialMilestoneBody(body, salesCount, revenue string, daysRemaining int) string {
-	if !strings.Contains(body, "%") {
+	if !strings.Contains(body, "%s") {
 		return body
 	}
 	return fmt.Sprintf(body, salesCount, revenue, daysRemaining)
