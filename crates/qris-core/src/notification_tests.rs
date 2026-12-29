@@ -676,3 +676,36 @@ fn test_non_incoming_qris_texts_never_parse_as_payment() {
     .expect("settled text parses");
     assert_eq!(settled.amount_minor, 50_000);
 }
+
+#[test]
+fn test_wallet_top_up_never_parses_as_payment() {
+    // Twin parity with the Kotlin parser's TOP_UP_REGEX: the owner
+    // funding their own e-wallet is notified with the same
+    // "berhasil"/"diterima"/"saldo masuk" payment keywords and a round
+    // Rp figure, so without the refusal a top-up reads as money
+    // arriving and can auto-confirm a pending sale of that amount
+    // against the owner's own money. Refusing is fail-safe: a settled
+    // payment mentioning a top-up falls back to manual confirmation.
+    for text in [
+        "Top up DANA sebesar Rp 50.000 berhasil",
+        "Top-up OVO Rp 50.000 berhasil, saldo masuk",
+        "Topup GoPay Rp 50.000 diterima",
+        "Isi saldo DANA Rp 50.000 berhasil",
+        "Top\u{00a0}up DANA Rp 50.000 berhasil",
+        "Isi\u{00a0}saldo OVO Rp 50.000 berhasil diterima",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // A settled incoming payment with no top-up phrasing still parses.
+    let incoming = parse_notification(
+        "id.dana",
+        None,
+        "QRIS masuk Rp 50.000 dari BUDI berhasil diterima",
+        1726400000000,
+    )
+    .expect("settled incoming text parses");
+    assert_eq!(incoming.amount_minor, 50_000);
+}

@@ -186,6 +186,25 @@ const REJECT_KEYWORDS: &[&str] = &[
     "penawaran",
 ];
 
+/// Wallet top-up phrasing ("top up"/"top-up"/"topup", "isi saldo"):
+/// the owner funding their own e-wallet, notified with the same
+/// "berhasil"/"diterima"/"saldo masuk" payment keywords and a round
+/// Rp figure. Only the spellings where "saldo" sits in the figure's
+/// own clause were set aside as a balance figure, so "Top up DANA
+/// sebesar Rp 50.000 berhasil" read as money arriving and could
+/// auto-confirm a pending sale against the owner's own money. A
+/// pattern, not REJECT_KEYWORDS entries: that list is graded phrase
+/// for phrase against the Kotlin twin
+/// (`scripts/verify/verify-qris-parser-parity.py`), and this is the
+/// Rust port of its TOP_UP_REGEX. Refusing is fail-safe -- a settled
+/// payment mentioning a top-up falls back to manual confirmation.
+/// A pattern that fails to compile refuses rather than admits.
+fn is_wallet_top_up(lower_text: &str) -> bool {
+    Regex::new(r"\b(?:top[\s\p{Z}-]?up|isi[\s\p{Z}]+saldo)\b")
+        .map(|re| re.is_match(lower_text))
+        .unwrap_or(true)
+}
+
 /// Parse raw notification text and package name into a structured [`BankNotification`].
 ///
 /// Returns `None` if:
@@ -240,6 +259,9 @@ pub fn parse_notification(
 
     // 2. Reject debits, outward transfers, and OTPs
     if REJECT_KEYWORDS.iter().any(|k| lower_text.contains(k)) {
+        return None;
+    }
+    if is_wallet_top_up(&lower_text) {
         return None;
     }
 
