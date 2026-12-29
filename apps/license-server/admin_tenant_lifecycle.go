@@ -365,6 +365,27 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
 		}
 
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin activate/revoke/renew/
+		// tier-override/grant/contact-edit hold, and re-fetch the
+		// tenant row under it: this handler saves the whole record,
+		// so moving the snapshot fetched above let a concurrent
+		// tenant-row write (revoke/activate status flip, grant
+		// un-revoke, contact edit) landing between fetch and save be
+		// overwritten by the stale snapshot — a region move racing a
+		// revoke silently restored status=active, and the idempotent
+		// already-there check below read the stale region. The fetch
+		// above only proves existence for the 404/body-validation
+		// order; the row checked, audited and saved below is the one
+		// re-fetched here. Mirrors handleAdminUpdateTenant above.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
+		if freshErr != nil {
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		}
+		tenant = fresh
+
 		// An EMPTY stored region is "not yet set", not "already global". Those
 		// are different states and merging them would make the write
 		// unreachable for exactly the rows that need it: a tenant that
