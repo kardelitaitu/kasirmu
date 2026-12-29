@@ -277,11 +277,11 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 
 ### `commands::currencies` (5)
 
-- **`currency_info`** [D+T] — Currency info.
+- **`currency_info`** [D+T] — Currency info. Session-free pure lookup: the code parse is shape-only (three ASCII letters, upper-normalized — a well-formed unknown code is accepted, a malformed one refuses `Invalid`); exponents are table values (IDR 0, USD 2).
 - **`get_default_currency`** [D+T] — Get default currency.
-- **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7.
+- **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7. Requires `settings:read`; an unset store default reads `None` (the unscoped `get_default_currency` reads the global database instead).
 - **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7. Requires `sales:process` or `settings:read` on both shells (every preset holds at least one).
-- **`set_default_currency_scoped`** [D+T] — Set the default currency in the store resolved from a session token. ADR #7.
+- **`set_default_currency_scoped`** [D+T] — Set the default currency in the store resolved from a session token. ADR #7. Requires `settings:edit`; the shape-only code validation runs before the permission gate and refuses `Invalid`.
 
 ### `commands::customers` (7)
 
@@ -325,9 +325,9 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 
 ### `commands::email` (3)
 
-- **`get_report_schedule_scoped`** [D] — Get the current report schedule configuration (session-scoped).
-- **`save_report_schedule`** [D] — Save the report schedule configuration.
-- **`send_test_report`** [D] — Send a test report email using the currently configured SMTP. Blank or whitespace-only stored SMTP credentials read absent at every door (configured-boolean, keep-on-blank merge, config read, transport builder): a blank password sent on save is the documented clear, a blank stored username/password is no credential, and a padded real value is exact material presented verbatim, never trimmed.
+- **`get_report_schedule_scoped`** [D] — Get the current report schedule configuration (session-scoped). Requires `reports:schedule` — deliberately not the `settings:edit` its save/send siblings require; an unknown token refuses `InvalidSession`, an ungranted or trashed holder `PermissionDenied`.
+- **`save_report_schedule`** [D] — Save the report schedule configuration. Requires `settings:edit`; a refused save persists nothing.
+- **`send_test_report`** [D] — Send a test report email using the currently configured SMTP. Blank or whitespace-only stored SMTP credentials read absent at every door (configured-boolean, keep-on-blank merge, config read, transport builder): a blank password sent on save is the documented clear, a blank stored username/password is no credential, and a padded real value is exact material presented verbatim, never trimmed. Requires `settings:edit`; with no SMTP configured an authorized send refuses before any transport is built.
 
 ### `commands::exchange_rates` (5)
 
@@ -487,11 +487,9 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 
 ### `commands::kds_routing` (3)
 
-- **`resolve_kds_targets_scoped`** [D] — Resolve which KDS device IDs should receive an order based on its
-
-
-- **`get_kds_routing_rules_scoped`** [D+T] — List the KDS routing rules of the session's restaurant, highest priority first (lower number wins).
-- **`save_kds_routing_rules_scoped`** [D+T] — Replace the complete KDS routing rule set of the session's restaurant.
+- **`resolve_kds_targets_scoped`** [D] — Resolve which KDS device IDs should receive an order. Requires `kds:view`; an order with no target devices answers an empty list, an unknown ticket refuses `Invalid` ("KDS order not found").
+- **`get_kds_routing_rules_scoped`** [D+T] — List the KDS routing rules of the session's restaurant, highest priority first (lower number wins). Requires `kds:view`.
+- **`save_kds_routing_rules_scoped`** [D+T] — Replace the complete KDS routing rule set of the session's restaurant. Requires `kds:update`; the submitted list is the new truth, so an empty list clears the scope.
 
 ### `commands::lan_peers` (3)
 
@@ -698,7 +696,7 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 
 ### `commands::qris_auto` — Dynamic QRIS (2)
 
-Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
+Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7, and both require `sales:process` (`sales:view` cannot issue or poll a charge; a blank or unknown token refuses `InvalidSession`, a trashed or deactivated holder `PermissionDenied`).
 
 - **`qris_auto_charge_scoped`** [D+T] — Issue a dynamic Midtrans QRIS charge for a sale (scoped, ADR #7). A stored sync URL the enabled-target validator would refuse reads as not configured and refuses `Invalid` ("Cloud sync is not configured — QRIS Auto needs the server URL and API token") before the sale-total binding check, with no egress and no credential presented; no QR is issued.
 - **`qris_auto_status_scoped`** [D+T] — Poll a charge's settlement status (scoped, ADR #7). Same unusable-stored-URL not-configured refusal as `qris_auto_charge_scoped`; no poll is sent.
