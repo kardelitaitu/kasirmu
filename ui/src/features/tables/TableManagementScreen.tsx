@@ -1647,6 +1647,15 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setEditingSectionName(null);
         return;
       }
+      // A name another section already carries is refused BEFORE any write,
+      // and the edit stays open so the operator can pick a different name.
+      // Without this, renaming Terrace to Main moved its tables into Main and
+      // persisted ["Main", "Main"] -- a silent, irreversible section merge
+      // from a dialog that only offered a rename. `handleAddSection` already
+      // treats a duplicate as "that section exists"; rename must not be the
+      // one path that creates the duplicate. Read the live mirror, not the
+      // closure, for the same reason the replacement array below does.
+      if (sectionsRef.current.includes(trimmed)) return;
       try {
         const tablesInSection = tables.filter((t) => (t.section || 'Main') === oldName);
         if (tablesInSection.length > 0) {
@@ -2588,7 +2597,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                           <Button
                             variant="primary"
                             size="sm"
-                            disabled={!editSectionInput.trim() || editSectionInput.trim() === s}
+                            disabled={!editSectionInput.trim() || sections.includes(editSectionInput.trim())}
                             onClick={() => void handleRenameSection(s, editSectionInput)}
                           >
                             <Localized id="save">Save</Localized>
