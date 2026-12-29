@@ -1117,7 +1117,7 @@ async fn print_chit_unknown_blank_and_other_instance_are_false() {
 
     for order_id in ["order-nope", "", "   ", other_order_id.as_str()] {
         let result = print_kds_chit_scoped("tok".into(), order_id.into(), app.state()).await;
-        assert_eq!(result.unwrap(), false, "{order_id:?} must print nothing");
+        assert!(!result.unwrap(), "{order_id:?} must print nothing");
     }
     let st = app.state::<AppState>();
     assert_eq!(

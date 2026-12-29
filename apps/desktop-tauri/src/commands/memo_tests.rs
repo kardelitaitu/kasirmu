@@ -636,11 +636,10 @@ fn author_state(conn: rusqlite::Connection) -> tauri::App<tauri::test::MockRunti
         [],
     )
     .unwrap();
-    let app = tauri::test::mock_builder()
+    tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    app
+        .unwrap()
 }
 
 fn author_session(state: &AppState, token: &str, user: &str, role: &str) {

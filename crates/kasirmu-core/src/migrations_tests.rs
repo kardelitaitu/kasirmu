@@ -5256,7 +5256,8 @@ fn seed_boolean_fixture_row(
     drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let mut values: Vec<(String, Value)> = Vec::new();
-    let mut effective: std::collections::HashMap<String, Value> = Default::default();
+    let mut effective: std::collections::HashMap<String, Value> =
+        std::collections::HashMap::default();
     for (name, typ, notnull, dflt, pk) in &cols {
         if let Some((_, v)) = overrides.iter().find(|(n, _)| n == name) {
             values.push((name.clone(), v.clone()));
@@ -5310,7 +5311,7 @@ fn seed_boolean_fixture_row(
         .unwrap();
     drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let mut groups: std::collections::BTreeMap<i64, (String, Vec<(String, String)>)> =
-        Default::default();
+        std::collections::BTreeMap::default();
     for (id, parent, from, to) in fks {
         let to = to.unwrap_or_else(|| "id".to_string());
         groups
