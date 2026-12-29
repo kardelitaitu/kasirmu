@@ -281,7 +281,14 @@ mod debt;
 /// this is deletion, not a gate. The seventh row paid in the same
 /// slice, `sync::pg_sync_status_scoped`, stays registered and
 /// gates on SYNC_MANAGE in the shell.
-const REGISTERED_FLOOR: usize = 497;
+/// The 497 -> 501 step, 2026-12-29 (ADR-87 D4/D5 local API keys, `53a9fae53`):
+/// four mint/list/revoke doors arrived ALREADY GATED on SETTINGS_EDIT /
+/// SETTINGS_READ and moved no ledger row — `local_api::local_api_create_key_scoped`,
+/// `local_api::local_api_list_keys_scoped`,
+/// `local_api::local_api_revoke_key_scoped` and
+/// `local_api::local_api_revoke_all_keys_scoped`. Raising this floor records that
+/// they landed; it does not approve them.
+const REGISTERED_FLOOR: usize = 501;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

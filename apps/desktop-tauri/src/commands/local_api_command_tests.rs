@@ -1944,7 +1944,10 @@ async fn key_create_refusals_create_nothing() {
     let app = key_app().await;
     let state = app.state::<crate::state::AppState>();
     // `accounting` was the unknown-preset case until slice 5 made it
-    // a real preset; `superuser` keeps the refusal intent.
+    // a real preset; `superuser` keeps the refusal intent. A scopeless
+    // create refuses at the KEY door by design (ADR-87 D9 Stage A requires
+    // an explicit scope for keys; the dashboard default is the TOKEN-mint
+    // door's rule, not this one).
     for (store, preset, perms) in [
         ("store-1", None, Some(vec!["sales:void".to_string()])),
         ("ghost-store", Some("audit".to_string()), None),
