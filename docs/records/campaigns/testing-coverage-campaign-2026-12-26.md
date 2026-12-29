@@ -17825,3 +17825,38 @@ Two red HEADs in two rounds, both from the same pattern: a lane tightens a schem
 Pair relaunched from a fresh snapshot of HEAD f3947b10c (/Volumes/External/kasirmu-tmp/pair78a.json, pair78b.json); results and the possible kasirmu-app floor ratchet belong to the next round.
 
 Commit: fix(test): seed the rush ticket with the boolean priority the schema allows.
+
+## Round 343 - the registration-gate red HEAD: gate the four local-api wrappers where the sweep can see it
+
+Goal round 79. The third red HEAD (round 342's open blocker) was the registration-gate debt pin: 59 ungated registered commands against a ceiling of 55.
+
+### What the four rows actually were
+
+Regenerating the ledger (the supported path: KASIRMU_REGENERATE_GATE_LEDGER=1 cargo test ... drift_pin_generated_ledger_is_the_sweeps_own_output) named them exactly:
+
+  local_api::local_api_set_enabled_scoped
+  local_api::local_api_set_port_scoped
+  local_api::local_api_set_store_scoped
+  local_api::local_api_rotate_secret_scoped
+
+All four are class resolves_session_names_no_permission. The GATE WAS NOT MISSING: each wrapper delegates to a local door body (set_enabled_door etc.) that resolves the session and calls require_permission_for_session(SETTINGS_EDIT). The sweep reads the REGISTERED FUNCTION'S OWN BODY (resolves_session(text) && (names_permission(text) || delegates_to_gated_bridge_fn(text))), so a gate that lives one call down in a local helper reads as ungated.
+
+### The repair (production change, behaviour-preserving)
+
+Each of the four wrappers now performs the same gate before delegating:
+
+  let session = state.resolve_session(&session_token)?;
+  require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+
+The door keeps its own gate: it is called directly by the committed suite without an AppHandle, and that is the seam the earlier round relied on. So the check runs twice on the IPC path - two identity lookups, same predicate, same answer - and the registration sweep sees it. This is deliberately NOT a ceiling move: the pin says debt never joins the list, and the honest answer was that the gate existed but was invisible, not that four commands shipped open.
+
+### Verification
+
+- registration_gate_tests: 20/20 green (the ceiling leg passes again; ungated back to 55, ledger untouched).
+- commands::local_api: 36/36 green (the committed 1,313-line suite plus the two wrapper cases from round 320), so the added gate changed no observable behaviour.
+
+### Measured
+
+No coverage delta (the wrapper bodies still need a real AppHandle), but the tree is no longer red for this reason and the canonical pair can run again.
+
+Commit: fix(authz): gate the local-api wrappers where the registration sweep can see it.
