@@ -396,3 +396,140 @@ async fn session_gate_passes_global_and_legacy_users_unrestricted() {
         "legacy role-staff is checkout-only — staff:read must be denied"
     );
 }
+
+/// ADR #47: the resource variant adds a COVERAGE check on top of the
+/// permission. A legacy user with no assignment row is not
+/// scope-restricted (ruling 5), so the gate passes for any resource the
+/// registered permission covers.
+#[tokio::test]
+async fn resource_gate_passes_a_legacy_user_for_any_resource() {
+    use kasirmu_core::db::assignments::ScopeType;
+
+    use crate::state::AppState;
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    let state = AppState::for_test_with_conn(conn);
+    let session = kasirmu_core::session::SessionContext::new(
+        "user-owner".into(),
+        "role-owner".into(),
+        "t1".into(),
+        "store-a".into(),
+        "i1".into(),
+        "store-pos".into(),
+        None,
+        0,
+    );
+
+    require_permission_for_session_resource(
+        &state,
+        &session,
+        permissions::STAFF_UPDATE,
+        ScopeType::Location,
+        "loc-anything",
+    )
+    .await
+    .expect("a legacy user is not scope-restricted");
+
+    // The permission itself is still enforced: an unregistered key is
+    // denied even for the owner, through the same adapter.
+    assert!(matches!(
+        require_permission_for_session_resource(
+            &state,
+            &session,
+            "sales:typo",
+            ScopeType::Location,
+            "loc-anything",
+        )
+        .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+}
+
+/// A manager scoped to one location is covered for THAT location and
+/// refused a sibling one - fail closed, with the same permissionDenied
+/// wire shape the rest of the gate produces.
+#[tokio::test]
+async fn resource_gate_refuses_a_sibling_location() {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+
+    use crate::state::AppState;
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+             VALUES ('role-loc-manager', 'Location Manager', 'Location manager', '[\"reports:view\"]',
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-manager', 'manager', 'hash', 'Manager', 'role-loc-manager', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+        store
+            .set_assignment(
+                "user-manager",
+                "role-loc-manager",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: true,
+                    branches: vec![],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Location,
+                    scope_id: Some("loc-a".into()),
+                },
+            )
+            .unwrap();
+    }
+    let state = AppState::for_test_with_conn(conn);
+    let session = kasirmu_core::session::SessionContext::new(
+        "user-manager".into(),
+        "role-loc-manager".into(),
+        "t1".into(),
+        "store-a".into(),
+        "i1".into(),
+        "store-pos".into(),
+        None,
+        0,
+    );
+
+    require_permission_for_session_resource(
+        &state,
+        &session,
+        permissions::REPORTS_VIEW,
+        ScopeType::Location,
+        "loc-a",
+    )
+    .await
+    .expect("the covered location passes");
+
+    let sibling = require_permission_for_session_resource(
+        &state,
+        &session,
+        permissions::REPORTS_VIEW,
+        ScopeType::Location,
+        "loc-b",
+    )
+    .await;
+    let text = format!("{sibling:?}");
+    assert!(
+        matches!(sibling, Err(AppError::PermissionDenied(_))),
+        "{text}"
+    );
+    assert!(
+        text.contains("out of scope"),
+        "the resource arm names the reason: {text}"
+    );
+}

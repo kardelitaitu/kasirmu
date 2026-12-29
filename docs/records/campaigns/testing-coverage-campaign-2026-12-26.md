@@ -17554,3 +17554,28 @@ Goal round 67. sync_bootstrap.rs measured 146/187 (78.1%); its suite already dro
 /Volumes/External/kasirmu-tmp/sb66b.json.
 
 Commit: test(coverage): pin the sync bootstrap retry, pairing-id and rollback contracts.
+
+## Round 331 - the ADR #47 resource gate on the session choke point
+
+Goal round 68. commands/authz.rs had 20 dark lines in require_permission_for_session_resource - the hierarchical-resource variant of the session gate - which no test had ever called, even though the file already had an 11-case suite for the permission variants.
+
+### What landed: the resource gate driven from both sides (2 cases, 11/11 green)
+
+1. A legacy user with NO assignment row passes the resource gate for any scope (ruling 5: no assignment is not scope-restricted), while an unregistered permission key is still denied for the same owner through the same adapter - so the coverage check does not weaken the permission check.
+2. A manager scoped to Location "loc-a" passes for loc-a and is REFUSED loc-b with PermissionDenied whose message names the reason ("resource loc-b out of scope for user ..."). The fixture creates the scoped row through Store::set_assignment with AssignmentSpec { scope_mode: Scoped, scope_type: Location, scope_id: loc-a }.
+
+### Where the remaining dark lives (and why it is not a gap in this gate)
+
+The rest of the file's dark lines are TauriEventSink::emit (needs a real AppHandle), the map_gate_error non-denial arm, bridge_ctx's field-by-field binding and the BridgeError -> AppError From impl. All four are exercised by OTHER modules' suites during a full run (the filtered authz run alone reads 60/113 because it never builds a bridge context); they read dark only in a per-file run.
+
+### Traps
+
+- Role ids and NAMES collide with the seeded presets: inserting ('role-manager', 'Manager', ...) fails UNIQUE(roles.name) because the preset already owns "Manager". Use a distinct name and id.
+- Store::set_assignment takes the scope as AssignmentSpec; a Location scope needs scope_id Some("loc-a"), while Organization requires None (the pair rule rejects the other combination).
+- permissions::REPORTS_VIEW is the registered constant; the gate denies unregistered keys even for the owner.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/authz67.json (authz filter).
+
+Commit: test(coverage): drive the ADR 47 resource gate from both sides.
