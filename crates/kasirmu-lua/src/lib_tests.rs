@@ -3010,6 +3010,88 @@ fn expensive_stdlib_calls_check_the_hook_deadline_before_running() {
     );
 }
 
+/// The deadline doors must cover every stdlib C call whose cost
+/// scales with a plugin-controlled input size, not only the
+/// constructors guarded first (`string.format`/`rep`,
+/// `table.concat`). The counting hook fires every 1 000
+/// instructions, so a loop of unguarded C calls runs far past the
+/// hook deadline before any check: measured with a zero hook
+/// budget, a loop of `os.date` over a 100 KB format string ran
+/// about 2.1 s past the deadline, `utf8.len` over a 1 MB string
+/// about 550 ms, and `string.upper`/`lower`/`reverse`,
+/// `string.unpack`, and `table.insert`/`remove` at the head of a
+/// 128K-entry table each about 200-290 ms — the same overshoot
+/// class the format/rep/concat doors already close. Each door
+/// below checks the invocation deadline before delegating, so
+/// the overshoot is the single call in flight. A zero hook
+/// budget makes the first call already past deadline, while the
+/// few instructions before it never trip the counting hook.
+#[test]
+fn size_scaled_stdlib_calls_check_the_hook_deadline_before_running() {
+    for (name, call) in [
+        ("string.upper", "local s = string.upper('abc')"),
+        ("method upper", "local s = ('abc'):upper()"),
+        ("string.lower", "local s = string.lower('ABC')"),
+        ("string.reverse", "local s = string.reverse('abc')"),
+        ("string.sub", "local s = string.sub('abc', 2)"),
+        ("string.byte", "local b = string.byte('abc', 1, 3)"),
+        ("string.pack", "local s = string.pack('b', 1)"),
+        ("string.packsize", "local n = string.packsize('b')"),
+        ("string.unpack", "local b = string.unpack('b', '\\1')"),
+        ("string.dump", "local s = string.dump(function() end)"),
+        ("table.insert", "local t = {1} table.insert(t, 1, 0)"),
+        ("table.remove", "local t = {1} local v = table.remove(t, 1)"),
+        ("table.unpack", "local v = table.unpack({1, 2})"),
+        ("utf8.len", "local n = utf8.len('abc')"),
+        ("utf8.codepoint", "local c = utf8.codepoint('abc', 1, 3)"),
+        ("utf8.offset", "local p = utf8.offset('abc', 2)"),
+        ("os.date", "local s = os.date('!%Y', 0)"),
+    ] {
+        let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+        lua.load_str(&format!(
+            "function validate_order(lines, total_minor, currency) \
+               {call} return {{}} \
+             end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            result.is_err(),
+            "a {name} call past the hook deadline must abort, got {result:?}"
+        );
+    }
+    // Ordinary use is unaffected inside budget, including
+    // multi-return doors and a guarded function passed as a
+    // `gsub` replacement.
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(string.upper('aBc') == 'ABC') \
+         assert(('aBc'):lower() == 'abc') \
+         assert(string.reverse('abc') == 'cba') \
+         assert(string.sub('abc', 2) == 'bc') \
+         local b1, b2, b3 = string.byte('abc', 1, 3) \
+         assert(b1 == 97 and b2 == 98 and b3 == 99) \
+         assert(string.pack('b', 65) == 'A') \
+         assert(string.packsize('b') == 1) \
+         local v, pos = string.unpack('b', 'A') \
+         assert(v == 65 and pos == 2) \
+         assert(type(string.dump(function() end)) == 'string') \
+         local t = {2, 3} table.insert(t, 1, 1) \
+         assert(t[1] == 1 and table.remove(t, 1) == 1) \
+         local u1, u2 = table.unpack(t) assert(u1 == 2 and u2 == 3) \
+         assert(utf8.len('abc') == 3) \
+         local c1, c2 = utf8.codepoint('ab', 1, 2) \
+         assert(c1 == 97 and c2 == 98) \
+         assert(utf8.offset('abc', 2) == 2) \
+         assert(os.date('!%Y', 0) == '1970') \
+         assert(string.gsub('ab', '.', string.upper) == 'AB')",
+    );
+    assert!(
+        result.is_ok(),
+        "legitimate size-scaled stdlib use must work: {result:?}"
+    );
+}
+
 /// `table.move` is the other unbounded stdlib C loop: it copies
 /// element by element in C, nils included, executing no Lua
 /// instructions, and its range is an explicit argument no memory
