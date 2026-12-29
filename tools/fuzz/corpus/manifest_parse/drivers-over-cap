@@ -1,0 +1,6 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+
+[capabilities]
+drivers = ["d0.so","d1.so","d2.so","d3.so","d4.so","d5.so","d6.so","d7.so","d8.so","d9.so","d10.so","d11.so","d12.so","d13.so","d14.so","d15.so","d16.so","d17.so","d18.so","d19.so","d20.so","d21.so","d22.so","d23.so","d24.so","d25.so","d26.so","d27.so","d28.so","d29.so","d30.so","d31.so","d32.so","d33.so","d34.so","d35.so","d36.so","d37.so","d38.so","d39.so","d40.so","d41.so","d42.so","d43.so","d44.so","d45.so","d46.so","d47.so","d48.so","d49.so","d50.so","d51.so","d52.so","d53.so","d54.so","d55.so","d56.so","d57.so","d58.so","d59.so","d60.so","d61.so","d62.so","d63.so","d64.so"]
