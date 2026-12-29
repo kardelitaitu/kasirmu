@@ -18105,3 +18105,35 @@ tests compiling; and verification was done from a `git archive HEAD` snapshot
 (`/Volumes/External/kasirmu-tmp/worktrees/snap91`) because the shared checkout was
 dirty with another lane's broken edit at the time.
 
+## Round 356 — the promotions list door and its two-grant fallback (2026-12-30)
+
+`commands/promotions.rs` still carried its list door dark: round 301 ported the
+write path and the R10 gate-order case, and `list_promotions_scoped` was never
+called by anything. Its gate is not a single permission — it accepts
+`sales:process` (the register reading discount rules before a sale) and falls
+back to `promotions:edit` only when the first is absent, which is a branch a
+single-grant fixture cannot reach.
+
+Three cases appended to `apps/desktop-tauri/src/commands/promotions_tests.rs`:
+
+- `promotions_list_answers_the_corpus_in_name_order` — an empty corpus answers an
+  empty list (not an error), then one inactive and one active row come back
+  ordered by NAME rather than insertion, with the inactive row still present:
+  the door filters nothing, the register does.
+- `promotions_list_accepts_a_promotions_edit_session_without_sales_process` —
+  the fallback arm. A hand-inserted `role-promo-only` holding exactly
+  `["promotions:edit"]` and a user bound to it list the corpus successfully.
+- `promotions_list_refuses_a_session_without_either_grant` — a role with `[]` is
+  PermissionDenied, and an unknown token is InvalidSession before permissions
+  are consulted.
+
+**Measured (filtered llvm-cov, `promotions::tests`):** `commands/promotions.rs`
+72/89 = 80.9% -> **82/89 = 92.1%** (+10 lines). Suite 14/14 green; the 7 dark
+lines left are the decorator and signature lines of the five doors.
+
+Fixture note: the roles table stores permissions as a JSON array in one TEXT
+column, so the literal must be a RAW string (`r#"["promotions:edit"]"#`) — an
+escaped one arrives as `[\"promotions:edit\"]` and the session then loads with no
+grants at all, which is exactly the symptom the first run of this test showed
+(PermissionDenied naming a role that was supposed to hold the permission).
+
