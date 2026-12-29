@@ -181,9 +181,46 @@ pub async fn start_device_pairing(
     let machine_id = kasirmu_bridge::license::get_machine_id(&ctx).await?;
     let base_url = kasirmu_core::attestation::resolved_origin().url;
     let name = device_name.unwrap_or_else(|| "Tablet POS".to_string());
-    kasirmu_core::desktop_link::start_device_pairing(&base_url, &machine_id, &name)
+    let session = kasirmu_core::desktop_link::start_device_pairing(&base_url, &machine_id, &name)
         .await
-        .map_err(AppError::from)
+        .map_err(AppError::from)?;
+    // The server mints exactly one shape (apps/license-server/pairing.go):
+    // an 8-char Crockford code as XXXX-XXXX, a 64-hex poll token, an
+    // RFC 3339 expiry ten minutes out, and an https QR URL on a
+    // kasir.mu/ozpos.my.id host carrying that same code. Passing a
+    // malformed reply through strands the wizard -- a blank/truncated
+    // token polls 404 until expiry, a garbage expiry is NaN in the UI
+    // so the session never refreshes, and a mismatched/downgraded QR
+    // sends the operator's phone to claim a different session. Refuse
+    // without echoing the server-supplied fields.
+    let code_ok = session.code.len() == 9
+        && session.code.as_bytes()[4] == b'-'
+        && session
+            .code
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 4 || b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b));
+    let token_ok =
+        session.poll_token.len() == 64 && session.poll_token.bytes().all(|b| b.is_ascii_hexdigit());
+    let expiry_ok = chrono::DateTime::parse_from_rfc3339(&session.expires_at).is_ok();
+    let qr_host = session
+        .qr_url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or_default();
+    let qr_ok = (qr_host == "kasir.mu"
+        || qr_host.ends_with(".kasir.mu")
+        || qr_host == "ozpos.my.id"
+        || qr_host.ends_with(".ozpos.my.id"))
+        && session
+            .qr_url
+            .ends_with(&format!("/pair?code={}", session.code));
+    if !(code_ok && token_ok && expiry_ok && qr_ok) {
+        return Err(AppError::Internal(
+            "pairing start returned a malformed session".into(),
+        ));
+    }
+    Ok(session)
 }
 
 /// Polls an active tablet device-code pairing session (ADR #56 §2.5 / §5 Q1).

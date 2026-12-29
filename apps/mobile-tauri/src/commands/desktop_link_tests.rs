@@ -217,7 +217,7 @@ mod doors {
         let (origin, server) = multi_shot_server(vec![
             (
                 "HTTP/1.1 200 OK",
-                r#"{"code":"ABCD-1234","poll_token":"token-xyz","expires_at":"2026-10-04T12:00:00Z","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}"#.to_string(),
+                r#"{"code":"ABCD-1234","poll_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires_at":"2026-10-04T12:00:00Z","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}"#.to_string(),
             ),
             ("HTTP/1.1 200 OK", r#"{"status":"pending"}"#.to_string()),
         ]);
@@ -235,7 +235,10 @@ mod doors {
             .expect("a pairing session starts against the resolved origin");
         assert_eq!(session.code, "ABCD-1234");
         assert_eq!(session.qr_url, "https://kasir.mu/pair?code=ABCD-1234");
-        assert!(!format!("{session:?}").contains("token-xyz"));
+        assert!(
+            !format!("{session:?}")
+                .contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
 
         let pending = poll_device_pairing(session.poll_token.clone(), state.clone())
             .await
@@ -249,7 +252,11 @@ mod doors {
         // race another case in this module reading or mutating it.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
         assert!(seen[0].contains("Counter tablet"), "{}", seen[0]);
-        assert!(seen[1].contains("token-xyz"), "{}", seen[1]);
+        assert!(
+            seen[1].contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            "{}",
+            seen[1]
+        );
     }
 
     #[tokio::test]
@@ -536,5 +543,106 @@ mod doors {
             )
             .expect("count stored credential");
         assert_eq!(stored, 0, "an unrecognised status stores no credential");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_pairing_start_is_refused_not_rendered() {
+        // The server mints exactly: an 8-char Crockford code rendered
+        // XXXX-XXXX, a 64-hex poll token, an RFC 3339 expiry, and an
+        // https QR URL on a kasir.mu/ozpos.my.id host carrying that
+        // same code. Anything else strands the wizard: a blank or
+        // truncated token polls 404 until expiry, a garbage expiry
+        // parses to NaN in the UI so the session never refreshes, and
+        // a mismatched or downgraded QR sends the operator's phone to
+        // claim a different (or no) session. Refuse every malformed
+        // field without echoing the server-supplied token.
+        let _guard = env_lock().await;
+        let body = |code: &str, token: &str, expires: &str, qr: &str| {
+            format!(
+                r#"{{"code":"{code}","poll_token":"{token}","expires_at":"{expires}","qr_url":"{qr}"}}"#
+            )
+        };
+        let token = "b".repeat(64);
+        let expiry = "2026-10-04T12:00:00Z";
+        let qr = "https://kasir.mu/pair?code=ABCD-1234";
+        let cases = [
+            (
+                "blank code",
+                body("", &token, expiry, "https://kasir.mu/pair?code="),
+            ),
+            (
+                "excluded letter",
+                body(
+                    "ABCI-1234",
+                    &token,
+                    expiry,
+                    "https://kasir.mu/pair?code=ABCI-1234",
+                ),
+            ),
+            ("short token", body("ABCD-1234", "token-xyz", expiry, qr)),
+            (
+                "garbage expiry",
+                body("ABCD-1234", &token, "not-a-date", qr),
+            ),
+            (
+                "qr code mismatch",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://kasir.mu/pair?code=WXYZ-9876",
+                ),
+            ),
+            (
+                "qr foreign host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://evil.example/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr downgrade",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "http://kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+        ];
+        let responses = cases
+            .iter()
+            .map(|(_, b)| ("HTTP/1.1 200 OK", b.clone()))
+            .collect::<Vec<_>>();
+        let (origin, server) = multi_shot_server(responses);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let mut replies = Vec::new();
+        for _ in 0..cases.len() {
+            replies.push(start_device_pairing(None, state.clone()).await);
+        }
+        let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+
+        for ((label, _), reply) in cases.iter().zip(replies.iter()) {
+            let err = reply.as_ref().expect_err(label);
+            assert!(
+                matches!(err, AppError::Internal(msg)
+                    if msg.contains("malformed") && !msg.contains(&token)),
+                "{label}: {err:?}"
+            );
+        }
     }
 }
