@@ -161,14 +161,14 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (apps/desktop-tauri/src/commands/kds_device.rs:74), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE kds_devices SET connection_status = ?1, last_seen_at = ?2, upda"
     },
-    "crates/kasirmu-core/src/db/kds_devices.rs:176:.execute": {
+    "crates/kasirmu-core/src/db/kds_devices.rs:143:.execute": {
       "fn": "fn deactivate_kds_device",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (apps/desktop-tauri/src/commands/kds_device.rs:90), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (apps/desktop-tauri/src/commands/kds_device.rs:90), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer. Re-banked 2026-12-29 after a foreign edit moved this statement (71 -> 72 / 176 -> 143); the SQL and call sites are unchanged.",
       "sql": "UPDATE kds_devices SET is_active = 0, updated_at = ?1 WHERE id = ?2"
     },
-    "crates/kasirmu-core/src/db/kds_devices.rs:71:.execute": {
+    "crates/kasirmu-core/src/db/kds_devices.rs:72:.execute": {
       "fn": "fn register_kds_device",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/desktop-tauri/src/commands/kds_device.rs:32, apps/mobile-tauri/src/commands/kds_device.rs:38), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/desktop-tauri/src/commands/kds_device.rs:32, apps/mobile-tauri/src/commands/kds_device.rs:38), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer. Re-banked 2026-12-29 after a foreign edit moved this statement (71 -> 72 / 176 -> 143); the SQL and call sites are unchanged.",
       "sql": "INSERT INTO kds_devices (id, name, restaurant_pos_id, station_ids, cre"
     },
     "crates/kasirmu-core/src/db/kds_ops.rs:163:.execute": {

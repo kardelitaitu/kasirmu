@@ -17485,3 +17485,28 @@ Goal round 64. A refreshed full app-lib sweep (7874/9922 = 79.4%) surfaced one f
 /Volumes/External/kasirmu-tmp/rev63.json; refreshed baseline /Volumes/External/kasirmu-tmp/full63.json (7874/9922 = 79.4%, up from 77.9% at round 61).
 
 Commit: test(coverage): drive the topology revision adapters.
+
+## Round 328 - the weight-scale shim (and a false alarm worth recording)
+
+Goal round 65. commands/scale.rs was 0/22: two doors over kasirmu_bridge::scale, never called by any desktop test.
+
+### What landed: 0/22 -> 20/22 (90.9%), 2/2 green
+
+1. An EMPTY HAL register is a defined state, not an error: read answers Ok(None) and the device snapshot answers an empty Vec. That distinction (absence vs failure) is the module's documented invariant, and it is exactly what a register terminal renders as "no scale".
+2. Both doors refuse a session whose role has neither sales:process nor inventory:view, and an unknown token is InvalidSession.
+
+The 2 remaining dark lines are the two #[tauri::command] decorators.
+
+### The false alarm - check the mount before "fixing" it
+
+A refreshed sweep listed commands/qris_auto.rs at 0.0%, and a 183-line qris_auto_tests.rs existed next to it with NO mount inside qris_auto.rs, so this round started by "restoring" that mount. Two failures in a row proved the suite was already live: it is mounted by commands/mod.rs:102-103 as a SIBLING module (mod qris_auto_tests), so its use super::qris_auto:: imports are correct at that depth - and the file was committed by d6a0067ca AFTER the sweep that reported 0%. The mount and import edits were reverted. Lesson: a 0.0% reading is only evidence of a missing suite if a fresh grep for the mount (including commands/mod.rs) and a fresh test run both agree; the ranking file carries a timestamp, not a guarantee.
+
+### Also reverted, same reason
+
+A draft authz suite was written before noticing that commands/authz.rs already has a 398-line committed suite (mounted at the file tail). Writing the new file OVERWROTE the tracked one; it was restored with git checkout immediately, the accidental second mount removed, and no test was committed. The 25 lines that read dark in authz.rs are the TauriEventSink::emit line, bridge_ctx and the From impl - not the gates the suite covers.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/scale65.json.
+
+Commit: test(coverage): drive the weight-scale doors.
