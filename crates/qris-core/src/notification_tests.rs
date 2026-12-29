@@ -800,3 +800,55 @@ fn test_obfuscated_reject_phrases_never_parse_as_payment() {
     .expect("settled incoming text parses");
     assert_eq!(incoming.amount_minor, 50_000);
 }
+
+#[test]
+fn test_outgoing_subject_and_direction_never_parse_as_payment() {
+    // Twin parity with the Kotlin parser's OUTGOING_DIRECTION /
+    // OUTGOING_SPEND / OUTGOING_SUBJECT patterns, which the Rust
+    // side lacked: subject-less outgoing direction ("Transfer
+    // Rp 50.000 ke BUDI berhasil"), spend with no destination
+    // ("Pembayaran PLN ... berhasil"), and anda/kamu with an
+    // auxiliary the reject phrases do not spell ("Anda sudah
+    // membayar ...") carry the pembayaran/berhasil/qris payment
+    // keywords and match no reject phrase, so money that left
+    // read as money arriving and could auto-confirm a pending
+    // sale of that amount. Refusing is fail-safe: manual
+    // confirmation.
+    for text in [
+        "Transfer Rp 50.000 ke BUDI berhasil",
+        "Pembayaran QRIS Rp 50.000 ke TOKO MAJU berhasil",
+        "Dana keluar Rp 50.000, transaksi berhasil",
+        "Payment sent sebesar Rp 50.000 berhasil",
+        "Pembayaran PLN Rp 50.000 berhasil",
+        "Belanja QRIS Rp 50.000 berhasil",
+        "Isi ulang e-money Rp 50.000 berhasil",
+        "Withdraw Rp 50.000 berhasil",
+        "Pembayaran cicilan Rp 50.000 berhasil",
+        "Anda sudah membayar Rp 50.000. Transaksi berhasil.",
+        "Anda telah melakukan pembayaran Rp 50.000 berhasil",
+        "Kamu baru saja mengirim Rp 50.000, transaksi berhasil",
+        "Anda telah berhasil membayar Rp 50.000, transaksi berhasil",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // Settled incoming text still parses: destinations naming the
+    // owner's own account/wallet, a bare trailing "ke saldo", a
+    // payer subject, owner-receiving auxiliaries, and a mere
+    // mention of belanja are not outgoing.
+    for text in [
+        "Pembayaran QRIS Rp 50.000 masuk ke rekening kamu berhasil diterima",
+        "Transaksi Berhasil! Pembayaran Rp 60.000 telah masuk ke OVO Anda.",
+        "Transfer masuk Rp 50.000 diterima ke saldo",
+        "BUDI membayar Rp 50.000, dana masuk diterima",
+        "Anda sudah menerima pembayaran QRIS Rp 50.000 berhasil",
+        "QRIS masuk Rp 50.000 untuk belanja diterima",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_some(),
+            "{text} is settled incoming and must parse"
+        );
+    }
+}

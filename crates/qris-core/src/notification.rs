@@ -205,6 +205,153 @@ fn is_wallet_top_up(lower_text: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// Outgoing money the reject phrases do not spell: the Rust port
+/// of the Kotlin parser's OUTGOING_DIRECTION / OUTGOING_SPEND /
+/// OUTGOING_SUBJECT patterns. Subject-less direction ("Transfer
+/// Rp 50.000 ke BUDI berhasil", the owner paying a merchant by
+/// QRIS scan), spend with no destination ("Pembayaran PLN
+/// Rp 50.000 berhasil", "Belanja QRIS ...", "Isi ulang ..."),
+/// and anda/kamu with an auxiliary ("Anda sudah membayar ...",
+/// "Anda telah melakukan pembayaran ...") all carry the
+/// pembayaran/berhasil/qris payment keywords and match no reject
+/// phrase, so without this refusal money that left reads as
+/// money arriving and can auto-confirm a pending sale. The
+/// destination decides direction: an outgoing verb followed
+/// within its clause by ke/kepada/to a named other party
+/// refuses, while destinations naming the owner's own account
+/// or wallet ("ke rekening kamu", "ke OVO Anda", a bare trailing
+/// "ke saldo") are settled-incoming phrasing and stay admitted;
+/// "ke rekening <number>" is another party's account and
+/// refuses. The regex crate has no lookahead, so the Kotlin
+/// patterns' lookaheads (destination exemptions, "transfer
+/// masuk", belanja's trailing letter) are checked in code.
+/// Refusing is fail-safe -- a settled payment whose text also
+/// carries an outgoing clause falls back to manual confirmation.
+/// A pattern that fails to compile refuses rather than admits.
+fn is_outgoing_payment(lower_text: &str) -> bool {
+    let patterns = [
+        r"\b(?:dana|uang|saldo) keluar\b|\bpayment sent\b",
+        r"\b(?:berbelanja|withdraw(?:al|n)?|cash[ -]?out|isi ulang|cicilan|angsuran)\b|\bbelanja (?:qris|online|di|rp\.?)(?:[^a-z]|$)|\bpembayaran (?:pln|listrik|bpjs|pdam|telkom|indihome|internet|telepon|pascabayar|pajak|kartu kredit)\b",
+    ];
+    if patterns
+        .iter()
+        .any(|pat| Regex::new(pat).map_or(true, |re| re.is_match(lower_text)))
+    {
+        return true;
+    }
+
+    // Subject + auxiliary chain + outgoing verb. Passive forms
+    // (dibayar/dikirim) are excluded: they describe money
+    // arriving. "anda transfer masuk" is incoming, not outgoing.
+    let subject_re = match Regex::new(
+        r"\b(?:anda|kamu) (?:(?:telah|sudah|baru saja|berhasil) ){0,2}(melakukan (?:pembayaran|transfer|pengiriman)|membayar(?:kan)?|bayar|mengirim(?:kan)?|kirim(?:kan)?|mentransfer|transfer)\b",
+    ) {
+        Ok(re) => re,
+        Err(_) => return true,
+    };
+    for caps in subject_re.captures_iter(lower_text) {
+        if let (Some(whole), Some(verb)) = (caps.get(0), caps.get(1))
+            && !(verb.as_str() == "transfer" && lower_text[whole.end()..].starts_with(" masuk"))
+        {
+            return true;
+        }
+    }
+
+    // Direction: outgoing verb, then ke/kepada/to within the same
+    // clause (the window may cross figure-internal dots, "50.000",
+    // but not a sentence stop or ";"), naming a non-owner party.
+    let verb_re = match Regex::new(
+        r"\b(?:transfer|ditransfer|mentransfer|pembayaran|bayar(?:kan)?|membayar(?:kan)?|dibayarkan|kirim(?:kan)?|mengirim(?:kan)?|terkirim|payment|paid|sent|send|pay)\b",
+    ) {
+        Ok(re) => re,
+        Err(_) => return true,
+    };
+    let marker_re = match Regex::new(r"\b(?:kepada|ke|to) ") {
+        Ok(re) => re,
+        Err(_) => return true,
+    };
+    for verb in verb_re.find_iter(lower_text) {
+        for marker in marker_re.find_iter(&lower_text[verb.end()..]) {
+            let between = &lower_text[verb.end()..verb.end() + marker.start()];
+            if between.chars().count() > 80 || !clause_window_open(between) {
+                break;
+            }
+            let destination = &lower_text[verb.end() + marker.end()..];
+            if !is_owner_destination(destination) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether a verb-to-destination window stays inside one clause:
+/// no ";", and every "." is figure-internal (followed by a digit,
+/// or a space and a digit).
+fn clause_window_open(between: &str) -> bool {
+    let mut chars = between.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ';' {
+            return false;
+        }
+        if c == '.' {
+            match chars.peek() {
+                Some(d) if d.is_ascii_digit() => {}
+                Some(' ') => {
+                    let mut look = chars.clone();
+                    look.next();
+                    if !look.next().is_some_and(|d| d.is_ascii_digit()) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Whether a ke/kepada/to destination names the owner's own
+/// account or wallet ("rekening kamu", "OVO Anda", bare "saldo"
+/// at a clause end) rather than another party ("TOKO MAJU",
+/// "rekening 123456", "saldo BUDI").
+fn is_owner_destination(destination: &str) -> bool {
+    let mut words = destination
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if matches!(first, "kamu" | "anda" | "you" | "your") {
+        return true;
+    }
+    if matches!(
+        first,
+        "rekening"
+            | "saldo"
+            | "akun"
+            | "dompet"
+            | "toko"
+            | "merchant"
+            | "account"
+            | "wallet"
+            | "ovo"
+            | "dana"
+            | "gopay"
+            | "shopeepay"
+    ) && words
+        .next()
+        .is_some_and(|w| matches!(w, "kamu" | "anda" | "you" | "your"))
+    {
+        return true;
+    }
+    if matches!(first, "rekening" | "saldo" | "akun" | "dompet") {
+        let rest = destination[first.len()..].trim_start();
+        return rest.is_empty() || rest.starts_with(['.', ',', ';', '|']);
+    }
+    false
+}
+
 /// Parse raw notification text and package name into a structured [`BankNotification`].
 ///
 /// Returns `None` if:
@@ -268,6 +415,9 @@ pub fn parse_notification(
         return None;
     }
     if scan_texts.iter().any(|t| is_wallet_top_up(t)) {
+        return None;
+    }
+    if scan_texts.iter().any(|t| is_outgoing_payment(t)) {
         return None;
     }
 
