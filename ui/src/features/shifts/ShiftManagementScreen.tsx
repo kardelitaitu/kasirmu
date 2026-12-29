@@ -3,7 +3,7 @@
 //! Displays the active shift status, a list of all shifts with
 //! reconciliation details, and allows opening/closing shifts.
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, type RefObject } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useToast } from '@/components/Toast';
@@ -40,6 +40,1384 @@ import './ShiftManagementScreen.css';
 
 const fmt = (minor: number, currency = 'USD') =>
   formatMoney({ minor_units: minor, currency });
+
+// ── Presentational subcomponents ────────────────────────────────────
+//
+// Extracted from the screen component so each piece owns its own
+// conditional rendering; the screen keeps state, reads, writes and the
+// superseded-load guard, and passes plain props down. DOM, class names,
+// Fluent ids and handler behaviour are unchanged by the move.
+
+type L10n = ReturnType<typeof useLocalization>['l10n'];
+type PanelRef = RefObject<HTMLDivElement | null>;
+type FormatDate = (iso: string) => string;
+
+/** Animation phase of one modal, as `useAnimatedModal` reports it. */
+interface ModalPhase {
+  mounted: boolean;
+  exiting: boolean;
+}
+
+/** A nullable money figure, or the dash the screen prints for "no figure". */
+const moneyOrDash = (minor: number | null, currency: string) =>
+  minor !== null ? fmt(minor, currency) : '—';
+
+/** Colour class for a cash difference: short, over, or neither. */
+function diffClassName(diff: number | null): string {
+  if (diff !== null && diff < 0) return 'shift-mgmt-diff--negative';
+  if (diff !== null && diff > 0) return 'shift-mgmt-diff--positive';
+  return '';
+}
+
+/** The Over/Short tag beside a non-zero cash difference. */
+function CashDifferenceTag({ diff }: { diff: number | null }) {
+  if (diff === null || diff === 0) return null;
+  return (
+    <span className="shift-mgmt-tag">
+      <Localized id={diff > 0 ? 'shift-tag-over' : 'shift-tag-short'}>
+        <span>{diff > 0 ? 'Over' : 'Short'}</span>
+      </Localized>
+    </span>
+  );
+}
+
+/** Open/Closed status pill, shared by the history table and the detail grid. */
+function ShiftStatusBadge({ status }: { status: string }) {
+  return (
+    <span className={`shift-mgmt-status-badge shift-mgmt-status-badge--${status}`}>
+      <Localized id={status === 'open' ? 'shift-status-open' : 'shift-status-closed'}>
+        <span>{status === 'open' ? 'Open' : 'Closed'}</span>
+      </Localized>
+    </span>
+  );
+}
+
+/** Amount placeholder in the active currency's precision. */
+const amountPlaceholder = (currency: string, withDecimals: string, wholeUnits: string) =>
+  minorUnitExponent(currency) > 0 ? withDecimals : wholeUnits;
+
+/**
+ * Whether the close submit is disabled: no count typed, an unparseable
+ * count, or a negative one. Parsed once here; the button used to parse
+ * the same input twice inline.
+ */
+function closeShiftSubmitDisabled(closingBalance: string, currency: string): boolean {
+  const trimmed = closingBalance.trim();
+  if (!trimmed) return true;
+  const parsed = parseBalanceInput(trimmed, currency);
+  return parsed === null || parsed < 0;
+}
+
+const localeOf = (l10n: L10n) => [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+
+const formatShiftTime = (iso: string, locale: string) =>
+  new Date(iso).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+
+const formatShiftDateTime = (iso: string, locale: string) =>
+  new Date(iso).toLocaleString(locale, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+
+interface ShiftModalFocusTraps {
+  open: ModalPhase;
+  payout: ModalPhase;
+  close: ModalPhase;
+  closedSummary: ModalPhase;
+  detail: ModalPhase;
+  onEscapeOpen: () => void;
+  onEscapePayout: () => void;
+  onEscapeClose: () => void;
+  onEscapeClosedSummary: () => void;
+  onEscapeDetail: () => void;
+}
+
+/**
+ * Panel refs and focus traps for the screen's five modals. A trap is
+ * active only while its modal is mounted and not exiting, exactly as
+ * the inline `useFocusTrap` calls this replaces had it.
+ */
+function useShiftModalFocusTraps(args: ShiftModalFocusTraps) {
+  const openPanelRef = useRef<HTMLDivElement>(null);
+  const payoutPanelRef = useRef<HTMLDivElement>(null);
+  const closePanelRef = useRef<HTMLDivElement>(null);
+  const closedSumPanelRef = useRef<HTMLDivElement>(null);
+  const detailPanelRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(openPanelRef, args.open.mounted && !args.open.exiting, args.onEscapeOpen);
+  useFocusTrap(payoutPanelRef, args.payout.mounted && !args.payout.exiting, args.onEscapePayout);
+  useFocusTrap(closePanelRef, args.close.mounted && !args.close.exiting, args.onEscapeClose);
+  useFocusTrap(closedSumPanelRef, args.closedSummary.mounted && !args.closedSummary.exiting, args.onEscapeClosedSummary);
+  useFocusTrap(detailPanelRef, args.detail.mounted && !args.detail.exiting, args.onEscapeDetail);
+  return { openPanelRef, payoutPanelRef, closePanelRef, closedSumPanelRef, detailPanelRef };
+}
+
+function ShiftLoadingSkeleton({ loading }: { loading: boolean }) {
+  if (!loading) return null;
+  return (
+    <div className="shift-mgmt-loading-skeleton">
+      {/* Active shift card skeleton */}
+      <Card shadow="md" className="shift-mgmt-active-card">
+        <div className="shift-mgmt-active-header">
+          <Skeleton variant="block" width="7rem" height="1.25rem" />
+          <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+            <Skeleton variant="block" width="7rem" height="2rem" />
+            <Skeleton variant="block" width="7rem" height="2rem" />
+          </div>
+        </div>
+        <div className="shift-mgmt-active-details">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="shift-mgmt-active-stat">
+              <Skeleton variant="text" width="3rem" />
+              <Skeleton variant="text" width="5rem" />
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {/* Table skeleton */}
+      <Card shadow="sm" className="shift-mgmt-table-card">
+        <Skeleton variant="block" width="8rem" height="1.25rem" style={{ marginBottom: 'var(--space-3)' }} />
+        <div className="shift-mgmt-table-wrap">
+          <table className="shift-mgmt-table" aria-hidden="true">
+            <thead>
+              <tr>
+                <Localized id="shift-table-status"><th>Status</th></Localized>
+                <Localized id="shift-table-opened"><th>Opened</th></Localized>
+                <Localized id="shift-table-closed"><th>Closed</th></Localized>
+                <Localized id="shift-table-opening"><th>Opening</th></Localized>
+                <Localized id="shift-table-counted"><th>Counted</th></Localized>
+                <Localized id="shift-table-expected"><th>Expected</th></Localized>
+                <Localized id="shift-table-diff"><th>Diff</th></Localized>
+                <Localized id="shift-table-sales"><th>Sales</th></Localized>
+                <Localized id="shift-table-actions"><th>Actions</th></Localized>
+              </tr>
+            </thead>
+            <tbody>{Array.from({ length: 4 }).map((_, i) => (
+                <tr key={i}>
+                  <td><Skeleton variant="block" width="3.5rem" height="1.25rem" /></td>
+                  <td><Skeleton variant="text" width="7rem" /></td>
+                  <td><Skeleton variant="text" width="7rem" /></td>
+                  <td><Skeleton variant="text" width="4rem" /></td>
+                  <td><Skeleton variant="text" width="4rem" /></td>
+                  <td><Skeleton variant="text" width="4rem" /></td>
+                  <td><Skeleton variant="text" width="4rem" /></td>
+                  <td><Skeleton variant="text" width="4rem" /></td>
+                  <td><Skeleton variant="block" width="2.5rem" height="1.25rem" /></td>
+                </tr>
+              ))}
+</tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+interface ActiveShiftCardProps {
+  shift: ShiftDto | null;
+  /** A closed-shift summary is showing; the active card stands down for it. */
+  hidden: boolean;
+  l10n: L10n;
+  currency: string;
+  time: FormatDate;
+  onRecordPayout: () => void;
+  onCloseShift: () => void;
+}
+
+function ActiveShiftCard({ shift, hidden, l10n, currency, time, onRecordPayout, onCloseShift }: ActiveShiftCardProps) {
+  if (!shift || hidden) return null;
+  const activeShift = shift;
+  return (
+    <Card shadow="md" className="shift-mgmt-active-card">
+      <div className="shift-mgmt-active-header">
+        <div className="shift-mgmt-active-info">
+          <span className="shift-mgmt-active-dot" />
+          <Localized id="shift-active-label">
+            <span className="shift-mgmt-active-label">Active Shift</span>
+          </Localized>
+        </div>
+        <div className="shift-mgmt-active-actions">
+          <Localized id="shift-btn-payout">
+            <button
+              type="button"
+              className="shift-mgmt-payout-btn"
+              onClick={onRecordPayout}
+              aria-label={l10n.getString('shift-btn-payout-label')}
+            >
+              Record Payout
+            </button>
+          </Localized>
+          <Localized id="shift-btn-close">
+            <button
+              type="button"
+              className="shift-mgmt-close-btn"
+              onClick={onCloseShift}
+              aria-label={l10n.getString('shift-btn-close-label')}
+            >
+              Close Shift
+            </button>
+          </Localized>
+        </div>
+      </div>
+      <div className="shift-mgmt-active-details">
+        <div className="shift-mgmt-active-stat">
+          <Localized id="shift-stat-since">
+            <span className="shift-mgmt-stat-label">Since</span>
+          </Localized>
+          <span className="shift-mgmt-stat-value">
+            {time(activeShift.openedAt)}
+          </span>
+        </div>
+        <div className="shift-mgmt-active-stat">
+          <Localized id="shift-opening-balance">
+            <span className="shift-mgmt-stat-label">Opening Balance</span>
+          </Localized>
+          <span className="shift-mgmt-stat-value">
+            {fmt(activeShift.openingBalanceMinor, currency)}
+          </span>
+        </div>
+        <div className="shift-mgmt-active-stat">
+          <Localized id="shift-stat-sales">
+            <span className="shift-mgmt-stat-label">Sales</span>
+          </Localized>
+          <span className="shift-mgmt-stat-value">
+            {fmt(activeShift.totalSalesMinor, currency)}
+          </span>
+        </div>
+        <div className="shift-mgmt-active-stat">
+          <Localized id="shift-stat-cash-sales">
+            <span className="shift-mgmt-stat-label">Cash Sales</span>
+          </Localized>
+          <span className="shift-mgmt-stat-value">
+            {fmt(activeShift.totalCashMinor, currency)}
+          </span>
+        </div>
+        <div className="shift-mgmt-active-stat">
+          <Localized id="shift-stat-card-sales">
+            <span className="shift-mgmt-stat-label">Card Sales</span>
+          </Localized>
+          <span className="shift-mgmt-stat-value">
+            {fmt(activeShift.totalCardMinor, currency)}
+          </span>
+        </div>
+        <div className="shift-mgmt-active-stat">
+          <Localized id="shift-stat-transactions">
+            <span className="shift-mgmt-stat-label">Transactions</span>
+          </Localized>
+          <span className="shift-mgmt-stat-value">
+            <Localized id={activeShift.totalSalesMinor > 0 ? 'shift-stat-active' : 'shift-stat-none'}>{activeShift.totalSalesMinor > 0 ? 'Active' : 'None'}</Localized>
+          </span>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+interface ActiveShiftUnknownCardProps {
+  unknown: boolean;
+  hidden: boolean;
+  onRetry: () => void;
+}
+
+function ActiveShiftUnknownCard({ unknown, hidden, onRetry }: ActiveShiftUnknownCardProps) {
+  if (!unknown || hidden) return null;
+  /* The screen does NOT know whether a shift is open. That is not the
+     same claim as "none is open", so this branch is deliberately
+     separate from the banner below and offers Reload rather than Open
+     Shift -- opening here would be the exact wrong action. Reuses the
+     copy the screen already ships and the one error class it already
+     owns, so no new Fluent key and no new sheet rule. */
+  return (
+    <Card shadow="sm" className="shift-mgmt-no-active">
+      <div className="shift-mgmt-no-active-content">
+        <div className="shift-mgmt-modal-error" role="alert">
+          <Localized id="shift-load-error">
+            <span>Failed to load shifts</span>
+          </Localized>
+        </div>
+        {/* Direct child of the flex row so the sheet's existing
+            `.shift-mgmt-no-active-content > button { margin-left: auto }`
+            pushes it right with no new rule. */}
+        <Button variant="secondary" onClick={onRetry}>
+          <Localized id="retry"><span>Retry</span></Localized>
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+interface NoActiveShiftBannerProps {
+  shift: ShiftDto | null;
+  unknown: boolean;
+  hidden: boolean;
+  onOpenShift: () => void;
+}
+
+function NoActiveShiftBanner({ shift, unknown, hidden, onOpenShift }: NoActiveShiftBannerProps) {
+  if (shift || unknown || hidden) return null;
+  return (
+    <Card shadow="sm" className="shift-mgmt-no-active">
+      <div className="shift-mgmt-no-active-content">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" width="32" height="32" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+        <div>
+          <Localized id="shift-no-active-title">
+            <p className="shift-mgmt-no-active-title">No active shift</p>
+          </Localized>
+          <Localized id="shift-no-active-sub">
+            <p className="shift-mgmt-no-active-sub">
+              Open a shift to start tracking cashier sessions.
+            </p>
+          </Localized>
+        </div>
+        <Localized id="shift-btn-open">
+          <Button onClick={onOpenShift}>
+            Open Shift
+          </Button>
+        </Localized>
+      </div>
+    </Card>
+  );
+}
+
+interface ShiftHistoryRowProps {
+  shift: ShiftDto;
+  l10n: L10n;
+  currency: string;
+  dateTime: FormatDate;
+  onView: (shift: ShiftDto) => void;
+}
+
+function ShiftHistoryRow({ shift: s, l10n, currency, dateTime, onView }: ShiftHistoryRowProps) {
+  const diff = s.cashDifferenceMinor;
+  return (
+    <tr className={s.status === 'open' ? 'shift-mgmt-row--open' : ''}>
+      <td>
+        <ShiftStatusBadge status={s.status} />
+      </td>
+      <td className="shift-mgmt-cell-date">{dateTime(s.openedAt)}</td>
+      <td className="shift-mgmt-cell-date">
+        {s.closedAt ? dateTime(s.closedAt) : '—'}
+      </td>
+      <td className="shift-mgmt-cell-mono">{fmt(s.openingBalanceMinor, currency)}</td>
+      <td className="shift-mgmt-cell-mono">
+        {moneyOrDash(s.closingBalanceMinor, currency)}
+      </td>
+      <td className="shift-mgmt-cell-mono">
+        {moneyOrDash(s.expectedCashMinor, currency)}
+      </td>
+      <td className={`shift-mgmt-cell-mono ${diffClassName(diff)}`}>
+        {moneyOrDash(diff, currency)}
+        <CashDifferenceTag diff={diff} />
+      </td>
+      <td className="shift-mgmt-cell-mono">{fmt(s.totalSalesMinor, currency)}</td>
+      <td>
+        <Localized id="shift-btn-view">
+          <button
+            type="button"
+            className="shift-mgmt-view-btn"
+            onClick={() => onView(s)}
+            aria-label={l10n.getString('shift-btn-view')}
+          >
+            View
+          </button>
+        </Localized>
+      </td>
+    </tr>
+  );
+}
+
+interface ShiftHistoryCardProps {
+  shifts: ShiftDto[];
+  shiftsUnknown: boolean;
+  l10n: L10n;
+  currency: string;
+  dateTime: FormatDate;
+  onView: (shift: ShiftDto) => void;
+  onRetry: () => void;
+}
+
+function ShiftHistoryCard({ shifts, shiftsUnknown, l10n, currency, dateTime, onView, onRetry }: ShiftHistoryCardProps) {
+  return (
+    <Card shadow="sm" className="shift-mgmt-table-card">
+      <Localized id="shift-table-title">
+        <h2 className="shift-mgmt-table-title">Shift History</h2>
+      </Localized>
+
+      {/* An unanswered list read must not render the empty state: "no shifts"
+          is a claim about the store, and "we could not ask" is a different one. */}
+      {shiftsUnknown ? (
+        <div className="shift-mgmt-empty">
+          <div className="shift-mgmt-modal-error" role="alert">
+            <Localized id="shift-load-error">
+              <span>Failed to load shifts</span>
+            </Localized>
+          </div>
+          <Button variant="secondary" onClick={onRetry}>
+            <Localized id="retry"><span>Retry</span></Localized>
+          </Button>
+        </div>
+      ) : shifts.length === 0 ? (
+        <div className="shift-mgmt-empty">
+          <EmptyState
+            icon={<NoShiftsIcon />}
+            title={requiredLocalized(l10n, 'shift-empty')}
+          />
+        </div>
+      ) : (
+        <div className="shift-mgmt-table-wrap">
+          <table className="shift-mgmt-table" aria-label={l10n.getString('shift-table-label')}>
+            <thead>
+              <tr>
+                <Localized id="shift-table-status"><th>Status</th></Localized>
+                <Localized id="shift-table-opened"><th>Opened</th></Localized>
+                <Localized id="shift-table-closed"><th>Closed</th></Localized>
+                <Localized id="shift-table-opening"><th>Opening</th></Localized>
+                <Localized id="shift-table-counted"><th>Counted</th></Localized>
+                <Localized id="shift-table-expected"><th>Expected</th></Localized>
+                <Localized id="shift-table-diff"><th>Diff</th></Localized>
+                <Localized id="shift-table-sales"><th>Sales</th></Localized>
+                <Localized id="shift-table-actions"><th>Actions</th></Localized>
+              </tr>
+            </thead>
+            <tbody>
+              {shifts.map((s) => (
+                <ShiftHistoryRow
+                  key={s.id}
+                  shift={s}
+                  l10n={l10n}
+              currency={currency}
+                  dateTime={dateTime}
+                  onView={onView}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+interface OpenShiftModalProps {
+  phase: ModalPhase;
+  panelRef: PanelRef;
+  l10n: L10n;
+  error: string | null;
+  saving: boolean;
+  openingBalance: string;
+  onOpeningBalanceChange: (value: string) => void;
+  onClose: () => void;
+  onSubmit: () => void;
+}
+
+function OpenShiftModal({ phase, panelRef, l10n, error, saving, openingBalance, onOpeningBalanceChange, onClose, onSubmit }: OpenShiftModalProps) {
+  if (!phase.mounted) return null;
+  return (
+    <div className={`shift-mgmt-overlay${phase.exiting ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-open-label')}>
+      <div ref={panelRef} className={`shift-mgmt-modal${phase.exiting ? ' shift-modal-exit' : ''}`}>
+        <div className="shift-mgmt-modal-header">
+          <Localized id="shift-modal-open-title">
+            <h2>Open Shift</h2>
+          </Localized>
+          <button
+            type="button"
+            className="shift-mgmt-modal-close"
+            onClick={onClose}
+            aria-label={l10n.getString('close')}
+            disabled={saving}
+          >
+            &times;
+          </button>
+        </div>
+        <div className="shift-mgmt-modal-body">
+          {error && (
+            <div className="shift-mgmt-modal-error" role="alert">{error}</div>
+          )}
+          <div className="shift-mgmt-field shift-mgmt-field--horizontal">
+            {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
+            <label htmlFor="open-balance" className="shift-mgmt-label">
+              <Localized id="shift-open-balance-label">
+                <span>Opening balance</span>
+              </Localized>
+            </label>
+            <Localized id="shift-open-balance-placeholder" attrs={{ placeholder: true }}>
+              <input
+                id="open-balance"
+                type="number"
+                step="any"
+                className="shift-mgmt-input"
+                min="0"
+                value={openingBalance}
+                onChange={(e) => onOpeningBalanceChange(e.target.value)}
+                aria-label={l10n.getString('shift-field-opening-balance')}
+                disabled={saving}
+              />
+            </Localized>
+          </div>
+        </div>
+        <div className="shift-mgmt-modal-actions">
+          <Localized id="shift-btn-cancel">
+            <Button variant="ghost" onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+          </Localized>
+          <Localized id="shift-btn-open">
+            <Button variant="primary" onClick={onSubmit} loading={saving}>
+              Open Shift
+            </Button>
+          </Localized>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface PayoutModalProps {
+  phase: ModalPhase;
+  panelRef: PanelRef;
+  /** The modal only exists against an open shift. */
+  hasActiveShift: boolean;
+  l10n: L10n;
+  error: string | null;
+  saving: boolean;
+  currency: string;
+  payoutAmount: string;
+  payoutReason: string;
+  parsedPayout: number | null;
+  onAmountChange: (value: string) => void;
+  onReasonChange: (value: string) => void;
+  onClose: () => void;
+  onSubmit: () => void;
+}
+
+function PayoutModal({ phase, panelRef, hasActiveShift, l10n, error, saving, currency, payoutAmount, payoutReason, parsedPayout, onAmountChange, onReasonChange, onClose, onSubmit }: PayoutModalProps) {
+  if (!phase.mounted || !hasActiveShift) return null;
+  return (
+    <div className={`shift-mgmt-overlay${phase.exiting ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-payout-label')}>
+      <div ref={panelRef} className={`shift-mgmt-modal${phase.exiting ? ' shift-modal-exit' : ''}`}>
+        <div className="shift-mgmt-modal-header">
+          <Localized id="shift-modal-payout-title">
+            <h2>Record Cash Payout</h2>
+          </Localized>
+          <button
+            type="button"
+            className="shift-mgmt-modal-close"
+            onClick={onClose}
+            aria-label={l10n.getString('close')}
+            disabled={saving}
+          >
+            &times;
+          </button>
+        </div>
+        <div className="shift-mgmt-modal-body">
+          {error && (
+            <div className="shift-mgmt-modal-error" role="alert">{error}</div>
+          )}
+          <Localized id="shift-payout-hint">
+            <p className="shift-mgmt-payout-hint">
+              Record cash removed from the drawer (safe drop, manager pickup, etc.).
+            </p>
+          </Localized>
+          <div className="shift-mgmt-field shift-mgmt-field--horizontal">
+            {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
+            <label htmlFor="payout-amount" className="shift-mgmt-label">
+              <Localized id="shift-payout-amount-label">
+                <span>Amount</span>
+              </Localized>
+            </label>
+            <Localized id="shift-payout-amount-placeholder" attrs={{ placeholder: true }}>
+              <input
+                id="payout-amount"
+                type="number"
+                step="any"
+                className="shift-mgmt-input"
+                min="1"
+                placeholder={amountPlaceholder(currency, 'e.g. 200.00', 'e.g. 200000')}
+                value={payoutAmount}
+                onChange={(e) => onAmountChange(e.target.value)}
+                aria-label={l10n.getString('shift-field-payout-amount')}
+                disabled={saving}
+              />
+            </Localized>
+          </div>
+          <div className="shift-mgmt-field shift-mgmt-field--horizontal">
+            {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
+            <label htmlFor="payout-reason" className="shift-mgmt-label">
+              <Localized id="shift-payout-reason-label">
+                <span>Reason</span>
+              </Localized>
+            </label>
+            <Localized id="shift-payout-reason-placeholder" attrs={{ placeholder: true }}>
+              <input
+                id="payout-reason"
+                type="text"
+                className="shift-mgmt-input"
+                placeholder="e.g. bank drop, manager pickup"
+                value={payoutReason}
+                onChange={(e) => onReasonChange(e.target.value)}
+                aria-label={l10n.getString('shift-field-payout-reason')}
+                disabled={saving}
+              />
+            </Localized>
+          </div>
+        </div>
+        <div className="shift-mgmt-modal-actions">
+          <Localized id="shift-btn-cancel">
+            <Button variant="ghost" onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+          </Localized>
+          <Localized id="shift-btn-payout">
+            <Button
+              variant="primary"
+              onClick={onSubmit}
+              loading={saving}
+              disabled={parsedPayout === null || parsedPayout <= 0}
+            >
+              Record Payout
+            </Button>
+          </Localized>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ShiftReconciliationProps {
+  expectedCash: ShiftExpectedCashDto | null;
+  expectedCashFailed: boolean;
+  l10n: L10n;
+  currency: string;
+  activeShift: ShiftDto;
+  dateTime: FormatDate;
+}
+
+function ShiftReconciliation({ expectedCash, expectedCashFailed, l10n, currency, activeShift, dateTime }: ShiftReconciliationProps) {
+  return (
+    <>
+    {/* Reconciliation breakdown */}
+    <div className="shift-mgmt-recon">
+      <Localized id="shift-recon-title">
+        <h3 className="shift-mgmt-recon-title">Cash Reconciliation</h3>
+      </Localized>
+      {/* Every figure below is one of the terms the backend close actually
+          uses, and the total is the backend's own figure. Deriving any of
+          them here is how this modal used to print 600 000 for a drawer the
+          close would record at 750 000 (SHIFT-EXPECTED-CASH-MISSING-TERMS-01). */}
+      {expectedCash ? (
+        <>
+          <div className="shift-mgmt-recon-row">
+            <Localized id="shift-recon-opening">
+              <span>Opening balance</span>
+            </Localized>
+            <span className="shift-mgmt-cell-mono">{fmt(expectedCash.openingBalanceMinor, currency)}</span>
+          </div>
+          <div className="shift-mgmt-recon-row">
+            <Localized id="shift-recon-cash-sales">
+              <span>+ Cash sales</span>
+            </Localized>
+            <span className="shift-mgmt-cell-mono">{fmt(expectedCash.totalCashMinor, currency)}</span>
+          </div>
+          <div className="shift-mgmt-recon-row" data-testid="shift-recon-receivable-cash">
+            <Localized id="shift-recon-receivable-cash">
+              <span>+ Kasbon cash collected</span>
+            </Localized>
+            <span className="shift-mgmt-cell-mono">{fmt(expectedCash.receivableCashMinor, currency)}</span>
+          </div>
+          <div className="shift-mgmt-recon-row" data-testid="shift-recon-cash-refunds">
+            <Localized id="shift-recon-cash-refunds">
+              <span>− Cash refunds</span>
+            </Localized>
+            <span className="shift-mgmt-cell-mono">−{fmt(expectedCash.cashRefundsMinor, currency)}</span>
+          </div>
+          <div className="shift-mgmt-recon-row">
+            <Localized id="shift-recon-payouts">
+              <span>− Payouts</span>
+            </Localized>
+            <span className="shift-mgmt-cell-mono">−{fmt(expectedCash.totalPayoutsMinor, currency)}</span>
+          </div>
+          <div className="shift-mgmt-recon-row shift-mgmt-recon-row--total" data-testid="shift-recon-expected-cash">
+            <Localized id="shift-recon-expected">
+              <span>Expected in drawer</span>
+            </Localized>
+            <span className="shift-mgmt-cell-mono">{fmt(expectedCash.expectedCashMinor, currency)}</span>
+          </div>
+        </>
+      ) : (
+        <>
+          {expectedCashFailed && (
+            <div className="shift-mgmt-modal-error" role="alert" data-testid="shift-recon-expected-unavailable">
+              {l10n.getString('shift-recon-expected-unavailable')}
+            </div>
+          )}
+          <div className="shift-mgmt-recon-row shift-mgmt-recon-row--total" data-testid="shift-recon-expected-cash">
+            <Localized id="shift-recon-expected">
+              <span>Expected in drawer</span>
+            </Localized>
+            {/* No number: the two terms this screen cannot read (kasbon
+                collections, cash refunds) are exactly the ones that make a
+                derived figure wrong, and the cashier counts against this. */}
+            <span className="shift-mgmt-cell-mono" aria-label={l10n.getString('shift-recon-expected-unavailable-short')}>—</span>
+          </div>
+        </>
+      )}
+      <div className="shift-mgmt-recon-divider" />
+      <div className="shift-mgmt-close-info-row">
+        <Localized id="shift-recon-opened">
+          <span>Shift opened</span>
+        </Localized>
+        <span>{dateTime(activeShift.openedAt)}</span>
+      </div>
+      <div className="shift-mgmt-close-info-row">
+        <Localized id="shift-recon-sales">
+          <span>Sales this shift</span>
+        </Localized>
+        <span>{fmt(activeShift.totalSalesMinor, currency)}</span>
+      </div>
+    </div>
+    </>
+  );
+}
+
+interface CloseShiftModalProps {
+  phase: ModalPhase;
+  panelRef: PanelRef;
+  l10n: L10n;
+  error: string | null;
+  saving: boolean;
+  activeShift: ShiftDto | null;
+  currency: string;
+  expectedCash: ShiftExpectedCashDto | null;
+  expectedCashFailed: boolean;
+  dateTime: FormatDate;
+  closingBalance: string;
+  shiftNotes: string;
+  onClosingBalanceChange: (value: string) => void;
+  onShiftNotesChange: (value: string) => void;
+  onClose: () => void;
+  onSubmit: () => void;
+}
+
+function CloseShiftModal({ phase, panelRef, l10n, error, saving, activeShift, currency, expectedCash, expectedCashFailed, dateTime, closingBalance, shiftNotes, onClosingBalanceChange, onShiftNotesChange, onClose, onSubmit }: CloseShiftModalProps) {
+  if (!phase.mounted || !activeShift) return null;
+  return (
+    <div className={`shift-mgmt-overlay${phase.exiting ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-close-label')}>
+      <div ref={panelRef} className={`shift-mgmt-modal shift-mgmt-modal--wide${phase.exiting ? ' shift-modal-exit' : ''}`}>
+        <div className="shift-mgmt-modal-header">
+          <Localized id="shift-modal-close-title">
+            <h2>Close Shift</h2>
+          </Localized>
+          <button
+            type="button"
+            className="shift-mgmt-modal-close"
+            onClick={onClose}
+            aria-label={l10n.getString('close')}
+            disabled={saving}
+          >
+            &times;
+          </button>
+        </div>
+        <div className="shift-mgmt-modal-body">
+          {error && (
+            <div className="shift-mgmt-modal-error" role="alert">{error}</div>
+          )}
+
+
+              <ShiftReconciliation
+                expectedCash={expectedCash}
+                expectedCashFailed={expectedCashFailed}
+                l10n={l10n}
+            currency={currency}
+                activeShift={activeShift}
+                dateTime={dateTime}
+              />
+
+          <div className="shift-mgmt-field shift-mgmt-field--horizontal">
+            {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
+            <label htmlFor="close-balance" className="shift-mgmt-label">
+              <Localized id="shift-close-counted-label">
+                <span>Counted cash in drawer</span>
+              </Localized>
+            </label>
+            <Localized id="shift-close-counted-placeholder" attrs={{ placeholder: true }}>
+              <input
+                id="close-balance"
+                type="number"
+                step="any"
+                className="shift-mgmt-input"
+                min="0"
+                placeholder={amountPlaceholder(currency, 'e.g. 150.00', 'e.g. 150000')}
+                value={closingBalance}
+                onChange={(e) => onClosingBalanceChange(e.target.value)}
+                aria-label={l10n.getString('shift-field-closing-balance')}
+                disabled={saving}
+              />
+            </Localized>
+          </div>
+
+          <div className="shift-mgmt-field shift-mgmt-field--horizontal">
+            {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
+            <label htmlFor="close-notes" className="shift-mgmt-label">
+              <Localized id="shift-close-notes-label">
+                <span>Notes (optional)</span>
+              </Localized>
+            </label>
+            <Localized id="shift-close-notes-placeholder" attrs={{ placeholder: true }}>
+              <textarea
+                id="close-notes"
+                className="shift-mgmt-textarea"
+                rows={2}
+                placeholder="Any notes about this shift…"
+                value={shiftNotes}
+                onChange={(e) => onShiftNotesChange(e.target.value)}
+                aria-label={l10n.getString('shift-field-notes')}
+                disabled={saving}
+              />
+            </Localized>
+          </div>
+        </div>
+        <div className="shift-mgmt-modal-actions">
+          <Localized id="shift-btn-cancel">
+            <Button variant="ghost" onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+          </Localized>
+          <Localized id="shift-btn-close">
+            <Button
+              variant="primary"
+              onClick={onSubmit}
+              loading={saving}
+              disabled={closeShiftSubmitDisabled(closingBalance, currency)}
+            >
+              Close Shift
+            </Button>
+          </Localized>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ClosedShiftSummaryModalProps {
+  phase: ModalPhase;
+  panelRef: PanelRef;
+  l10n: L10n;
+  currency: string;
+  summary: ShiftDto | null;
+  onDone: () => void;
+}
+
+function ClosedShiftSummaryModal({ phase, panelRef, l10n, currency, summary, onDone }: ClosedShiftSummaryModalProps) {
+  if (!phase.mounted || !summary) return null;
+  const s = summary;
+  return (
+    <div className={`shift-mgmt-overlay${phase.exiting ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-closed-label')}>
+      <div ref={panelRef} className={`shift-mgmt-modal${phase.exiting ? ' shift-modal-exit' : ''}`}>
+        <div className="shift-mgmt-modal-header">
+          <Localized id="shift-modal-closed-title">
+            <h2>Shift Closed</h2>
+          </Localized>
+        </div>
+        <div className="shift-mgmt-modal-body">
+          <div className="shift-mgmt-summary-grid">
+            <div className="shift-mgmt-summary-item">
+              <Localized id="shift-summary-total-sales">
+                <span className="shift-mgmt-summary-label">Total Sales</span>
+              </Localized>
+              <span className="shift-mgmt-summary-value">{fmt(s.totalSalesMinor, currency)}</span>
+            </div>
+            <div className="shift-mgmt-summary-item">
+              <Localized id="shift-summary-cash-sales">
+                <span className="shift-mgmt-summary-label">Cash Sales</span>
+              </Localized>
+              <span className="shift-mgmt-summary-value">{fmt(s.totalCashMinor, currency)}</span>
+            </div>
+            <div className="shift-mgmt-summary-item">
+              <Localized id="shift-summary-card-sales">
+                <span className="shift-mgmt-summary-label">Card Sales</span>
+              </Localized>
+              <span className="shift-mgmt-summary-value">{fmt(s.totalCardMinor, currency)}</span>
+            </div>
+            <div className="shift-mgmt-summary-item">
+              <Localized id="shift-summary-expected-cash">
+                <span className="shift-mgmt-summary-label">Expected Cash</span>
+              </Localized>
+              <span className="shift-mgmt-summary-value">
+                {moneyOrDash(s.expectedCashMinor, currency)}
+              </span>
+            </div>
+            <div className="shift-mgmt-summary-item">
+              <Localized id="shift-summary-counted">
+                <span className="shift-mgmt-summary-label">Counted</span>
+              </Localized>
+              <span className="shift-mgmt-summary-value">
+                {moneyOrDash(s.closingBalanceMinor, currency)}
+              </span>
+            </div>
+            <div className="shift-mgmt-summary-item">
+              <Localized id="shift-summary-difference">
+                <span className="shift-mgmt-summary-label">Difference</span>
+              </Localized>
+              <span className={`shift-mgmt-summary-value ${diffClassName(s.cashDifferenceMinor)}`}>
+                {moneyOrDash(s.cashDifferenceMinor, currency)}
+                <CashDifferenceTag diff={s.cashDifferenceMinor} />
+              </span>
+            </div>
+          </div>
+
+          {s.notes && (
+            <div className="shift-mgmt-summary-notes">
+              <Localized id="shift-summary-notes">
+                <span className="shift-mgmt-summary-label">Notes</span>
+              </Localized>
+              <p>{s.notes}</p>
+            </div>
+          )}
+        </div>
+        <div className="shift-mgmt-modal-actions">
+          <Localized id="shift-btn-done">
+            <Button variant="primary" onClick={onDone}>
+              Done
+            </Button>
+          </Localized>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PaymentBreakdownSection({ report, currency }: { report: ShiftReportDto; currency: string }) {
+  if (report.paymentBreakdown.length === 0) return null;
+  return (
+    <div className="shift-mgmt-report-section">
+      <Localized id="shift-report-payment-breakdown">
+        <h3 className="shift-mgmt-report-title">Payment Breakdown</h3>
+      </Localized>
+      <div className="shift-mgmt-report-table">
+        <div className="shift-mgmt-report-table-header">
+          <Localized id="shift-report-col-method">
+            <span>Method</span>
+          </Localized>
+          <Localized id="shift-report-col-transactions">
+            <span>Transactions</span>
+          </Localized>
+          <Localized id="shift-report-col-total">
+            <span>Total</span>
+          </Localized>
+        </div>
+        {report.paymentBreakdown.map((pmt) => (
+          <div key={pmt.method} className="shift-mgmt-report-row">
+            <span>{pmt.method.charAt(0).toUpperCase() + pmt.method.slice(1)}</span>
+            <span className="shift-mgmt-cell-mono">{pmt.count}</span>
+            <span className="shift-mgmt-cell-mono">{fmt(pmt.totalMinor, currency)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function HourlyBreakdownSection({ report, currency }: { report: ShiftReportDto; currency: string }) {
+  if (report.hourlyBreakdown.length === 0) return null;
+  return (
+    <div className="shift-mgmt-report-section">
+      <Localized id="shift-report-hourly-sales">
+        <h3 className="shift-mgmt-report-title">Hourly Sales</h3>
+      </Localized>
+      <div className="shift-mgmt-report-table">
+        <div className="shift-mgmt-report-table-header">
+          <Localized id="shift-report-col-hour">
+            <span>Hour</span>
+          </Localized>
+          <Localized id="shift-report-col-sales">
+            <span>Sales</span>
+          </Localized>
+          <Localized id="shift-report-col-total">
+            <span>Total</span>
+          </Localized>
+        </div>
+        {report.hourlyBreakdown.map((h) => (
+          <div key={h.hour} className="shift-mgmt-report-row">
+            <span>{String(h.hour).padStart(2, '0')}:00</span>
+            <span className="shift-mgmt-cell-mono">{h.saleCount}</span>
+            <span className="shift-mgmt-cell-mono">{fmt(h.totalMinor, currency)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TransactionSummarySection({ report }: { report: ShiftReportDto }) {
+  if (!(report.saleCount > 0 || report.voidCount > 0 || report.refundCount > 0)) return null;
+  return (
+    <div className="shift-mgmt-report-section">
+      <Localized id="shift-report-transaction-summary">
+        <h3 className="shift-mgmt-report-title">Transaction Summary</h3>
+      </Localized>
+      <div className="shift-mgmt-report-table">
+        <div className="shift-mgmt-report-table-header">
+          <Localized id="shift-report-col-type">
+            <span>Type</span>
+          </Localized>
+          <Localized id="shift-report-col-count">
+            <span>Count</span>
+          </Localized>
+        </div>
+        <div className="shift-mgmt-report-row">
+          <Localized id="shift-report-completed-sales">
+            <span>Completed sales</span>
+          </Localized>
+          <span className="shift-mgmt-cell-mono">{report.saleCount}</span>
+        </div>
+        <div className="shift-mgmt-report-row">
+          <Localized id="shift-report-voids">
+            <span>Voids</span>
+          </Localized>
+          <span className="shift-mgmt-cell-mono">{report.voidCount}</span>
+        </div>
+        <div className="shift-mgmt-report-row">
+          <Localized id="shift-report-refunds">
+            <span>Refunds</span>
+          </Localized>
+          <span className="shift-mgmt-cell-mono">{report.refundCount}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GrossProfitSection({ report, currency }: { report: ShiftReportDto; currency: string }) {
+  if (!(report.saleCount > 0)) return null;
+  return (
+    <div className="shift-mgmt-report-section">
+      <Localized id="shift-report-gross-profit">
+        <h3 className="shift-mgmt-report-title">Gross Profit</h3>
+      </Localized>
+      <div className="shift-mgmt-report-table">
+        <div className="shift-mgmt-report-table-header">
+          <Localized id="shift-report-col-metric">
+            <span>Metric</span>
+          </Localized>
+          <Localized id="shift-report-col-total">
+            <span>Total</span>
+          </Localized>
+        </div>
+        <div className="shift-mgmt-report-row">
+          <Localized id="shift-report-cogs">
+            <span>Cost of Goods Sold (HPP)</span>
+          </Localized>
+          <span className="shift-mgmt-cell-mono">{fmt(report.cogsMinor, currency)}</span>
+        </div>
+        <div className="shift-mgmt-report-row">
+          <Localized id="shift-report-gross-profit-value">
+            <span>Gross Profit</span>
+          </Localized>
+          <span className={`shift-mgmt-cell-mono${report.grossProfitMinor < 0 ? ' shift-mgmt-cell-negative' : ''}`}>{fmt(report.grossProfitMinor, currency)}</span>
+        </div>
+        <div className="shift-mgmt-report-row">
+          <Localized id="shift-report-gross-margin-pct">
+            <span>Gross Margin</span>
+          </Localized>
+          <span className="shift-mgmt-cell-mono">{(report.grossMarginPercent ?? 0).toFixed(1)}%</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CashPayoutsSection({ report, currency, time }: { report: ShiftReportDto; currency: string; time: FormatDate }) {
+  if (report.cashPayouts.length === 0) return null;
+  return (
+    <div className="shift-mgmt-report-section">
+      <Localized id="shift-report-cash-payouts">
+        <h3 className="shift-mgmt-report-title">Cash Payouts (Safe Drops)</h3>
+      </Localized>
+      <div className="shift-mgmt-report-table">
+        <div className="shift-mgmt-report-table-header">
+          <Localized id="shift-report-col-amount">
+            <span>Amount</span>
+          </Localized>
+          <Localized id="shift-report-col-reason">
+            <span>Reason</span>
+          </Localized>
+          <Localized id="shift-report-col-time">
+            <span>Time</span>
+          </Localized>
+        </div>
+        {report.cashPayouts.map((p) => (
+          <div key={p.id} className="shift-mgmt-report-row">
+            <span className="shift-mgmt-cell-mono">{fmt(p.amountMinor, currency)}</span>
+            <span>{p.reason}</span>
+            <span className="shift-mgmt-cell-date">{time(p.createdAt)}</span>
+          </div>
+        ))}
+        <div className="shift-mgmt-report-row shift-mgmt-report-row--total">
+          <span className="shift-mgmt-cell-mono">
+            <Localized id="shift-report-total">
+              <strong>Total: </strong>
+            </Localized>
+            {fmt(
+              report.cashPayouts.reduce((s, p) => s + p.amountMinor, 0),
+              currency,
+            )}
+          </span>
+          <span />
+          <span />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ShiftReportSectionsProps {
+  report: ShiftReportDto;
+  currency: string;
+  time: FormatDate;
+}
+
+function ShiftReportSections({ report, currency, time }: ShiftReportSectionsProps) {
+  return (
+    <>
+      {/* Payment breakdown */}
+      <PaymentBreakdownSection report={report} currency={currency} />
+
+      {/* Hourly breakdown */}
+      <HourlyBreakdownSection report={report} currency={currency} />
+
+      {/* Counts summary */}
+      <TransactionSummarySection report={report} />
+
+      {/* Gross profit summary (HPP) */}
+      <GrossProfitSection report={report} currency={currency} />
+
+      {/* Cash payouts */}
+      <CashPayoutsSection report={report} currency={currency} time={time} />
+    </>
+  );
+}
+
+interface ShiftReportPanelProps {
+  report: ShiftReportDto | null;
+  reportLoading: boolean;
+  reportUnknown: boolean;
+  currency: string;
+  time: FormatDate;
+  onRetry: () => void;
+}
+
+/**
+ * The report half of the detail modal: skeleton while the read is out,
+ * the unanswered-read banner with its retry, then the report sections.
+ */
+function ShiftReportPanel({ report, reportLoading, reportUnknown, currency, time, onRetry }: ShiftReportPanelProps) {
+  return (
+    <>
+      {/* ── Shift Report sections ──────────────── */}
+      {reportLoading && (
+        <div className="shift-mgmt-report-skeleton" aria-hidden="true">
+          <Skeleton variant="block" width="8rem" height="0.875rem" style={{ marginBottom: 'var(--space-2)' }} />
+          {Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="shift-mgmt-report-skeleton-row">
+              <Skeleton width="40%" height="0.75rem" />
+              <Skeleton width="30%" height="0.75rem" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* ── Unanswered report read ──────────────────── */}
+      {reportUnknown && !reportLoading && (
+        <div className="shift-mgmt-report-unknown" role="alert">
+          <Localized id="shift-report-unknown">
+            <span>Could not load this shift report</span>
+          </Localized>
+          {/* A DIRECT child of the flex row, so the `> button` rule in
+              .shift-mgmt-report-unknown pushes the retry right without
+              a wrapper. The round-9 banner is the same shape, in its own
+              class -- the rule is per-class, not inherited. */}
+          <Button variant="secondary" onClick={onRetry}>
+            <Localized id="retry">
+              <span>Retry</span>
+            </Localized>
+          </Button>
+        </div>
+      )}
+
+      {report && !reportLoading && (
+        <ShiftReportSections report={report} currency={currency} time={time} />
+      )}
+    </>
+  );
+}
+
+interface ShiftDetailGridProps {
+  shift: ShiftDto;
+  currency: string;
+  dateTime: FormatDate;
+}
+
+function ShiftDetailGrid({ shift: s, currency, dateTime }: ShiftDetailGridProps) {
+  return (
+    <div className="shift-mgmt-detail-grid">
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-status">
+          <span>Status</span>
+        </Localized>
+        <ShiftStatusBadge status={s.status} />
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-opened">
+          <span>Opened</span>
+        </Localized>
+        <span>{dateTime(s.openedAt)}</span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-closed">
+          <span>Closed</span>
+        </Localized>
+        <span>{s.closedAt ? dateTime(s.closedAt) : '—'}</span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-opening-balance">
+          <span>Opening Balance</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">{fmt(s.openingBalanceMinor, currency)}</span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-closing-balance">
+          <span>Closing Balance</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">
+          {moneyOrDash(s.closingBalanceMinor, currency)}
+        </span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-expected-cash">
+          <span>Expected Cash</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">
+          {moneyOrDash(s.expectedCashMinor, currency)}
+        </span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-difference">
+          <span>Difference</span>
+        </Localized>
+        <span className={`shift-mgmt-cell-mono ${diffClassName(s.cashDifferenceMinor)}`}>
+          {moneyOrDash(s.cashDifferenceMinor, currency)}
+          <CashDifferenceTag diff={s.cashDifferenceMinor} />
+        </span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-total-sales">
+          <span>Total Sales</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">{fmt(s.totalSalesMinor, currency)}</span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-cash-sales">
+          <span>Cash Sales</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">{fmt(s.totalCashMinor, currency)}</span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-card-sales">
+          <span>Card Sales</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">{fmt(s.totalCardMinor, currency)}</span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-other-sales">
+          <span>Other Sales</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">{fmt(s.totalOtherMinor, currency)}</span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-voids">
+          <span>Voids</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">{fmt(s.totalVoidsMinor, currency)}</span>
+      </div>
+      <div className="shift-mgmt-detail-row">
+        <Localized id="shift-detail-refunds">
+          <span>Refunds</span>
+        </Localized>
+        <span className="shift-mgmt-cell-mono">{fmt(s.totalRefundsMinor, currency)}</span>
+      </div>
+    </div>
+  );
+}
+
+interface ShiftDetailModalProps {
+  phase: ModalPhase;
+  panelRef: PanelRef;
+  l10n: L10n;
+  currency: string;
+  dateTime: FormatDate;
+  time: FormatDate;
+  shift: ShiftDto | null;
+  report: ShiftReportDto | null;
+  reportLoading: boolean;
+  reportUnknown: boolean;
+  onRetryReport: () => void;
+  onClose: () => void;
+}
+
+function ShiftDetailModal({ phase, panelRef, l10n, currency, dateTime, time, shift, report, reportLoading, reportUnknown, onRetryReport, onClose }: ShiftDetailModalProps) {
+  if (!phase.mounted || !shift) return null;
+  const s = shift;
+  return (
+    <div className={`shift-mgmt-overlay${phase.exiting ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-detail-label')}>
+      <div ref={panelRef} className={`shift-mgmt-modal shift-mgmt-modal--wide${phase.exiting ? ' shift-modal-exit' : ''}`}>
+        <div className="shift-mgmt-modal-header">
+          <Localized id="shift-modal-detail-title">
+            <h2>Shift Details</h2>
+          </Localized>
+          <button
+            type="button"
+            className="shift-mgmt-modal-close"
+            onClick={onClose}
+            aria-label={l10n.getString('close')}
+          >
+            &times;
+          </button>
+        </div>
+        <div className="shift-mgmt-modal-body">
+          <ShiftDetailGrid shift={s} currency={currency} dateTime={dateTime} />
+
+          <ShiftReportPanel
+            report={report}
+            reportLoading={reportLoading}
+            reportUnknown={reportUnknown}
+            currency={currency}
+            time={time}
+            onRetry={onRetryReport}
+              />
+
+          {s.notes && (
+            <div className="shift-mgmt-summary-notes">
+              <Localized id="shift-detail-notes">
+                <span className="shift-mgmt-summary-label">Notes</span>
+              </Localized>
+              <p>{s.notes}</p>
+            </div>
+          )}
+        </div>
+        <div className="shift-mgmt-modal-actions">
+          <Localized id="close">
+            <Button variant="ghost" onClick={onClose}>
+              Close
+            </Button>
+          </Localized>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 // ── Component ───────────────────────────────────────────────────────
 
@@ -389,34 +1767,32 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
 
   // ── Format time/date helpers ───────────────────────────────────────
 
-  const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  const numLocale = localeOf(l10n);
 
-  const time = (iso: string) =>
-    new Date(iso).toLocaleTimeString(numLocale, { hour: '2-digit', minute: '2-digit' });
+  const time = (iso: string) => formatShiftTime(iso, numLocale);
 
-  const dateTime = (iso: string) =>
-    new Date(iso).toLocaleString(numLocale, {
-      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-    });
+  const dateTime = (iso: string) => formatShiftDateTime(iso, numLocale);
 
   // ── Modal animation states ────────────────────────
-  const { mounted: mOpen, exiting: eOpen } = useAnimatedModal(showOpenModal);
-  const { mounted: mPayout, exiting: ePayout } = useAnimatedModal(showPayoutModal);
-  const { mounted: mClose, exiting: eClose } = useAnimatedModal(showCloseModal);
-  const { mounted: mClosedSum, exiting: eClosedSum } = useAnimatedModal(!!closedShiftSummary);
-  const { mounted: mDetail, exiting: eDetail } = useAnimatedModal(!!showDetailModal);
+  const openModal = useAnimatedModal(showOpenModal);
+  const payoutModal = useAnimatedModal(showPayoutModal);
+  const closeModal = useAnimatedModal(showCloseModal);
+  const closedSumModal = useAnimatedModal(!!closedShiftSummary);
+  const detailModal = useAnimatedModal(!!showDetailModal);
 
   // ── Focus trap refs ───────────────────────────────
-  const openPanelRef = useRef<HTMLDivElement>(null);
-  const payoutPanelRef = useRef<HTMLDivElement>(null);
-  const closePanelRef = useRef<HTMLDivElement>(null);
-  const closedSumPanelRef = useRef<HTMLDivElement>(null);
-  const detailPanelRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(openPanelRef, mOpen && !eOpen, () => { setShowOpenModal(false); setError(null); });
-  useFocusTrap(payoutPanelRef, mPayout && !ePayout, () => { setShowPayoutModal(false); setPayoutAmount(''); setPayoutReason(''); setError(null); });
-  useFocusTrap(closePanelRef, mClose && !eClose, () => { setShowCloseModal(false); setClosingBalance(''); setShiftNotes(''); setError(null); });
-  useFocusTrap(closedSumPanelRef, mClosedSum && !eClosedSum, dismissCloseSummary);
-  useFocusTrap(detailPanelRef, mDetail && !eDetail, () => setShowDetailModal(null));
+  const panelRefs = useShiftModalFocusTraps({
+    open: openModal,
+    payout: payoutModal,
+    close: closeModal,
+    closedSummary: closedSumModal,
+    detail: detailModal,
+    onEscapeOpen: () => { setShowOpenModal(false); setError(null); },
+    onEscapePayout: () => { setShowPayoutModal(false); setPayoutAmount(''); setPayoutReason(''); setError(null); },
+    onEscapeClose: () => { setShowCloseModal(false); setClosingBalance(''); setShiftNotes(''); setError(null); },
+    onEscapeClosedSummary: dismissCloseSummary,
+    onEscapeDetail: () => setShowDetailModal(null),
+  });
 
   // ── Render ────────────────────────────────────────────────────────
 
@@ -428,1094 +1804,135 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
         </Localized>
       </div>
 
-      {loading && (
-        <div className="shift-mgmt-loading-skeleton">
-          {/* Active shift card skeleton */}
-          <Card shadow="md" className="shift-mgmt-active-card">
-            <div className="shift-mgmt-active-header">
-              <Skeleton variant="block" width="7rem" height="1.25rem" />
-              <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
-                <Skeleton variant="block" width="7rem" height="2rem" />
-                <Skeleton variant="block" width="7rem" height="2rem" />
-              </div>
-            </div>
-            <div className="shift-mgmt-active-details">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="shift-mgmt-active-stat">
-                  <Skeleton variant="text" width="3rem" />
-                  <Skeleton variant="text" width="5rem" />
-                </div>
-              ))}
-            </div>
-          </Card>
-
-          {/* Table skeleton */}
-          <Card shadow="sm" className="shift-mgmt-table-card">
-            <Skeleton variant="block" width="8rem" height="1.25rem" style={{ marginBottom: 'var(--space-3)' }} />
-            <div className="shift-mgmt-table-wrap">
-              <table className="shift-mgmt-table" aria-hidden="true">
-                <thead>
-                  <tr>
-                    <Localized id="shift-table-status"><th>Status</th></Localized>
-                    <Localized id="shift-table-opened"><th>Opened</th></Localized>
-                    <Localized id="shift-table-closed"><th>Closed</th></Localized>
-                    <Localized id="shift-table-opening"><th>Opening</th></Localized>
-                    <Localized id="shift-table-counted"><th>Counted</th></Localized>
-                    <Localized id="shift-table-expected"><th>Expected</th></Localized>
-                    <Localized id="shift-table-diff"><th>Diff</th></Localized>
-                    <Localized id="shift-table-sales"><th>Sales</th></Localized>
-                    <Localized id="shift-table-actions"><th>Actions</th></Localized>
-                  </tr>
-                </thead>
-                <tbody>{Array.from({ length: 4 }).map((_, i) => (
-                    <tr key={i}>
-                      <td><Skeleton variant="block" width="3.5rem" height="1.25rem" /></td>
-                      <td><Skeleton variant="text" width="7rem" /></td>
-                      <td><Skeleton variant="text" width="7rem" /></td>
-                      <td><Skeleton variant="text" width="4rem" /></td>
-                      <td><Skeleton variant="text" width="4rem" /></td>
-                      <td><Skeleton variant="text" width="4rem" /></td>
-                      <td><Skeleton variant="text" width="4rem" /></td>
-                      <td><Skeleton variant="text" width="4rem" /></td>
-                      <td><Skeleton variant="block" width="2.5rem" height="1.25rem" /></td>
-                    </tr>
-                  ))}
-</tbody>
-              </table>
-            </div>
-          </Card>
-        </div>
-      )}
+      <ShiftLoadingSkeleton loading={loading} />
 
       {!loading && (
         <>
           {/* ── Active shift card ──────────────────────── */}
-          {activeShift && !closedShiftSummary && (
-            <Card shadow="md" className="shift-mgmt-active-card">
-              <div className="shift-mgmt-active-header">
-                <div className="shift-mgmt-active-info">
-                  <span className="shift-mgmt-active-dot" />
-                  <Localized id="shift-active-label">
-                    <span className="shift-mgmt-active-label">Active Shift</span>
-                  </Localized>
-                </div>
-                <div className="shift-mgmt-active-actions">
-                  <Localized id="shift-btn-payout">
-                    <button
-                      type="button"
-                      className="shift-mgmt-payout-btn"
-                      onClick={() => {
-                        setPayoutAmount('');
-                        setPayoutReason('');
-                        setError(null);
-                        setShowPayoutModal(true);
-                      }}
-                      aria-label={l10n.getString('shift-btn-payout-label')}
-                    >
-                      Record Payout
-                    </button>
-                  </Localized>
-                  <Localized id="shift-btn-close">
-                    <button
-                      type="button"
-                      className="shift-mgmt-close-btn"
-                      onClick={() => {
-                        setClosingBalance('');
-                        setShiftNotes('');
-                        setError(null);
-                        setShowCloseModal(true);
-                      }}
-                      aria-label={l10n.getString('shift-btn-close-label')}
-                    >
-                      Close Shift
-                    </button>
-                  </Localized>
-                </div>
-              </div>
-              <div className="shift-mgmt-active-details">
-                <div className="shift-mgmt-active-stat">
-                  <Localized id="shift-stat-since">
-                    <span className="shift-mgmt-stat-label">Since</span>
-                  </Localized>
-                  <span className="shift-mgmt-stat-value">
-                    {time(activeShift.openedAt)}
-                  </span>
-                </div>
-                <div className="shift-mgmt-active-stat">
-                  <Localized id="shift-opening-balance">
-                    <span className="shift-mgmt-stat-label">Opening Balance</span>
-                  </Localized>
-                  <span className="shift-mgmt-stat-value">
-                    {fmt(activeShift.openingBalanceMinor, currency)}
-                  </span>
-                </div>
-                <div className="shift-mgmt-active-stat">
-                  <Localized id="shift-stat-sales">
-                    <span className="shift-mgmt-stat-label">Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-stat-value">
-                    {fmt(activeShift.totalSalesMinor, currency)}
-                  </span>
-                </div>
-                <div className="shift-mgmt-active-stat">
-                  <Localized id="shift-stat-cash-sales">
-                    <span className="shift-mgmt-stat-label">Cash Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-stat-value">
-                    {fmt(activeShift.totalCashMinor, currency)}
-                  </span>
-                </div>
-                <div className="shift-mgmt-active-stat">
-                  <Localized id="shift-stat-card-sales">
-                    <span className="shift-mgmt-stat-label">Card Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-stat-value">
-                    {fmt(activeShift.totalCardMinor, currency)}
-                  </span>
-                </div>
-                <div className="shift-mgmt-active-stat">
-                  <Localized id="shift-stat-transactions">
-                    <span className="shift-mgmt-stat-label">Transactions</span>
-                  </Localized>
-                  <span className="shift-mgmt-stat-value">
-                    <Localized id={activeShift.totalSalesMinor > 0 ? 'shift-stat-active' : 'shift-stat-none'}>{activeShift.totalSalesMinor > 0 ? 'Active' : 'None'}</Localized>
-                  </span>
-                </div>
-              </div>
-            </Card>
-          )}
+          <ActiveShiftCard
+            shift={activeShift}
+            hidden={!!closedShiftSummary}
+            l10n={l10n}
+            currency={currency}
+            time={time}
+            onRecordPayout={() => {
+              setPayoutAmount('');
+              setPayoutReason('');
+              setError(null);
+              setShowPayoutModal(true);
+            }}
+            onCloseShift={() => {
+              setClosingBalance('');
+              setShiftNotes('');
+              setError(null);
+              setShowCloseModal(true);
+            }}
+          />
 
           {/* ── Unanswered active-shift read ──────────────────── */}
-          {activeShiftUnknown && !closedShiftSummary && (
-            /* The screen does NOT know whether a shift is open. That is not the
-               same claim as "none is open", so this branch is deliberately
-               separate from the banner below and offers Reload rather than Open
-               Shift -- opening here would be the exact wrong action. Reuses the
-               copy the screen already ships and the one error class it already
-               owns, so no new Fluent key and no new sheet rule. */
-            <Card shadow="sm" className="shift-mgmt-no-active">
-              <div className="shift-mgmt-no-active-content">
-                <div className="shift-mgmt-modal-error" role="alert">
-                  <Localized id="shift-load-error">
-                    <span>Failed to load shifts</span>
-                  </Localized>
-                </div>
-                {/* Direct child of the flex row so the sheet's existing
-                    `.shift-mgmt-no-active-content > button { margin-left: auto }`
-                    pushes it right with no new rule. */}
-                <Button variant="secondary" onClick={load}>
-                  <Localized id="retry"><span>Retry</span></Localized>
-                </Button>
-              </div>
-            </Card>
-          )}
+          <ActiveShiftUnknownCard
+            unknown={activeShiftUnknown}
+            hidden={!!closedShiftSummary}
+            onRetry={load}
+          />
 
           {/* ── No active shift banner ──────────────────── */}
-          {!activeShift && !activeShiftUnknown && !closedShiftSummary && (
-            <Card shadow="sm" className="shift-mgmt-no-active">
-              <div className="shift-mgmt-no-active-content">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" width="32" height="32" aria-hidden="true">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="12" y1="8" x2="12" y2="12" />
-                  <line x1="12" y1="16" x2="12.01" y2="16" />
-                </svg>
-                <div>
-                  <Localized id="shift-no-active-title">
-                    <p className="shift-mgmt-no-active-title">No active shift</p>
-                  </Localized>
-                  <Localized id="shift-no-active-sub">
-                    <p className="shift-mgmt-no-active-sub">
-                      Open a shift to start tracking cashier sessions.
-                    </p>
-                  </Localized>
-                </div>
-                <Localized id="shift-btn-open">
-                  <Button onClick={() => { setOpeningBalance(''); setError(null); setShowOpenModal(true); }}>
-                    Open Shift
-                  </Button>
-                </Localized>
-              </div>
-            </Card>
-          )}
+          <NoActiveShiftBanner
+            shift={activeShift}
+            unknown={activeShiftUnknown}
+            hidden={!!closedShiftSummary}
+            onOpenShift={() => { setOpeningBalance(''); setError(null); setShowOpenModal(true); }}
+          />
 
-          {/* ── Shifts table ────────────────────────────── */}
-          <Card shadow="sm" className="shift-mgmt-table-card">
-            <Localized id="shift-table-title">
-              <h2 className="shift-mgmt-table-title">Shift History</h2>
-            </Localized>
-
-            {/* An unanswered list read must not render the empty state: "no shifts"
-                is a claim about the store, and "we could not ask" is a different one. */}
-            {shiftsUnknown ? (
-              <div className="shift-mgmt-empty">
-                <div className="shift-mgmt-modal-error" role="alert">
-                  <Localized id="shift-load-error">
-                    <span>Failed to load shifts</span>
-                  </Localized>
-                </div>
-                <Button variant="secondary" onClick={load}>
-                  <Localized id="retry"><span>Retry</span></Localized>
-                </Button>
-              </div>
-            ) : shifts.length === 0 ? (
-              <div className="shift-mgmt-empty">
-                <EmptyState
-                  icon={<NoShiftsIcon />}
-                  title={requiredLocalized(l10n, 'shift-empty')}
-                />
-              </div>
-            ) : (
-              <div className="shift-mgmt-table-wrap">
-                <table className="shift-mgmt-table" aria-label={l10n.getString('shift-table-label')}>
-                  <thead>
-                    <tr>
-                      <Localized id="shift-table-status"><th>Status</th></Localized>
-                      <Localized id="shift-table-opened"><th>Opened</th></Localized>
-                      <Localized id="shift-table-closed"><th>Closed</th></Localized>
-                      <Localized id="shift-table-opening"><th>Opening</th></Localized>
-                      <Localized id="shift-table-counted"><th>Counted</th></Localized>
-                      <Localized id="shift-table-expected"><th>Expected</th></Localized>
-                      <Localized id="shift-table-diff"><th>Diff</th></Localized>
-                      <Localized id="shift-table-sales"><th>Sales</th></Localized>
-                      <Localized id="shift-table-actions"><th>Actions</th></Localized>
-                    </tr>
-                  </thead>
-                  <tbody>{shifts.map((s) => {
-                      const diff = s.cashDifferenceMinor;
-                      const diffClass =
-                        diff !== null && diff < 0
-                          ? 'shift-mgmt-diff--negative'
-                          : diff !== null && diff > 0
-                            ? 'shift-mgmt-diff--positive'
-                            : '';
-                      return (
-                        <tr key={s.id} className={s.status === 'open' ? 'shift-mgmt-row--open' : ''}>
-                          <td>
-                            <span className={`shift-mgmt-status-badge shift-mgmt-status-badge--${s.status}`}>
-                              <Localized id={s.status === 'open' ? 'shift-status-open' : 'shift-status-closed'}>
-                                <span>{s.status === 'open' ? 'Open' : 'Closed'}</span>
-                              </Localized>
-                            </span>
-                          </td>
-                          <td className="shift-mgmt-cell-date">{dateTime(s.openedAt)}</td>
-                          <td className="shift-mgmt-cell-date">
-                            {s.closedAt ? dateTime(s.closedAt) : '—'}
-                          </td>
-                          <td className="shift-mgmt-cell-mono">{fmt(s.openingBalanceMinor, currency)}</td>
-                          <td className="shift-mgmt-cell-mono">
-                            {s.closingBalanceMinor !== null ? fmt(s.closingBalanceMinor, currency) : '—'}
-                          </td>
-                          <td className="shift-mgmt-cell-mono">
-                            {s.expectedCashMinor !== null ? fmt(s.expectedCashMinor, currency) : '—'}
-                          </td>
-                          <td className={`shift-mgmt-cell-mono ${diffClass}`}>
-                            {diff !== null ? fmt(diff, currency) : '—'}
-                            {diff !== null && diff !== 0 && (
-                              <span className="shift-mgmt-tag">
-                                <Localized id={diff > 0 ? 'shift-tag-over' : 'shift-tag-short'}>
-                                  <span>{diff > 0 ? 'Over' : 'Short'}</span>
-                                </Localized>
-                              </span>
-                            )}
-                          </td>
-                          <td className="shift-mgmt-cell-mono">{fmt(s.totalSalesMinor, currency)}</td>
-                          <td>
-                            <Localized id="shift-btn-view">
-                              <button
-                                type="button"
-                                className="shift-mgmt-view-btn"
-                                onClick={() => setShowDetailModal(s)}
-                                aria-label={l10n.getString('shift-btn-view')}
-                              >
-                                View
-                              </button>
-                            </Localized>
-                          </td>
-                        </tr>
-                      );
-                    })}
-</tbody>
-                </table>
-              </div>
-            )}
-          </Card>
+          {/* ── Shifts table ───────────────────────────── */}
+          <ShiftHistoryCard
+            shifts={shifts}
+            shiftsUnknown={shiftsUnknown}
+            l10n={l10n}
+            currency={currency}
+            dateTime={dateTime}
+            onView={setShowDetailModal}
+            onRetry={load}
+          />
         </>
       )}
 
       {/* ── Open Shift Modal ──────────────────────────── */}
-      {mOpen && (
-        <div className={`shift-mgmt-overlay${eOpen ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-open-label')}>
-          <div ref={openPanelRef} className={`shift-mgmt-modal${eOpen ? ' shift-modal-exit' : ''}`}>
-            <div className="shift-mgmt-modal-header">
-              <Localized id="shift-modal-open-title">
-                <h2>Open Shift</h2>
-              </Localized>
-              <button
-                type="button"
-                className="shift-mgmt-modal-close"
-                onClick={() => setShowOpenModal(false)}
-                aria-label={l10n.getString('close')}
-                disabled={saving}
-              >
-                &times;
-              </button>
-            </div>
-            <div className="shift-mgmt-modal-body">
-              {error && (
-                <div className="shift-mgmt-modal-error" role="alert">{error}</div>
-              )}
-              <div className="shift-mgmt-field shift-mgmt-field--horizontal">
-                {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
-                <label htmlFor="open-balance" className="shift-mgmt-label">
-                  <Localized id="shift-open-balance-label">
-                    <span>Opening balance</span>
-                  </Localized>
-                </label>
-                <Localized id="shift-open-balance-placeholder" attrs={{ placeholder: true }}>
-                  <input
-                    id="open-balance"
-                    type="number"
-                    step="any"
-                    className="shift-mgmt-input"
-                    min="0"
-                    value={openingBalance}
-                    onChange={(e) => setOpeningBalance(e.target.value)}
-                    aria-label={l10n.getString('shift-field-opening-balance')}
-                    disabled={saving}
-                  />
-                </Localized>
-              </div>
-            </div>
-            <div className="shift-mgmt-modal-actions">
-              <Localized id="shift-btn-cancel">
-                <Button variant="ghost" onClick={() => setShowOpenModal(false)} disabled={saving}>
-                  Cancel
-                </Button>
-              </Localized>
-              <Localized id="shift-btn-open">
-                <Button variant="primary" onClick={handleOpenShift} loading={saving}>
-                  Open Shift
-                </Button>
-              </Localized>
-            </div>
-          </div>
-        </div>
-      )}
+      <OpenShiftModal
+        phase={openModal}
+        panelRef={panelRefs.openPanelRef}
+        l10n={l10n}
+        error={error}
+        saving={saving}
+        openingBalance={openingBalance}
+        onOpeningBalanceChange={setOpeningBalance}
+        onClose={() => setShowOpenModal(false)}
+        onSubmit={handleOpenShift}
+      />
 
       {/* ── Payout Modal ─────────────────────────────── */}
-      {mPayout && activeShift && (
-        <div className={`shift-mgmt-overlay${ePayout ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-payout-label')}>
-          <div ref={payoutPanelRef} className={`shift-mgmt-modal${ePayout ? ' shift-modal-exit' : ''}`}>
-            <div className="shift-mgmt-modal-header">
-              <Localized id="shift-modal-payout-title">
-                <h2>Record Cash Payout</h2>
-              </Localized>
-              <button
-                type="button"
-                className="shift-mgmt-modal-close"
-                onClick={() => setShowPayoutModal(false)}
-                aria-label={l10n.getString('close')}
-                disabled={saving}
-              >
-                &times;
-              </button>
-            </div>
-            <div className="shift-mgmt-modal-body">
-              {error && (
-                <div className="shift-mgmt-modal-error" role="alert">{error}</div>
-              )}
-              <Localized id="shift-payout-hint">
-                <p className="shift-mgmt-payout-hint">
-                  Record cash removed from the drawer (safe drop, manager pickup, etc.).
-                </p>
-              </Localized>
-              <div className="shift-mgmt-field shift-mgmt-field--horizontal">
-                {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
-                <label htmlFor="payout-amount" className="shift-mgmt-label">
-                  <Localized id="shift-payout-amount-label">
-                    <span>Amount</span>
-                  </Localized>
-                </label>
-                <Localized id="shift-payout-amount-placeholder" attrs={{ placeholder: true }}>
-                  <input
-                    id="payout-amount"
-                    type="number"
-                    step="any"
-                    className="shift-mgmt-input"
-                    min="1"
-                    placeholder={minorUnitExponent(currency) > 0 ? "e.g. 200.00" : "e.g. 200000"}
-                    value={payoutAmount}
-                    onChange={(e) => setPayoutAmount(e.target.value)}
-                    aria-label={l10n.getString('shift-field-payout-amount')}
-                    disabled={saving}
-                  />
-                </Localized>
-              </div>
-              <div className="shift-mgmt-field shift-mgmt-field--horizontal">
-                {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
-                <label htmlFor="payout-reason" className="shift-mgmt-label">
-                  <Localized id="shift-payout-reason-label">
-                    <span>Reason</span>
-                  </Localized>
-                </label>
-                <Localized id="shift-payout-reason-placeholder" attrs={{ placeholder: true }}>
-                  <input
-                    id="payout-reason"
-                    type="text"
-                    className="shift-mgmt-input"
-                    placeholder="e.g. bank drop, manager pickup"
-                    value={payoutReason}
-                    onChange={(e) => setPayoutReason(e.target.value)}
-                    aria-label={l10n.getString('shift-field-payout-reason')}
-                    disabled={saving}
-                  />
-                </Localized>
-              </div>
-            </div>
-            <div className="shift-mgmt-modal-actions">
-              <Localized id="shift-btn-cancel">
-                <Button variant="ghost" onClick={() => setShowPayoutModal(false)} disabled={saving}>
-                  Cancel
-                </Button>
-              </Localized>
-              <Localized id="shift-btn-payout">
-                <Button
-                  variant="primary"
-                  onClick={handleCreatePayout}
-                  loading={saving}
-                  disabled={parsedPayout === null || parsedPayout <= 0}
-                >
-                  Record Payout
-                </Button>
-              </Localized>
-            </div>
-          </div>
-        </div>
-      )}
+      <PayoutModal
+        phase={payoutModal}
+        panelRef={panelRefs.payoutPanelRef}
+        hasActiveShift={!!activeShift}
+        l10n={l10n}
+        error={error}
+        saving={saving}
+        currency={currency}
+        payoutAmount={payoutAmount}
+        payoutReason={payoutReason}
+        parsedPayout={parsedPayout}
+        onAmountChange={setPayoutAmount}
+        onReasonChange={setPayoutReason}
+        onClose={() => setShowPayoutModal(false)}
+        onSubmit={handleCreatePayout}
+      />
 
       {/* ── Close Shift Modal ─────────────────────────── */}
-      {mClose && activeShift && (
-        <div className={`shift-mgmt-overlay${eClose ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-close-label')}>
-          <div ref={closePanelRef} className={`shift-mgmt-modal shift-mgmt-modal--wide${eClose ? ' shift-modal-exit' : ''}`}>
-            <div className="shift-mgmt-modal-header">
-              <Localized id="shift-modal-close-title">
-                <h2>Close Shift</h2>
-              </Localized>
-              <button
-                type="button"
-                className="shift-mgmt-modal-close"
-                onClick={() => setShowCloseModal(false)}
-                aria-label={l10n.getString('close')}
-                disabled={saving}
-              >
-                &times;
-              </button>
-            </div>
-            <div className="shift-mgmt-modal-body">
-              {error && (
-                <div className="shift-mgmt-modal-error" role="alert">{error}</div>
-              )}
-
-              {/* Reconciliation breakdown */}
-              <div className="shift-mgmt-recon">
-                <Localized id="shift-recon-title">
-                  <h3 className="shift-mgmt-recon-title">Cash Reconciliation</h3>
-                </Localized>
-                {/* Every figure below is one of the terms the backend close actually
-                    uses, and the total is the backend's own figure. Deriving any of
-                    them here is how this modal used to print 600 000 for a drawer the
-                    close would record at 750 000 (SHIFT-EXPECTED-CASH-MISSING-TERMS-01). */}
-                {expectedCash ? (
-                  <>
-                    <div className="shift-mgmt-recon-row">
-                      <Localized id="shift-recon-opening">
-                        <span>Opening balance</span>
-                      </Localized>
-                      <span className="shift-mgmt-cell-mono">{fmt(expectedCash.openingBalanceMinor, currency)}</span>
-                    </div>
-                    <div className="shift-mgmt-recon-row">
-                      <Localized id="shift-recon-cash-sales">
-                        <span>+ Cash sales</span>
-                      </Localized>
-                      <span className="shift-mgmt-cell-mono">{fmt(expectedCash.totalCashMinor, currency)}</span>
-                    </div>
-                    <div className="shift-mgmt-recon-row" data-testid="shift-recon-receivable-cash">
-                      <Localized id="shift-recon-receivable-cash">
-                        <span>+ Kasbon cash collected</span>
-                      </Localized>
-                      <span className="shift-mgmt-cell-mono">{fmt(expectedCash.receivableCashMinor, currency)}</span>
-                    </div>
-                    <div className="shift-mgmt-recon-row" data-testid="shift-recon-cash-refunds">
-                      <Localized id="shift-recon-cash-refunds">
-                        <span>− Cash refunds</span>
-                      </Localized>
-                      <span className="shift-mgmt-cell-mono">−{fmt(expectedCash.cashRefundsMinor, currency)}</span>
-                    </div>
-                    <div className="shift-mgmt-recon-row">
-                      <Localized id="shift-recon-payouts">
-                        <span>− Payouts</span>
-                      </Localized>
-                      <span className="shift-mgmt-cell-mono">−{fmt(expectedCash.totalPayoutsMinor, currency)}</span>
-                    </div>
-                    <div className="shift-mgmt-recon-row shift-mgmt-recon-row--total" data-testid="shift-recon-expected-cash">
-                      <Localized id="shift-recon-expected">
-                        <span>Expected in drawer</span>
-                      </Localized>
-                      <span className="shift-mgmt-cell-mono">{fmt(expectedCash.expectedCashMinor, currency)}</span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    {expectedCashFailed && (
-                      <div className="shift-mgmt-modal-error" role="alert" data-testid="shift-recon-expected-unavailable">
-                        {l10n.getString('shift-recon-expected-unavailable')}
-                      </div>
-                    )}
-                    <div className="shift-mgmt-recon-row shift-mgmt-recon-row--total" data-testid="shift-recon-expected-cash">
-                      <Localized id="shift-recon-expected">
-                        <span>Expected in drawer</span>
-                      </Localized>
-                      {/* No number: the two terms this screen cannot read (kasbon
-                          collections, cash refunds) are exactly the ones that make a
-                          derived figure wrong, and the cashier counts against this. */}
-                      <span className="shift-mgmt-cell-mono" aria-label={l10n.getString('shift-recon-expected-unavailable-short')}>—</span>
-                    </div>
-                  </>
-                )}
-                <div className="shift-mgmt-recon-divider" />
-                <div className="shift-mgmt-close-info-row">
-                  <Localized id="shift-recon-opened">
-                    <span>Shift opened</span>
-                  </Localized>
-                  <span>{dateTime(activeShift.openedAt)}</span>
-                </div>
-                <div className="shift-mgmt-close-info-row">
-                  <Localized id="shift-recon-sales">
-                    <span>Sales this shift</span>
-                  </Localized>
-                  <span>{fmt(activeShift.totalSalesMinor, currency)}</span>
-                </div>
-              </div>
-
-              <div className="shift-mgmt-field shift-mgmt-field--horizontal">
-                {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
-                <label htmlFor="close-balance" className="shift-mgmt-label">
-                  <Localized id="shift-close-counted-label">
-                    <span>Counted cash in drawer</span>
-                  </Localized>
-                </label>
-                <Localized id="shift-close-counted-placeholder" attrs={{ placeholder: true }}>
-                  <input
-                    id="close-balance"
-                    type="number"
-                    step="any"
-                    className="shift-mgmt-input"
-                    min="0"
-                    placeholder={minorUnitExponent(currency) > 0 ? "e.g. 150.00" : "e.g. 150000"}
-                    value={closingBalance}
-                    onChange={(e) => setClosingBalance(e.target.value)}
-                    aria-label={l10n.getString('shift-field-closing-balance')}
-                    disabled={saving}
-                  />
-                </Localized>
-              </div>
-
-              <div className="shift-mgmt-field shift-mgmt-field--horizontal">
-                {/* eslint-disable-next-line jsx-a11y/label-has-associated-control -- @fluent/react Localized wrapper */}
-                <label htmlFor="close-notes" className="shift-mgmt-label">
-                  <Localized id="shift-close-notes-label">
-                    <span>Notes (optional)</span>
-                  </Localized>
-                </label>
-                <Localized id="shift-close-notes-placeholder" attrs={{ placeholder: true }}>
-                  <textarea
-                    id="close-notes"
-                    className="shift-mgmt-textarea"
-                    rows={2}
-                    placeholder="Any notes about this shift…"
-                    value={shiftNotes}
-                    onChange={(e) => setShiftNotes(e.target.value)}
-                    aria-label={l10n.getString('shift-field-notes')}
-                    disabled={saving}
-                  />
-                </Localized>
-              </div>
-            </div>
-            <div className="shift-mgmt-modal-actions">
-              <Localized id="shift-btn-cancel">
-                <Button variant="ghost" onClick={() => setShowCloseModal(false)} disabled={saving}>
-                  Cancel
-                </Button>
-              </Localized>
-              <Localized id="shift-btn-close">
-                <Button
-                  variant="primary"
-                  onClick={handleCloseShift}
-                  loading={saving}
-                  disabled={
-                    !closingBalance.trim() ||
-                    parseBalanceInput(closingBalance.trim(), currency) === null ||
-                    (parseBalanceInput(closingBalance.trim(), currency) ?? -1) < 0
-                  }
-                >
-                  Close Shift
-                </Button>
-              </Localized>
-            </div>
-          </div>
-        </div>
-      )}
+      <CloseShiftModal
+        phase={closeModal}
+        panelRef={panelRefs.closePanelRef}
+        l10n={l10n}
+        error={error}
+        saving={saving}
+        activeShift={activeShift}
+        currency={currency}
+        expectedCash={expectedCash}
+        expectedCashFailed={expectedCashFailed}
+        dateTime={dateTime}
+        closingBalance={closingBalance}
+        shiftNotes={shiftNotes}
+        onClosingBalanceChange={setClosingBalance}
+        onShiftNotesChange={setShiftNotes}
+        onClose={() => setShowCloseModal(false)}
+        onSubmit={handleCloseShift}
+      />
 
       {/* ── Closed Shift Summary ──────────────────────── */}
-      {mClosedSum && closedShiftSummary && (
-        <div className={`shift-mgmt-overlay${eClosedSum ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-closed-label')}>
-          <div ref={closedSumPanelRef} className={`shift-mgmt-modal${eClosedSum ? ' shift-modal-exit' : ''}`}>
-            <div className="shift-mgmt-modal-header">
-              <Localized id="shift-modal-closed-title">
-                <h2>Shift Closed</h2>
-              </Localized>
-            </div>
-            <div className="shift-mgmt-modal-body">
-              {(() => {
-                if (!closedShiftSummary) return null;
-                const s = closedShiftSummary;
-                return (
-                  <>
-              <div className="shift-mgmt-summary-grid">
-                <div className="shift-mgmt-summary-item">
-                  <Localized id="shift-summary-total-sales">
-                    <span className="shift-mgmt-summary-label">Total Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-summary-value">{fmt(s.totalSalesMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-summary-item">
-                  <Localized id="shift-summary-cash-sales">
-                    <span className="shift-mgmt-summary-label">Cash Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-summary-value">{fmt(s.totalCashMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-summary-item">
-                  <Localized id="shift-summary-card-sales">
-                    <span className="shift-mgmt-summary-label">Card Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-summary-value">{fmt(s.totalCardMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-summary-item">
-                  <Localized id="shift-summary-expected-cash">
-                    <span className="shift-mgmt-summary-label">Expected Cash</span>
-                  </Localized>
-                  <span className="shift-mgmt-summary-value">
-                    {s.expectedCashMinor !== null ? fmt(s.expectedCashMinor, currency) : '—'}
-                  </span>
-                </div>
-                <div className="shift-mgmt-summary-item">
-                  <Localized id="shift-summary-counted">
-                    <span className="shift-mgmt-summary-label">Counted</span>
-                  </Localized>
-                  <span className="shift-mgmt-summary-value">
-                    {s.closingBalanceMinor !== null ? fmt(s.closingBalanceMinor, currency) : '—'}
-                  </span>
-                </div>
-                <div className="shift-mgmt-summary-item">
-                  <Localized id="shift-summary-difference">
-                    <span className="shift-mgmt-summary-label">Difference</span>
-                  </Localized>
-                  <span className={`shift-mgmt-summary-value ${
-                    s.cashDifferenceMinor !== null && s.cashDifferenceMinor < 0
-                      ? 'shift-mgmt-diff--negative'
-                      : s.cashDifferenceMinor !== null && s.cashDifferenceMinor > 0
-                        ? 'shift-mgmt-diff--positive'
-                        : ''
-                  }`}>
-                    {s.cashDifferenceMinor !== null ? fmt(s.cashDifferenceMinor, currency) : '—'}
-                    {s.cashDifferenceMinor !== null && s.cashDifferenceMinor !== 0 && (
-                      <span className="shift-mgmt-tag">
-                        <Localized id={s.cashDifferenceMinor > 0 ? 'shift-tag-over' : 'shift-tag-short'}>
-                          <span>{s.cashDifferenceMinor > 0 ? 'Over' : 'Short'}</span>
-                        </Localized>
-                      </span>
-                    )}
-                  </span>
-                </div>
-              </div>
-
-              {s.notes && (
-                <div className="shift-mgmt-summary-notes">
-                  <Localized id="shift-summary-notes">
-                    <span className="shift-mgmt-summary-label">Notes</span>
-                  </Localized>
-                  <p>{s.notes}</p>
-                </div>
-              )}
-                  </>
-                );
-              })()}
-            </div>
-            <div className="shift-mgmt-modal-actions">
-              <Localized id="shift-btn-done">
-                <Button variant="primary" onClick={dismissCloseSummary}>
-                  Done
-                </Button>
-              </Localized>
-            </div>
-          </div>
-        </div>
-      )}
+      <ClosedShiftSummaryModal
+        phase={closedSumModal}
+        panelRef={panelRefs.closedSumPanelRef}
+        l10n={l10n}
+        currency={currency}
+        summary={closedShiftSummary}
+        onDone={dismissCloseSummary}
+      />
 
       {/* ── Shift Detail Modal ────────────────────────── */}
-      {mDetail && showDetailModal && (() => {
-        if (!showDetailModal) return null;
-        const s = showDetailModal;
-        return (
-        <div className={`shift-mgmt-overlay${eDetail ? ' shift-overlay-exit' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('shift-modal-detail-label')}>
-          <div ref={detailPanelRef} className={`shift-mgmt-modal shift-mgmt-modal--wide${eDetail ? ' shift-modal-exit' : ''}`}>
-            <div className="shift-mgmt-modal-header">
-              <Localized id="shift-modal-detail-title">
-                <h2>Shift Details</h2>
-              </Localized>
-              <button
-                type="button"
-                className="shift-mgmt-modal-close"
-                onClick={() => setShowDetailModal(null)}
-                aria-label={l10n.getString('close')}
-              >
-                &times;
-              </button>
-            </div>
-            <div className="shift-mgmt-modal-body">
-              <div className="shift-mgmt-detail-grid">
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-status">
-                    <span>Status</span>
-                  </Localized>
-                  <span className={`shift-mgmt-status-badge shift-mgmt-status-badge--${s.status}`}>
-                    <Localized id={s.status === 'open' ? 'shift-status-open' : 'shift-status-closed'}>
-                      <span>{s.status === 'open' ? 'Open' : 'Closed'}</span>
-                    </Localized>
-                  </span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-opened">
-                    <span>Opened</span>
-                  </Localized>
-                  <span>{dateTime(s.openedAt)}</span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-closed">
-                    <span>Closed</span>
-                  </Localized>
-                  <span>{s.closedAt ? dateTime(s.closedAt) : '—'}</span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-opening-balance">
-                    <span>Opening Balance</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(s.openingBalanceMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-closing-balance">
-                    <span>Closing Balance</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">
-                    {s.closingBalanceMinor !== null ? fmt(s.closingBalanceMinor, currency) : '—'}
-                  </span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-expected-cash">
-                    <span>Expected Cash</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">
-                    {s.expectedCashMinor !== null ? fmt(s.expectedCashMinor, currency) : '—'}
-                  </span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-difference">
-                    <span>Difference</span>
-                  </Localized>
-                  <span className={`shift-mgmt-cell-mono ${
-                    s.cashDifferenceMinor !== null && s.cashDifferenceMinor < 0
-                      ? 'shift-mgmt-diff--negative'
-                      : s.cashDifferenceMinor !== null && s.cashDifferenceMinor > 0
-                        ? 'shift-mgmt-diff--positive'
-                        : ''
-                  }`}>
-                    {s.cashDifferenceMinor !== null ? fmt(s.cashDifferenceMinor, currency) : '—'}
-                    {s.cashDifferenceMinor !== null && s.cashDifferenceMinor !== 0 && (
-                      <span className="shift-mgmt-tag">
-                        <Localized id={s.cashDifferenceMinor > 0 ? 'shift-tag-over' : 'shift-tag-short'}>
-                          <span>{s.cashDifferenceMinor > 0 ? 'Over' : 'Short'}</span>
-                        </Localized>
-                      </span>
-                    )}
-                  </span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-total-sales">
-                    <span>Total Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(s.totalSalesMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-cash-sales">
-                    <span>Cash Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(s.totalCashMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-card-sales">
-                    <span>Card Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(s.totalCardMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-other-sales">
-                    <span>Other Sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(s.totalOtherMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-voids">
-                    <span>Voids</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(s.totalVoidsMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-detail-row">
-                  <Localized id="shift-detail-refunds">
-                    <span>Refunds</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(s.totalRefundsMinor, currency)}</span>
-                </div>
-              </div>
-
-              {/* ── Shift Report sections ──────────────── */}
-              {reportLoading && (
-                <div className="shift-mgmt-report-skeleton" aria-hidden="true">
-                  <Skeleton variant="block" width="8rem" height="0.875rem" style={{ marginBottom: 'var(--space-2)' }} />
-                  {Array.from({ length: 4 }, (_, i) => (
-                    <div key={i} className="shift-mgmt-report-skeleton-row">
-                      <Skeleton width="40%" height="0.75rem" />
-                      <Skeleton width="30%" height="0.75rem" />
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* ── Unanswered report read ──────────────────── */}
-              {reportUnknown && !reportLoading && (
-                <div className="shift-mgmt-report-unknown" role="alert">
-                  <Localized id="shift-report-unknown">
-                    <span>Could not load this shift report</span>
-                  </Localized>
-                  {/* A DIRECT child of the flex row, so the `> button` rule in
-                      .shift-mgmt-report-unknown pushes the retry right without
-                      a wrapper. The round-9 banner is the same shape, in its own
-                      class -- the rule is per-class, not inherited. */}
-                  <Button variant="secondary" onClick={retryReportRead}>
-                    <Localized id="retry">
-                      <span>Retry</span>
-                    </Localized>
-                  </Button>
-                </div>
-              )}
-
-              {shiftReport && !reportLoading && (
-                <>
-                  {/* Payment breakdown */}
-                  {shiftReport.paymentBreakdown.length > 0 && (
-                    <div className="shift-mgmt-report-section">
-                      <Localized id="shift-report-payment-breakdown">
-                        <h3 className="shift-mgmt-report-title">Payment Breakdown</h3>
-                      </Localized>
-                      <div className="shift-mgmt-report-table">
-                        <div className="shift-mgmt-report-table-header">
-                          <Localized id="shift-report-col-method">
-                            <span>Method</span>
-                          </Localized>
-                          <Localized id="shift-report-col-transactions">
-                            <span>Transactions</span>
-                          </Localized>
-                          <Localized id="shift-report-col-total">
-                            <span>Total</span>
-                          </Localized>
-                        </div>
-                        {shiftReport.paymentBreakdown.map((pmt) => (
-                          <div key={pmt.method} className="shift-mgmt-report-row">
-                            <span>{pmt.method.charAt(0).toUpperCase() + pmt.method.slice(1)}</span>
-                            <span className="shift-mgmt-cell-mono">{pmt.count}</span>
-                            <span className="shift-mgmt-cell-mono">{fmt(pmt.totalMinor, currency)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Hourly breakdown */}
-                  {shiftReport.hourlyBreakdown.length > 0 && (
-                    <div className="shift-mgmt-report-section">
-                      <Localized id="shift-report-hourly-sales">
-                        <h3 className="shift-mgmt-report-title">Hourly Sales</h3>
-                      </Localized>
-                      <div className="shift-mgmt-report-table">
-                        <div className="shift-mgmt-report-table-header">
-                          <Localized id="shift-report-col-hour">
-                            <span>Hour</span>
-                          </Localized>
-                          <Localized id="shift-report-col-sales">
-                            <span>Sales</span>
-                          </Localized>
-                          <Localized id="shift-report-col-total">
-                            <span>Total</span>
-                          </Localized>
-                        </div>
-                        {shiftReport.hourlyBreakdown.map((h) => (
-                          <div key={h.hour} className="shift-mgmt-report-row">
-                            <span>{String(h.hour).padStart(2, '0')}:00</span>
-                            <span className="shift-mgmt-cell-mono">{h.saleCount}</span>
-                            <span className="shift-mgmt-cell-mono">{fmt(h.totalMinor, currency)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Counts summary */}
-                  {(shiftReport.saleCount > 0 || shiftReport.voidCount > 0 || shiftReport.refundCount > 0) && (
-                    <div className="shift-mgmt-report-section">
-                      <Localized id="shift-report-transaction-summary">
-                        <h3 className="shift-mgmt-report-title">Transaction Summary</h3>
-                      </Localized>
-                      <div className="shift-mgmt-report-table">
-                        <div className="shift-mgmt-report-table-header">
-                          <Localized id="shift-report-col-type">
-                            <span>Type</span>
-                          </Localized>
-                          <Localized id="shift-report-col-count">
-                            <span>Count</span>
-                          </Localized>
-                        </div>
-                        <div className="shift-mgmt-report-row">
-                          <Localized id="shift-report-completed-sales">
-                            <span>Completed sales</span>
-                          </Localized>
-                          <span className="shift-mgmt-cell-mono">{shiftReport.saleCount}</span>
-                        </div>
-                        <div className="shift-mgmt-report-row">
-                          <Localized id="shift-report-voids">
-                            <span>Voids</span>
-                          </Localized>
-                          <span className="shift-mgmt-cell-mono">{shiftReport.voidCount}</span>
-                        </div>
-                        <div className="shift-mgmt-report-row">
-                          <Localized id="shift-report-refunds">
-                            <span>Refunds</span>
-                          </Localized>
-                          <span className="shift-mgmt-cell-mono">{shiftReport.refundCount}</span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Gross profit summary (HPP) */}
-                  {shiftReport.saleCount > 0 && (
-                    <div className="shift-mgmt-report-section">
-                      <Localized id="shift-report-gross-profit">
-                        <h3 className="shift-mgmt-report-title">Gross Profit</h3>
-                      </Localized>
-                      <div className="shift-mgmt-report-table">
-                        <div className="shift-mgmt-report-table-header">
-                          <Localized id="shift-report-col-metric">
-                            <span>Metric</span>
-                          </Localized>
-                          <Localized id="shift-report-col-total">
-                            <span>Total</span>
-                          </Localized>
-                        </div>
-                        <div className="shift-mgmt-report-row">
-                          <Localized id="shift-report-cogs">
-                            <span>Cost of Goods Sold (HPP)</span>
-                          </Localized>
-                          <span className="shift-mgmt-cell-mono">{fmt(shiftReport.cogsMinor, currency)}</span>
-                        </div>
-                        <div className="shift-mgmt-report-row">
-                          <Localized id="shift-report-gross-profit-value">
-                            <span>Gross Profit</span>
-                          </Localized>
-                          <span className={`shift-mgmt-cell-mono${shiftReport.grossProfitMinor < 0 ? ' shift-mgmt-cell-negative' : ''}`}>{fmt(shiftReport.grossProfitMinor, currency)}</span>
-                        </div>
-                        <div className="shift-mgmt-report-row">
-                          <Localized id="shift-report-gross-margin-pct">
-                            <span>Gross Margin</span>
-                          </Localized>
-                          <span className="shift-mgmt-cell-mono">{(shiftReport.grossMarginPercent ?? 0).toFixed(1)}%</span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Cash payouts */}
-                  {shiftReport.cashPayouts.length > 0 && (
-                    <div className="shift-mgmt-report-section">
-                      <Localized id="shift-report-cash-payouts">
-                        <h3 className="shift-mgmt-report-title">Cash Payouts (Safe Drops)</h3>
-                      </Localized>
-                      <div className="shift-mgmt-report-table">
-                        <div className="shift-mgmt-report-table-header">
-                          <Localized id="shift-report-col-amount">
-                            <span>Amount</span>
-                          </Localized>
-                          <Localized id="shift-report-col-reason">
-                            <span>Reason</span>
-                          </Localized>
-                          <Localized id="shift-report-col-time">
-                            <span>Time</span>
-                          </Localized>
-                        </div>
-                        {shiftReport.cashPayouts.map((p) => (
-                          <div key={p.id} className="shift-mgmt-report-row">
-                            <span className="shift-mgmt-cell-mono">{fmt(p.amountMinor, currency)}</span>
-                            <span>{p.reason}</span>
-                            <span className="shift-mgmt-cell-date">{time(p.createdAt)}</span>
-                          </div>
-                        ))}
-                        <div className="shift-mgmt-report-row shift-mgmt-report-row--total">
-                          <span className="shift-mgmt-cell-mono">
-                            <Localized id="shift-report-total">
-                              <strong>Total: </strong>
-                            </Localized>
-                            {fmt(
-                              shiftReport.cashPayouts.reduce((s, p) => s + p.amountMinor, 0),
-                              currency,
-                            )}
-                          </span>
-                          <span />
-                          <span />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-
-              {s.notes && (
-                <div className="shift-mgmt-summary-notes">
-                  <Localized id="shift-detail-notes">
-                    <span className="shift-mgmt-summary-label">Notes</span>
-                  </Localized>
-                  <p>{s.notes}</p>
-                </div>
-              )}
-            </div>
-            <div className="shift-mgmt-modal-actions">
-              <Localized id="close">
-                <Button variant="ghost" onClick={() => setShowDetailModal(null)}>
-                  Close
-                </Button>
-              </Localized>
-            </div>
-          </div>
-        </div>
-        );
-      })()}
+      <ShiftDetailModal
+        phase={detailModal}
+        panelRef={panelRefs.detailPanelRef}
+        l10n={l10n}
+        currency={currency}
+        dateTime={dateTime}
+        time={time}
+        shift={showDetailModal}
+        report={shiftReport}
+        reportLoading={reportLoading}
+        reportUnknown={reportUnknown}
+        onRetryReport={retryReportRead}
+        onClose={() => setShowDetailModal(null)}
+      />
     </div>
   );
 }

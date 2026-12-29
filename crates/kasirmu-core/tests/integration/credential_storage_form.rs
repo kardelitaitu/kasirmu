@@ -63,7 +63,7 @@
 //! The paragraph above used to claim `looks_like_ciphertext` was "the only
 //! shape predicate in the codebase". It never was, and by round 34 there were
 //! FOUR private copies: `crates/kasirmu-crypto/src/lib.rs:1628`
-//! (`looks_like_ciphertext`), `platform/core/src/settings/typed.rs:966`
+//! (`looks_like_ciphertext`), `platform/core/src/settings/typed.rs:986`
 //! (`has_ciphertext_shape`), and
 //! `crates/kasirmu-cli/src/commands/credential_settings.rs:217`
 //! (`looks_like_ciphertext_shape`), plus this file's own `:158` copy — all

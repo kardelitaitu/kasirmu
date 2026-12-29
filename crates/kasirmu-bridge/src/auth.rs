@@ -1417,11 +1417,11 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
         // clock. Doing so was the exact bypass MSL-32 closed one layer down:
         // `compute_max_ledger_timestamp` propagates its read errors precisely so a
         // failure is not answered with `Utc::now()` (see its MSL-32 note at
-        // `crates/kasirmu-core/src/subscription.rs:599-606`, "the guard would then compare the OS clock
+        // `crates/kasirmu-core/src/subscription.rs:601-608`, "the guard would then compare the OS clock
         // against itself and pass"), and every core caller fails CLOSED on that
         // error — `is_within_grace_period_for_connection` -> `false`,
-        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:1027`;
-        // grace at `:731`).
+        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:1033`;
+        // grace at `:733`).
         // The `.unwrap_or_else(|_| Utc::now())` here undid that at the outermost
         // caller, where a tenant with a rolled-back OS clock would never enter the
         // window and the re-auth verdict would never reach the device.
@@ -1602,7 +1602,7 @@ fn account_is_live(ctx: &BridgeCtx<'_>, user_id: &str) -> bool {
 ///
 /// The grant is a *downgrade* of an existing session, not an authentication,
 /// so a busy identity DB must not become a new failure mode: failing open
-/// (see [`account_is_live`]) is not a hole, as the ticket only reaches the
+/// (see `account_is_live`) is not a hole, as the ticket only reaches the
 /// picker and `create_session` re-derives live authority on the next step.
 ///
 /// # Errors

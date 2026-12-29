@@ -84,7 +84,7 @@ fn fail_closed_projects_free_unavailable() {
     assert_eq!(e.tier, SubscriptionTier::Free);
     assert_eq!(e.state, SubscriptionLifecycleState::Unavailable);
     assert!(!e.loaded);
-    assert!(e.addons.is_empty());
+    assert_eq!(e.addons, [] as [std::string::String; 0]);
     assert!(!e.supports_qris());
     assert!(!e.supports_analytics());
     assert!(!e.supports_loyalty());

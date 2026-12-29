@@ -1420,27 +1420,27 @@ fn addons_parses_json_array() {
 #[test]
 fn addons_empty_payload_returns_empty_vec() {
     let sub = sub_with_payload("");
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
 }
 
 #[test]
 fn addons_no_addons_key_returns_empty_vec() {
     let payload = r#"{"tier":"plus"}"#;
     let sub = sub_with_payload(payload);
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
 }
 
 #[test]
 fn addons_invalid_json_returns_empty_vec() {
     let sub = sub_with_payload("not json at all");
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
 }
 
 #[test]
 fn addons_addons_not_array_returns_empty_vec() {
     let payload = r#"{"addons":"not_an_array"}"#;
     let sub = sub_with_payload(payload);
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -1505,7 +1505,7 @@ fn supports_analytics_with_addons_premium_tier() {
 fn addons_empty_array() {
     let payload = r#"{"addons":[]}"#;
     let sub = sub_with_payload(payload);
-    assert!(sub.addons().is_empty());
+    assert_eq!(sub.addons(), [] as [std::string::String; 0]);
     assert!(!sub.has_addon("anything"));
 }
 
@@ -2032,9 +2032,9 @@ fn bootstrap_free_has_correct_defaults() {
     assert_eq!(sub.max_pos_instances, 1);
     assert_eq!(sub.signature, BOOTSTRAP_FREE_SIGNATURE);
     assert!(sub.verify_signature().is_ok());
-    assert!(sub.signed_payload.is_empty());
-    assert!(sub.api_key.is_empty());
-    assert!(sub.updated_at.is_empty());
+    assert_eq!(sub.signed_payload, "");
+    assert_eq!(sub.api_key, "");
+    assert_eq!(sub.updated_at, "");
 }
 
 // ── tier_key round-trip with from_db ───────────────────────────────────
@@ -2389,9 +2389,9 @@ fn debug_redacts_credential_fields_but_keeps_the_row_readable() {
 }
 // -- The two date engines: what they really promise ---------------------
 //
-// `lifecycle_state_at` (subscription.rs:1053) and `is_within_grace_period_at`
-// (:706) are PARALLEL implementations over the same fields, and the doc
-// paragraph at :1012 records that it used to claim the two can never disagree
+// `lifecycle_state_at` (subscription.rs:1100) and `is_within_grace_period_at`
+// (:750) are PARALLEL implementations over the same fields, and the doc
+// paragraph at :1070 records that it used to claim the two can never disagree
 // with `effective_tier`.
 //
 // **That claim is false.** The two ask different questions and deliberately
