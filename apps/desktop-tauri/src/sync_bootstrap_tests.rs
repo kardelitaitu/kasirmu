@@ -527,15 +527,97 @@ async fn the_legacy_pairing_id_is_a_uuid_persisted_once() {
     let conn = migrations::fresh_db();
     let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
 
-    let first = legacy_pairing_id(&db).await;
+    let first = legacy_pairing_id(&db).await.unwrap();
     assert_eq!(first.len(), 32, "simple UUID: 32 hex characters, no dashes");
     assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
 
-    let second = legacy_pairing_id(&db).await;
+    let second = legacy_pairing_id(&db).await.unwrap();
     assert_eq!(
         first, second,
         "the second call re-reads the persisted id instead of minting a new one; \
          a new id every launch would orphan every earlier recipient row"
+    );
+}
+
+#[tokio::test]
+async fn legacy_pairing_id_read_error_does_not_mint_and_overwrite() {
+    // A stored id that cannot be read (here: a BLOB where text belongs, so
+    // the typed read fails) is not an absent id. Minting a replacement and
+    // overwriting the row destroys whatever pairing was stored before the
+    // server has accepted a new one -- and a failed registration then
+    // leaves the old secret paired with a brand-new, unregistered id.
+    let conn = migrations::fresh_db();
+    Settings::set_sync_terminal_id(&conn, "stored-pairing-id").unwrap();
+    conn.execute(
+        "UPDATE settings SET value = X'00FF' WHERE key = 'sync_terminal_id'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        Settings::get_sync_terminal_id(&conn).is_err(),
+        "premise: the stored id must be unreadable for this test"
+    );
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    assert_eq!(
+        legacy_pairing_id(&db).await,
+        None,
+        "an unreadable stored id yields no legacy identity to register"
+    );
+
+    let conn = db.lock().await;
+    assert!(
+        Settings::get_sync_terminal_id(&conn).is_err(),
+        "a read error must leave the stored row untouched, not mint and \
+         overwrite it"
+    );
+    let kind: String = conn
+        .query_row(
+            "SELECT typeof(value) FROM settings WHERE key = 'sync_terminal_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kind, "blob",
+        "the unreadable stored value survives verbatim"
+    );
+}
+
+#[tokio::test]
+async fn legacy_pairing_id_persist_failure_hands_out_no_unstable_id() {
+    // A minted id that cannot be persisted must not be handed out: the
+    // caller would register it with the server, and the next launch --
+    // finding nothing stored -- would mint a different one and orphan
+    // that registration (and its recipient rows). No id at all lets the
+    // caller fall back to admin-key / open minting instead.
+    let conn = migrations::fresh_db();
+    conn.execute(
+        "CREATE TRIGGER refuse_terminal_id_insert
+         BEFORE INSERT ON settings
+         WHEN NEW.key = 'sync_terminal_id'
+         BEGIN SELECT RAISE(ABORT, 'forced persist failure'); END",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "premise: no id is stored yet, so the mint path is taken"
+    );
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    assert_eq!(
+        legacy_pairing_id(&db).await,
+        None,
+        "an unpersistable minted id is not a stable pairing identity"
+    );
+
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "nothing was stored by the failed mint"
     );
 }
 
