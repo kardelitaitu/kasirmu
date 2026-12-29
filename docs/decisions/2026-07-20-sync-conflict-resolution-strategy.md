@@ -724,4 +724,43 @@ clamp handles by construction, so it says nothing about the direction that break
 way a corrupt replicated payload would; verified RED with the clamp removed (5000 -> 6000) and GREEN
 with it.
 
+## Residual envelope fields survive merge and apply-or-refuse on pull (appended 2026-12-29)
+
+*Appended 2026-12-29. Nothing above this line is changed; it records the
+residual-field rule on both envelope walks.*
+
+- **The defect.** Both walks read only the known slots. On merge,
+  `collect_envelope_deltas` dropped any other top-level field of a
+  `crdt_delta` envelope — a hybrid envelope's own `{sku, delta}` third
+  stock fact, or an unknown key from a newer client — while the union
+  was receipted as complete. On direct pull, `envelope_deltas`
+  (`platform/sync/src/queue/appliers_envelope.rs`) read only
+  `local`/`remote`/`extra`, so legacy `local_extra`/`remote_extra`
+  deltas, a hybrid own-delta, and unknown fields were dropped while the
+  delivery receipted as applied: silent stock loss with no merge
+  involved.
+- **The repair.** Every non-known top-level field is preserved as one
+  residual side, appended after `local`/`remote`/`extra` and the legacy
+  extras (per nesting level on merge), deduplicated, null sides skipped
+  on pull. The hybrid delta reaches the applier as the plain delta it
+  is; an unreadable residual (e.g. `future_deltas:[…]`) reaches the
+  arm's deserialiser and refuses the whole envelope as permanent
+  `Validation` before any side lands or any receipt is written, so the
+  item quarantines visibly. The residual never carries `merge_type`, so
+  it cannot re-nest, re-merging a residual-carrying winner is absorbed,
+  and legacy/residual sides enter the ADR-78 merged-stock effect hash,
+  since it hashes the `envelope_deltas` set.
+- **The pins.** `crdt_merge_preserves_unknown_envelope_fields_as_a_side`
+  and `crdt_hybrid_envelope_own_delta_is_conserved`
+  (`platform/sync/src/conflict_tests.rs`, `conflict_proptests.rs`);
+  `a_crdt_envelope_hybrid_own_delta_applies_on_pull`,
+  `a_crdt_envelope_legacy_extra_deltas_apply_on_pull`,
+  `a_crdt_envelope_unknown_fields_refuse_on_pull_instead_of_dropping`
+  (`platform/sync/src/queue_tests.rs`).
+- **Forward-compatibility consequence.** An envelope from a newer client
+  carrying fields this build cannot read now quarantines instead of
+  partially applying. That is the intended fail-closed posture: partial
+  application receipted as complete is the data-loss shape this series
+  keeps closing.
+
 > last audited 11-10-26 by docs-auditor

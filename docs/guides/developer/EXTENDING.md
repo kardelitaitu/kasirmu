@@ -191,6 +191,24 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 | POST | `/api/webhooks/midtrans` | SHA-512 signature | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
 | GET/POST | `/api/webhooks` · DELETE `/api/webhooks/{id}` | admin key | **outbound** webhook endpoint registry for your scripts (§7.4) |
 
+> Refund evidence is terminal for a Stripe/Square payment, because
+> delivery order is not guaranteed and a delayed gross paid event
+> carries no refund fields to net against: a signed Stripe
+> `charge.refunded`, a Square `refund.created`/`refund.updated`
+> (except explicitly `FAILED`/`REJECTED`; partial refunds count,
+> amount unread), or a paid/completed event blocked by the
+> net-of-refunds gate while carrying a positive or unreadable refund
+> state records a `stripe-refunded-payment:<id>` /
+> `square-refunded-payment:<id>` marker in `processed_webhooks`, never
+> cleared — a new payment is a new id. Later paid/completed deliveries
+> for that payment answer `200 ignored` (`reason: "refunded"`) before
+> sale lookup and never finalize, however clean they read; the first
+> evidence-bearing delivery still answers `amount_currency_mismatch`,
+> and an explicit zero refund with no Square `refund_ids` and no marker
+> finalizes normally. Square `refund_ids` naming refunds without a
+> positive `refunded_money` (or a non-array `refund_ids`) is unreadable
+> refund state and fails closed the same way.
+>
 > `transaction_status` is not part of the Midtrans signature (which covers
 > `order_id`, `status_code`, `gross_amount`, and the server key), so the
 > cloud handler never trusts it alone: settlement requires the signed
