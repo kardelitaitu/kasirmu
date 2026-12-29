@@ -1,4 +1,7 @@
 use super::*;
+// `app.state()` comes from Manager; the trait is only needed by these tests
+// now that the production doors no longer take an AppHandle.
+use tauri::Manager as _;
 
 #[tokio::test]
 async fn ping_returns_pong() {
