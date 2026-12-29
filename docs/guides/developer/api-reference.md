@@ -383,7 +383,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`start_scanner_scoped`** [D+T] — Start a barcode scanner. Requires `sales:process` or `inventory:view`.
 - **`stop_scanner_scoped`** [D+T] — Stop the active barcode scanner. Requires `sales:process` or `inventory:view`.
 
-### `commands::health` (13)
+### `commands::health` (10)
 
 - **`get_device_id`** [D+T] — Get the stable device identifier for terminal binding. Desktop: `COMPUTERNAME` before `HOSTNAME`, blank/control candidates fall through, padding trims, `unknown-device` is the final fallback. Tablet: a persistent identity — on non-Android builds a usable `COMPUTERNAME`/`HOSTNAME` answers first (a blank `COMPUTERNAME` does not shadow `HOSTNAME`) without rewriting the stored id; otherwise the stored `device.terminal_id` (blank/control reads absent, padding trimmed and repaired), else adoption of the single provisioning row (a blank stored setting falls through to it and is repaired), else a freshly minted `android-<uuid>` that is persisted before returning — with zero or multiple provisioning rows it never picks a row, it mints.
 - **`get_local_ip`** [D+T] — Get the local IP address of the machine.
@@ -515,7 +515,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 - **`list_legal_entities_scoped`** [D+T] — List Legal Entities for the authenticated Organization/Tenant.
 - **`update_legal_entity_scoped`** [D+T] — Update a Legal Entity for the authenticated Organization/Tenant.
 
-### `commands::license` (13)
+### `commands::license` (12)
 
 - **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID. Inexact minted identities (machine, trial vertical, bundle, fingerprint) are refused locally before seal or server access.
 - **`check_license_status_scoped`** [D+T] — Checks the license status against the PocketBase license server (session-scoped). Requires `settings:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the stored api_key is sent, the verdict cache written, or any session dropped — session revalidation is windowed, so the door re-reads the live account directly. Grace-deadline arithmetic saturates at chrono's representable bounds, so a max-adjacent expiry stays within its grace window instead of panicking the verdict. On a 401 (revoked/suspended tenant) the signed CRL is still fetched and applied before the error returns.
@@ -713,7 +713,7 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 - **`list_promotions_scoped`** [D+T] — List promotions for the store resolved from a session token. ADR #7. Requires `sales:process` or `promotions:edit`.
 - **`update_promotion_scoped`** [D+T] — Update a promotion in the store resolved from a session token. ADR #7. The same promotion-window validation as create applies.
 
-### `commands::purchasing` (10)
+### `commands::purchasing` (12)
 
 - **`create_purchase_order_scoped`** [D+T] — Scoped variant of `create_purchase_order` (ADR #7). PO line SKUs are trimmed at creation before the catalog lookup, storage, and the returned line, so a padded spelling of a known SKU is stored canonically and receiving can resolve it; a blank or unknown trimmed SKU still refuses with `Validation` on `sku` and writes nothing.
 - **`create_supplier_scoped`** [D+T] — Scoped variant of `create_supplier` (ADR #7).
@@ -802,7 +802,7 @@ compiled cold-boot market profile.
 - **`get_key_rotation_info_scoped`** [D] — Get the current key rotation status (key age, creation timestamp; session-scoped). Requires `security:manage`; a trashed-but-active caller account is refused `PermissionDenied` before any keyring access — session revalidation is windowed, so the door re-reads the live account directly. A blank or whitespace-only stored secret reads as no key (`has_key=false`); a padded real secret still counts.
 - **`rotate_encryption_key_scoped`** [D] — Rotate (re-generate) the encryption key; the only registered rotation path (the ungated twin is retired). Requires `security:manage`; a trashed-but-active caller account is refused `PermissionDenied` before any keyring access, so a dead account's still-live token cannot rotate the at-rest key.
 
-### `commands::settings` (18)
+### `commands::settings` (17)
 
 - **`gateway_status`** [D+T] — Report which payment gateways have credentials configured. A blank or whitespace-only stored credential reads unconfigured, never online; only booleans leave the backend.
 - **`get_credit_settings_scoped`** [D+T] — Scoped variant of `get_credit_settings` (ADR #7).
@@ -920,7 +920,7 @@ compiled cold-boot market profile.
 
 - **`get_over_quota_report_scoped`** [D+T] — The `_scoped` twin of `get_over_quota_report` for the owner-facing remediation view.
 
-### `commands::sync` (16)
+### `commands::sync` (15)
 
 - **`get_pg_sync_settings_scoped`** [D] — Get PG sync settings (scoped). A blank or whitespace-only stored password reads unconfigured (`has_password=false`).
 - **`get_sync_plan_scoped`** [D+T] — Get sync plan (scoped). A stored URL the enabled-target validator would refuse reads as not configured (`ok=false`, status `Sync is not configured`); the stored key is not presented and no request is sent.
