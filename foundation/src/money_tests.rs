@@ -1161,3 +1161,42 @@ fn refund_claim_ceiling_never_divides_by_a_corrupt_sold_qty() {
         );
     }
 }
+
+#[test]
+fn money_zero_keeps_the_requested_currency() {
+    // Survivor: hard-coding USD inside `Money::zero` (the Default
+    // fallback's currency) passed every test, because each existing
+    // call site in this file asks for USD. A zero in the wrong
+    // currency is not harmless: arithmetic refuses to combine it with
+    // the sale's real currency, so an IDR total seeded from
+    // `Money::zero(idr)` would fail closed on its first addition.
+    let idr: Currency = "IDR".parse().unwrap();
+    let zero = Money::zero(idr);
+    assert_eq!(zero.minor_units, 0);
+    assert_eq!(zero.currency, idr, "zero keeps the requested currency");
+    let amount = Money {
+        minor_units: 4_450_000,
+        currency: idr,
+    };
+    assert_eq!(
+        zero.checked_add(amount).unwrap().minor_units,
+        4_450_000,
+        "IDR zero combines with IDR money"
+    );
+    assert!(
+        zero.checked_add(Money::zero(usd())).is_none(),
+        "IDR zero still refuses USD money"
+    );
+}
+
+#[test]
+fn currency_from_str_rejects_non_letter_shapes() {
+    // The bad-input pins covered length and digits only, so a parser
+    // weakened to accept punctuation/whitespace (or one that trims
+    // padding) would mint a bogus code that silently takes the
+    // default exponent of 2. The contract is exactly three letters:
+    // no trimming, no separators, no control characters.
+    for bad in ["", " USD", "USD ", "U D", "US-", "U.D", "US\n", "US\t"] {
+        assert!(bad.parse::<Currency>().is_err(), "{bad:?} must refuse");
+    }
+}
