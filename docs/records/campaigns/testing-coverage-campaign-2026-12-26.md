@@ -17798,3 +17798,30 @@ Commands::inventory_counts is 7/7 green after the repair.
 Pair run A/B launched from the snapshot after the repair (/Volumes/External/kasirmu-tmp/pair77a.json, pair77b.json); results and any floor ratchet belong to the next round.
 
 Commit: fix(test): count a distinct sku per counted line in the completion suite.
+
+## Round 342 - a second RED HEAD: the rush ticket carried priority 5 under a boolean CHECK
+
+Goal round 78. The pair launched in round 341 aborted at test 1,577 of 19,443, exposing a second committed red:
+
+  kasirmu-app commands::kds::tests::a_cached_ticket_carrying_another_tickets_line_is_re_read_not_reused (x3 cases)
+  SqliteFailure: CHECK constraint failed: priority IN (0, 1)
+
+### Cause
+
+crates/kasirmu-core/migrations/20261229_boolean_check_constraints.sql rebuilt kds_orders with CHECK (priority IN (0, 1)) - the column became a RUSH flag. The desktop fixture in apps/desktop-tauri/src/commands/kds_tests.rs still seeded its rush ticket with priority 5, so the three queue/visibility cases failed on the INSERT. The schema is right; the fixture was stale.
+
+### Repair (commit f3947b10c)
+
+The rush ticket now carries priority 1 - the only "rush" the column can express - and all eight commands::kds cases are green. Nothing about the assertions changed: they test queue visibility by instance and zone, not the numeric priority.
+
+The commit also carried a foreign re-bank: a lane's promotions edit moved four write doors (create_promotion 148 -> 170, update_promotion 179 -> 201, delete_promotion 238 -> 260, record_promotion_application 306 -> 340); all four re-keyed with attribution.
+
+### Why this keeps happening
+
+Two red HEADs in two rounds, both from the same pattern: a lane tightens a schema or adds an invariant, and a test fixture in another module still encodes the OLD data shape. The suite as a whole is what catches it, which is exactly why the canonical pair (a full workspace run) doubles as a gate - but it means a green shared tree can hide a red one until a commit, because most lanes only run the tests they touched.
+
+### Measured
+
+Pair relaunched from a fresh snapshot of HEAD f3947b10c (/Volumes/External/kasirmu-tmp/pair78a.json, pair78b.json); results and the possible kasirmu-app floor ratchet belong to the next round.
+
+Commit: fix(test): seed the rush ticket with the boolean priority the schema allows.
