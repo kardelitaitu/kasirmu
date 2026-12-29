@@ -135,7 +135,8 @@ def _family(fallback: str) -> str:
     return fallback.rsplit("-", 1)[0] if "-" in fallback else ""
 
 
-def _is_concrete_state(fallback: str, case_values: list[str]) -> str | None:
+def _is_concrete_state(fallback: str, case_values: list[str],
+                       case_labels: list[str] | None = None) -> str | None:
     """The case value the fallback imitates, or None when the fallback is honest.
 
     The defect this catches is NOT "the fallback repeats a case" -- the three that
@@ -152,6 +153,12 @@ def _is_concrete_state(fallback: str, case_values: list[str]) -> str | None:
         return None
     fam = _family(fallback)
     if not fam:
+        # Bare word: no family to be a sibling of, so the header rule is
+        # whole-value equality -- the fallback repeats a case return value
+        # (bare-label mapper) or names a handled case label beside id
+        # returns. Either way it answers with a concrete state.
+        if fallback in case_values or fallback in (case_labels or []):
+            return fallback
         return None
     for cv in case_values:
         if _family(cv) == fam:
@@ -164,12 +171,13 @@ def findings_in(text: str) -> list[tuple[int, str, str]]:
     if len(cases) < 2:
         return []
     case_values = [c[1] for c in cases]
+    case_labels = [c[0] for c in cases]
     out = []
     for m in DEFAULT_RE.finditer(text):
         val = m.group(1)
         if "unknown" in val:
             continue
-        cv = _is_concrete_state(val, case_values)
+        cv = _is_concrete_state(val, case_values, case_labels)
         if cv is not None:
             line = text[: m.start()].count("\n") + 1
             out.append((line, val, cv))
@@ -212,6 +220,12 @@ def self_test() -> int:
         ("offline pending", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "q-status-pending")),
         ("sales completed", sw([("pending", "h-status-pending"), ("voided", "h-status-voided")], "h-status-completed")),
         ("void active", sw([("completed", "v-status-completed"), ("pending", "v-status-pending")], "v-status-active")),
+        # Bare-word fallbacks: the header promises "the whole value equals a
+        # case" is a sibling, but _is_concrete_state required a dash family,
+        # so a mapper returning bare labels (or bare default beside id
+        # returns) named a concrete state and graded clean.
+        ("bare pending repeat", sw([("pending", "pending"), ("failed", "failed")], "pending")),
+        ("bare pending beside ids", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "pending")),
     ]
     for name, text in bad:
         if not findings_in(text):
