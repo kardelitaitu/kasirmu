@@ -145,6 +145,20 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
                 reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
             });
         }
+        // `extra_sub_tags` holds unrecognised sub-tags only, like the
+        // top-level `extra` below: a known sub-tag (00 GUID, 01 PAN,
+        // 02 NMID, 03 criteria) there duplicates the typed field the
+        // serialiser emits first -- a second NMID the parser refuses
+        // and a payer app may honour first- or last-wins, settling to
+        // a different merchant -- or smuggles an absent PAN/criteria
+        // past the empty-optional check above. The parser never puts
+        // a known sub-tag there; mirror it. Repeated unknown sub-tags
+        // stay legitimate: the nested parser preserves them verbatim.
+        for (sub, _) in &slot.extra_sub_tags {
+            if matches!(*sub, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
+                errors.push(QrisError::DuplicateTag(*sub));
+            }
+        }
     }
 
     if let Some(pc) = &payload.postal_code
@@ -173,6 +187,19 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
                     value: String::new(),
                     reason: "optional field must not be empty when set",
                 });
+            }
+        }
+        // Same rule inside tag 62: additional-data `extra` holds
+        // unrecognised sub-tags only. A known sub-tag (01 bill ..
+        // 08 purpose) there duplicates the typed label the serialiser
+        // emits first -- a second reference label is first-vs-last
+        // ambiguous for reconciliation and the parser refuses it --
+        // or smuggles an absent label past the empty-optional check
+        // above. Repeated unknown sub-tags stay legitimate, as in the
+        // merchant slot.
+        for (sub, _) in &ad.extra {
+            if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(sub) {
+                errors.push(QrisError::DuplicateTag(*sub));
             }
         }
     }

@@ -305,3 +305,121 @@ fn extra_tags_colliding_with_known_tags_fail_validation_like_the_parser() {
     let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
     assert_eq!(reparsed.extra, p.extra);
 }
+
+#[test]
+fn known_nested_sub_tags_smuggled_through_extra_fail_validation_like_the_parser() {
+    // Nested twin of the top-level `extra` rule: `extra_sub_tags` and
+    // additional-data `extra` hold unrecognised sub-tags only. A known
+    // sub-tag there duplicates the typed field the serialiser emits
+    // first (a second NMID sub-tag 02 in a merchant slot: this parser
+    // refuses duplicates, a payer app may honour the first or the last
+    // copy, so the payment can settle to a different merchant), or
+    // smuggles the field past the typed checks when it is absent
+    // (extra PAN/criteria, extra bill/reference label past the
+    // empty-optional check). validate() must refuse every known nested
+    // sub-tag in an `extra` vec, mirroring the parser, which never
+    // puts a known sub-tag there.
+    let mut p = valid();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((SUB_TAG_NMID, "ID1023269910700".to_string()));
+    assert!(
+        matches!(validate(&p), Err(QrisError::DuplicateTag(SUB_TAG_NMID))),
+        "extra NMID sub-tag must fail validation"
+    );
+    let wire = p.to_qris_string().unwrap();
+    assert!(
+        matches!(
+            QrisPayload::parse(&wire),
+            Err(QrisError::DuplicateTag(SUB_TAG_NMID))
+        ),
+        "parser parity for duplicate NMID sub-tag"
+    );
+
+    // Every known merchant-slot sub-tag (00 GUID, 01 PAN, 02 NMID,
+    // 03 criteria), in any slot, not just the primary.
+    for sub in 0u8..=3 {
+        let mut p = valid();
+        p.merchant_accounts[0]
+            .extra_sub_tags
+            .push((sub, "x".to_string()));
+        assert!(
+            matches!(validate(&p), Err(QrisError::DuplicateTag(t)) if t == sub),
+            "extra known merchant sub-tag {sub:02} must fail validation"
+        );
+    }
+    let mut p = valid();
+    let mut second = p.merchant_accounts[0].clone();
+    second.tag = 51;
+    second
+        .extra_sub_tags
+        .push((SUB_TAG_NMID, "ID1023269910700".to_string()));
+    p.merchant_accounts.push(second);
+    assert!(
+        matches!(validate(&p), Err(QrisError::DuplicateTag(SUB_TAG_NMID))),
+        "extra NMID sub-tag in a secondary slot must fail validation"
+    );
+
+    // Every known additional-data sub-tag (01 bill .. 08 purpose): a
+    // duplicated reference label is first-vs-last ambiguous for
+    // reconciliation, and a lone smuggled one bypasses the typed
+    // empty-optional check above.
+    for sub in SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE {
+        let mut p = valid();
+        p.additional_data = Some(crate::AdditionalData {
+            extra: vec![(sub, String::new())],
+            ..Default::default()
+        });
+        assert!(
+            matches!(validate(&p), Err(QrisError::DuplicateTag(t)) if t == sub),
+            "extra known additional-data sub-tag {sub:02} must fail validation"
+        );
+    }
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        reference_label: Some("INV-1".to_string()),
+        extra: vec![(SUB_TAG_REFERENCE_LABEL, "INV-2".to_string())],
+        ..Default::default()
+    });
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::DuplicateTag(SUB_TAG_REFERENCE_LABEL))
+        ),
+        "extra reference label must fail validation"
+    );
+    let wire = p.to_qris_string().unwrap();
+    assert!(
+        matches!(
+            QrisPayload::parse(&wire),
+            Err(QrisError::DuplicateTag(SUB_TAG_REFERENCE_LABEL))
+        ),
+        "parser parity for duplicate reference label"
+    );
+
+    // Legitimate unknown nested sub-tags stay legitimate and
+    // round-trip, including a repeated unknown sub-tag: unlike the
+    // top level, the nested parser preserves repeats verbatim, so
+    // validation mirrors it rather than inventing a stricter rule.
+    let mut p = valid();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "slot-ext".to_string()));
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "slot-ext-2".to_string()));
+    p.additional_data = Some(crate::AdditionalData {
+        extra: vec![(9, "ad-ext".to_string()), (9, "ad-ext-2".to_string())],
+        ..Default::default()
+    });
+    assert!(validate(&p).is_ok(), "unknown nested sub-tags are fine");
+    let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
+    assert_eq!(
+        reparsed.merchant_accounts[0].extra_sub_tags,
+        p.merchant_accounts[0].extra_sub_tags
+    );
+    assert_eq!(
+        reparsed.additional_data.unwrap().extra,
+        p.additional_data.unwrap().extra
+    );
+}
