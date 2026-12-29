@@ -1000,8 +1000,14 @@ capped at 1 h. `410 Gone` disables the endpoint immediately
 (audited) — only answer it when the subscription is truly over.
 Dead letters keep a stable-code error and can be manually
 requeued by an operator, opening a fresh 7-day window. Disable
-parks pending deliveries (no backfill for the disabled period; an
-attempt already on the wire may still land); delete cancels pending
+never backfills: events captured inside a disabled window
+materialise cancelled on re-enable (even if disable/capture/re-enable
+land inside one poll window, classified by `occurred_at` against the
+recorded disabled intervals), while events captured before the
+disable still deliver; an attempt already on the wire may still
+land. Terminal deliveries (delivered, dead-letter, cancelled) prune
+after 30 days, so manual requeue is only possible inside that
+window. Delete cancels pending
 and claimed deliveries outright — no new attempt starts after
 deletion, though an attempt already sent when you delete may still
 arrive, so receivers must keep deduping.
