@@ -17306,3 +17306,27 @@ The other four wrappers (set_enabled, set_port, set_store, rotate_secret) and im
 /Volumes/External/kasirmu-tmp/la56b.json.
 
 Commit: test(coverage): drive the two local-API wrappers the mock runtime can reach.
+
+## Round 321 - the Google link door's refusal arms
+
+Goal round 58. commands/desktop_link.rs was 99/150 (66.0%): the mounted suite drove the six email and pairing doors through a loopback server, but link_device_google had never run.
+
+### What landed: 99/150 -> 121/150 (80.7%), 15/15 green (+2 cases)
+
+1. Unconfigured install: a 200 carrying an EMPTY authorizeUrl makes the bridge refuse right after the start exchange ("answered without a consent URL"), BEFORE the opener is handed anything - and the POST carries pre_activation, because an install with no stored credential declares itself pre-activation.
+2. Seeded install: a 503 start makes the door return the server refusal, and the same POST does NOT carry pre_activation.
+
+### Why the success path stays dark
+
+A successful link opens the real browser (tauri-plugin-opener) and then waits five minutes for a loopback round trip, so covering lines 68-88 from a headless test would open the developer's browser and block. That is 20 lines, and it is the reachable ceiling here: 80.7%. The rest are #[tauri::command] decorators and three map_err arms on paths these fixtures do not enter.
+
+### Traps
+
+- StartResponse renames authorizeUrl (serde rename), and an empty string is checked before the URL is ever opened - which is what makes the refusal arm reachable without a browser.
+- The two cases distinguish the credential arms by the pre_activation flag on the POST, not by the error text.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/dl57b.json.
+
+Commit: test(coverage): drive the Google link door's two refusal arms.

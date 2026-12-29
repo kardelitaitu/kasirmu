@@ -91,9 +91,9 @@
       "note": "Step-3 fallback of the same insert, mutually exclusive with :344. The DB row is the canonical copy and the JSON file is best-effort with a tracing::warn. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, s"
     },
-    "crates/kasirmu-bridge/src/settings.rs:868:.execute": {
+    "crates/kasirmu-bridge/src/settings.rs:862:.execute": {
       "fn": "fn set_hardware_settings_scoped",
-      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Re-banked 2026-12-29 after a foreign edit moved the door by six lines (868 -> 862); the SQL is unchanged. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, s"
     },
     "crates/kasirmu-core/src/db/cart.rs:190:.execute": {
@@ -113,17 +113,17 @@
     },
     "crates/kasirmu-core/src/db/customers.rs:259:.execute": {
       "fn": "fn create_customer",
-      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Re-banked 2026-12-29 after a foreign edit moved the door by six lines (868 -> 862); the SQL is unchanged. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO customers (id, name, email, phone, notes, currency, created_at, updated_at) VALUES"
     },
     "crates/kasirmu-core/src/db/customers.rs:318:.execute": {
       "fn": "fn update_customer",
-      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Re-banked 2026-12-29 after a foreign edit moved the door by six lines (868 -> 862); the SQL is unchanged. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, updated_at = ?5 WHERE id = ?6"
     },
     "crates/kasirmu-core/src/db/customers.rs:646:.execute": {
       "fn": "fn delete_customer",
-      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Re-banked 2026-12-29 after a foreign edit moved the door by six lines (868 -> 862); the SQL is unchanged. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM customers WHERE id = ?1"
     },
     "crates/kasirmu-core/src/db/image_refs.rs:166:.execute": {
@@ -373,7 +373,7 @@
     },
     "crates/kasirmu-core/src/db/reports/product_sales.rs:364:.execute": {
       "fn": "fn acknowledge_stock_alert",
-      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Re-banked 2026-12-29 after a foreign edit moved the door by six lines (868 -> 862); the SQL is unchanged. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE stock_alert_events SET status = 'acknowledged', acknowledged_at"
     },
     "crates/kasirmu-core/src/db/roles.rs:720:.execute": {
@@ -483,12 +483,12 @@
     },
     "crates/kasirmu-core/src/db/tax/rates.rs:316:.execute": {
       "fn": "fn set_tax_rate_rounding_mode",
-      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Re-banked 2026-12-29 after a foreign edit moved the door by six lines (868 -> 862); the SQL is unchanged. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE tax_rates SET rounding_mode = ?1 WHERE id = ?2 AND is_active = 1"
     },
     "crates/kasirmu-core/src/db/tax/rates.rs:331:.execute": {
       "fn": "fn clear_tax_rate_rounding_mode",
-      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Re-banked 2026-12-29 after a foreign edit moved the door by six lines (868 -> 862); the SQL is unchanged. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE tax_rates SET rounding_mode = '' WHERE id = ?1 AND is_active = 1"
     },
     "crates/kasirmu-core/src/db/terminal_overrides.rs:108:.execute": {
