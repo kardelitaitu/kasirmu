@@ -23,9 +23,13 @@ enum Step {
 ///
 /// When the script is exhausted the port returns `Ok(0)`, which is what a
 /// real port does once its read timeout expires; a `WouldBlock` step does the
-/// same but SLEEPS 5 ms first, like a port blocking until its timeout. `reads`
-/// counts `read()` calls and `requested` records the buffer size each call
-/// offered, so a test can prove the loop now offers 64 bytes rather than 1.
+/// same but SLEEPS 5 ms first, like a port blocking until its timeout —
+/// unless the port was given a fake clock ([`ScriptedPort::advancing_clock`]),
+/// in which case a would-block advances that clock by the step instead of
+/// sleeping, so a deadline test measures the loop, not the scheduler.
+/// `reads` counts `read()` calls and `requested` records the buffer size
+/// each call offered, so a test can prove the loop now offers 64 bytes
+/// rather than 1.
 struct ScriptedPort {
     inner: Arc<PortState>,
 }
@@ -35,6 +39,8 @@ struct PortState {
     script: StdMutex<VecDeque<Step>>,
     reads: AtomicUsize,
     requested: StdMutex<Vec<usize>>,
+    /// Fake clock a would-block read advances instead of sleeping.
+    clock: StdMutex<Option<(Arc<StdMutex<std::time::Instant>>, Duration)>>,
 }
 
 impl ScriptedPort {
@@ -52,6 +58,14 @@ impl ScriptedPort {
         ScriptedPort {
             inner: self.inner.clone(),
         }
+    }
+
+    /// Make each would-block read advance `clock` by `step` rather than
+    /// sleep: pair with `BarcodeReader::next_barcode_with_clock` reading
+    /// the same clock, and the poll deadline becomes exact arithmetic.
+    fn advancing_clock(self, clock: Arc<StdMutex<std::time::Instant>>, step: Duration) -> Self {
+        *self.inner.clock.lock().unwrap() = Some((clock, step));
+        self
     }
 
     fn read_count(&self) -> usize {
@@ -178,7 +192,14 @@ impl io::Read for ScriptedPort {
                 Ok(n)
             }
             Some(Step::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                // Clone the clock handle out first: the script lock is
+                // held for the whole match, and the clock lock must not
+                // nest inside it any longer than the clone takes.
+                let clock = self.inner.clock.lock().unwrap().clone();
+                match clock {
+                    Some((clock, step)) => *clock.lock().unwrap() += step,
+                    None => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
                 Ok(0)
             }
             None => Ok(0),
@@ -509,24 +530,40 @@ fn poll_does_not_block_past_its_timeout() {
 
 #[test]
 fn partial_code_poll_honours_the_deadline_not_half_or_double() {
-    // Production time here is std::time::Instant (blocking serial
-    // thread), so no paused clock can drive it. Instead each scripted
-    // would-block sleeps a fixed 5 ms like a port blocking to its read
-    // timeout, making the read count a clock: a 200 ms deadline admits
-    // roughly 29-40 would-block reads after the partial code (the range
-    // covers sleep granularity, ~7 ms on macOS vs ~5 ms on Linux). A
-    // halved deadline admits at most ~21, a doubled one at least ~57;
-    // the old slack-elapsed assertions saw neither.
+    // Exact, not a range. The old form slept 5 ms per would-block and
+    // accepted 23..=44 reads for a 200 ms deadline: a deadline shrunk
+    // to 150 ms (three quarters) still landed inside that range and
+    // passed, and under heavy load sleep overshoot could push the
+    // true deadline below 23 and flake. Now the port advances a fake
+    // clock 5 ms per would-block and the reader reads that same
+    // clock, so the count is arithmetic: 1 read for the partial code,
+    // then would-blocks starting at t=0,5,...,195 ms — 40 of them —
+    // and the loop stops at t=200 ms exactly. Any deadline other
+    // than 200 ms changes the count.
+    let start = std::time::Instant::now();
+    let clock = Arc::new(StdMutex::new(start));
     let mut steps = vec![bytes("HALF")];
     steps.extend((0..200).map(|_| Step::WouldBlock));
-    let mut port = ScriptedPort::new(steps);
+    let mut port =
+        ScriptedPort::new(steps).advancing_clock(clock.clone(), Duration::from_millis(5));
     let mut reader = BarcodeReader::new();
-    let code = reader.next_barcode(&mut port, 200).unwrap().unwrap();
+    let read_clock = clock.clone();
+    let code = reader
+        .next_barcode_with_clock(&mut port, 200, MAX_BARCODE_LEN, &move || {
+            *read_clock.lock().unwrap()
+        })
+        .unwrap()
+        .unwrap();
     assert_eq!(code.code, "HALF");
-    assert!(
-        (23..=44).contains(&port.read_count()),
-        "200 ms deadline at 5 ms per would-block read must take ~30-40 reads, got {}",
-        port.read_count()
+    assert_eq!(
+        port.read_count(),
+        41,
+        "200 ms deadline at 5 ms per would-block is 1 + 40 reads exactly"
+    );
+    assert_eq!(
+        *clock.lock().unwrap() - start,
+        Duration::from_millis(200),
+        "the poll must stop at the deadline, not before or after it"
     );
 }
 
