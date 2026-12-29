@@ -30,14 +30,17 @@ pub(crate) fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
     let Some(obj) = value.as_object() else {
         return RawLanEvent::Other;
     };
-    match obj
-        .get("type")
-        .or_else(|| obj.get("event"))
-        .and_then(|v| v.as_str())
-    {
-        Some("order.course_fired") => return RawLanEvent::CourseFired(value),
-        Some("sale.completed") => return RawLanEvent::SaleCompleted,
-        _ => {}
+    // Consult both tag keys: a `type` carrying no recognised tag
+    // (non-string, null, or a generic wrapper name) must not mask a
+    // recognised `event` tag, just as an unrecognised tag already
+    // falls through to shape classification below. A recognised
+    // `type` still wins over a conflicting `event`.
+    for key in ["type", "event"] {
+        match obj.get(key).and_then(|v| v.as_str()) {
+            Some("order.course_fired") => return RawLanEvent::CourseFired(value),
+            Some("sale.completed") => return RawLanEvent::SaleCompleted,
+            _ => {}
+        }
     }
     let non_blank = |key: &str| {
         obj.get(key)

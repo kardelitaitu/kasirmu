@@ -154,3 +154,17 @@ fn unrelated_object_is_other() {
     assert_other(r#"{"sale_id":"s-1","status":"open"}"#);
     assert_other(r#"{"type":"table.updated","sale_id":"s-1"}"#);
 }
+
+/// A `type` that carries no recognised tag — non-string, null, or an
+/// unrecognised string — must not mask a recognised `event` tag: the
+/// fallback exists for producers that wrap the event name in `event`,
+/// and a generic wrapper `type` alongside it silently dropped the
+/// KDS/sale refresh instead of classifying. A recognised `type`
+/// still wins over a conflicting `event`.
+#[test]
+fn unrecognised_type_does_not_mask_event_tag() {
+    assert_sale_completed(r#"{"type":7,"event":"sale.completed"}"#);
+    assert_course_fired(r#"{"type":null,"event":"order.course_fired","sale_id":"s-1"}"#);
+    assert_sale_completed(r#"{"type":"pos.event","event":"sale.completed"}"#);
+    assert_course_fired(r#"{"type":"order.course_fired","event":"sale.completed"}"#);
+}
