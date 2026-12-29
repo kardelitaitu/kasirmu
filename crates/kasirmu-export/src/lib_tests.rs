@@ -820,7 +820,7 @@ fn with_owner_write_adds_only_the_owner_write_bit() {
         (std::fs::Permissions::from_mode(0o444), 0o644),
         (std::fs::Permissions::from_mode(0o555), 0o755),
         (std::fs::Permissions::from_mode(0o022), 0o222),
-        (std::fs::Permissions::from_mode(0o777), 0o777),
+        (std::fs::Permissions::from_mode(0o777), 0o777), // skipcq: RS-A1001 -- in-memory test value only, never applied to a file; asserts group/other bits survive
         (std::fs::Permissions::from_mode(0o1755), 0o1755),
         (std::fs::Permissions::from_mode(0o2755), 0o2755),
         (std::fs::Permissions::from_mode(0o4755), 0o4755),

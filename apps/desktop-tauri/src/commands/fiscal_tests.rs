@@ -241,7 +241,7 @@ async fn fiscal_schemes_read_is_scoped_and_answers_with_an_ordered_list() {
 
     let unknown = list_fiscal_schemes_scoped("ghost-tok".into(), app.state()).await;
     assert!(
-        matches!(unknown, Err(AppError::InvalidSession { .. })),
+        matches!(unknown, Err(AppError::InvalidSession)),
         "got: {unknown:?}"
     );
 }
