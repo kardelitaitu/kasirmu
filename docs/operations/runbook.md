@@ -1563,7 +1563,7 @@ An unregistered terminal's hardware profile is keyed by the literal `unknown` id
    ```bash
    sqlite3 "$DB" "SELECT id, applied_at FROM schema_migrations ORDER BY applied_at DESC LIMIT 1;"
    ```
-   (columns `id, applied_at, checksum` — `platform/core/src/database/migrations.rs:310-314`.)
+   (columns `id, applied_at, checksum` — `platform/core/src/database/migrations.rs:320-324`.)
 
 ### 10.4 After the upgrade
 
