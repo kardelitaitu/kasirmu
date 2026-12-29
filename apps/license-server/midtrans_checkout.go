@@ -242,6 +242,10 @@ func createMidtransSnapHTTP(charge midtransSnapCharge) (midtransSnapResult, erro
 // mirrors handleMe: the browser sends the register-first session token,
 // and the buyer email comes from the tenant record — never from the
 // request body, so a buyer can't attach a charge to someone else's email.
+// Tenant status is rechecked at checkout: a session issued while active
+// must not start a paid checkout after the tenant is suspended/revoked
+// (every other session door rechecks; taking money for a licence the
+// account cannot activate is the failure refused here).
 func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if !webOriginAllowed(e) {
@@ -263,7 +267,7 @@ func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 		tenant, err := app.FindRecordById("tenants", tenantID)
-		if err != nil {
+		if err != nil || tenant.GetString("status") != "active" {
 			return e.JSON(http.StatusUnauthorized, map[string]any{
 				"error": "invalid or expired session",
 			})
