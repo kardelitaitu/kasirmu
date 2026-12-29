@@ -941,7 +941,7 @@ pub fn ensure_bootstrap_subscription(
 /// The snapshot is behind a `Mutex` and that is load-bearing, not an
 /// oversight. `rusqlite::Connection` is `Send` but deliberately not `Sync`,
 /// and `Backup::new` takes a `RefCell` borrow on its source
-/// (`from.db.borrow_mut()`, rusqlite 0.31 `backup.rs:213`), so two threads
+/// (`from.db.borrow_mut()`, rusqlite 0.31 backup module), so two threads
 /// handing out clones through one shared `&Connection` would race that
 /// `RefCell`. **An `RwLock` is not an optimisation here, it is a data race.**
 ///

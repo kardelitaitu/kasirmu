@@ -56,7 +56,7 @@ fn unix_now_secs_is_a_plausible_epoch() {
 fn collect_kds_tickets_answers_an_empty_queue_without_error() {
     let db = fresh();
     let tickets = collect_kds_tickets(&db).expect("an empty queue is not an error");
-    assert!(tickets.is_empty());
+    assert_eq!(tickets.len(), 0);
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn every_replicated_kds_event_is_absorbed_without_panicking_on_unknown_rows() {
             stations: vec![],
             display_number: None,
             items: vec![],
-            notes: String::new(),
+            notes: String::default(),
             priority: false,
             occurred_at: now(),
         }),

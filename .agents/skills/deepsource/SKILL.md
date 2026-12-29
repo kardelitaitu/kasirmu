@@ -36,6 +36,7 @@ Narrow by severity, category, or path:
 deepsource issues --severity critical,major --output json
 deepsource issues --category security,bug-risk --output json
 deepsource issues --path crates/kasirmu-core/src --output json
+deepsource issues --path crates/kasirmu-bridge/src/auth --output json
 deepsource issues --severity critical --category security --limit 20 --output json
 ```
 

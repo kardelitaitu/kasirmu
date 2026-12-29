@@ -147,8 +147,39 @@ pub struct StoreAuditSink {
 const AUDIT_FAILURE_REPORT_EVERY: u64 = 100;
 
 /// How long [`StoreAuditSink::flush_inner`] waits for the writer before
-/// giving up and reporting that it did.
+/// giving up and reporting that it did, before the per-queued-row
+/// allowance in [`flush_window`] is added.
 const AUDIT_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Extra flush allowance per row already queued when the flush starts.
+///
+/// The window used to be a flat 30 s regardless of queue depth, while the
+/// channel holds [`AUDIT_CHANNEL_CAPACITY`] rows: a saturated queue whose
+/// writer was draining normally — one fsync-committed insert per row on a
+/// loaded machine — could not empty inside the window, so flush reported
+/// "did not drain" for a trail that was merely slow, and the test that
+/// saturates the channel flaked on exactly that report. The allowance is
+/// per row because the work the barrier queues behind IS per row; a
+/// wedged writer still fails, at a bound that scales with the backlog it
+/// was handed rather than one that ignores it.
+const AUDIT_FLUSH_PER_ROW: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The flush deadline window for a queue holding `backlog` rows.
+fn flush_window(backlog: usize) -> std::time::Duration {
+    AUDIT_FLUSH_TIMEOUT + AUDIT_FLUSH_PER_ROW * backlog.min(AUDIT_CHANNEL_CAPACITY) as u32
+}
+
+/// How many queued rows the writer takes in one drain batch.
+///
+/// The writer used to `spawn_blocking` once per row and the target
+/// committed once per row, so draining a saturated channel cost a
+/// blocking-pool hop plus an fsync per event — the drain rate that made
+/// a full queue outlast the old flat flush window. Batching the rows
+/// already queued into one blocking call (and, on a real connection, one
+/// transaction) removes both per-row costs while keeping the single
+/// writer's enqueue order. The cap bounds how long one batch can hold
+/// the connection against a concurrent handler commit.
+pub(crate) const AUDIT_WRITER_BATCH: usize = 256;
 
 impl StoreAuditSink {
     /// Sink writing to the given store connection (the API's own
@@ -216,11 +247,12 @@ impl StoreAuditSink {
             /// Blocking, not async: the writer already runs this on a blocking
             /// thread, and tokio's blocking_lock is the wait that is legal
             /// there - it parks that thread, never a reactor worker.
-            fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
+            fn insert_batch(
+                &self,
+                entries: &[kasirmu_core::AuditEntry],
+            ) -> Vec<Result<(), String>> {
                 let conn = self.0.blocking_lock();
-                kasirmu_core::Store::new(&conn)
-                    .log_audit(entry)
-                    .map_err(|e| e.to_string())
+                insert_batch_on_conn(&conn, entries)
             }
         }
 
@@ -277,7 +309,7 @@ impl StoreAuditSink {
     /// gave up: the writer could be wedged on a locked database, and a caller
     /// - including a test - must be told rather than hang.
     pub async fn flush_inner(&self) -> Result<(), String> {
-        let deadline = tokio::time::Instant::now() + AUDIT_FLUSH_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + flush_window(self.backlog());
         // A writer that is GONE without having drained is not an idle sink:
         // dropping the receiver returns the queued rows' permits, so the
         // capacity check below would read "idle" and report success for
@@ -624,16 +656,96 @@ impl StoreAuditSink {
 }
 
 /// Where a queued row is written.
+///
+/// Implementors override ONE of the two doors: a real connection
+/// overrides [`Self::insert_batch`] to commit the batch once (see
+/// [`insert_batch_on_conn`]), a fake or unavailable target overrides
+/// [`Self::insert`] and inherits the sequential batch loop. The writer
+/// only ever calls `insert_batch`; `insert` exists for the simple
+/// targets and for single-row callers in tests.
 pub(crate) trait AuditTarget: Send + Sync + 'static {
     /// Insert one row. `Err` is the failure the counter records.
-    fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String>;
+    fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
+        self.insert_batch(std::slice::from_ref(entry))
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Err("audit batch returned no result".to_string()))
+    }
+
+    /// Insert a drain batch, one result per entry, in entry order.
+    fn insert_batch(&self, entries: &[kasirmu_core::AuditEntry]) -> Vec<Result<(), String>> {
+        entries.iter().map(|entry| self.insert(entry)).collect()
+    }
 }
 
 impl AuditTarget for std::sync::Mutex<Connection> {
-    fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
-        kasirmu_core::Store::new(&unpoisoned_lock(self))
-            .log_audit(entry)
-            .map_err(|e| e.to_string())
+    fn insert_batch(&self, entries: &[kasirmu_core::AuditEntry]) -> Vec<Result<(), String>> {
+        insert_batch_on_conn(&unpoisoned_lock(self), entries)
+    }
+}
+
+/// Insert a batch on one connection in ONE transaction, one savepoint
+/// per row.
+///
+/// One commit for the batch is the point (a saturated queue drains at
+/// insert speed, not fsync-per-row speed), and the savepoint per row is
+/// what keeps the per-row failure contract inside that transaction: a
+/// row that fails rolls back to its own savepoint and is counted, while
+/// its neighbours still commit — exactly the outcome the sequential
+/// loop produced, without its per-row commit. Rows are inserted in
+/// batch order inside the transaction, so the audit chain hash links
+/// each row to its predecessor just as the one-at-a-time writer did,
+/// and the per-database rate limiter sees its own counter updates.
+///
+/// Inside a caller-owned transaction there is no commit to share, so
+/// the batch joins it row by row through `log_audit`'s own join arm. A
+/// commit failure at the end fails every row that had not already
+/// failed: none of them is durable, and counting them is the contract.
+fn insert_batch_on_conn(
+    conn: &Connection,
+    entries: &[kasirmu_core::AuditEntry],
+) -> Vec<Result<(), String>> {
+    if !conn.is_autocommit() {
+        return entries
+            .iter()
+            .map(|entry| {
+                kasirmu_core::Store::new(conn)
+                    .log_audit(entry)
+                    .map_err(|e| e.to_string())
+            })
+            .collect();
+    }
+    let tx = match conn.unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(e) => return entries.iter().map(|_| Err(e.to_string())).collect(),
+    };
+    let mut results = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if let Err(e) = tx.execute_batch("SAVEPOINT kasirmu_audit_row") {
+            results.push(Err(e.to_string()));
+            continue;
+        }
+        match kasirmu_core::Store::log_audit_in_tx(&tx, entry) {
+            Ok(()) => match tx.execute_batch("RELEASE kasirmu_audit_row") {
+                Ok(()) => results.push(Ok(())),
+                Err(e) => results.push(Err(e.to_string())),
+            },
+            Err(e) => {
+                // Roll the failed row back to its savepoint, then release
+                // the savepoint so the batch transaction stays usable for
+                // the rows behind it.
+                let _ =
+                    tx.execute_batch("ROLLBACK TO kasirmu_audit_row; RELEASE kasirmu_audit_row");
+                results.push(Err(e.to_string()));
+            }
+        }
+    }
+    match tx.commit() {
+        Ok(()) => results,
+        Err(e) => results
+            .into_iter()
+            .map(|result| result.and_then(|()| Err(format!("committing audit batch: {e}"))))
+            .collect(),
     }
 }
 
@@ -704,19 +816,46 @@ async fn run_audit_writer(
                 break;
             }
             AuditMsg::Row(row) => {
-                let AuditRow(entry) = row;
+                // Drain what is already queued behind this row into the
+                // same blocking call. A flush barrier met while draining
+                // is honoured AFTER the batch it queued behind — order is
+                // the contract — and then ends the writer, exactly as a
+                // barrier received on its own does.
+                let mut batch = vec![row.0];
+                let mut flush_reply = None;
+                while batch.len() < AUDIT_WRITER_BATCH {
+                    match rx.try_recv() {
+                        Ok(AuditMsg::Row(next)) => batch.push(next.0),
+                        Ok(AuditMsg::Flush(reply)) => {
+                            flush_reply = Some(reply);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let batch_len = batch.len() as u64;
                 let target = target.clone();
                 let write_failures = failures.clone();
                 let write_reports = reports.clone();
                 // `log_audit` is blocking IO; keep it off the reactor.
                 let done = tokio::task::spawn_blocking(move || {
-                    if let Err(e) = target.insert(&entry) {
-                        count_audit_failure(&write_failures, &write_reports, &e);
+                    for result in target.insert_batch(&batch) {
+                        if let Err(e) = result {
+                            count_audit_failure(&write_failures, &write_reports, &e);
+                        }
                     }
                 })
                 .await;
                 if done.is_err() {
-                    count_audit_failure(&failures, &reports, "audit writer task panicked");
+                    // The whole batch is unaccounted for, not one row of
+                    // it: count every row the panicked task was holding.
+                    for _ in 0..batch_len {
+                        count_audit_failure(&failures, &reports, "audit writer task panicked");
+                    }
+                }
+                if let Some(reply) = flush_reply {
+                    let _ = reply.send(());
+                    break;
                 }
             }
         }

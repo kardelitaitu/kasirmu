@@ -28,7 +28,7 @@ fn queue_empty_pending() {
     let store = setup_store(&store_conn);
     let queue = SyncQueue::new();
     let pending = queue.list_pending(&store).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn queue_mark_synced() {
     queue.mark_synced(&store, &item.id).unwrap();
 
     let pending = queue.list_pending(&store).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn queue_delete_removes_item() {
     let item = queue.enqueue(&store, "test", "{}").unwrap();
     queue.delete(&store, &item.id).unwrap();
     let all = queue.list_all(&store).unwrap();
-    assert!(all.is_empty());
+    assert_eq!(all, []);
 }
 
 #[test]
@@ -726,7 +726,7 @@ fn apply_remote_atomic_clears_stale_failure_after_success() {
 
     assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
     assert_eq!(inventory_qty(&store, "COFFEE"), 49);
-    assert!(store.list_remote_failures().unwrap().is_empty());
+    assert_eq!(store.list_remote_failures().unwrap(), []);
 }
 
 #[test]
@@ -4585,7 +4585,7 @@ fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
         )
         .unwrap();
     assert_eq!(points, 0, "receiver forfeits the points balance");
-    assert!(store.list_customers().unwrap().is_empty());
+    assert_eq!(store.list_customers().unwrap(), []);
     let echoed: i64 = store
         .conn()
         .query_row(
@@ -7068,7 +7068,7 @@ fn enqueue_refuses_garbage_action_and_payload_and_queues_nothing() {
         0,
         "a refused enqueue must queue nothing"
     );
-    assert!(queue.list_all(&store).unwrap().is_empty());
+    assert_eq!(queue.list_all(&store).unwrap(), []);
 }
 
 /// Dedup keyed on payload BYTES misses the same effect re-serialised:
@@ -10388,7 +10388,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
     let create = |name: &str, price_minor: i64| {
         OfflineQueueItem::new(
             "product.created",
-            &serde_json::json!({
+            serde_json::json!({
                 "sku": "COFFEE",
                 "name": name,
                 "price_minor": price_minor,
@@ -10452,7 +10452,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
         serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
             "currency": "USD", "product_type": "service", "initial_stock": 5}),
     ] {
-        let item = OfflineQueueItem::new("product.created", &variant.to_string());
+        let item = OfflineQueueItem::new("product.created", variant.to_string());
         let error = queue
             .apply_remote_atomic(&store, &item)
             .expect_err("a single-field divergence must not be receipt-suppressed");
@@ -10466,7 +10466,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
     // redelivery in lowercase is the same product, absorbed benignly.
     let lower = OfflineQueueItem::new(
         "product.created",
-        &serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
+        serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
             "currency": "usd", "initial_stock": 5})
         .to_string(),
     );

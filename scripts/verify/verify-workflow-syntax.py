@@ -207,8 +207,10 @@ def scanning_problems(doc) -> list:
     gitleaks ran nowhere (its config did not even parse). A scanner whose
     failure cannot redden anything is a comment. This pins, for the jobs
     that own scanning: the legs exist, none is continue-on-error, tool
-    installs are version-pinned, and Trivy is wired to .trivyignore with a
-    CRITICAL/HIGH severity floor.
+    installs are version-pinned, Trivy is wired to .trivyignore with a
+    CRITICAL/HIGH severity floor, and no leg can be skipped by an earlier
+    leg's failure (2026-12-28: cargo-deny failed, Trivy never ran, and the
+    always() SARIF steps failed on reports no scan had produced).
     """
     jobs = doc.get("jobs") or {}
     return (_dependency_audit_problems(jobs.get("dependency-audit"))
@@ -232,8 +234,25 @@ def _dependency_audit_problems(audit) -> list:
             ("CRITICAL,HIGH", "Trivy severity floor missing")):
         if needle not in text:
             problems.append(f"dependency-audit: {why} ({needle!r} absent)")
-    for st in _job_steps(audit):
+    steps = _job_steps(audit)
+    for st in steps:
         problems.extend(_dependency_audit_step_problems(st))
+    # Leg independence: every step after the cargo-deny leg must run even
+    # when an earlier leg failed (!cancelled() / always()), or one leg's
+    # findings silently skip the remaining scanners -- and the always()
+    # SARIF upload/count steps then report missing reports instead of
+    # the findings. Failing in place stays: this is not continue-on-error.
+    deny_at = next((i for i, st in enumerate(steps)
+                    if "cargo deny check" in _step_text(st)), None)
+    if deny_at is not None:
+        for st in steps[deny_at + 1:]:
+            cond = str(st.get("if") or "")
+            if "!cancelled()" not in cond and "always()" not in cond:
+                name = str(st.get("name") or st.get("uses") or "?")
+                problems.append(
+                    f"dependency-audit step {name!r} can be skipped by an "
+                    "earlier leg's failure: add if: ${{ !cancelled() }} "
+                    "so every scanner leg runs and reports")
     return problems
 
 
@@ -466,9 +485,12 @@ def _self_test_scanning_cases(bad: list[str], yaml) -> None:
     _audit = ("on:\n  push:\njobs:\n  dependency-audit:\n"
               "    runs-on: ubuntu-latest\n    steps:\n"
               "      - run: cargo deny check\n"
-              "      - run: python3 scripts/security/check-audit-allowlist.py npm website ui\n"
-              "      - run: python3 scripts/security/check-audit-allowlist.py govulncheck\n"
-              "      - uses: aquasecurity/trivy-action@abc\n"
+              "      - if: ${{ !cancelled() }}\n"
+              "        run: python3 scripts/security/check-audit-allowlist.py npm website ui\n"
+              "      - if: ${{ !cancelled() }}\n"
+              "        run: python3 scripts/security/check-audit-allowlist.py govulncheck\n"
+              "      - if: ${{ !cancelled() }}\n"
+              "        uses: aquasecurity/trivy-action@abc\n"
               "        with: {trivyignores: .trivyignore, severity: 'CRITICAL,HIGH'}\n"
               "  static-gates:\n    runs-on: ubuntu-latest\n    steps:\n"
               "      - run: go install github.com/zricethezav/gitleaks/v8@v8.30.1 && gitleaks dir .\n")
@@ -483,6 +505,11 @@ def _self_test_scanning_cases(bad: list[str], yaml) -> None:
         bad.append("missing gitleaks step must be flagged")
     if not _scan(_audit.replace("trivyignores: .trivyignore, ", "")):
         bad.append("Trivy without .trivyignore wiring must be flagged")
+    if not _scan(_audit.replace("      - if: ${{ !cancelled() }}\n"
+                                 "        uses: aquasecurity/trivy-action@abc\n",
+                                 "      - uses: aquasecurity/trivy-action@abc\n")):
+        bad.append("Trivy leg skippable by an earlier leg's failure "
+                   "must be flagged")
 
 
 def _self_test_credential_cases(bad: list[str], yaml) -> None:
@@ -568,7 +595,7 @@ def self_test() -> int:
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print(f"SELF-TEST OK ({5 + 1 + 5 + 6 + 3 + 5 + 6} cases, incl. 5 shell "
+    print(f"SELF-TEST OK ({5 + 1 + 5 + 6 + 3 + 5 + 6 + 1} cases, incl. 5 shell "
           "cases; no repo files touched)")
     return shell_ladder()
 

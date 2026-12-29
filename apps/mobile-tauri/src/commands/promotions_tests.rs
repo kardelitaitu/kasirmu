@@ -58,9 +58,8 @@ fn create_promotion_args_debug() {
 // `ui/src/api/promotions.ts` never send (`{sessionToken, args}`, `{sessionToken, promotion}`,
 // `{sessionToken, id}`, `{sessionToken, saleId, promotionId}`) without anything
 // in the tree noticing. Tauri rejected all four at
-// `tauri-2.11.3/src/ipc/command.rs:100`
-// comment-citation: allow: vendored Tauri macro source, not this tree
-// before their bodies ran, so the whole
+// comment-citation: allow: vendored Tauri source, resolved in the cargo registry, not this tree
+// `tauri-2.11.3/src/ipc/command.rs:100` before their bodies ran, so the whole
 // promotion write and apply surface was dead on this shell — the fourth
 // occurrence of the pattern after settings, terminals and tables.
 //

@@ -512,16 +512,16 @@ async fn a_failed_location_code_read_refuses_instead_of_returning_a_blank_code()
 /// `false`: a branch in the registry whose database was never
 /// written. The merchant could pick it and could not use it, and the failure
 /// only surfaced one command later, in `create_session` — whose
-/// `open_store` error (`auth.rs:673-676`) names the OPEN and says nothing
+/// `open_store` error (`crates/kasirmu-bridge/src/auth.rs:1082-1085`) names the OPEN and says nothing
 /// about the create that dropped the real cause.
 ///
 /// # Why this fixture and not an unwritable data dir
 ///
 /// A blocked data directory is refused EARLIER, by `resolve_scope`'s
-/// `open_store` (`ctx.rs:389-392`), so it never reaches the swallowed call —
+/// `open_store` (`crates/kasirmu-bridge/src/ctx.rs:511-514`), so it never reaches the swallowed call —
 /// a test built on it goes green against the bug. What reaches line 290 is a
 /// store id the manager REFUSES while the session's own store db is open and
-/// cached: `open_store` fast-paths on the cache (`manager.rs:82-90`) and
+/// cached: `open_store` fast-paths on the cache (`platform/core/src/database/manager.rs:81-90`) and
 /// never checks the id, then `create_store_db(<new id>)` fails on
 /// `checked_store_db_path` (PC-1). The ids here carry `..`, which no id can
 /// name and which `is_safe_store_id` rejects by construction — the state is

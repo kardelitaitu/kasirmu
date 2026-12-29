@@ -159,7 +159,7 @@ fn a_linked_provision_payload_carries_its_tenant_and_credential() {
 ///
 /// The deny leg is the load-bearing half: a `staff:manage_roles` holder is a rota
 /// manager, and this command upserts over every preset row
-/// (`kasirmu-core/src/db/staff.rs:69`), so an ungated door would let one rewrite the
+/// (`crates/kasirmu-core/src/db/staff.rs:127`), so an ungated door would let one rewrite the
 /// presets a tenant relies on.
 #[tokio::test]
 async fn seed_default_roles_scoped_is_reachable_and_gated_on_the_tablet() {

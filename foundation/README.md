@@ -33,6 +33,7 @@ reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tier
 | `dto`, `contact`, `customer`, `inventory`, `loyalty`, `sales`, `tax`, `terminal` | DTOs and value types for those domains. |
 | `barcode`, `validation`, `constants`, `events` | Parsing, range checks, shared constants, event payloads. |
 | `identity` | Identity normalisation/classification seam (`trimmed_identity`, strict-control variant, `classify_identity`, `validate_identity`, `validate_identity_exact`, plus the optional-reference forms `validate_optional_identity_exact` / `first_noncanonical_reference` — absent is legitimate, present must be blank/padded/control-free) and the CRDT tenant gate. |
+| `updater` | Android update manifest/DTO shapes and the pure `decide_update` decision (URL trust injected by the shell). |
 | `ledger_stamp` | Ledger-stamp parsing and candidate choice for the licence anti-rollback floor (`parse_ledger_stamp`, `choose_ledger_max`). |
 | `timestamp` | Sync timestamp seam: RFC 3339 parse with no trim or guessing, canonical UTC-millisecond `Z` rendering, 2000-01-01 floor and future-skew bounds (`bounded_stamp`/`bounded_stamps`), and half-open window parsing. |
 | `time_verdict` | Deadline/window/freshness verdicts with the boundary named (`deadline_verdict`/`window_verdict`/`freshness_verdict`, `Boundary::Exclusive/Inclusive`); hand-rolled expiry comparisons outside the seam are censused by `verify-time-verdicts.py`. |

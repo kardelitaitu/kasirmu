@@ -2931,18 +2931,32 @@ def _self_test_cases() -> int:
 
         # The totals the SHIPPED files state must equal what the workflows hold, or the
         # corrections this rule exists to protect have silently reverted. Graded by
-        # parsing those files, not by remembering a number.
-        stated = {rel: [c for _, c in job_total_claims(read(src, rel))]
-                  for rel in PROSE_FILES + JOB_PROSE_FILES}
-        bad_total = {rel: cs for rel, cs in stated.items()
-                     if any(c not in (total, wf_total) for c in cs)}
-        if bad_total:
+        # parsing those files, not by remembering a number -- and graded SCOPED, through
+        # job_total_findings(), the same grader scan() applies: a claim naming one
+        # workflow ("release.yml defines four jobs") is true at that workflow's count,
+        # which is neither the repository total nor dev-ci.yml's. The unscoped form of
+        # this check (every stated number in (total, wf_total)) reported exactly those
+        # true scoped claims in agent-gates.md as a disagreement. The probe below pins
+        # the scoping itself, so reverting to the unscoped comparison cannot pass by
+        # the shipped files happening to state no scoped total that day.
+        wfs17 = live_workflows(src)
+        bad_total = {rel: fs for rel in PROSE_FILES + JOB_PROSE_FILES
+                     if (fs := job_total_findings(read(src, rel), rel, wfs17, pj))}
+        probe_wf = next((n for n in sorted(pj)
+                         if n != wf_name and len(pj[n]) not in (total, wf_total)), None)
+        probe_ok = probe_wf is not None and not job_total_findings(
+            f"`{probe_wf}` defines {len(pj[probe_wf])} jobs.", prose_rel, wfs17, pj)
+        probe_bad = probe_wf is not None and bool(job_total_findings(
+            f"`{probe_wf}` defines {len(pj[probe_wf]) + 1} jobs.", prose_rel, wfs17, pj))
+        if bad_total or not (probe_ok and probe_bad):
             print(f"  WRONG {prose_rel:20s} a shipped job total disagrees with the live "
-                  f"workflows (total {total}, {wf_name} {wf_total}): {bad_total}")
+                  f"workflows (total {total}, {wf_name} {wf_total}, scoped probe "
+                  f"{probe_wf} ok={probe_ok} bad={probe_bad}): {bad_total}")
             bad += 1
         else:
             print(f"  CAUGHT  {prose_rel:20s} every stated job total matches the live "
-                  f"workflows (total {total}, {wf_name} {wf_total})")
+                  f"workflows, scoped claims included (total {total}, "
+                  f"{wf_name} {wf_total}, probe {probe_wf} {len(pj[probe_wf])})")
 
     # (18) CLOSING THE FIVE EVASIONS a falsification pass reproduced. Each case is the
     # SMALLEST input that shows the rule fires, or -- for the retirement record -- that
