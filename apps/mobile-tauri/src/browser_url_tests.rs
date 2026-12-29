@@ -56,3 +56,43 @@ fn browser_url_refuses_credentials_and_smuggled_whitespace() {
         assert!(validated_browser_url(url).is_err(), "must refuse {url:?}");
     }
 }
+
+#[test]
+fn browser_url_refuses_non_public_hosts() {
+    // The consent URL is server-supplied: plain https alone would let
+    // a compromised or misconfigured licence server send the tablet
+    // browser at loopback, LAN or link-local services (router admin,
+    // a local https service, the cloud metadata address). Neither
+    // producer -- Google Images search nor the Google consent
+    // endpoint -- ever names such a host, so there is no legitimate
+    // private target to keep working. Numeric spellings are included
+    // because the WHATWG parser canonicalises them to the same
+    // address the browser would dial; judging the parsed host, not
+    // the text, is what closes them.
+    for url in [
+        "https://127.0.0.1:8443/admin",
+        "https://2130706433/admin",
+        "https://0x7f000001/admin",
+        "https://0177.0.0.1/admin",
+        "https://[::1]/admin",
+        "https://[::ffff:127.0.0.1]/admin",
+        "https://192.168.1.1/admin",
+        "https://10.0.0.5/admin",
+        "https://172.16.0.5/admin",
+        "https://[fd00::1]/admin",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[fe80::1]/admin",
+        "https://0.0.0.0/admin",
+        "https://localhost:8443/admin",
+        "https://accounts.localhost/admin",
+        "https://localhost./admin",
+    ] {
+        assert!(validated_browser_url(url).is_err(), "must refuse {url:?}");
+    }
+    // A public IP literal is not refused for being an IP literal:
+    // the gate judges reachability class, not spelling.
+    assert_eq!(
+        validated_browser_url("https://8.8.4.4/auth").unwrap(),
+        "https://8.8.4.4/auth"
+    );
+}
