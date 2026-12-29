@@ -631,3 +631,123 @@ fn tax_scope_at_resolves_the_location_business_date() {
         "a missing location falls back to the UTC business date"
     );
 }
+
+#[test]
+fn preview_cart_uses_the_first_line_currency_not_a_hardcoded_one() {
+    // Mutation pin: building the preview cart in USD regardless of the
+    // lines survived — every all-same-currency fixture was USD, and the
+    // mixed fixture refused either way. A EUR-only preview must price
+    // in EUR, not refuse (or convert at par) as a USD cart.
+    let eur: Currency = "EUR".parse().unwrap();
+    let cart = build_preview_cart(
+        &[PreviewCartLine {
+            sku: "SKU-1".into(),
+            qty: 2,
+            unit_price_minor: 500,
+            unit_price_currency: "EUR".into(),
+        }],
+        0,
+    )
+    .unwrap();
+    assert_eq!(cart.currency(), eur);
+    assert_eq!(
+        cart.total(),
+        Some(Money {
+            minor_units: 1_000,
+            currency: eur
+        })
+    );
+}
+
+#[test]
+fn restaurant_workspace_is_true_only_for_the_restaurant_vertical() {
+    // Mutation pin: negating the check survived — this door had no
+    // module test. It gates open bills, so a store-pos/kds/warehouse
+    // session reading as restaurant (or the reverse) is an
+    // authorization-shaped wrong answer, not a label.
+    let session = |type_key: &str| {
+        kasirmu_core::session::SessionContext::new(
+            "u-1".into(),
+            "r-1".into(),
+            "t-1".into(),
+            "store-1".into(),
+            "inst-1".into(),
+            type_key.into(),
+            None,
+            0,
+        )
+    };
+    assert!(is_restaurant_pos_workspace(&session("restaurant-pos")));
+    for other in ["store-pos", "kds", "warehouse", "admin", ""] {
+        assert!(
+            !is_restaurant_pos_workspace(&session(other)),
+            "{other:?} is not the restaurant vertical"
+        );
+    }
+}
+
+#[test]
+fn line_doors_act_on_the_named_line_and_refuse_a_ghost_line() {
+    // Mutation pin: finding the FIRST line regardless of the named id
+    // survived in both doors — every fixture had one line, correctly
+    // named. Overriding or coursing the wrong line moves money/course
+    // state on a line the caller never named; a ghost id must refuse
+    // and leave both lines untouched.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let mut cart = Cart::new(usd());
+    for (sku, minor) in [("SKU-1", 500), ("SKU-2", 700)] {
+        cart.add_line(kasirmu_core::CartLine::new(
+            Sku::new(sku),
+            1,
+            Money {
+                minor_units: minor,
+                currency: usd(),
+            },
+        ))
+        .unwrap();
+    }
+    let (cart_id, first_id, second_id) = (cart.id(), cart.lines()[0].id, cart.lines()[1].id);
+    Store::new(&conn).save_active_cart(&cart, None).unwrap();
+    let ghost = LineId::new();
+
+    assert!(matches!(
+        run_override_line_price_unchecked(&conn, &cart_id, &ghost, 1),
+        Err(PosHelperError::Invalid(_))
+    ));
+    assert!(matches!(
+        run_set_line_course_unchecked(&conn, &cart_id, &ghost, Some("main"), None),
+        Err(PosHelperError::Invalid(_))
+    ));
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(loaded.total().map(|m| m.minor_units), Some(1_200));
+    assert!(loaded.lines().iter().all(|l| l.course.is_none()));
+
+    run_override_line_price_unchecked(&conn, &cart_id, &second_id, 100).unwrap();
+    run_set_line_course_unchecked(&conn, &cart_id, &second_id, Some("main"), None).unwrap();
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(loaded.lines()[0].id, first_id);
+    assert_eq!(loaded.lines()[0].overridden_price, None);
+    assert_eq!(loaded.lines()[0].course, None);
+    assert_eq!(
+        loaded.lines()[1].overridden_price.map(|m| m.minor_units),
+        Some(100)
+    );
+    assert_eq!(loaded.lines()[1].course.as_deref(), Some("main"));
+    assert_eq!(loaded.total().map(|m| m.minor_units), Some(600));
+}
+
+#[test]
+fn stamp_attempt_split_keys_overwrites_stale_keys() {
+    // Mutation pin: stamping only splits with no key yet survived —
+    // every fixture started keyless. A split carrying a stale/shared
+    // key into a new attempt must be re-stamped, or two legs collide
+    // on payments.idempotency_key and the second tender is rejected
+    // as a replay of the first.
+    let mut splits = vec![split("cash"), split("card")];
+    for s in &mut splits {
+        s.idempotency_key = Some("stale-shared".into());
+    }
+    stamp_attempt_split_keys(Some("att-9"), &mut splits);
+    assert_eq!(splits[0].idempotency_key.as_deref(), Some("att-9:0"));
+    assert_eq!(splits[1].idempotency_key.as_deref(), Some("att-9:1"));
+}

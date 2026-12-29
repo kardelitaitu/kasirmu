@@ -935,3 +935,41 @@ fn create_sale_roundtrips_every_header_money_column_distinctly() {
     assert_eq!(fetched.base_total_minor, Some(999));
     assert_eq!(fetched.tender_rate_millionths, Some(123_456));
 }
+
+#[test]
+fn get_sale_maps_identity_and_timestamp_columns_distinctly() {
+    // Mutation pin: reading customer_id from the payment_method
+    // column, created_at from updated_at, and swapping a line's id
+    // with its sale_id all survived — no fixture set those columns to
+    // distinguishable values and read them back. Identity columns
+    // read wrong misattribute the sale and its lines.
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.payment_method = Some("cash".to_string());
+    sale.customer_id = None;
+    sale.created_at = "2026-01-01T08:00:00.000Z".to_string();
+    sale.updated_at = "2026-01-02T09:30:00.000Z".to_string();
+    let line_ids: Vec<String> = sale.lines.iter().map(|l| l.id.clone()).collect();
+
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+
+    let fetched = SalesRepository::new(&conn)
+        .get_sale(&sale.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.payment_method.as_deref(), Some("cash"));
+    assert_eq!(
+        fetched.customer_id, None,
+        "customer must not be read from the payment column"
+    );
+    assert_eq!(fetched.created_at, "2026-01-01T08:00:00.000Z");
+    assert_eq!(fetched.updated_at, "2026-01-02T09:30:00.000Z");
+    for (line, expected_id) in fetched.lines.iter().zip(&line_ids) {
+        assert_eq!(&line.id, expected_id);
+        assert_eq!(line.sale_id, sale.id);
+    }
+}
