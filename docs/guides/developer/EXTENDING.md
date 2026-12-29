@@ -98,13 +98,13 @@ mint. `OZ_PRODUCTION=1` refuses to boot unless both are set
 
 | URL | Cloud server | Desktop local API |
 |---|---|---|
-| `GET /api/openapi.json` | merged superset (both + cloud scopes) | base document (`x-oz-scope: "both"` plus local-only `"local"`) |
+| `GET /api/openapi.json` | merged superset (both + cloud scopes) | local document (`x-oz-scope: "both"` plus local-only `"local"`; auth extensions re-stamped for the loopback mount) |
 | `GET /api/docs` | Swagger UI | — |
 | `GET /api/docs/scalar` | Scalar API reference | — |
 
 These are public (no auth). Since 2026-09-03 the spec has a **single
 source of truth**: `crates/kasirmu-api/src/spec/` (`mod.rs` + `paths.rs` +
-`schemas.rs`) builds the shared
+`schemas.rs` + `auth.rs`) builds the shared
 document; `apps/cloud-server/src/openapi.rs` merges its cloud-only
 paths (sync, webhooks, docs UI, host health/metrics) on top. Every
 operation carries `x-oz-scope`:
@@ -112,6 +112,8 @@ operation carries `x-oz-scope`:
 - `"both"` — served by the cloud server **and** the desktop local API;
 - `"cloud"` — cloud-server-only;
 - `"local"` — desktop local API only (never served by the cloud; the route answers 404 there).
+
+Shared/local operations also carry machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP`): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes are `true` only in the desktop local document, `false` in the base/cloud document; `apiKeyAuth` is advertised only locally). **Cloud-only operations merged by the cloud server do not carry these extensions yet** — absence there means "unclassified", not "public".
 
 Scripts can therefore discover from the running server which surface
 they are talking to. Drift-guard tests in `openapi_tests.rs` (spec 0047)
@@ -194,7 +196,7 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/health`, `/api/health` | none | richer health (DB ping, sync queue depth) |
-| GET | `/metrics` | none | Prometheus text format |
+| GET | `/metrics` | admin key (fail-closed; dev waiver does not publish it) | Prometheus text format |
 | POST | `/api/sync/push` | JWT | push offline-queue items |
 | POST | `/api/sync/pull` | JWT | pull other terminals' items (`since` cursor) |
 | GET | `/api/sync/status` | JWT | pending/conflict counts |
