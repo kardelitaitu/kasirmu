@@ -1050,6 +1050,44 @@ mod tests {
             .collect()
     }
 
+    fn pending_entries(db: &rusqlite::Connection) -> Vec<kasirmu_lan::enrolment::PendingLanPeer> {
+        let raw =
+            kasirmu_core::Settings::get(db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING).unwrap();
+        kasirmu_lan::enrolment::parse_pending_peers(raw.as_deref()).unwrap()
+    }
+
+    fn pending_peer(
+        key: String,
+        first_seen: i64,
+        addr: &str,
+    ) -> kasirmu_lan::enrolment::PendingLanPeer {
+        kasirmu_lan::enrolment::PendingLanPeer {
+            key,
+            first_seen,
+            last_seen: first_seen,
+            addr: addr.to_string(),
+        }
+    }
+
+    fn seed_pending(db: &rusqlite::Connection, peers: &[kasirmu_lan::enrolment::PendingLanPeer]) {
+        kasirmu_core::Settings::set(
+            db,
+            kasirmu_lan::enrolment::PENDING_PEERS_SETTING,
+            &kasirmu_lan::enrolment::serialize_pending_peers(peers),
+        )
+        .unwrap();
+    }
+
+    fn full_pending_list(now: i64) -> Vec<kasirmu_lan::enrolment::PendingLanPeer> {
+        (0..kasirmu_lan::enrolment::MAX_PENDING_LAN_PEERS as u64)
+            .map(|i| {
+                let mut bytes = [0u8; 32];
+                bytes[..8].copy_from_slice(&i.to_be_bytes());
+                pending_peer(hex::encode(bytes), now, "192.168.1.40:51000")
+            })
+            .collect()
+    }
+
     #[test]
     fn first_seen_key_is_persisted_as_pending_once() {
         let db = kasirmu_core::migrations::fresh_db();
@@ -1107,6 +1145,152 @@ mod tests {
         .unwrap();
         record_pending_lan_peer(&db, &key_hex(2), "192.168.1.41:51000", 1_800_000_000);
         assert!(pending_keys(&db).is_empty());
+    }
+
+    #[test]
+    fn full_pending_list_refuses_new_key_without_evicting_or_auditing() {
+        // A flood of junk keys must not push a legitimate terminal
+        // awaiting an operator decision out of the pending list, and
+        // a key that was never recorded must not be catalogued as a
+        // first sighting or a pin mismatch either.
+        let now = 1_800_000_000;
+        let db = kasirmu_core::migrations::fresh_db();
+        let seeded = full_pending_list(now);
+        let seeded_keys: Vec<String> = seeded.iter().map(|peer| peer.key.clone()).collect();
+        seed_pending(&db, &seeded);
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(0xdd)),
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(0xee), "192.168.1.99:51000", now);
+        assert_eq!(
+            pending_keys(&db),
+            seeded_keys,
+            "a full pending list refuses the new key and evicts nobody"
+        );
+        assert!(
+            lan_audit_actions(&db).is_empty(),
+            "an unrecorded key gets no first_seen/pin_mismatch event"
+        );
+    }
+
+    #[test]
+    fn expired_entry_in_a_full_pending_list_frees_its_slot_for_a_new_key() {
+        // Expiry is pruned before the cap is judged, and the pruned
+        // list is what persists: one entry at its window edge must
+        // not keep a full list full for a returning terminal.
+        let now = 1_800_000_000;
+        let db = kasirmu_core::migrations::fresh_db();
+        let mut seeded = full_pending_list(now);
+        seeded[0].first_seen = now - kasirmu_lan::enrolment::PENDING_LAN_PEER_TTL_SECS;
+        seeded[0].last_seen = now - 60;
+        let expired_key = seeded[0].key.clone();
+        seed_pending(&db, &seeded);
+        record_pending_lan_peer(&db, &key_hex(0xee), "192.168.1.99:51000", now);
+        let keys = pending_keys(&db);
+        assert_eq!(keys.len(), kasirmu_lan::enrolment::MAX_PENDING_LAN_PEERS);
+        assert!(
+            keys.contains(&key_hex(0xee)),
+            "the new key takes the freed slot"
+        );
+        assert!(!keys.contains(&expired_key), "the expired entry is pruned");
+        assert_eq!(
+            lan_audit_actions(&db),
+            vec![(
+                "lan.peer.first_seen".to_string(),
+                key_hex(0xee),
+                "success".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn pinned_key_drops_its_stale_pending_row_and_keeps_other_entries() {
+        // A key approved through another path can still hold a stale
+        // pending row; re-announcing (in any hex case, from a new
+        // address) must drop that row from the persisted list, not
+        // refresh it, and must leave other pending entries untouched.
+        let now = 1_800_000_000;
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_pending(
+            &db,
+            &[
+                pending_peer(key_hex(2), now, "192.168.1.41:51000"),
+                pending_peer(key_hex(3), now, "192.168.1.42:51000"),
+            ],
+        );
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(2)),
+        )
+        .unwrap();
+        record_pending_lan_peer(
+            &db,
+            &key_hex(2).to_uppercase(),
+            "192.168.1.41:51099",
+            now + 60,
+        );
+        assert_eq!(
+            pending_entries(&db),
+            vec![pending_peer(key_hex(3), now, "192.168.1.42:51000")],
+            "the pinned key's stale row is dropped and persisted as dropped"
+        );
+        assert!(
+            lan_audit_actions(&db).is_empty(),
+            "a pinned key re-announcing is not a first sighting or mismatch"
+        );
+    }
+
+    #[test]
+    fn clock_step_back_prunes_future_dated_entries_and_rerecords_at_the_new_time() {
+        // Current enrolment semantics, pinned at the shell boundary:
+        // a future-dated entry is outside its window, so a sighting
+        // stamped after a clock step back prunes every entry dated
+        // after the new time and re-records the returning key fresh
+        // at that time, with a second first_seen event. An operator
+        // therefore loses other pending entries to a clock step
+        // until those devices reconnect; changing that is a core
+        // enrolment decision, not a shell one.
+        let now = 1_800_000_000;
+        let db = kasirmu_core::migrations::fresh_db();
+        record_pending_lan_peer(&db, &key_hex(7), "192.168.1.47:51000", now);
+        record_pending_lan_peer(&db, &key_hex(8), "192.168.1.48:51000", now);
+        record_pending_lan_peer(
+            &db,
+            &key_hex(7).to_uppercase(),
+            "192.168.1.47:51001",
+            now - 3600,
+        );
+        let entries = pending_entries(&db);
+        assert_eq!(entries.len(), 1, "the other future-dated entry is pruned");
+        assert_eq!(entries[0].key, key_hex(7));
+        assert_eq!(entries[0].first_seen, now - 3600);
+        assert_eq!(entries[0].last_seen, now - 3600);
+        assert_eq!(entries[0].addr, "192.168.1.47:51001");
+        assert_eq!(
+            lan_audit_actions(&db),
+            vec![
+                (
+                    "lan.peer.first_seen".to_string(),
+                    key_hex(7),
+                    "success".to_string()
+                ),
+                (
+                    "lan.peer.first_seen".to_string(),
+                    key_hex(8),
+                    "success".to_string()
+                ),
+                (
+                    "lan.peer.first_seen".to_string(),
+                    key_hex(7),
+                    "success".to_string()
+                ),
+            ],
+            "the re-recorded key is catalogued as a fresh first sighting"
+        );
     }
 
     #[test]
