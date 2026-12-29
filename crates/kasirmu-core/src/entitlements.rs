@@ -246,6 +246,30 @@ impl Entitlements {
         self.loaded && self.state.grants_entitlements() && self.tier.supports_qris()
     }
 
+    /// Active webhook endpoints allowed per store (ADR-89 D9), fail-closed
+    /// like [`Self::supports_qris`]: only a loaded row in a granting state
+    /// projects the tier cap, so an unreadable, expired or canceled
+    /// subscription answers `Some(0)` — the tier-refusal shape the webhook
+    /// door renders — and never the paid tier's number.
+    #[must_use]
+    pub fn max_webhook_endpoints(&self) -> Option<i64> {
+        if self.loaded && self.state.grants_entitlements() {
+            self.tier.max_webhook_endpoints()
+        } else {
+            Some(0)
+        }
+    }
+
+    /// Whether outbound webhooks are available at all: loaded, granting,
+    /// and a positive cap (ADR-89 D9). The door still enforces the numeric
+    /// cap per store; this predicate is the tier gate in front of it.
+    #[must_use]
+    pub fn supports_webhooks(&self) -> bool {
+        self.loaded
+            && self.state.grants_entitlements()
+            && self.tier.max_webhook_endpoints().is_some_and(|cap| cap > 0)
+    }
+
     /// Whether analytics is available: the tier's static answer plus the
     /// add-on grant (`advanced_analytics`) while it can flow.
     #[must_use]

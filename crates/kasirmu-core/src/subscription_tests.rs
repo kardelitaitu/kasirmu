@@ -1246,6 +1246,20 @@ fn supports_qris_per_tier() {
 }
 
 #[test]
+#[allow(deprecated)] // OneTime cap is part of the ADR-89 D9 table
+fn max_webhook_endpoints_per_tier() {
+    assert_eq!(SubscriptionTier::Free.max_webhook_endpoints(), Some(0));
+    assert_eq!(SubscriptionTier::OneTime.max_webhook_endpoints(), Some(0));
+    assert_eq!(SubscriptionTier::Plus.max_webhook_endpoints(), Some(0));
+    assert_eq!(SubscriptionTier::Pro.max_webhook_endpoints(), Some(5));
+    assert_eq!(SubscriptionTier::Premium.max_webhook_endpoints(), Some(20));
+    assert_eq!(
+        SubscriptionTier::Enterprise.max_webhook_endpoints(),
+        Some(20)
+    );
+}
+
+#[test]
 fn supports_stripe_per_tier() {
     assert!(!SubscriptionTier::Free.supports_stripe());
     assert!(!SubscriptionTier::OneTime.supports_stripe());

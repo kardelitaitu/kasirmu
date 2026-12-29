@@ -56,6 +56,8 @@ pub mod api_keys;
 mod audit;
 pub mod tls_identity;
 pub mod webhook_destination;
+pub mod webhook_doors;
+pub mod webhooks;
 
 #[cfg(test)]
 pub(crate) use audit::{AlwaysFails, AuditTarget};

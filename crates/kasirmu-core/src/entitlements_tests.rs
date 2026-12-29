@@ -92,6 +92,53 @@ fn fail_closed_projects_free_unavailable() {
     assert_eq!(e.max_locations(), SubscriptionTier::Free.max_locations());
 }
 
+/// ADR-89 D9: the webhook cap is fail-closed like `supports_qris` —
+/// only a loaded row in a granting state projects the tier cap; every
+/// other shape answers cap 0 / unsupported, never the tier number.
+#[test]
+fn webhook_cap_is_fail_closed() {
+    let mk =
+        |tier: SubscriptionTier, state: SubscriptionLifecycleState, loaded: bool| Entitlements {
+            tier,
+            state,
+            loaded,
+            addons: Vec::new(),
+            is_trial: false,
+            trial_ends_at: None,
+            usage: UsageCounts::default(),
+        };
+    let pro = mk(
+        SubscriptionTier::Pro,
+        SubscriptionLifecycleState::Active,
+        true,
+    );
+    assert_eq!(pro.max_webhook_endpoints(), Some(5));
+    assert!(pro.supports_webhooks());
+    let plus = mk(
+        SubscriptionTier::Plus,
+        SubscriptionLifecycleState::Active,
+        true,
+    );
+    assert_eq!(plus.max_webhook_endpoints(), Some(0));
+    assert!(!plus.supports_webhooks());
+    for e in [
+        mk(
+            SubscriptionTier::Premium,
+            SubscriptionLifecycleState::Active,
+            false,
+        ),
+        mk(
+            SubscriptionTier::Premium,
+            SubscriptionLifecycleState::Expired,
+            true,
+        ),
+        Entitlements::fail_closed(UsageCounts::default()),
+    ] {
+        assert_eq!(e.max_webhook_endpoints(), Some(0), "{e:?}");
+        assert!(!e.supports_webhooks(), "{e:?}");
+    }
+}
+
 /// An active row projects the tier's own answers with the usage counts
 /// passed in (usage identity: what the caller gathers is what the
 /// projections report).
