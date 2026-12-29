@@ -21,7 +21,7 @@ func TestExchangeStoreMint_EntropyFailureStoresNoCode(t *testing.T) {
 	stubRandRead(t, func([]byte) (int, error) { return 0, errRandDown })
 
 	now := time.Now()
-	code, err := s.mint("tenant-entropy", now, now.Add(time.Hour))
+	code, err := s.mint("tenant-entropy", "", now, now.Add(time.Hour))
 	if !errors.Is(err, errRandDown) {
 		t.Fatalf("mint with dead entropy: err = %v, want the entropy failure", err)
 	}

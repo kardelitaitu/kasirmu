@@ -17,6 +17,7 @@ package main
 // URL (history, access logs) it cannot be replayed for another session.
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -92,17 +93,32 @@ var errExchangeStoreFull = errors.New("exchange code store full")
 
 // exchangeEntry is a minted one-time code bound to a tenant.
 type exchangeEntry struct {
-	tenantID          string
+	tenantID string
+	// originTokenHash binds the code to the session that minted it
+	// (sha256(token), the session-store key). Consume requires that
+	// session to still be alive, so a code cannot outlive logout or
+	// session expiry inside its 30s TTL. Empty only for codes minted
+	// with no originating web session (Google OAuth callback, where
+	// the provider round-trip is the identity proof).
+	originTokenHash   string
 	expiresAt         time.Time
 	createdAt         time.Time // originating session's creation (absolute-cap inheritance)
 	absoluteExpiresAt time.Time
+}
+
+// hashExchangeCode derives the store key for a one-time code
+// (SHA-256, mirroring hashWebToken), so a memory dump of the pending
+// store never exposes a usable code.
+func hashExchangeCode(code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(sum[:])
 }
 
 // exchangeStore holds pending one-time exchange codes (in-memory, like the
 // OTP/session stores — short-lived and single-use).
 type exchangeStore struct {
 	mu      sync.Mutex
-	entries map[string]*exchangeEntry
+	entries map[string]*exchangeEntry // key: sha256(code), never the plaintext code
 	max     int
 }
 
@@ -127,16 +143,19 @@ func (s *exchangeStore) full() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	for code, entry := range s.entries {
+	for key, entry := range s.entries {
 		if now.After(entry.expiresAt) {
-			delete(s.entries, code)
+			delete(s.entries, key)
 		}
 	}
 	return len(s.entries) >= s.ceiling()
 }
 
-// mint creates a one-time code for the tenant and returns it.
-func (s *exchangeStore) mint(tenantID string, createdAt, absoluteExpiresAt time.Time) (string, error) {
+// mint creates a one-time code for the tenant and returns it. Only
+// the code's hash is stored. originTokenHash is the minting
+// session's token hash, or "" when there is no originating session
+// (Google OAuth callback).
+func (s *exchangeStore) mint(tenantID, originTokenHash string, createdAt, absoluteExpiresAt time.Time) (string, error) {
 	b := make([]byte, 24)
 	if _, err := randRead(b); err != nil {
 		return "", err
@@ -156,7 +175,7 @@ func (s *exchangeStore) mint(tenantID string, createdAt, absoluteExpiresAt time.
 	if len(s.entries) >= s.ceiling() {
 		return "", errExchangeStoreFull
 	}
-	s.entries[code] = &exchangeEntry{tenantID: tenantID, expiresAt: now.Add(exchangeTTL), createdAt: createdAt, absoluteExpiresAt: absoluteExpiresAt}
+	s.entries[hashExchangeCode(code)] = &exchangeEntry{tenantID: tenantID, originTokenHash: originTokenHash, expiresAt: now.Add(exchangeTTL), createdAt: createdAt, absoluteExpiresAt: absoluteExpiresAt}
 	return code, nil
 }
 
@@ -165,12 +184,13 @@ func (s *exchangeStore) mint(tenantID string, createdAt, absoluteExpiresAt time.
 func (s *exchangeStore) consume(code string) *exchangeEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, ok := s.entries[code]
+	key := hashExchangeCode(code)
+	entry, ok := s.entries[key]
 	if !ok || time.Now().After(entry.expiresAt) {
-		delete(s.entries, code)
+		delete(s.entries, key)
 		return nil
 	}
-	delete(s.entries, code)
+	delete(s.entries, key)
 	return entry
 }
 
@@ -179,9 +199,9 @@ func (s *exchangeStore) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	for code, entry := range s.entries {
+	for key, entry := range s.entries {
 		if now.After(entry.expiresAt) {
-			delete(s.entries, code)
+			delete(s.entries, key)
 		}
 	}
 }
@@ -209,7 +229,8 @@ func handleExchangeIssue(app core.App) func(e *core.RequestEvent) error {
 			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "missing or invalid session token"})
 		}
-		tenantID, createdAt, absoluteExpiresAt, ok := webOtpStore.sessionLifetime(hashWebToken(token))
+		tokenHash := hashWebToken(token)
+		tenantID, createdAt, absoluteExpiresAt, ok := webOtpStore.sessionLifetime(tokenHash)
 		if !ok {
 			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired session"})
@@ -231,9 +252,9 @@ func handleExchangeIssue(app core.App) func(e *core.RequestEvent) error {
 		}
 		// Active-use refresh, consistent with /me. After the budget
 		// check, so a refused mint loop cannot keep its session alive.
-		webOtpStore.touchSession(hashWebToken(token))
+		webOtpStore.touchSession(tokenHash)
 
-		code, err := webExchangeStore.mint(tenantID, createdAt, absoluteExpiresAt)
+		code, err := webExchangeStore.mint(tenantID, tokenHash, createdAt, absoluteExpiresAt)
 		if errors.Is(err, errExchangeStoreFull) {
 			return e.JSON(http.StatusServiceUnavailable, map[string]any{
 				"error": "too many exchange codes in progress, try again shortly",
@@ -302,6 +323,25 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 			// session here even though every other issuance door
 			// (OTP, password, desktop link) refuses it.
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
+		}
+		if entry.originTokenHash != "" {
+			// The code is bound to the session that minted it: if that
+			// session has since been logged out, rotated away, or
+			// expired inside the code TTL, the code dies with it —
+			// same uniform 401 as an unknown/expired code. Sibling
+			// codes from the same origin are covered by the same
+			// per-consume check; while the origin stays alive they
+			// remain consumable. sessionInfo is the non-extending
+			// liveness check (no sliding-TTL refresh). The origin
+			// session is deliberately NOT revoked here: it is the
+			// marketing-host session and the successor is the admin
+			// session (host-only cookies), so revoking on consume
+			// would sign the user out of the marketing host. Whether
+			// consume should revoke the origin is an open ruling.
+			originTenantID, _, _, originAlive := webOtpStore.sessionInfo(entry.originTokenHash)
+			if !originAlive || originTenantID != entry.tenantID {
+				return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
+			}
 		}
 		// The successor token inherits the original login's absolute
 		// deadline — exchange must not launder a fresh 30 days.

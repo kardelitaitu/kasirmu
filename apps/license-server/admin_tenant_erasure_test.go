@@ -196,7 +196,7 @@ func seedErasureInMemoryState(t *testing.T, email, tenantID string) string {
 	// In-memory state: OTP code, exchange code, pairing session, lockout,
 	// email-keyed window limiter.
 	webOtpStore.storeCode(email, "hash-erase")
-	exchangeCode, err := webExchangeStore.mint(tenantID, time.Now(), time.Now().Add(time.Hour))
+	exchangeCode, err := webExchangeStore.mint(tenantID, "", time.Now(), time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("mint exchange code: %v", err)
 	}

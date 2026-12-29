@@ -521,7 +521,9 @@ func handleWebOAuthGoogleCallback(app core.App) func(e *core.RequestEvent) error
 		// The session token itself must never reach a URL: hand the Worker a
 		// single-use code instead (hardening F1), exactly as the OTP flow does.
 		now := time.Now()
-		exchangeCode, err := webExchangeStore.mint(tenant.Id, now, now.Add(webSessionAbsoluteLifetime))
+		// No originating web session exists yet, so the origin
+		// binding is empty; the provider round-trip is the proof.
+		exchangeCode, err := webExchangeStore.mint(tenant.Id, "", now, now.Add(webSessionAbsoluteLifetime))
 		if err != nil {
 			log.Printf("/web/oauth/google/callback: mint failed for tenant %s: %v", tenant.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "sign-in could not be completed"})
