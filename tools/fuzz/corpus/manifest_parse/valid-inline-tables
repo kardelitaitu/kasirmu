@@ -1,0 +1,3 @@
+plugin = { name = "my-plugin", version = "1.0.0" }
+capabilities = { scripts = ["main.lua"], hooks = ["apply_discount"] }
+permissions = { required_permissions = ["cart:read"] }

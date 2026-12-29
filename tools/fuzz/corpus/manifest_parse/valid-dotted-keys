@@ -1,0 +1,4 @@
+plugin.name = "my-plugin"
+plugin.version = "1.0.0"
+capabilities.scripts = ["main.lua"]
+permissions.required_permissions = ["log:write"]
