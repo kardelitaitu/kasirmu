@@ -17961,3 +17961,19 @@ avatars.rs 35/47 = 74.5% -> **44/47 = 93.6%**. That is +9 real lines - the first
 ### Blast radius checked
 
 AppState is constructed in AppState::new, for_test, for_test_with_conn, for_test_with_db_manager (the last two delegate to for_test), and the only other reader of the resolved value was bridge_ctx. Full app-lib suite run after the change is recorded below.
+
+## Round 349 - seam 1 pays again: the product-image set door, with its dead AppHandle parameter gone
+
+Goal round 85. products_set_image_scoped took a concrete tauri::AppHandle "for IPC-contract parity" and never used it - the media root already arrives through BridgeCtx. That dead parameter was the only reason the ingest could not be driven from MockRuntime, and the tablet shim had ALREADY dropped it (apps/mobile-tauri/src/commands/products_images.rs:50-55 documents that exact reasoning: Tauri injects a handle only when a parameter asks for one, and the renderer cannot see the signature). Removing it on desktop aligns the two shells rather than breaking parity: verify-ipc-parity.py still reports "IPC parity: OK".
+
+Production change: products_set_image_scoped loses app_handle: tauri::AppHandle (and the #[allow(unused_variables)] that silenced it). Behaviour is untouched - the body never read it.
+
+Two new cases in products_images_tests.rs (5 -> 7):
+1. the_set_door_ingests_a_png_into_the_injected_media_root - real 32x32 PNG, media root injected via AppState::media_cache_dir (round 348's seam); owner holds products:update, so the ingest runs: 16-hex hash returned, the slot reads back through the list door with the same hash, the content-addressed file is found by walking the root, and clearing the slot removes the assignment.
+2. the_set_door_refuses_an_out_of_range_slot_and_a_caller_without_the_grant - slots 0, 6 and -1 are Invalid before any ingest; a sales:view-only caller is PermissionDenied.
+
+### Measured (filtered llvm-cov, products_images::tests)
+
+products_images.rs 31/64 = 48.4% -> **52/63 = 82.5%** (+21 lines; the denominator shrank by one line because the removed parameter was itself instrumented). The 13 remaining dark lines are the six #[tauri::command] decorators and resolve_image_path (lines 131-137) - a dead_code AppHandle helper retained by the Wave-A extraction contract, i.e. the ceiling while it stays.
+
+Gate note: drift_pin_registration_floor_is_met is red in the WORKING TREE only (497 floor vs 501 registered), from another lane's uncommitted app_builder/analytics work; the clean HEAD snapshot passes it 1/1, so it is not part of this change.

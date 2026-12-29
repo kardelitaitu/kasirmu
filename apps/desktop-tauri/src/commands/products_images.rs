@@ -57,16 +57,15 @@ fn require_media_root(root: Option<PathBuf>) -> Result<PathBuf, AppError> {
 /// Returns the 16-hex-char content hash of the transcoded image.
 #[tauri::command]
 #[specta::specta]
-// `app_handle` is kept for IPC-contract parity (registered command
-// signature); the media root itself is injected via BridgeCtx.
-#[allow(unused_variables)]
+// The media root is injected via BridgeCtx (state.media_cache_dir), so no
+// AppHandle parameter is needed; the tablet shim omits it for the same
+// reason, and a dead parameter is a signature the renderer cannot see.
 pub async fn products_set_image_scoped(
     session_token: String,
     product_id: String,
     slot: i32,
     source_path: String,
     state: State<'_, AppState>,
-    app_handle: tauri::AppHandle,
 ) -> Result<String, AppError> {
     let ctx = state.bridge_ctx();
     let image_root = require_media_root(ctx.media_cache_dir.clone())?;

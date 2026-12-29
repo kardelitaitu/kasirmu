@@ -16392,7 +16392,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17964,
+   "lines": 17980,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16763,7 +16763,8 @@
     "Round 345 - the state resolvers: four guards the shell never exercised",
     "Round 346 - the restore-request parser's two unexercised refusals",
     "Round 347 - measurement audit: rounds 345 and 346 bought zero counted lines, and why",
-    "Round 348 - seam 1 taken: the media root is now state, and the avatar ingest is reachable"
+    "Round 348 - seam 1 taken: the media root is now state, and the avatar ingest is reachable",
+    "Round 349 - seam 1 pays again: the product-image set door, with its dead AppHandle parameter gone"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk target tmp toko v1"
   },

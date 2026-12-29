@@ -1,14 +1,22 @@
 //! Tests for the desktop product-image doors.
 //!
-//! products_set_image_scoped takes a concrete tauri::AppHandle (its media
-//! root comes from the live handle), so the mock runtime cannot call it; the
-//! list and clear doors are driven here against a real store database.
+//! All three doors are driven against a real store database. The media root
+//! comes from `AppState::media_cache_dir` (startup resolves it), so a fixture
+//! can inject one and the set door's ingest is reachable from MockRuntime.
 
 use super::*;
 
 use kasirmu_core::Store;
 
 fn app_with_store() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    app_with_store_and_media(None)
+}
+
+/// Same fixture with the media root startup would inject, so the set door's
+/// ingest can be driven instead of refusing at its shim gate.
+fn app_with_store_and_media(
+    media_cache_dir: Option<std::path::PathBuf>,
+) -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     let conn = kasirmu_core::migrations::fresh_db();
     Store::new(&conn).seed_default_roles().unwrap();
     conn.execute_batch(
@@ -26,6 +34,7 @@ fn app_with_store() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir)
         dir.path().to_path_buf(),
         kasirmu_core::migrations::ALL,
     );
+    state.media_cache_dir = media_cache_dir;
     for (token, user, role) in [
         ("owner-token", "user-owner", "role-owner"),
         ("lite-token", "user-lite", "role-lite"),
@@ -189,4 +198,109 @@ fn image_path_under_refuses_non_canonical_hashes() {
             "{bad:?} must refuse, got {err:?}"
         );
     }
+}
+/// The set door's ingest, now that the media root is state: a real PNG is
+/// transcoded and content-addressed under the injected root, the slot is
+/// readable back through the list door, and clearing removes the assignment.
+#[tokio::test]
+async fn the_set_door_ingests_a_png_into_the_injected_media_root() {
+    let holder = kasirmu_test_support::tempdir();
+    let media_root = holder.path().join("media");
+    let (app, _dir) = app_with_store_and_media(Some(media_root.clone()));
+    seed_product_with_images(&app);
+    let source = holder.path().join("photo.png");
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 120, 200, 255]))
+        .save_with_format(&source, image::ImageFormat::Png)
+        .expect("write the source png");
+    let state = app.state::<AppState>();
+
+    let hash = products_set_image_scoped(
+        "owner-token".into(),
+        "prod-1".into(),
+        3,
+        source.display().to_string(),
+        state.clone(),
+    )
+    .await
+    .expect("owner holds products:update");
+    assert_eq!(hash.len(), 16, "the answer is the 16-hex content hash");
+
+    let listed = products_list_images_scoped("owner-token".into(), "prod-1".into(), state.clone())
+        .await
+        .expect("list is products:read here");
+    let slot3 = listed
+        .iter()
+        .find(|img| img.slot == 3)
+        .expect("slot 3 must now be assigned");
+    assert_eq!(slot3.hash, hash);
+
+    // The file is content-addressed somewhere under the injected root.
+    let mut pending = vec![media_root];
+    let mut found = false;
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("media root must exist") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(&hash))
+            {
+                found = true;
+            }
+        }
+    }
+    assert!(
+        found,
+        "the ingested bytes must live under the injected root"
+    );
+
+    products_clear_image_scoped("owner-token".into(), "prod-1".into(), 3, state.clone())
+        .await
+        .expect("clearing the slot must succeed");
+    let after = products_list_images_scoped("owner-token".into(), "prod-1".into(), state.clone())
+        .await
+        .expect("list after clear");
+    assert!(after.iter().all(|img| img.slot != 3), "slot 3 must be gone");
+}
+
+/// The set door refuses a slot outside 1..=5 and a caller without
+/// products:update before any ingest happens.
+#[tokio::test]
+async fn the_set_door_refuses_an_out_of_range_slot_and_a_caller_without_the_grant() {
+    let holder = kasirmu_test_support::tempdir();
+    let (app, _dir) = app_with_store_and_media(Some(holder.path().join("media")));
+    seed_product_with_images(&app);
+    let source = holder.path().join("photo.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
+        .save_with_format(&source, image::ImageFormat::Png)
+        .expect("write the source png");
+    let state = app.state::<AppState>();
+
+    for slot in [0, 6, -1] {
+        let err = products_set_image_scoped(
+            "owner-token".into(),
+            "prod-1".into(),
+            slot,
+            source.display().to_string(),
+            state.clone(),
+        )
+        .await
+        .expect_err("a slot outside 1..=5 must refuse");
+        assert!(
+            matches!(&err, AppError::Invalid(_)),
+            "expected a validation refusal for slot {slot}, got {err:?}"
+        );
+    }
+
+    let err = products_set_image_scoped(
+        "lite-token".into(),
+        "prod-1".into(),
+        1,
+        source.display().to_string(),
+        state.clone(),
+    )
+    .await
+    .expect_err("a sales:view caller must not write product images");
+    assert!(matches!(err, AppError::PermissionDenied(_)), "got {err:?}");
 }
