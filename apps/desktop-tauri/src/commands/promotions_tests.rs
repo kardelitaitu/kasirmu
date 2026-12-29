@@ -387,3 +387,77 @@ async fn apply_refuses_a_session_without_the_promotion_grants() {
     .await;
     assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
 }
+
+/// The APPLY success path: a real sale, a real rule, and the discount the
+/// engine computes landing in the sale total plus one application row the
+/// read door can see. The engine itself is covered in core; what this pins is
+/// that the desktop adapter wires session -> store -> engine -> DTO.
+#[tokio::test]
+async fn apply_discounts_a_real_sale_and_the_read_door_sees_the_application() {
+    use kasirmu_core::foundation::Money;
+    use kasirmu_core::{Cart, CartLine, Promotion, Sale, Sku};
+
+    let (app, _temp) = promotions_app(&[("owner-token", "user-owner")]);
+    let state_handle = app.state::<AppState>();
+
+    let usd = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| Money {
+        minor_units: minor,
+        currency: usd,
+    };
+
+    let (sale_id, promo_id) = {
+        let store_conn = state_handle
+            .db_manager
+            .open_store("store-promotions")
+            .expect("open the session store");
+        let db = store_conn.lock().unwrap();
+        let store = Store::new(&db);
+
+        let mut cart = Cart::new(usd);
+        cart.add_line(CartLine::new(Sku::new("COFFEE"), 2, money(350)))
+            .unwrap();
+        cart.add_line(CartLine::new(Sku::new("BAGEL"), 1, money(450)))
+            .unwrap();
+        let sale = Sale::from_cart(&cart).unwrap();
+        store.create_sale(&sale).unwrap();
+
+        let promo = Promotion {
+            id: "promo-desktop-10".into(),
+            name: "Ten percent".into(),
+            description: String::new(),
+            promo_type: "percentage".into(),
+            value_minor: 10,
+            min_qty: None,
+            trigger_sku: None,
+            reward_sku: None,
+            reward_qty: None,
+            starts_at: None,
+            ends_at: None,
+            min_order_minor: 0,
+            category_id: None,
+            active: true,
+            created_at: "2025-01-01T00:00:00.000Z".into(),
+            updated_at: "2025-01-01T00:00:00.000Z".into(),
+        };
+        store.create_promotion(&promo).unwrap();
+        (sale.id.clone(), promo.id.clone())
+    };
+
+    let applied = apply_promotion_scoped(
+        "owner-token".into(),
+        sale_id.clone(),
+        promo_id.clone(),
+        state_handle.clone(),
+    )
+    .await
+    .expect("the owner holds promotions:apply");
+    assert_eq!(applied.discount_minor, 115, "10% of the 1150 subtotal");
+    assert_eq!(applied.promotion_id, promo_id);
+
+    let listed = get_sale_promotions_scoped("owner-token".into(), sale_id, state_handle.clone())
+        .await
+        .expect("the application is readable");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].promotion_id, promo_id);
+}

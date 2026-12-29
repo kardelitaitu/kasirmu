@@ -17751,3 +17751,21 @@ A full app-lib sweep at this HEAD reads 8113/9923 = 81.76%, up from 80.7% at rou
 /Volumes/External/kasirmu-tmp/rec73.json (recovery filter), /Volumes/External/kasirmu-tmp/full73.json (sweep).
 
 Commit: test(coverage): refuse the restore when the boot lock cannot be taken.
+
+## Round 340 - the promotion APPLY success path (behaviour, not line count)
+
+Goal round 75. After round 334 the promotions file read 72/89 filtered; the earlier note assumed the remaining lines were the apply success path. Measuring again shows the filtered count does NOT move for this case - the desktop adapter's lines were already covered by the refusal arm, and the remaining shortfall is decorators. The test was kept anyway because it pins a contract nothing else did.
+
+### What landed: 11/11 green
+
+1. A real sale (2x COFFEE 350 + 1x BAGEL 450 = 1150) and a real 10% percentage rule created through Store, then apply_promotion_scoped through the door: the returned application carries discount_minor 115, and get_sale_promotions_scoped reads exactly one row for that promotion. This is the session -> store -> engine -> DTO wiring end to end; the engine's own arithmetic is covered in core.
+
+### Honest measurement note
+
+Filtered promotions coverage stays 72/89 (80.9%). This round is BEHAVIOURAL coverage - it would catch a wiring regression (wrong store, wrong argument order, DTO field dropped) that the refusal arms cannot - but it does not move the line number, and it is recorded as such rather than counted as a gain.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/prom75.json.
+
+Commit: test(coverage): drive the promotion apply success path.
