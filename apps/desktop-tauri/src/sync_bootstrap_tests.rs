@@ -986,3 +986,190 @@ async fn an_unreadable_stored_secret_is_repaired_by_a_fresh_pairing() {
         "the server's canonical pairing id wins"
     );
 }
+
+/// Serve until the bootstrap stops calling, recording every request it saw.
+///
+/// Unlike the fixed-count helpers above, this one records PATHS and the
+/// register body, so a test can assert that a call was NOT made (a resolved
+/// stored pairing must not re-register) or that a call carried a particular
+/// identity (the legacy UUID fallback). It stops on a short idle timeout
+/// instead of a request count, because the two scenarios below make a
+/// different number of calls.
+async fn spawn_recording_server() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let paths_srv = std::sync::Arc::clone(&paths);
+    let bodies_srv = std::sync::Arc::clone(&bodies);
+    let task = tokio::spawn(async move {
+        loop {
+            let accepted =
+                tokio::time::timeout(std::time::Duration::from_millis(1500), listener.accept())
+                    .await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 32 * 1024];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_owned();
+            paths_srv.lock().unwrap().push(path.clone());
+            let body = if path == "/health" {
+                "{\"status\":\"ok\"}".to_string()
+            } else if path == "/api/v1/terminals" {
+                let sent = request
+                    .split("\r\n\r\n")
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                bodies_srv.lock().unwrap().push(sent.clone());
+                let id = serde_json::from_str::<serde_json::Value>(&sent)
+                    .ok()
+                    .and_then(|v| v["terminal_id"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                format!("{{\"terminal_id\":\"{id}\",\"device_secret\":\"dev-secret-rec\"}}")
+            } else {
+                "{\"token\":{\"token\":\"jwt-recorded\",\"expires_at\":null,\"token_id\":\"tr\"}}"
+                    .to_string()
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    (url, paths, bodies, task)
+}
+
+#[tokio::test]
+async fn a_stored_pairing_that_still_resolves_is_reused_without_registering() {
+    // The reuse arm: settings already carry a pairing AND that pairing still
+    // resolves to a terminals row for this device, so the bootstrap must hand
+    // the stored credentials back untouched — no /api/v1/terminals call, no new
+    // secret, no second row. Only the token mint follows.
+    let (url, paths, _bodies, server) = spawn_recording_server().await;
+
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let device = kasirmu_bridge::health::get_device_id().await.unwrap();
+    let row_id = {
+        let conn = db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        let terminal = kasirmu_core::Terminal::new("Front counter", &device);
+        store.create_terminal(&terminal).unwrap();
+        Settings::set_sync_terminal_id(&conn, &terminal.id).unwrap();
+        Settings::set_sync_terminal_secret(&conn, "kept-secret").unwrap();
+        terminal.id
+    };
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        !seen.iter().any(|p| p == "/api/v1/terminals"),
+        "a stored pairing that still resolves must be reused, not re-registered: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|p| p != "/health"),
+        "the token mint must still run for a reused pairing: {seen:?}"
+    );
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some(row_id.as_str()),
+        "the stored pairing id must survive untouched"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("kept-secret"),
+        "a reused pairing must not have its secret replaced"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "reuse must not create a second terminal row");
+}
+
+#[tokio::test]
+async fn an_unmirrorable_device_pairs_under_the_legacy_uuid() {
+    // The mirror arm's failure branch: the device has no terminals row and the
+    // global table refuses the INSERT, so the pairing cannot name a row. The
+    // bootstrap must fall back to the legacy persisted UUID rather than
+    // register under an id nothing can resolve — or skip pairing entirely.
+    let (url, _paths, bodies, server) = spawn_recording_server().await;
+
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let device = kasirmu_bridge::health::get_device_id().await.unwrap();
+    {
+        let conn = db.try_lock().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER block_terminal_insert BEFORE INSERT ON terminals \
+             BEGIN SELECT RAISE(ABORT, 'terminals blocked for this test'); END;",
+        )
+        .unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        assert!(
+            store
+                .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &device)
+                .unwrap()
+                .is_none(),
+            "the fixture must start with no resolvable row"
+        );
+    }
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let sent = bodies.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the mirror failure must still end in a registration"
+    );
+    let registration: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();
+    let paired = registration["terminal_id"].as_str().unwrap_or_default();
+    assert_eq!(
+        paired.len(),
+        32,
+        "the legacy pairing id is 32 hex chars: {paired}"
+    );
+    assert!(
+        paired.chars().all(|c| c.is_ascii_hexdigit()),
+        "the legacy pairing id is hex: {paired}"
+    );
+    assert_ne!(
+        paired, device,
+        "the fallback must not pretend to be the hostname"
+    );
+
+    let conn = db.try_lock().unwrap();
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "the blocked mirror must leave the table untouched");
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("dev-secret-rec"),
+        "the fallback still pairs and stores the server secret"
+    );
+}
