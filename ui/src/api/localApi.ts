@@ -6,7 +6,6 @@
 // (it mirrors the REST contract).
 
 import { commands } from './generated/desktop';
-import { loggedInvoke } from '@/utils/logged-invoke';
 import type {
   ApiKeyDto_Serialize,
   CreatedApiKeyDto_Serialize,
@@ -16,6 +15,7 @@ import type {
   CreatedWebhookDto_Serialize,
   WebhookEndpointDto_Serialize,
   WebhookPingDto as GeneratedWebhookPingDto,
+  WebhookDeliveryDto_Serialize,
   LanStatusDto_Serialize,
   LanCertDto as GeneratedLanCertDto,
 } from './generated/desktop';
@@ -221,27 +221,12 @@ export const pingLocalApiWebhookScoped = (
 ): Promise<WebhookPingDto> => commands.localApiPingWebhookScoped(sessionToken, endpointId);
 
 /**
- * One delivery-log row (ADR-89 D7/D8): status is
+ * One delivery-log row (ADR-89 D7/D8, generated): status is
  * pending/delivering/delivered/dead_letter/cancelled, `lastError`
  * is a stable machine code (never response content), and
- * `nextAttemptAt` is set while a retry is scheduled. Hand-mirrored
- * only until the backend lane's Specta regeneration lands the
- * generated twin — the wire shape is the fixed contract, and the
- * wrappers below swap to `commands.*` at that point.
+ * `nextAttemptAt` is set while a retry is scheduled.
  */
-export interface WebhookDeliveryDto {
-  id: string;
-  endpointId: string;
-  eventId: string;
-  eventType: string;
-  entityId: string;
-  status: string;
-  attempts: number;
-  nextAttemptAt: string | null;
-  lastError: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+export type WebhookDeliveryDto = WebhookDeliveryDto_Serialize;
 
 /**
  * List recent deliveries for one store, optionally for one
@@ -254,12 +239,7 @@ export const listLocalApiWebhookDeliveriesScoped = (
   endpointId: string | null = null,
   limit: number | null = null,
 ): Promise<WebhookDeliveryDto[]> =>
-  loggedInvoke<WebhookDeliveryDto[]>('local_api_list_webhook_deliveries_scoped', {
-    sessionToken,
-    storeId,
-    endpointId,
-    limit,
-  });
+  commands.localApiListWebhookDeliveriesScoped(sessionToken, storeId, endpointId, limit);
 
 /**
  * Requeue one dead-lettered delivery: attempts reset and a fresh
@@ -269,10 +249,7 @@ export const requeueLocalApiWebhookDeliveryScoped = (
   sessionToken: string,
   deliveryId: string,
 ): Promise<WebhookDeliveryDto> =>
-  loggedInvoke<WebhookDeliveryDto>('local_api_requeue_webhook_delivery_scoped', {
-    sessionToken,
-    deliveryId,
-  });
+  commands.localApiRequeueWebhookDeliveryScoped(sessionToken, deliveryId);
 
 /** LAN mode status (ADR-88): intent, running, bind/port, suggested
  * bind (never auto-adopted), fingerprint + cert expiry (null/'none'
