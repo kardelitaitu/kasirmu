@@ -1493,6 +1493,74 @@ fn apply_push_conflict_far_future_server_stamp_preserves_and_quarantines() {
     );
 }
 
+/// A push-conflict server item whose `created_at` is not a producer
+/// timestamp at all must not resolve either. The far-future gate
+/// above only refuses stamps it can parse, so a garbage stamp that
+/// sorts after every real one (`zzzz...`, a month-99 spelling) won
+/// the created-at LWW fallback and marked the local row resolved
+/// behind a winner no clock ever minted — the local change was
+/// dropped without ever being pushed. An empty stamp on a
+/// version-LWW winner is the same drift one shape over: the gate
+/// sits before dispatch, whichever field would have decided.
+/// Preserve-and-quarantine, mirroring the far-future gate.
+#[test]
+fn apply_push_conflict_garbage_server_stamp_preserves_and_quarantines() {
+    for (action, local_payload, server_payload, created_at) in [
+        (
+            "sale.create",
+            r#"{"total":100}"#,
+            r#"{"total":100}"#,
+            "zzzz-not-a-timestamp",
+        ),
+        (
+            "sale.create",
+            r#"{"total":100}"#,
+            r#"{"total":100}"#,
+            "9999-99-99T99:99:99.999Z",
+        ),
+        (
+            "product.update",
+            r#"{"version":5,"name":"Local"}"#,
+            r#"{"version":99,"name":"Server"}"#,
+            "",
+        ),
+    ] {
+        let store_conn = migrations::fresh_db();
+        let store = setup_store(&store_conn);
+        let queue = SyncQueue::new();
+        let local = store.enqueue_offline(action, local_payload).unwrap();
+        let mut server_item = OfflineQueueItem::new(action, server_payload);
+        server_item.id = "server-garbage-stamp".into();
+        server_item.created_at = created_at.into();
+
+        queue
+            .apply_push_conflict(&store, &local, &server_item)
+            .unwrap();
+
+        let all = store.list_all_offline().unwrap();
+        assert_eq!(all.len(), 1, "{action} garbage stamp {created_at:?}");
+        assert_eq!(
+            all[0].status,
+            OfflineQueueStatus::Pending,
+            "{action} garbage stamp {created_at:?}: local item must stay pending"
+        );
+        assert!(
+            store
+                .is_remote_failure_dead_lettered("server-garbage-stamp")
+                .unwrap(),
+            "{action} garbage stamp {created_at:?}: server item must dead-letter"
+        );
+        let failures = store.list_remote_failures().unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].payload, server_payload);
+        assert!(
+            failures[0].last_error.contains("created_at"),
+            "the quarantine reason must name the stamp, got: {}",
+            failures[0].last_error
+        );
+    }
+}
+
 /// SYNC-CONFLICT-TENANT-GATE-01: a push-conflict server item naming a
 /// DIFFERENT tenant than the local item it conflicts with must never
 /// resolve. The pull lanes quarantine tenant mismatches, but the
