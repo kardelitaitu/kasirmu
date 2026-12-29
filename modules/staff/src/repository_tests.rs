@@ -127,3 +127,40 @@ fn get_user_refuses_non_boolean_is_active() {
     conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
         .unwrap();
 }
+
+/// Identity columns project verbatim: a swapped column would show
+/// one account's identity under another's id (mutation survivors:
+/// display_name/id read from username, role id/description read
+/// from the role name).
+#[test]
+fn get_user_and_role_project_identity_columns_verbatim() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-9', 'Niner', 'Ninth role', '[\"sales:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-08-01T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('u-9', 'nina', 'pin-hash-9', 'Nina Nine', 'role-9', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let repo = StaffRepository::new(&conn);
+
+    let user = repo.get_user("u-9").unwrap().unwrap();
+    assert_eq!(user.id, "u-9");
+    assert_eq!(user.username, "nina");
+    assert_eq!(user.display_name, "Nina Nine");
+    assert_eq!(user.pin_hash, "pin-hash-9");
+    assert_eq!(user.role_id, "role-9");
+    assert!(user.is_active);
+    assert_eq!(user.created_at, "2026-07-31T00:00:00.000Z");
+    assert_eq!(user.updated_at, "2026-08-01T00:00:00.000Z");
+
+    let role = repo.get_role("role-9").unwrap().unwrap();
+    assert_eq!(role.id, "role-9");
+    assert_eq!(role.name, "Niner");
+    assert_eq!(role.description, "Ninth role");
+    assert_eq!(role.permissions, r#"["sales:view"]"#);
+    assert_eq!(role.created_at, "2026-07-31T00:00:00.000Z");
+    assert_eq!(role.updated_at, "2026-08-01T00:00:00.000Z");
+}
