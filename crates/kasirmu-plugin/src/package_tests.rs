@@ -1764,3 +1764,29 @@ fn archive_with_windows_illegal_or_control_entry_name_is_rejected() {
         );
     }
 }
+
+/// Twin of the plugin sidecar/script FIFO refusal: an archive path
+/// that is a FIFO reports size 0 from metadata, so a plain
+/// `File::open` would block forever waiting for a writer instead of
+/// refusing. A directory at the archive path must refuse the same
+/// way, as an archive error naming the non-regular file.
+#[cfg(unix)]
+#[test]
+fn open_refuses_fifo_and_directory_archive_paths() {
+    let dir = kasirmu_test_support::tempdir();
+    let fifo = dir.path().join("pipe.kasirpkg");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo failed: {status}");
+    for path in [&fifo, dir.path()] {
+        let err = KasirpkArchive::open(path)
+            .expect_err("non-regular archive path must refuse")
+            .to_string();
+        assert!(
+            err.contains("not a regular file"),
+            "{path:?}: refusal must name the non-regular file, got: {err}"
+        );
+    }
+}

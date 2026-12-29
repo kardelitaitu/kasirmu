@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::error::PluginError;
+use crate::manifest::open_without_blocking;
 
 /// Maximum number of entries allowed in an `.kasirpkg` archive (PLG-06).
 const MAX_ARCHIVE_ENTRIES: usize = 512;
@@ -399,14 +400,25 @@ impl KasirpkArchive {
     /// exists and is valid JSON, and classifies all entries by extension.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PluginError> {
         let path = path.as_ref().to_path_buf();
-        let size = std::fs::metadata(&path)?.len();
+        // Non-blocking open plus a regular-file check on the opened
+        // handle, mirroring the plugin sidecar/script doors: a FIFO
+        // at the archive path reports size 0, so a plain `File::open`
+        // would block forever waiting for a writer, and sizing from
+        // the handle also closes the stat-then-swap window.
+        let file = open_without_blocking(&path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(PluginError::Archive(format!(
+                "archive {path:?} is not a regular file"
+            )));
+        }
+        let size = meta.len();
         if size > MAX_ARCHIVE_BYTES {
             return Err(PluginError::Archive(format!(
                 "archive is {size} bytes, which exceeds the maximum archive size \
                  ({MAX_ARCHIVE_BYTES} bytes) — rejected before parsing"
             )));
         }
-        let file = std::fs::File::open(&path)?;
         let mut reader = std::io::BufReader::new(file);
         Self::from_reader(&mut reader, path)
     }
