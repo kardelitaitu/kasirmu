@@ -535,55 +535,6 @@ fn snapshot_tax_rate_scope_is_applicable(
     }
 }
 
-/// Whether a snapshot tax rate's validity window can be honoured.
-///
-/// Mirrors the authoring rule (`TaxRateWindow::validate` in
-/// kasirmu-core): a present bound must be a real business date
-/// `YYYY-MM-DD`, and the exclusive end must fall after the start.
-/// The resolver treats an unparseable window as "does not cover", so
-/// importing one over a good local row would silently disable that
-/// rate; the import arm therefore skips the row (warned), the same
-/// convention as scope/ceiling/rounding refusals. The shape check
-/// mirrors kasirmu-core's `parse_effective_date`, which is not
-/// exported outside that crate.
-fn snapshot_tax_rate_window_is_applicable(rate: &transport::SnapshotTaxRate) -> bool {
-    fn parse(value: &str) -> Option<chrono::NaiveDate> {
-        let b = value.as_bytes();
-        let shape_ok = b.len() == 10
-            && b[..4].iter().all(u8::is_ascii_digit)
-            && b[4] == b'-'
-            && b[5..7].iter().all(u8::is_ascii_digit)
-            && b[7] == b'-'
-            && b[8..].iter().all(u8::is_ascii_digit);
-        if !shape_ok {
-            return None;
-        }
-        chrono::NaiveDate::from_ymd_opt(
-            value.get(0..4)?.parse().ok()?,
-            value.get(5..7)?.parse().ok()?,
-            value.get(8..10)?.parse().ok()?,
-        )
-    }
-    let from = match &rate.effective_from {
-        None => None,
-        Some(v) => match parse(v) {
-            Some(d) => Some(d),
-            None => return false,
-        },
-    };
-    let to = match &rate.effective_to {
-        None => None,
-        Some(v) => match parse(v) {
-            Some(d) => Some(d),
-            None => return false,
-        },
-    };
-    match (from, to) {
-        (Some(from), Some(to)) => from < to,
-        _ => true,
-    }
-}
-
 /// The barcode a snapshot product lands with: trimmed, blank as NULL.
 ///
 /// Mirrors the local door's `normalise_barcode` (MSL-45): a blank value
@@ -898,7 +849,10 @@ pub(crate) fn import_snapshot(
             // "does not cover", so writing it over a good local row
             // would silently disable the rate. Skip and warn; the
             // local copy, if any, keeps its window.
-            if !snapshot_tax_rate_window_is_applicable(r) {
+            if !foundation::tax::snapshot_tax_window_is_applicable(
+                r.effective_from.as_deref(),
+                r.effective_to.as_deref(),
+            ) {
                 skipped_window.push((
                     r.id.clone(),
                     r.effective_from.clone(),

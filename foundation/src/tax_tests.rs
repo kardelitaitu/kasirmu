@@ -564,3 +564,29 @@ fn tax_rate_default_and_inclusive_compose_in_either_order() {
     assert!(default_first.is_inclusive);
     assert_eq!(default_first.rate_bps, 1100);
 }
+
+#[test]
+fn snapshot_tax_window_applicability() {
+    // Open and half-open windows apply; a real ordered window applies.
+    assert!(snapshot_tax_window_is_applicable(None, None));
+    assert!(snapshot_tax_window_is_applicable(Some("2026-01-01"), None));
+    assert!(snapshot_tax_window_is_applicable(None, Some("2027-01-01")));
+    assert!(snapshot_tax_window_is_applicable(
+        Some("2026-01-01"),
+        Some("2027-01-01")
+    ));
+    // Inverted, empty, malformed and impossible windows refuse: the
+    // resolver reads them as "does not cover", so importing one would
+    // silently disable the rate.
+    assert!(!snapshot_tax_window_is_applicable(
+        Some("2027-01-01"),
+        Some("2026-01-01")
+    ));
+    assert!(!snapshot_tax_window_is_applicable(
+        Some("2026-01-01"),
+        Some("2026-01-01")
+    ));
+    assert!(!snapshot_tax_window_is_applicable(Some("2026/01/01"), None));
+    assert!(!snapshot_tax_window_is_applicable(Some("2026-02-30"), None));
+    assert!(!snapshot_tax_window_is_applicable(None, Some("")));
+}
