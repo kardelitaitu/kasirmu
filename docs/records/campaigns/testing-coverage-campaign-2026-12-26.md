@@ -17067,3 +17067,29 @@ apps/desktop-tauri/src/commands/testing_tests.rs copied from the tablet, wired i
 apps/desktop-tauri/src/commands/subscription.rs 0/100 (0.0%) -> 96/100 (96.0%), 13/13 green. The four dark lines are the per-door decorator/signature lines 44, 64, 91, 113. Report /Volumes/External/kasirmu-tmp/sub47b.json.
 
 Commit: test(coverage): drive the subscription doors and port the release vocabulary.
+
+## Round 312 - the exchange-rate shim: global door, scoped lifecycle, gates
+
+Goal round 49. exchange_rates.rs was 0/79. The desktop shim was the tablet's 4-case suite plus six doors nobody had driven; this round covers all six.
+
+### What landed
+
+Four cases over a fresh global db (seeded currencies + default roles + owner/lite users) whose manager also opens store-a and seeds the same currencies there:
+
+1. validate_adapter_refuses_the_three_cur05_cases: same pair, non-ISO code, malformed date, plus a zero rate - each refused as AppError::Invalid with its own field wording; a valid ISO pair passes.
+2. legacy_door_writes_the_global_catalog: create_exchange_rate on the unscoped door returns the row it wrote.
+3. scoped_doors_read_back_what_they_write: create -> list -> list_latest (one row per pair) -> get_latest as-of 12-15 (the 12-01 rate) -> the forward-looking fallback BEFORE the first date -> an absent pair None -> malformed date Invalid -> delete -> empty.
+4. scoped_doors_gate_on_settings_permissions: a sales:view-only role is PermissionDenied on all five scoped doors (read and write share settings:read/edit); unknown token InvalidSession.
+
+### Traps
+
+- The squashed SQLite init CREATES currencies but seeds NO rows (only the PG twin does), so every fixture that writes a rate must insert its own ISO codes.
+- fresh_db seeds no roles either: Store::seed_default_roles must run before any users insert (FOREIGN KEY 787).
+- get_latest_exchange_rate is TWO-STEP by design: when no rate is effective on or before the date it falls FORWARD to the earliest future rate (module/currency/src/repository.rs:214-245). "Before the first date" answers Some, not None - the None case is a pair with no row at all.
+- Another lane left modules/inventory/src/handlers.rs mid-edit (unexpected token at :322), which broke every cargo command for ~a minute; the build recovered when their edit settled. A compile error in a crate you never touched is a foreign lane, not your change.
+
+### Measured
+
+apps/desktop-tauri/src/commands/exchange_rates.rs 0/79 (0.0%) -> 74/79 (93.7%), 4/4 green. The five dark lines are the per-door decorator/signature lines 76, 94, 111, 128, 147. Report /Volumes/External/kasirmu-tmp/er48.json.
+
+Commit: test(coverage): drive the exchange-rate doors and their forward fallback.
