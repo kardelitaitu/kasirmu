@@ -1501,7 +1501,7 @@ migration SQL**:
 > database, the temp copy and the previous `<db>.pre-migration.bak` all exist (`:218-244`). A
 > store whose database is 800 MB needs roughly 2.4 GB free.
 
-### 10.2 Why the snapshot exists: four migrations that cannot be re-run
+### 10.2 Why the snapshot exists: migrations that cannot be re-run
 
 The runner has **two** paths that execute SQL against data that already exists, and neither is
 a fresh-install-only path:
@@ -1513,7 +1513,7 @@ a fresh-install-only path:
    statement-by-statement, skipping only the statements whose effect is provably already
    present, which **gives up per-file atomicity** (`:119-125`, and the audit note at `:5-6`).
 
-That is survivable for most of the registry and **not** survivable for four entries, which are
+That is survivable for most of the registry and **not** survivable for the entries below, which are
 nailed by the dropped/renamed source each one reads — verified in the migration SQL itself, and
 incident-documented for the first of them at `init_script_re_applies_after_a_later_migration_replaces_its_seed_column` (`crates/kasirmu-core/src/migrations_tests.rs:540`, with the incident narrative at `:519-538`):
 
@@ -1523,8 +1523,9 @@ incident-documented for the first of them at `init_script_re_applies_after_a_lat
 | `20260906_rename_store_to_location.sql` | **Renames the tables it reads** |
 | `20260911_memo_fk_restrict.sql` | Rebuilds `memos` reading `location_id`, which its successor then drops |
 | `20260913_memo_locations.sql` | Rebuilds a table out of a definition it replaces |
+| `20261229_boolean_check_constraints.sql` | Rebuilds 21 tables from frozen DDL; `boolean_repair_log` is created without `IF NOT EXISTS` so a drift re-apply fails closed instead of dropping later columns |
 
-All four files are present in `crates/kasirmu-core/migrations/`. The reasoning is the SQL's
+All five files are present in `crates/kasirmu-core/migrations/`. (The full measured sets are larger — `NOT_REAPPLIABLE` and `NOT_REAPPLIABLE_AGAINST_FINAL_SCHEMA` in `migrations_tests.rs` also pin exact-shape and column-drop entries; this table is the consumes-its-own-state class.) The reasoning is the SQL's
 own: each is a one-shot data/rename migration whose script **consumes the state it transforms**
 — `20260831` drops the `earn_multiplier` column it converted FROM; `20260906` renames two tables
 (`store_profiles`, `user_store_access`) and four columns; `20260911` rebuilds both `memos` and
