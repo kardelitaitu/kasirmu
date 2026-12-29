@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 681,
+   "lines": 686,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2679,7 +2679,7 @@
     "6. Slice sequence",
     "7. Supersession notes"
    ],
-   "keywords": "address already amplop appliers apps attempt audit because body cancel cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every exactly http inventory jeda kasirmu key lan lanjutkan log loopback must never operator opname outbox path pause payload pending penjualan read receiver record refund registry resume retry retur rows sale sales seats secret section send sinkronisasi src stock stok store surface sync table toko transaction v1 v2 void"
+   "keywords": "address already amplop appliers apps attempt audit because body cancel cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every http inventory jeda kasirmu key lan lanjutkan log loopback must never operator opname outbox path pause payload pending penjualan read receiver record refund registry resume retry retur rows sale sales seats secret section send shared sinkronisasi src stock stok store surface sync table toko transaction v1 v2 void"
   },
   {
    "path": "docs/decisions/README.md",
@@ -3498,7 +3498,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 962,
+   "lines": 966,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -3600,7 +3600,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end enforce every expected expiry fails field grace gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse",
+   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end endpoints enforce every expiry fails field grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -20581,7 +20581,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete device email exists hashes kasirmu key langganan licence license lisensi memos never opname path pengguna pos postgres purge retained row server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
+   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete device email exists hashes kasirmu key langganan licence license lisensi memos never opname path pengguna pos postgres purge retained rows server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
    "audited": "2026-10-11"
   },
   {

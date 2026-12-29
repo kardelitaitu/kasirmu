@@ -2,7 +2,7 @@
 num: 89
 area: api
 title: "ADR-89: Local API outbound webhooks — consented push from the desktop, captured in the mutation transaction"
-status: ACCEPTED (2026-12-29) — the owner queued Phase 3 (LAN exposure and webhooks) after ADR-87 Phase 1+2 landed, and the defaults in this record were presented without objection; not yet implemented, slice sequence in section 6; the tier default in D9 (Pro and above, caps 5/20) is a commercial default the owner may veto without reopening the rest of this record
+status: ACCEPTED (2026-12-29) — the owner queued Phase 3 (LAN exposure and webhooks) after ADR-87 Phase 1+2 landed, and the defaults in this record were presented without objection; partially implemented 2026-12-29/30 — registry schema (`webhook_endpoints_local`, global-DB authoritative), sealed `whsec_` secret family, credential stripping, destination shape validation, door service and the D9 tier cap (Pro 5, Premium/Enterprise 20 active endpoints per store, fail-closed) have landed; capture seats, delivery daemon and verification/docs slices have not, so the desktop does not deliver local webhooks yet; the tier default in D9 remains a commercial default the owner may veto
 ---
 
 # ADR-89: Local API outbound webhooks
@@ -10,9 +10,11 @@ status: ACCEPTED (2026-12-29) — the owner queued Phase 3 (LAN exposure and web
 **Status:** ACCEPTED (2026-12-29) — the owner queued Phase 3 on 2026-12-29, after ADR-87
 Phase 1+2 (scoped read/write integration surface) landed and was verified the same day.
 The defaults below were presented as the Phase 3 webhook plan and taken without objection;
-this record is that decision. Nothing here is implemented yet. The one default that is
-commercial rather than technical — tier gating and endpoint caps in D9 — is flagged as
-vetoable by the owner at implementation time; vetoing it changes D9 only.
+this record is that decision. Implementation is in progress: the registry, sealed-secret
+family, destination validation, door service and tier cap landed 2026-12-29/30; capture
+and delivery have not, so no local webhook fires yet. The one default that is commercial
+rather than technical — tier gating and endpoint caps in D9 — remains flagged as vetoable
+by the owner; vetoing it changes D9 only.
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api and desktop-shell lanes own enforcement
 **Related:** ADR-87 (scoped integration surface; Phase 3 was explicitly left undecided
@@ -370,9 +372,12 @@ In **both** classes, always blocked, with no opt-in that admits them: link-local
 (including the cloud metadata address `169.254.169.254` and its IPv6 counterparts),
 multicast, CGNAT shared space (`100.64.0.0/10` — provider space, not the shop's),
 documentation and benchmark ranges, reserved space, the unspecified address,
-`0.0.0.0/8`, and the transition prefixes (6to4, NAT64 including local-use
-`64:ff9b:1::/48`, Teredo, deprecated IPv4-compatible) judged by their embedded IPv4
-target exactly as the cloud classifier judges them. Mixed DNS answers — any answer
+`0.0.0.0/8`, and `192.0.0.0/24` (IETF protocol assignments). IPv4-mapped, 6to4
+(`2002::/16`) and NAT64 (`64:ff9b::/96`) addresses are judged by the IPv4 they embed;
+local-use NAT64 (`64:ff9b:1::/48`), Teredo (`2001::/32`) and the deprecated
+IPv4-compatible `::/96` range are blocked whole, even with public-looking tails. The
+classifier lives in `foundation::webhook_destination`; the cloud sender still carries
+its own identical copy pending migration to the shared module. Mixed DNS answers — any answer
 outside the endpoint's class — refuse the send. Userinfo in the URL is refused;
 fragments are refused; URL length is capped; query strings are permitted (receivers
 with tokenised paths exist) but never logged or audited.

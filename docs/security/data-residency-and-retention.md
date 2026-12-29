@@ -81,7 +81,7 @@ Cloud Postgres (row-level-security enforced on all tenant-bearing tables —
 
 **Stays device-local** (never synced): `customers` (names, phones, emails —
 no customers write path exists in `crates/kasirmu-api`), client-side outbox rows,
-branding/media files, and the full local sale history beyond what was pushed.
+branding/media files, and the full local sale history beyond what was pushed. Local webhook endpoints and their sealed signing secrets, and the LAN TLS key/certificate pair, likewise never sync, export or travel in backups/restores: database copies are stripped of the registry, any captured event/delivery rows, and both LAN identity settings rows (including case-variant/padded spellings) before they leave the install.
 
 Auth DB (PocketBase): tenant **emails** (login identity + receipt contact),
 machine fingerprints, signed subscription payloads, license keys, revenue

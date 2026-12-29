@@ -1157,7 +1157,7 @@ SELECT key,
   FROM settings
  WHERE key IN ('sync_api_key','sync.auth_token','sync_terminal_secret',
                'pg_sync.password','redis.url','rate_sync.api_key','lan_server.psk',
-               'local_api.secret','smtp_config','license.api_key','license.payload',
+               'local_api.secret','local_api.lan_tls_key','smtp_config','license.api_key','license.payload',
                'license.signature','license.tenant_id','license.phone',
                'stripe.api_key','square.api_key','midtrans.server_key')
  ORDER BY form DESC, key;

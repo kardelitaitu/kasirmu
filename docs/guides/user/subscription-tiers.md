@@ -198,6 +198,7 @@ field in `apps/license-server/main.go`.
 | Max terminals (registers) / location | 1 | 2 | 5 | Unlimited | Unlimited |
 | Max warehouse workspaces ‡ | 0 | 0 | 0 | Unlimited | Unlimited |
 | Max KDS screens † | 0 | 0 | 2 | Unlimited | Unlimited |
+| Max active webhook endpoints / store § | 0 | 0 | 5 | 20 | 20 |
 | Max products/menu † | 200 | 500 | 1,000 | 10,000 | Unlimited |
 | Max staff users * | 1 | 5 | 20 | 50 | Unlimited |
 | Sales history (view & export) ** | 3 months | 1 year | 5 years | Unlimited | Unlimited |
@@ -220,6 +221,9 @@ existed. What is enforced now, all through `QuotaDimension`
 | Staff | `max_staff_users()` | `enforce_staff_quota` (`db/staff.rs`) |
 | Products | `max_products()` | `enforce_product_quota` (`db/products_crud.rs`) |
 | KDS screens | `max_kds_screens()` | `enforce_instance_quota` (`db/workspaces_lifecycle.rs`) |
+| Webhook endpoints § | `max_webhook_endpoints()` | `Entitlements::max_webhook_endpoints()` (fail-closed: unloaded/expired/canceled = 0; cap consulted on endpoint create/enable) |
+
+§ Webhook endpoint caps are implemented (ADR-89 D9) ahead of local webhook delivery, which has not landed yet — the cap is published so the number cannot drift, not as a purchasable feature today. There is deliberately no unlimited tier.
 
 A breach returns `QuotaError::*Limit`, surfaced as `SubscriptionLimitExceeded`, which
 the UI maps to an upgrade CTA; unlimited tiers are `None` and pass. Each published number
