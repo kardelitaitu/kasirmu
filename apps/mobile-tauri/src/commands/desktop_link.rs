@@ -197,6 +197,23 @@ pub async fn poll_device_pairing(
     let mut resp = kasirmu_core::desktop_link::poll_device_pairing(&base_url, &poll_token)
         .await
         .map_err(AppError::from)?;
+    // The server publishes "claimed" only once the tenant and the
+    // terminal payload are attached (a claim still registering its
+    // terminal polls as "pending"), so a claimed reply missing either
+    // half is malformed. Answering Ok would let the wizard toast
+    // success and activate against tenant "" with no credential
+    // stored -- a pairing that never happened.
+    if resp.status == "claimed"
+        && (resp
+            .tenant_id
+            .as_deref()
+            .is_none_or(|tenant| tenant.trim().is_empty())
+            || resp.terminal.is_none())
+    {
+        return Err(AppError::Internal(
+            "pairing claimed without a tenant or terminal credential".into(),
+        ));
+    }
     if resp.status == "claimed" && resp.terminal.is_some() {
         let terminal = resp.terminal.clone();
         kasirmu_bridge::desktop_link_guard::store_earned_credential(
