@@ -841,3 +841,61 @@ async fn a_cached_ticket_carrying_another_tickets_line_is_re_read_not_reused() {
         }
     }
 }
+
+/// Twin of the setup_lan rebuild refusal, on this local-transition
+/// writer of the same cache: a ticket whose line positions are
+/// negative or duplicated is not a shape the producer mints (it
+/// enumerates the ticket's lines, 0-based and unique) and the peer
+/// board orders by course then position with no tiebreak, so a
+/// reconnecting peer refuses such a discovered ticket whole.
+/// Publishing it from a copied/restored store DB would drop the
+/// ticket on the peer instead of keeping the previous snapshot:
+/// refuse the refresh whole, like a malformed identity.
+#[tokio::test]
+async fn an_implausible_line_position_refuses_the_queue_cache_refresh() {
+    for poison in ["negative-position", "duplicate-position"] {
+        let (state, _temp_dir) = kds_state();
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        // Sentinel previous snapshot: known stamp, lines and routing.
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+            assert_eq!(guard.tickets[0].line_items.len(), 2);
+            guard.generated_at = "sentinel".into();
+            guard.tickets[0].stations = vec!["grill-1".into()];
+        }
+        // Poison one line position in the store DB (kds-l1 sits at 0,
+        // kds-l2 at 1); every read the refresh makes still succeeds.
+        {
+            let conn = state.db_manager.open_store(KDS_STORE).unwrap();
+            let db = conn.lock().unwrap();
+            let sql = if poison == "negative-position" {
+                "UPDATE kds_line_items SET line_position = -1 WHERE id = 'kds-l2'"
+            } else {
+                "UPDATE kds_line_items SET line_position = 0 WHERE id = 'kds-l2'"
+            };
+            db.execute_batch(sql).unwrap();
+        }
+        {
+            let ctx = state.bridge_ctx();
+            // Dirty kds-a so its lines are re-read, not reused.
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, Some("kds-a")).await;
+        }
+        let guard = cache.read().unwrap();
+        assert_eq!(
+            guard.generated_at, "sentinel",
+            "{poison}: an implausible-position refresh must not replace the snapshot"
+        );
+        assert_eq!(guard.tickets.len(), 1, "{poison}: {guard:?}");
+        assert_eq!(guard.tickets[0].line_items.len(), 2, "{poison}");
+        assert_eq!(
+            guard.tickets[0].stations,
+            vec!["grill-1".to_string()],
+            "{poison}: routing must not degrade"
+        );
+    }
+}

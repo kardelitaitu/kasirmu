@@ -1233,6 +1233,38 @@ fn collect_kds_tickets(
     Ok(tickets)
 }
 
+/// Whether a ticket's line positions are a shape the producer
+/// mints: it enumerates the ticket's lines, so positions are
+/// 0-based and unique, and the peer board orders by course then
+/// position with no tiebreak. A negative or duplicated position
+/// is a ticket the peer refuses whole on discovery, so neither
+/// snapshot writer may publish it. Gaps are not refused.
+fn kds_line_positions_plausible(lines: &[kasirmu_core::KdsLineItem]) -> bool {
+    let mut positions = std::collections::HashSet::with_capacity(lines.len());
+    lines
+        .iter()
+        .all(|item| item.line_position >= 0 && positions.insert(item.line_position))
+}
+
+/// Whether one snapshot ticket is publishable at all: ticket, line
+/// and station identities are producer-minted and matched verbatim
+/// downstream, so a blank or padded spelling names nothing a peer
+/// bump/recall or scoped subscription can exact-match, and its
+/// line positions must be a producer shape (above). Shared by both
+/// snapshot writers; cross-ticket ambiguity stays with each caller.
+pub(crate) fn kds_snapshot_ticket_plausible(ticket: &crate::lan_server::KdsQueueTicket) -> bool {
+    foundation::identity::classify_identity(&ticket.order.id).is_ok()
+        && ticket
+            .line_items
+            .iter()
+            .all(|item| foundation::identity::classify_identity(&item.id).is_ok())
+        && ticket
+            .stations
+            .iter()
+            .all(|station| foundation::identity::classify_identity(station).is_ok())
+        && kds_line_positions_plausible(&ticket.line_items)
+}
+
 /// Replace the cached snapshot only from a complete rebuild.
 ///
 /// `per_store` carries one result per open store. Any failure — or no
@@ -1251,6 +1283,9 @@ fn collect_kds_tickets(
 /// can exact-match — publishing it would strand the ticket (or, for
 /// a blank station entry, make it look routed while no scoped peer
 /// can see it) instead of keeping the last trustworthy snapshot.
+/// So is an implausible `line_position` (see
+/// [`kds_line_positions_plausible`]): publishing it would drop the
+/// ticket on the peer instead of keeping the last snapshot here.
 fn apply_kds_snapshot_rebuild(
     cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
     per_store: Vec<Result<Vec<crate::lan_server::KdsQueueTicket>, String>>,
@@ -1277,16 +1312,7 @@ fn apply_kds_snapshot_rebuild(
     // tickets is the same ambiguity as one carried twice.
     let mut line_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for ticket in &tickets {
-        let malformed = foundation::identity::classify_identity(&ticket.order.id).is_err()
-            || ticket
-                .line_items
-                .iter()
-                .any(|item| foundation::identity::classify_identity(&item.id).is_err())
-            || ticket
-                .stations
-                .iter()
-                .any(|station| foundation::identity::classify_identity(station).is_err());
-        if malformed
+        if !kds_snapshot_ticket_plausible(ticket)
             || !ticket_ids.insert(ticket.order.id.as_str())
             || ticket
                 .line_items

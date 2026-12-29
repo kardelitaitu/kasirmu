@@ -864,6 +864,41 @@ fn line_resident_on_two_tickets_kds_snapshot_rebuild_preserves_existing_tickets(
     assert_eq!(guard.tickets[0].order.id, "kds-line-recall");
 }
 
+#[test]
+fn implausible_line_position_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Desktop twin of the mobile placed/discovered line_position
+    // gate, on the publish side: the desktop never ingests a placed
+    // ticket (the arm above is a no-op), but this rebuild is what a
+    // reconnecting peer discovers, and the peer now refuses a ticket
+    // whose positions are negative or duplicated whole. The
+    // producer mints positions by enumerating a ticket's lines, so
+    // they are 0-based and unique, and the board orders by course
+    // then position with no tiebreak. Publishing such a ticket from
+    // a copied/restored store DB would drop it on the peer (or
+    // reorder its dishes) instead of keeping the last trustworthy
+    // snapshot: refuse the rebuild like a duplicate-bearing one.
+    for poison in ["negative-position", "duplicate-position"] {
+        let cache = seeded_cache();
+        let mut ticket = cached_ticket();
+        if poison == "negative-position" {
+            ticket.line_items[0].line_position = -1;
+        } else {
+            let mut second = ticket.line_items[0].clone();
+            second.id = "kds-line-recall-line-2".to_string();
+            ticket.line_items.push(second);
+        }
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]),
+            "{poison}: implausible-position rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].line_items.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].line_items[0].line_position, 0, "{poison}");
+    }
+}
+
 fn table_lock_event(terminal_id: &str) -> crate::lan_server::TableSyncEvent {
     crate::lan_server::TableSyncEvent::LockAcquired(crate::lan_server::TableLockAcquired {
         table_id: "table-lease-1".to_string(),
