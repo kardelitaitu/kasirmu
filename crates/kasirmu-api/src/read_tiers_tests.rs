@@ -963,10 +963,11 @@ async fn adr75_scoped_token_unchanged_on_multi_tenant_mount() {
 //
 // Behaviour tests against the existing gate entry point. The probe router
 // registers every mutating route template from lib.rs with an `any` handler,
-// so the gate's verdict is the only thing under test (handler gates such as
-// `require_admin_write` are a later slice and are not modelled here).
+// so the gate's verdict is the only thing under test (the handler gate
+// replacement landed in slice 5 and is pinned in `write_auth_tests`, not
+// modelled here).
 
-/// Probe router carrying all 21 mutating templates plus one unmapped write.
+/// Probe router carrying all 22 mutating templates plus one unmapped write.
 fn write_gate_app(multi_tenant: bool) -> Router {
     async fn ok_handler() -> StatusCode {
         StatusCode::OK
@@ -982,6 +983,7 @@ fn write_gate_app(multi_tenant: bool) -> Router {
         "/api/v1/sales",
         "/api/v1/sales/{id}/status",
         "/api/v1/images",
+        "/api/v1/images:batch",
         "/api/v1/topology/plan",
         "/api/v1/memos/{memo_id}/ack",
         "/api/v1/tokens",
@@ -1067,6 +1069,11 @@ async fn grantable_writes_pass_with_exact_keys() {
         ),
         ("PUT", "/api/v1/images", &["products:upload_images"][..]),
         ("POST", "/api/v1/images", &["products:upload_images"][..]),
+        (
+            "POST",
+            "/api/v1/images:batch",
+            &["products:upload_images"][..],
+        ),
     ] {
         let (status, _) = gate_verdict(&app, method, uri, scoped(keys)).await;
         assert_eq!(status, StatusCode::OK, "{method} {uri} with {keys:?}");
@@ -1320,10 +1327,13 @@ async fn terminal_preset_carries_upload_images() {
         "terminal preset must carry products:upload_images (ADR-87 D8)"
     );
     let app = write_gate_app(false);
-    for method in ["PUT", "POST"] {
-        let (status, _) =
-            gate_verdict(&app, method, "/api/v1/images", scoped(TERMINAL_PRESET)).await;
-        assert_eq!(status, StatusCode::OK, "terminal preset {method} images");
+    for (method, uri) in [
+        ("PUT", "/api/v1/images"),
+        ("POST", "/api/v1/images"),
+        ("POST", "/api/v1/images:batch"),
+    ] {
+        let (status, _) = gate_verdict(&app, method, uri, scoped(TERMINAL_PRESET)).await;
+        assert_eq!(status, StatusCode::OK, "terminal preset {method} {uri}");
     }
     for preset in [DASHBOARD_PRESET, AUDIT_PRESET] {
         for write_key in [
@@ -1448,11 +1458,12 @@ fn every_mutating_route_is_classified() {
         mapped.difference(&routed).collect::<Vec<_>>()
     );
     // No duplicates hiding inside the set equality, and the D7 census
-    // counts hold: 21 = 9 grantable + 1 read-class + 1 terminal + 10 admin.
-    assert_eq!(WRITE_KEY_MAP.len(), 21, "D7 census total");
+    // counts hold: 22 = 10 grantable + 1 read-class + 1 terminal + 10 admin
+    // (the tenth grantable is the `images:batch` alias, ADR-87 D8).
+    assert_eq!(WRITE_KEY_MAP.len(), 22, "D7 census total");
     assert_eq!(mapped.len(), WRITE_KEY_MAP.len(), "duplicate map entries");
     for (class, expected) in [
-        (WriteClass::Grantable, 9),
+        (WriteClass::Grantable, 10),
         (WriteClass::ReadClass, 1),
         (WriteClass::TerminalChannel, 1),
         (WriteClass::AdminOnly, 10),
@@ -1673,4 +1684,38 @@ fn every_named_preset_is_mint_allowlisted() {
             );
         }
     }
+}
+
+// ── ADR-87 D8: image-push client path ↔ router contract ─────────────
+
+/// The desktop image-push client posts batches to a path literal in
+/// `platform/sync/src/image_push.rs`; the router must register exactly
+/// that path for POST, classified grantable on
+/// `products:upload_images`. This drift shipped once (client
+/// `images:batch`, router only `images`), so the two sources are
+/// pinned together here rather than by convention.
+#[test]
+fn image_push_client_batch_path_is_registered_and_classified() {
+    let client = include_str!("../../../platform/sync/src/image_push.rs");
+    // The client's batch URL is a `"{}/api/v1/images:batch"` format
+    // literal; extract the path half of the first such literal.
+    let literal = client
+        .split('"')
+        .find(|part| part.ends_with("/api/v1/images:batch"))
+        .expect("image_push.rs must carry the batch path literal");
+    let client_path = literal.strip_prefix("{}").unwrap_or(literal);
+    assert_eq!(client_path, "/api/v1/images:batch");
+
+    let routed = mutating_routes_in_router_source();
+    assert!(
+        routed.contains(&("POST".to_string(), client_path.to_string())),
+        "router must register POST {client_path} for the image-push client; \
+         routed mutating routes: {routed:?}"
+    );
+    let entry = WRITE_KEY_MAP
+        .iter()
+        .find(|e| e.method == "POST" && e.path == client_path)
+        .expect("batch alias must be classified in WRITE_KEY_MAP");
+    assert_eq!(entry.class, WriteClass::Grantable);
+    assert_eq!(entry.keys, &["products:upload_images"]);
 }

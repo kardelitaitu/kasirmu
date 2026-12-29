@@ -225,21 +225,20 @@ pub struct WriteKeyEntry {
 /// parses the router source and fails the build on any mutating route
 /// missing here, any entry with no route, and any duplicate.
 ///
-/// Interim state: passing this gate does not yet replace the handlers'
-/// `require_admin_write` install-secret factor on grantable routes —
-/// that replacement is ADR-87 slice 5. Until then a scoped master-data
-/// write passes here and is still refused by the handler without the
-/// admin key: safe, not yet useful.
+/// Passing this gate is the scoped credential's whole authority on
+/// grantable routes: the handler gate replacement landed in ADR-87
+/// slice 5 (`5172941fa`), so a scoped master-data write needs no
+/// install-secret admin key, while a legacy token keeps that factor.
 pub const WRITE_KEY_MAP: &[WriteKeyEntry] = &[
-    // ── Grantable (9) ────────────────────────────────────────────
+    // ── Grantable (10) ────────────────────────────────────────────
     WriteKeyEntry {
         method: "POST",
         path: "/api/v1/products",
         class: WriteClass::Grantable,
         keys: &["products:create"],
         // `initial_stock > 0` additionally requires `inventory:adjust`;
-        // that is body-dependent, so it is handler work (later slice),
-        // not gate work — the gate cannot see the body.
+        // that is body-dependent, so it is handler work, not gate
+        // work — the gate cannot see the body.
         reason: "catalogue sync creates products; initial_stock>0 extra \
                  inventory:adjust is body-dependent handler work",
     },
@@ -299,6 +298,13 @@ pub const WRITE_KEY_MAP: &[WriteKeyEntry] = &[
         class: WriteClass::Grantable,
         keys: &["products:upload_images"],
         reason: "batch image push, same authority as the single PUT",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/images:batch",
+        class: WriteClass::Grantable,
+        keys: &["products:upload_images"],
+        reason: "alias of POST /api/v1/images for the image-push client (ADR-87 D8)",
     },
     // ── Read-class (1) ───────────────────────────────────────────
     WriteKeyEntry {

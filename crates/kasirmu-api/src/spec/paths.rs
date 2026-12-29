@@ -135,7 +135,7 @@ pub(super) fn build_base_paths() -> Value {
             "post": {
                 "tags": ["Products"],
                 "summary": "Create a new product",
-                "description": "Creates a product with optional category, barcode, and initial stock. SKU must be unique. Tenant ID is stamped from JWT claims. **Operator-tier (D1):** requires the `X-Admin-Key` header when the server has an admin key configured, and rejects terminal-scoped tokens.",
+                "description": "Creates a product with optional category, barcode, and initial stock. SKU must be unique. Tenant ID is stamped from JWT claims. **Scoped write (ADR-87):** a scoped credential holding `products:create` (plus `inventory:adjust` when `initial_stock > 0`) writes with no admin key; a legacy token (loopback mount) needs the `X-Admin-Key` header when the server has an admin key configured. Terminal-scoped tokens are rejected.",
                 "operationId": "createProduct",
                 "security": [{ "bearerAuth": [] }],
                 "requestBody": {
@@ -145,8 +145,8 @@ pub(super) fn build_base_paths() -> Value {
                 "responses": {
                     "201": { "description": "Product created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProductDetail" } } } },
                     "400": { "description": "Validation error (empty SKU, empty name, negative price)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "401": { "description": "Missing or invalid JWT, or missing/invalid `X-Admin-Key` when configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "403": { "description": "Terminal-scoped token cannot write master data", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
+                    "401": { "description": "Missing or invalid JWT, or a legacy token with missing/invalid `X-Admin-Key` when configured (scoped credentials need no admin key)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Terminal-scoped token cannot write master data, or scoped credential lacks the required write key (`insufficient_scope`, missing keys named in `required`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
                     "409": { "description": "SKU already exists", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "500": { "description": "Internal server error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }
@@ -173,7 +173,7 @@ pub(super) fn build_base_paths() -> Value {
             "patch": {
                 "tags": ["Products"],
                 "summary": "Adjust stock quantity",
-                "description": "Positive delta restocks, negative delta sells. The Store enforces non-negative stock with an atomic checked operation. **Operator-tier (D1):** requires the `X-Admin-Key` header when the server has an admin key configured, and rejects terminal-scoped tokens.",
+                "description": "Positive delta restocks, negative delta sells. The Store enforces non-negative stock with an atomic checked operation. **Scoped write (ADR-87):** a scoped credential holding `inventory:adjust` writes with no admin key; a legacy token (loopback mount) needs the `X-Admin-Key` header when the server has an admin key configured. Terminal-scoped tokens are rejected.",
                 "operationId": "patchStock",
                 "security": [{ "bearerAuth": [] }],
                 "parameters": [
@@ -185,8 +185,8 @@ pub(super) fn build_base_paths() -> Value {
                 },
                 "responses": {
                     "200": { "description": "Stock adjusted successfully", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PatchStockResponse" } } } },
-                    "401": { "description": "Missing or invalid JWT, or missing/invalid `X-Admin-Key` when configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "403": { "description": "Terminal-scoped token cannot write master data", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
+                    "401": { "description": "Missing or invalid JWT, or a legacy token with missing/invalid `X-Admin-Key` when configured (scoped credentials need no admin key)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Terminal-scoped token cannot write master data, or scoped credential lacks the required write key (`insufficient_scope`, missing keys named in `required`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
                     "404": { "description": "Product not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "422": { "description": "Adjustment would cause negative stock", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }
@@ -229,6 +229,26 @@ pub(super) fn build_base_paths() -> Value {
                     "201": { "description": "Batch processed (per-hash outcomes)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BatchPutResponse" } } } },
                     "400": { "description": "Malformed frames or all images rejected", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "413": { "description": "Batch exceeds limits (16 images / 512 KB)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+                }
+            }
+        },
+        "/api/v1/images:batch": {
+            "post": {
+                "tags": ["Images"],
+                "summary": "Upload a batch of product images (client alias)",
+                "description": "Alias of `POST /api/v1/images` — the path the desktop image-push client posts to (ADR-87 D8); same handler. Body is length-prefixed binary frames (big-endian u32 length + bytes) for up to 16 images / 512 KB. The server re-verifies each file and answers per-hash `stored|duplicate|rejected` in the same order. A scoped credential needs `products:upload_images` (the `terminal` preset carries it, so a paired terminal can push).",
+                "operationId": "putImageBatchAlias",
+                "security": [{ "bearerAuth": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
+                },
+                "responses": {
+                    "201": { "description": "Batch processed (per-hash outcomes)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BatchPutResponse" } } } },
+                    "400": { "description": "Malformed frames or all images rejected", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Scoped credential lacks `products:upload_images` (`insufficient_scope`, missing keys named in `required`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
                     "413": { "description": "Batch exceeds limits (16 images / 512 KB)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }
             }
@@ -382,7 +402,7 @@ pub(super) fn build_base_paths() -> Value {
             "post": {
                 "tags": ["Tax Rates"],
                 "summary": "Create a new tax rate",
-                "description": "Creates a tax rate with basis-point precision (e.g., 1000 = 10%). Can be set as default and/or tax-inclusive. **Operator-tier (D1):** requires the `X-Admin-Key` header when the server has an admin key configured, and rejects terminal-scoped tokens.",
+                "description": "Creates a tax rate with basis-point precision (e.g., 1000 = 10%). Can be set as default and/or tax-inclusive. **Scoped write (ADR-87):** a scoped credential holding `reference:write` writes with no admin key; a legacy token (loopback mount) needs the `X-Admin-Key` header when the server has an admin key configured. Terminal-scoped tokens are rejected.",
                 "operationId": "createTaxRate",
                 "security": [{ "bearerAuth": [] }],
                 "requestBody": {
@@ -391,8 +411,8 @@ pub(super) fn build_base_paths() -> Value {
                 },
                 "responses": {
                     "201": { "description": "Tax rate created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaxRateResponse" } } } },
-                    "401": { "description": "Missing or invalid JWT, or missing/invalid `X-Admin-Key` when configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "403": { "description": "Terminal-scoped token cannot write master data", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } }
+                    "401": { "description": "Missing or invalid JWT, or a legacy token with missing/invalid `X-Admin-Key` when configured (scoped credentials need no admin key)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Terminal-scoped token cannot write master data, or scoped credential lacks the required write key (`insufficient_scope`, missing keys named in `required`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } }
                 }
             }
         },
@@ -414,7 +434,7 @@ pub(super) fn build_base_paths() -> Value {
             "post": {
                 "tags": ["Exchange Rates"],
                 "summary": "Create an exchange rate",
-                "description": "Creates a rate with 6-decimal fixed-point precision. Rejects non-positive rates, identical pairs, non-ISO codes, and malformed effective dates (CUR-05). Duplicate (pair, date) returns 409. **Operator-tier (D1):** requires the `X-Admin-Key` header when the server has an admin key configured, and rejects terminal-scoped tokens.",
+                "description": "Creates a rate with 6-decimal fixed-point precision. Rejects non-positive rates, identical pairs, non-ISO codes, and malformed effective dates (CUR-05). Duplicate (pair, date) returns 409. **Scoped write (ADR-87):** a scoped credential holding `reference:write` writes with no admin key; a legacy token (loopback mount) needs the `X-Admin-Key` header when the server has an admin key configured. Terminal-scoped tokens are rejected.",
                 "operationId": "createExchangeRate",
                 "security": [{ "bearerAuth": [] }],
                 "requestBody": {
@@ -424,8 +444,8 @@ pub(super) fn build_base_paths() -> Value {
                 "responses": {
                     "201": { "description": "Rate created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExchangeRateResponse" } } } },
                     "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "401": { "description": "Missing or invalid JWT, or missing/invalid `X-Admin-Key` when configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "403": { "description": "Terminal-scoped token cannot write master data", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
+                    "401": { "description": "Missing or invalid JWT, or a legacy token with missing/invalid `X-Admin-Key` when configured (scoped credentials need no admin key)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Terminal-scoped token cannot write master data, or scoped credential lacks the required write key (`insufficient_scope`, missing keys named in `required`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
                     "409": { "description": "Rate already exists for this pair and effective date", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }
             }
@@ -468,7 +488,7 @@ pub(super) fn build_base_paths() -> Value {
             "delete": {
                 "tags": ["Exchange Rates"],
                 "summary": "Delete an exchange rate",
-                "description": "Removes a rate row by id. **Operator-tier (D1):** requires the `X-Admin-Key` header when the server has an admin key configured, and rejects terminal-scoped tokens.",
+                "description": "Removes a rate row by id. **Scoped write (ADR-87):** a scoped credential holding `reference:write` writes with no admin key; a legacy token (loopback mount) needs the `X-Admin-Key` header when the server has an admin key configured. Terminal-scoped tokens are rejected.",
                 "operationId": "deleteExchangeRate",
                 "security": [{ "bearerAuth": [] }],
                 "parameters": [
@@ -476,8 +496,8 @@ pub(super) fn build_base_paths() -> Value {
                 ],
                 "responses": {
                     "204": { "description": "Rate deleted" },
-                    "401": { "description": "Missing or invalid JWT, or missing/invalid `X-Admin-Key` when configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "403": { "description": "Terminal-scoped token cannot write master data", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
+                    "401": { "description": "Missing or invalid JWT, or a legacy token with missing/invalid `X-Admin-Key` when configured (scoped credentials need no admin key)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Terminal-scoped token cannot write master data, or scoped credential lacks the required write key (`insufficient_scope`, missing keys named in `required`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } },
                     "404": { "description": "Rate not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }
             }

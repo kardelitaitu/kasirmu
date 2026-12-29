@@ -527,6 +527,12 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
             "/api/v1/images",
             put(routes::images::put_image).post(routes::images::put_image_batch),
         )
+        // ADR-87 D8 alias: the desktop image-push client posts batches
+        // to `images:batch`; same handler, same classification.
+        .route(
+            "/api/v1/images:batch",
+            post(routes::images::put_image_batch),
+        )
         .route("/api/v1/images:pack", get(routes::images::get_image_pack))
         .route(
             "/api/v1/images:missing",
