@@ -1,6 +1,6 @@
 # ── Coverage-guided fuzzing (Wave 6) ────────────────────────────────
 #
-# WHY A SEPARATE WORKFLOW. The merge gate (dev-ci.yml) typechecks all ten
+# WHY A SEPARATE WORKFLOW. The merge gate (dev-ci.yml) typechecks all eleven
 # fuzz targets on every Rust change (fuzz-typecheck job) but never RUNS
 # them: libFuzzer + AddressSanitizer linking is Linux-only and a cold
 # instrumented build takes 15-25 minutes, which must not tax every PR.
@@ -76,6 +76,8 @@ jobs:
           - target: cart_deser
             features: kasirmu-core-fuzz
           - target: kasirpkg_import
+            features: kasirmu-core-fuzz
+          - target: restore_candidate
             features: kasirmu-core-fuzz
           - target: kasirpkg_parse
             features: kasirmu-plugin-fuzz

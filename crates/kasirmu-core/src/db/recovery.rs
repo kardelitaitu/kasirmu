@@ -242,16 +242,36 @@ fn applied_migration_ids(conn: &Connection) -> Result<Vec<String>, CoreError> {
 /// would run against the live database after promotion with no operator
 /// action, so it refuses the candidate. Keep in step with
 /// `crates/kasirmu-core/migrations/*.sql` (`CREATE TRIGGER`).
-const ALLOWED_CANDIDATE_TRIGGERS: &[&str] = &[
-    "audit_log_immutable_delete",
-    "audit_log_immutable_update",
-    "loyalty_tiers_validate_insert",
-    "loyalty_tiers_validate_update",
-    "stock_summary_qty_nonnegative_insert",
-    "stock_summary_qty_nonnegative_update",
-    "trg_assignments_scope_id_pair",
-    "trg_assignments_scope_id_pair_update",
+const ALLOWED_CANDIDATE_TRIGGERS: &[(&str, &str)] = &[
+    ("audit_log_immutable_delete", "audit_log"),
+    ("audit_log_immutable_update", "audit_log"),
+    ("loyalty_tiers_validate_insert", "loyalty_tiers"),
+    ("loyalty_tiers_validate_update", "loyalty_tiers"),
+    ("stock_summary_qty_nonnegative_insert", "stock_summary"),
+    ("stock_summary_qty_nonnegative_update", "stock_summary"),
+    ("trg_assignments_scope_id_pair", "assignments"),
+    ("trg_assignments_scope_id_pair_update", "assignments"),
 ];
+
+/// Every genuine trigger above is a single `SELECT RAISE(ABORT, '<message>')`
+/// guard. The name alone proves nothing: a candidate reusing an allowlisted
+/// name on another table, or with a writing body, is planted schema that
+/// would run against the live database after promotion, so the audit judges
+/// the body shape too. Fail-closed on anything it cannot read as that shape.
+fn trigger_body_is_raise_guard(sql: &str) -> bool {
+    let upper = sql.to_ascii_uppercase();
+    let normalized = upper.split_whitespace().collect::<Vec<_>>().join(" ");
+    normalized.split_once(" BEGIN ").is_some_and(|(_, rest)| {
+        rest.trim().strip_suffix("END").is_some_and(|body| {
+            let body: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+            body.strip_prefix("SELECTRAISE(ABORT,'")
+                .and_then(|message| message.strip_suffix("');"))
+                // One string literal only: an unescaped quote ends it early
+                // and could let a second expression ride along.
+                .is_some_and(|message| !message.replace("''", "").contains('\''))
+        })
+    })
+}
 
 /// Core tables (and the columns restore/boot rely on) every genuine store
 /// backup carries from the init migration onward. `schema_migrations` is
@@ -292,15 +312,15 @@ fn audit_candidate_schema(conn: &Connection) -> Result<(), String> {
     }
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT type, name FROM sqlite_master \
+            "SELECT type, name, tbl_name, sql FROM sqlite_master \
              WHERE type IN ('trigger', 'view') AND name NOT LIKE 'sqlite_%' \
              ORDER BY type, name LIMIT {}",
             MAX_CANDIDATE_SCHEMA_OBJECTS + 1
         ))
         .map_err(|e| format!("cannot audit candidate triggers/views: {e}"))?;
-    let objects: Vec<(String, String)> = stmt
+    let objects: Vec<(String, String, String, Option<String>)> = stmt
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
         .map_err(|e| format!("cannot audit candidate triggers/views: {e}"))?
         .collect::<Result<Vec<_>, _>>()
@@ -310,8 +330,12 @@ fn audit_candidate_schema(conn: &Connection) -> Result<(), String> {
             "candidate carries more than {MAX_CANDIDATE_SCHEMA_OBJECTS}              triggers/views — not a backup snapshot of a store"
         ));
     }
-    for (kind, name) in objects {
-        let allowed = kind == "trigger" && ALLOWED_CANDIDATE_TRIGGERS.contains(&name.as_str());
+    for (kind, name, table, sql) in objects {
+        let allowed = kind == "trigger"
+            && ALLOWED_CANDIDATE_TRIGGERS
+                .iter()
+                .any(|(n, t)| *n == name && t.eq_ignore_ascii_case(&table))
+            && sql.as_deref().is_some_and(trigger_body_is_raise_guard);
         if !allowed {
             return Err(format!(
                 "candidate carries an unexpected {kind} '{name}' that no migration creates — refusing a planted schema object"

@@ -29,8 +29,8 @@ cargo-fuzz = true
 #
 #   (default)           - foundation + kasirmu-lua only; covers sku_parse,
 #                         money_parse (no C-lib initialization conflicts).
-#   kasirmu-core-fuzz   - adds kasirmu-core + bundled SQLite; needed for cart_deser
-#                         and kasirpkg_import (also enables kasirmu-core's
+#   kasirmu-core-fuzz   - adds kasirmu-core + bundled SQLite; needed for cart_deser,
+#                         kasirpkg_import and restore_candidate (also enables kasirmu-core's
 #                         fuzz-only kasirpkg seam + the envelope-building
 #                         crypto/zstd deps that target wraps inputs with).
 #   kasirmu-plugin-fuzz - adds kasirmu-plugin (implies kasirmu-core-fuzz); needed for
@@ -149,6 +149,13 @@ bench = false
 [[bin]]
 name = "lan_parse"
 path = "fuzz_targets/lan_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "restore_candidate"
+path = "fuzz_targets/restore_candidate.rs"
 test = false
 doc = false
 bench = false
