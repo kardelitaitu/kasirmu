@@ -71,32 +71,47 @@ impl<'a> TerminalRepository<'a> {
     /// check against a blank device id would then pass for anyone.
     /// Interior plain space stays allowed so a stored legacy
     /// hostname-style device id carrying one still resolves.
+    ///
+    /// A stored `is_active` outside {0, 1} refuses the lookup
+    /// outright: every writer lands `i64::from(bool)` and the
+    /// schema carries no CHECK, so such a row is legacy/mirrored
+    /// material, and reading any nonzero as active would present
+    /// — secret included — a terminal the exact-match eligibility
+    /// gates (`is_active = 1`) treat as inactive.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
         validate_identity_exact("id", id).map_err(terminal_identity_error)?;
-        let rows = self.ns.own().query(
+        let rows: Vec<(Terminal, i64)> = self.ns.own().query(
             "SELECT id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at
              FROM terminals WHERE id = ?1",
             rusqlite::params![id],
             |row| {
-                Ok(Terminal {
+                let is_active = row.get::<_, i64>(4)?;
+                let terminal = Terminal {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     device_id: row.get(2)?,
                     terminal_secret: present_verbatim(row.get::<_, Option<String>>(3)?),
-                    is_active: row.get::<_, i64>(4)? != 0,
+                    is_active: is_active == 1,
                     last_seen_at: row.get(5)?,
                     metadata: row.get(6)?,
                     created_at: row.get(7)?,
                     updated_at: row.get(8)?,
-                })
+                };
+                Ok((terminal, is_active))
             },
         )?;
-        let terminal = rows.into_iter().next();
-        if let Some(terminal) = &terminal {
-            validate_identity_exact("device_id", &terminal.device_id)
-                .map_err(terminal_identity_error)?;
+        let Some((terminal, is_active)) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+        validate_identity_exact("device_id", &terminal.device_id)
+            .map_err(terminal_identity_error)?;
+        if !matches!(is_active, 0 | 1) {
+            return Err(TerminalError::validation(
+                "is_active",
+                format!("terminal is_active must be 0 or 1, got {is_active}"),
+            ));
         }
-        Ok(terminal)
+        Ok(Some(terminal))
     }
 }
 

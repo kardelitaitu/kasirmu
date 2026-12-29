@@ -20,8 +20,17 @@ fn seed_owner(conn: &rusqlite::Connection) {
 /// Global conn + store db ("store-a") holding one restaurant product and
 /// one pending one-line sale, ready for the KDS fanout.
 fn kds_state() -> (AppState, tempfile::TempDir) {
+    kds_state_with("")
+}
+
+/// As kds_state, plus extra identity rows (roles/users) seeded into
+/// the global DB the permission gate reads, before AppState wraps it.
+fn kds_state_with(extra_identity_sql: &str) -> (AppState, tempfile::TempDir) {
     let conn = migrations::fresh_db();
     seed_owner(&conn);
+    if !extra_identity_sql.is_empty() {
+        conn.execute_batch(extra_identity_sql).unwrap();
+    }
     let temp_dir = tempdir();
     let mut state = AppState::for_test_with_conn(conn);
     state.db_manager = StoreDatabaseManager::new(temp_dir.path().to_path_buf(), migrations::ALL);
@@ -285,4 +294,402 @@ async fn role_without_permissions_cannot_update_kds_status() {
     )
     .await;
     assert!(matches!(result, Err(AppError::PermissionDenied(_))));
+}
+
+// ── create_kds_order_from_sale_scoped gates ──────────────────────────
+//
+// This is the one door in kds.rs NOT delegated to the bridge (ADR #49),
+// so its session resolution and KDS_UPDATE gate are tablet-shell code.
+// Until now only the happy path above pinned it: a view-only, trashed,
+// or deactivated holder, or a bogus token, creating kitchen tickets
+// would have passed every test in this file.
+
+fn ticket_count(state: &AppState) -> i64 {
+    let store_db = state.db_manager.open_store("store-a").unwrap();
+    let db = store_db.lock().unwrap();
+    db.query_row("SELECT COUNT(*) FROM kds_orders", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn create_from_sale_rejects_a_bogus_token_and_persists_nothing() {
+    let (state, _dir) = kds_state();
+    let app = mock_app(state);
+
+    let result =
+        create_kds_order_from_sale_scoped("bad-token".into(), "sale-kds-t1".into(), app.state())
+            .await;
+    assert!(
+        matches!(result, Err(AppError::InvalidSession)),
+        "{result:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_count(&st), 0, "a refused create writes no ticket");
+}
+
+#[tokio::test]
+async fn create_from_sale_requires_update_not_view() {
+    // Distinct permissions: kds:view reads the queue but must not fan a
+    // sale out into kitchen tickets — that is kds:update work.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "tok", "user-viewer", "role-view");
+    let app = mock_app(state);
+
+    let listed = list_kds_orders_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert!(listed.is_empty(), "the viewer really can read the queue");
+
+    let result =
+        create_kds_order_from_sale_scoped("tok".into(), "sale-kds-t1".into(), app.state()).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "{result:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_count(&st), 0, "a refused create writes no ticket");
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_create_from_sale() {
+    // The trashed-but-active class: the session predates the trash and
+    // is_active is still 1, so an is_active-only gate would let a removed
+    // holder keep firing kitchen tickets. Both holders carry the owner
+    // role, so the denial must come from holder liveness, not grants.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let result =
+            create_kds_order_from_sale_scoped(token.into(), "sale-kds-t1".into(), app.state())
+                .await;
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{token}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_count(&st), 0, "a refused create writes no ticket");
+}
+
+#[tokio::test]
+async fn create_from_sale_unknown_sale_is_not_found_and_persists_nothing() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let app = mock_app(state);
+
+    let result =
+        create_kds_order_from_sale_scoped("tok".into(), "sale-nope".into(), app.state()).await;
+    assert!(
+        matches!(
+            result,
+            Err(AppError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_count(&st), 0);
+}
+
+#[tokio::test]
+async fn create_from_sale_retry_returns_the_same_ticket() {
+    // Double-tapped pay / retried checkout through the tablet door must
+    // not duplicate the kitchen ticket.
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let app = mock_app(state);
+
+    let first = create_kds_order_from_sale_scoped("tok".into(), "sale-kds-t1".into(), app.state())
+        .await
+        .unwrap();
+    let second = create_kds_order_from_sale_scoped("tok".into(), "sale-kds-t1".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id, first[0].id, "retry returns the same ticket");
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_count(&st), 1, "retry creates no duplicate");
+}
+
+// ── line-item doors (get lines / update line status) ────────────────
+//
+// Both doors delegate to the bridge (kds:view to read lines, kds:update
+// to bump one), and the tablet update wrapper additionally fires the LAN
+// uplink after the bridge call. Until now no tablet test drove either
+// door, so a swapped gate or a wrapper that broke after the bridge
+// returned would have passed this file.
+
+/// Fan the seeded sale out through core directly: one untargeted ticket
+/// with its line items, without going through a command door.
+fn seed_ticket_with_line(state: &AppState) -> (String, String) {
+    let store_db = state.db_manager.open_store("store-a").unwrap();
+    let db = store_db.lock().unwrap();
+    let s = Store::new(&db);
+    let orders = s
+        .complete_sale_to_kds("sale-kds-t1", Some("store-a"))
+        .unwrap();
+    assert_eq!(orders.len(), 1);
+    let lines = s.get_kds_order_lines(&orders[0].id).unwrap();
+    assert_eq!(lines.len(), 1, "one restaurant line on the ticket");
+    assert_eq!(lines[0].item_status, "pending");
+    (orders[0].id.clone(), lines[0].id.clone())
+}
+
+fn line_status(state: &AppState, line_id: &str) -> String {
+    let store_db = state.db_manager.open_store("store-a").unwrap();
+    let db = store_db.lock().unwrap();
+    db.query_row(
+        "SELECT item_status FROM kds_line_items WHERE id = ?1",
+        [line_id],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn line_item_doors_reject_a_bogus_token_and_persist_nothing() {
+    let (state, _dir) = kds_state();
+    let (order_id, line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    let read = get_kds_order_lines_scoped("bad-token".into(), order_id, app.state()).await;
+    assert!(matches!(read, Err(AppError::InvalidSession)), "{read:?}");
+
+    let bump = update_kds_line_item_status_scoped(
+        "bad-token".into(),
+        line_id.clone(),
+        "preparing".into(),
+        app.state(),
+    )
+    .await;
+    assert!(matches!(bump, Err(AppError::InvalidSession)), "{bump:?}");
+
+    let st = app.state::<AppState>();
+    assert_eq!(line_status(&st, &line_id), "pending");
+}
+
+#[tokio::test]
+async fn view_only_holder_reads_lines_but_cannot_bump_one() {
+    // The two doors carry distinct permissions: kds:view reads the
+    // ticket's lines, bumping a line is kds:update work. A gate swap
+    // (update door checking view) fails the denial below.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "tok", "user-viewer", "role-view");
+    let (order_id, line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    let lines = get_kds_order_lines_scoped("tok".into(), order_id, app.state())
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 1, "the viewer really can read the lines");
+    assert_eq!(lines[0].id, line_id);
+
+    let bump = update_kds_line_item_status_scoped(
+        "tok".into(),
+        line_id.clone(),
+        "preparing".into(),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(bump, Err(AppError::PermissionDenied(_))),
+        "{bump:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(
+        line_status(&st, &line_id),
+        "pending",
+        "a refused bump persists nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_use_the_line_item_doors() {
+    // Both holders carry the owner role, so any denial must come from
+    // holder liveness at the authorize root, not from missing grants.
+    // The trashed holder is still is_active = 1: an is_active-only gate
+    // would let a removed holder keep bumping kitchen lines.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let (order_id, line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let read = get_kds_order_lines_scoped(token.into(), order_id.clone(), app.state()).await;
+        assert!(
+            matches!(read, Err(AppError::PermissionDenied(_))),
+            "{token} read: {read:?}"
+        );
+        let bump = update_kds_line_item_status_scoped(
+            token.into(),
+            line_id.clone(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(bump, Err(AppError::PermissionDenied(_))),
+            "{token} bump: {bump:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(line_status(&st, &line_id), "pending");
+}
+
+#[tokio::test]
+async fn unknown_and_other_instance_line_items_are_not_found() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    // A ticket targeted at a DIFFERENT display, with a real line on it:
+    // both doors must answer NotFound (no existence oracle, ADR #7),
+    // exactly as for an id that does not exist at all, and the other
+    // display's line must not move.
+    let (other_order_id, other_line_id) = {
+        let store_db = state.db_manager.open_store("store-a").unwrap();
+        let db = store_db.lock().unwrap();
+        let s = Store::new(&db);
+        let order = s
+            .create_kds_order_routed(
+                kasirmu_core::CreateKdsOrderInput {
+                    sale_id: "sale-kds-t1".into(),
+                    store_id: Some("store-a".into()),
+                    items_summary: "Burger".into(),
+                    item_count: 1,
+                    kitchen_zone: Some("grill".into()),
+                    notes: String::new(),
+                    table_number: None,
+                    priority: false,
+                },
+                Some("kds-other"),
+            )
+            .unwrap();
+        let lines = s
+            .create_kds_line_items(
+                &order.id,
+                &[kasirmu_core::CreateKdsLineItemInput {
+                    sku: "BURGER".into(),
+                    display_name: "Burger".into(),
+                    qty: 1,
+                    course: Some("main".into()),
+                    modifiers: vec![],
+                }],
+            )
+            .unwrap();
+        assert_eq!(lines.len(), 1);
+        (order.id.clone(), lines[0].id.clone())
+    };
+    let app = mock_app(state);
+
+    for order_id in ["order-nope".to_string(), other_order_id] {
+        let read = get_kds_order_lines_scoped("tok".into(), order_id.clone(), app.state()).await;
+        assert!(
+            matches!(
+                read,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                    ..
+                })
+            ),
+            "{order_id}: {read:?}"
+        );
+    }
+    for line_id in ["line-nope".to_string(), other_line_id.clone()] {
+        let bump = update_kds_line_item_status_scoped(
+            "tok".into(),
+            line_id.clone(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(
+                bump,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                    ..
+                })
+            ),
+            "{line_id}: {bump:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(
+        line_status(&st, &other_line_id),
+        "pending",
+        "another display's line must not move"
+    );
+}
+
+#[tokio::test]
+async fn owner_reads_lines_and_advances_one_through_the_tablet_doors() {
+    // Happy path end to end, including the tablet wrapper's post-bridge
+    // LAN uplink (no LAN handle in tests: send is a no-op, not an error).
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let (order_id, line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    let lines = get_kds_order_lines_scoped("tok".into(), order_id.clone(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].id, line_id);
+    assert_eq!(lines[0].item_status, "pending");
+
+    let bumped = update_kds_line_item_status_scoped(
+        "tok".into(),
+        line_id.clone(),
+        "preparing".into(),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bumped.id, line_id);
+    assert_eq!(bumped.kds_order_id, order_id);
+    assert_eq!(bumped.item_status, "preparing");
+    assert!(bumped.started_at.is_some(), "started_at stamped");
+
+    let reread = get_kds_order_lines_scoped("tok".into(), order_id, app.state())
+        .await
+        .unwrap();
+    assert_eq!(reread[0].item_status, "preparing", "the bump persisted");
 }

@@ -187,7 +187,7 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 | POST | `/api/sync/pull` | JWT | pull other terminals' items (`since` cursor) |
 | GET | `/api/sync/status` | JWT | pending/conflict counts |
 | GET | `/api/sync/snapshot` | JWT | full snapshot pull (ETag/304, 15-min per-tenant cache) |
-| POST | `/api/webhooks/stripe`, `/api/webhooks/square` | HMAC signature | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored` |
+| POST | `/api/webhooks/stripe`, `/api/webhooks/square` | HMAC signature | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
 | POST | `/api/webhooks/midtrans` | SHA-512 signature | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
 | GET/POST | `/api/webhooks` · DELETE `/api/webhooks/{id}` | admin key | **outbound** webhook endpoint registry for your scripts (§7.4) |
 
@@ -209,14 +209,36 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 > positive `refunded_money` (or a non-array `refund_ids`) is unreadable
 > refund state and fails closed the same way.
 >
+> Formal dispute evidence is terminal the same way, reusing the same
+> markers: a Stripe `charge.dispute.created`/`updated`/`closed` in
+> `needs_response`/`under_review`/`appeal_needs_response`/
+> `appeal_under_review`/`lost`, `charge.dispute.funds_withdrawn`, a paid
+> Stripe event carrying `disputed: true`, or a Square
+> `dispute.created`/`dispute.state.updated`/`dispute.state.changed` in
+> `EVIDENCE_REQUIRED`/`PROCESSING`/`LOST`/`ACCEPTED` (payment in
+> `object.dispute.disputed_payment.payment_id`) blocks a delayed gross
+> paid/completed delivery from finalizing. Inquiry states (`warning_*`,
+> `INQUIRY_*`) and won/prevented disputes withdraw no money and record
+> nothing.
+>
 > `transaction_status` is not part of the Midtrans signature (which covers
 > `order_id`, `status_code`, `gross_amount`, and the server key), so the
 > cloud handler never trusts it alone: settlement requires the signed
-> `status_code` to be `200`, and a `refund`/`void` status on any other signed
+> `status_code` to be `200`, and a `refund`/`partial_refund`/`chargeback`/`partial_chargeback`/`void`
+> status on any other signed
 > code (e.g. a replayed pending `201` or expire `203` notification with the
 > status flipped) is answered `200 ignored` (`money_back_not_signed`)
 > without touching the ledger, so it cannot mint a terminal money-back
-> record that would block the genuine settlement. A flipped copy of the
+> record that would block the genuine settlement. A recorded
+> money-back status (`refund`/`partial_refund`/`chargeback`/
+> `partial_chargeback`/`void` — with `settlement`/`capture`/
+> `amount_mismatch`, the eight-status terminal set) is terminal: a delayed
+> settlement
+> after it answers `already_processed` and never enqueues `finalize_sale`
+> at the full gross (the refund amount is not read — any partial refund
+> blocks full finalization, with no net-amount path), and a
+> `partial_refund` after settlement neither re-finalizes nor rewrites the
+> settled row. A flipped copy of the
 > settlement notification itself carries identical signed fields and remains
 > a fail-closed, operator-reconcilable residual.
 >
@@ -291,6 +313,16 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
 | `token_expired` | past `exp` (± 60 s cache) | **re-mint** — the only refresh-worthy code |
 
 All 401s carry `WWW-Authenticate: Bearer`.
+
+The structured `error` code decides classification in the legacy sync
+client: on 401 only `token_expired` is refresh-worthy — any other structured
+code (`invalid_token`, `missing_token`, `token_revoked`, …) or a garbled
+non-string code is a credential problem that must not be refreshed over — and
+on 403 only a structured `plan_required` is the terminal plan gate. Prose in
+a `message` field mentioning another code cannot flip either verdict; only a
+body with no structured code (older server/proxy) keeps the legacy substring
+reading, and a bare 401 still reads as expired so refresh-and-retry keeps
+working.
 
 ## 5. Authorization tiers
 

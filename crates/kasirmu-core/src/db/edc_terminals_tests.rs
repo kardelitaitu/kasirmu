@@ -673,3 +673,48 @@ fn update_edc_refuses_inexact_id_and_control_text_and_keeps_the_row() {
     assert_eq!(updated.vendor, None);
     assert_eq!(updated.model, None);
 }
+
+/// A stored `is_active` outside {0, 1} must refuse on projection doors,
+/// never read as active: `list_active_edc_terminals` (the startup
+/// bootstrap) filters `is_active = 1`, so a 2 / -1 row never becomes a
+/// driver at startup — but get/list reading any nonzero as active lets
+/// the bridge driver-sync door register a HAL payment terminal the
+/// bootstrap gate considers inactive.
+#[test]
+fn non_boolean_is_active_refuses_on_projection_doors() {
+    let conn = fresh();
+    let store = Store::new(&conn);
+    let created = store.create_edc_terminal(&input()).expect("create");
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE edc_terminals SET is_active = ?1 WHERE id = ?2",
+            params![bad, created.id],
+        )
+        .unwrap();
+        assert!(
+            store
+                .list_active_edc_terminals()
+                .expect("active list")
+                .is_empty(),
+            "stored is_active={bad} is outside the = 1 bootstrap gate"
+        );
+        let err = store.get_edc_terminal(&created.id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} get must refuse, got {err:?}"
+        );
+        let err = store.list_edc_terminals().unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} list must refuse, got {err:?}"
+        );
+        let stored: i64 = conn
+            .query_row(
+                "SELECT is_active FROM edc_terminals WHERE id = ?1",
+                params![created.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad, "refusal must not rewrite the row");
+    }
+}

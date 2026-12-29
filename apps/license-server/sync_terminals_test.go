@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -235,5 +236,96 @@ func TestRegisterSyncTerminalDoesNotEchoUpstreamErrorBody(t *testing.T) {
 	}
 	if reason, _ := payload["reason"].(string); strings.Contains(reason, sentinel) {
 		t.Errorf("caller-visible reason echoes the upstream body: %q", reason)
+	}
+}
+
+// The encode/build arms are fail-closed: if the registration body
+// cannot be encoded or the request cannot be built, nothing is sent —
+// in particular the admin key never leaves this process on a request
+// that was not built as intended — and no credential is reported.
+func TestRegisterSyncTerminalEncodeAndBuildFailuresSendNothing(t *testing.T) {
+	var hits int
+	var seenKey string
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		seenKey = r.Header.Get(syncTerminalHeader)
+		_, _ = io.WriteString(w, `{"terminal_id":"mach-1","device_secret":"ds-1"}`)
+	}))
+	defer stub.Close()
+	t.Setenv("OZ_SYNC_API_URL", stub.URL)
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	sentinel := errors.New("injected failure")
+	origMarshal, origNewRequest := syncTerminalMarshal, syncTerminalNewRequest
+	defer func() { syncTerminalMarshal, syncTerminalNewRequest = origMarshal, origNewRequest }()
+
+	syncTerminalMarshal = func(v any) ([]byte, error) { return nil, sentinel }
+	cred, err := registerSyncTerminal("mach-1", "tenant-1")
+	syncTerminalMarshal = origMarshal
+	if cred != nil || err == nil || !strings.Contains(err.Error(), "encode request") ||
+		!errors.Is(err, sentinel) {
+		t.Errorf("encode failure: cred=%+v err=%v, want encode refusal wrapping the cause", cred, err)
+	}
+
+	syncTerminalNewRequest = func(method, url string, body io.Reader) (*http.Request, error) {
+		return nil, sentinel
+	}
+	cred, err = registerSyncTerminal("mach-1", "tenant-1")
+	syncTerminalNewRequest = origNewRequest
+	if cred != nil || err == nil || !strings.Contains(err.Error(), "build request") ||
+		!errors.Is(err, sentinel) {
+		t.Errorf("build failure: cred=%+v err=%v, want build refusal wrapping the cause", cred, err)
+	}
+
+	if hits != 0 || seenKey != "" {
+		t.Errorf("sync service contacted %d time(s) with key %q on encode/build failure; nothing may be sent", hits, seenKey)
+	}
+	if payload := terminalPayloadForLink("mach-1", "tenant-1"); payload["issued"] != true {
+		// Seams restored: the same configuration now registers, proving
+		// the refusals above came from the injected failures alone.
+		t.Errorf("after restoring the seams registration must succeed: %v", payload)
+	}
+}
+
+// A 200 whose credential body exceeds the 4 KiB read cap is a refusal,
+// not a truncated credential: the decode fails, issued=false, and the
+// caller-visible reason carries none of the oversized secret.
+func TestRegisterSyncTerminalOversizedResponseRefused(t *testing.T) {
+	secret := strings.Repeat("s", 8192)
+	stub, _ := syncStub(t, http.StatusOK,
+		`{"terminal_id":"mach-1","device_secret":"`+secret+`"}`)
+	defer stub.Close()
+	t.Setenv("OZ_SYNC_API_URL", stub.URL)
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	cred, err := registerSyncTerminal("mach-1", "tenant-1")
+	if cred != nil || err == nil {
+		t.Fatalf("oversized credential body: cred=%+v err=%v, want refusal", cred, err)
+	}
+	payload := terminalPayloadForLink("mach-1", "tenant-1")
+	if payload["issued"] != false {
+		t.Fatalf("oversized credential payload = %v, want issued=false", payload)
+	}
+	if reason, _ := payload["reason"].(string); strings.Contains(reason, secret[:64]) {
+		t.Errorf("caller-visible reason echoes the oversized secret")
+	}
+}
+
+// Operator-spelled configuration with surrounding whitespace (a common
+// .env artefact) is trimmed before use: the declared origin is still
+// the one contacted and the admin key header carries the exact key,
+// not the padded spelling a strict sync service would refuse.
+func TestRegisterSyncTerminalTrimsConfiguredWhitespace(t *testing.T) {
+	stub, seen := syncStub(t, http.StatusOK, `{"terminal_id":"mach-1","device_secret":"ds-1"}`)
+	defer stub.Close()
+	t.Setenv("OZ_SYNC_API_URL", "  "+stub.URL+"  ")
+	t.Setenv("OZ_ADMIN_KEY", "  secret-admin-key  ")
+
+	cred, err := registerSyncTerminal("mach-1", "tenant-1")
+	if err != nil || cred == nil || cred.DeviceSecret != "ds-1" {
+		t.Fatalf("padded configuration must still register: cred=%+v err=%v", cred, err)
+	}
+	if seen.adminKey != "secret-admin-key" {
+		t.Errorf("admin key header = %q, want the trimmed key", seen.adminKey)
 	}
 }

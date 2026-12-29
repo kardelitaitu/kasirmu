@@ -278,14 +278,17 @@ async fn caller_assignment(
 
 /// Live account-row role (missing/inactive/trashed refused):
 /// listings must not key on the cached session role_id a demotion leaves
-/// stale, and `get_user` never selects `deleted_at`, so query raw.
+/// stale. Liveness goes through the core seam (`get_user` never
+/// selects `deleted_at`, so it cannot answer that half alone); the
+/// role is then read from the account row.
 fn live_role_id(store: &Store<'_>, user_id: &str) -> Result<String, BridgeError> {
-    rusqlite::OptionalExtension::optional(store.conn().query_row(
-        "SELECT role_id FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
-        rusqlite::params![user_id],
-        |r| r.get(0),
-    ))?
-    .ok_or_else(|| BridgeError::PermissionDenied("account is not live".into()))
+    if !store.user_is_live(user_id)? {
+        return Err(BridgeError::PermissionDenied("account is not live".into()));
+    }
+    store
+        .get_user(user_id)?
+        .map(|user| user.role_id)
+        .ok_or_else(|| BridgeError::PermissionDenied("account is not live".into()))
 }
 
 /// Load the tenant subscription: clock-rollback validated and signature

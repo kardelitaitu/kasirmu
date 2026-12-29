@@ -63,7 +63,7 @@ use hmac::Hmac;
 // `use super::*;`; production verification now lives in `webhooks::signatures`.
 #[cfg(test)]
 use hmac::{KeyInit, Mac};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::params;
 use sha2::Sha256;
 
 use crate::CloudServerState;
@@ -702,6 +702,11 @@ async fn stripe_webhook_handler(
     {
         refund_gate::record_stripe_refund_terminal(&state, &payment_id).await?;
     }
+    // A formal dispute is the chargeback twin: money withdrawn by
+    // the issuer, terminal for finalizing (see `refund_gate`).
+    if let Some(payment_id) = refund_gate::stripe_dispute_event_payment_id(&event.r#type, object) {
+        refund_gate::record_stripe_refund_terminal(&state, &payment_id).await?;
+    }
     if paid_status.is_none() || object_status != paid_status {
         tracing::debug!(
             event_type = %event.r#type,
@@ -1070,6 +1075,18 @@ async fn record_event_processed(
 }
 
 /// Look up a sale by its `gateway_reference` in the payments table.
+///
+/// `gateway_reference` has no uniqueness constraint and is overloaded
+/// (gift-card numbers and customer names ride it on other rails), so
+/// distinct sales -- potentially distinct tenants -- can hold rows
+/// naming one gateway payment. Taking the first match would finalise
+/// an arbitrary tenant's sale at that tenant's amount gate, so more
+/// than one distinct `(sale, tenant, amount, currency)` match is a
+/// loud, retryable 500: the provider keeps redelivering and the event
+/// is never recorded, so removing the duplicate row lets a later
+/// delivery finalise the real sale. Duplicate rows for the same sale
+/// and amount (sync replay of one tender) collapse under `DISTINCT`
+/// and stay unambiguous.
 async fn lookup_sale_by_gateway_reference(
     state: &CloudServerState,
     gateway_ref: &str,
@@ -1077,7 +1094,7 @@ async fn lookup_sale_by_gateway_reference(
     // Returns `(sale_id, tenant_id, amount_minor, currency)` so the caller
     // can enqueue the finalize action under the sale's owner and cross-check
     // the gateway event against the payment row that was issued.
-    let row: Option<(String, String, i64, String)> = if let Some(pool) = &state.pg {
+    let rows: Vec<(String, String, i64, String)> = if let Some(pool) = &state.pg {
         let Ok(mut client) = pool.get().await else {
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1122,9 +1139,9 @@ async fn lookup_sale_by_gateway_reference(
                     )
                 })?;
         }
-        let row = tx
-            .query_opt(
-                "SELECT p.sale_id, s.tenant_id, p.amount_minor, p.currency FROM payments p\n                 JOIN sales s ON p.sale_id = s.id\n                 WHERE p.gateway_reference = $1 LIMIT 1",
+        let rows = tx
+            .query(
+                "SELECT DISTINCT p.sale_id, s.tenant_id, p.amount_minor, p.currency FROM payments p\n                 JOIN sales s ON p.sale_id = s.id\n                 WHERE p.gateway_reference = $1 LIMIT 2",
                 &[&gateway_ref],
             )
             .await
@@ -1134,6 +1151,7 @@ async fn lookup_sale_by_gateway_reference(
                     format!("failed to read the gateway reference mapping: {e}"),
                 )
             })?
+            .into_iter()
             .map(|r| {
                 (
                     r.get::<_, String>(0),
@@ -1141,50 +1159,79 @@ async fn lookup_sale_by_gateway_reference(
                     r.get::<_, i64>(2),
                     r.get::<_, String>(3),
                 )
-            });
+            })
+            .collect::<Vec<_>>();
         let _ = tx.commit().await;
-        row
+        rows
     } else {
         let conn = state.db.lock().await;
-        // `optional()`, not `.ok()`. Only a MISSING row may become the 404 below;
-        // a failed read is a 500, because the 404 says "no sale found for gateway
-        // reference" to Stripe or Square and the real reason may be a broken
-        // table, a column mismatch or a locked database. Telling the sender the
-        // payment is unknown when we merely could not read is how a paid-for sale
-        // never gets finalised and nobody is paged. The Postgres arm above and
-        // `LedgerDb::lookup` in midtrans_ledger.rs already propagate the same
-        // failure, so this SQLite arm was the odd one out.
-        conn.query_row(
-            "SELECT p.sale_id, s.tenant_id, p.amount_minor, p.currency FROM payments p\n             JOIN sales s ON p.sale_id = s.id\n             WHERE p.gateway_reference = ?1 LIMIT 1",
-            params![gateway_ref],
-            |row| {
+        // Only a MISSING row may become the 404 below; a failed read is
+        // a 500, because the 404 says "no sale found for gateway
+        // reference" to Stripe or Square and the real reason may be a
+        // broken table, a column mismatch or a locked database. Telling
+        // the sender the payment is unknown when we merely could not
+        // read is how a paid-for sale never gets finalised and nobody
+        // is paged. The Postgres arm above and `LedgerDb::lookup` in
+        // midtrans_ledger.rs already propagate the same failure, so
+        // this SQLite arm was the odd one out.
+        let read_failed = |e: rusqlite::Error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read the gateway reference mapping: {e}"),
+            )
+        };
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT p.sale_id, s.tenant_id, p.amount_minor, p.currency FROM payments p\n                 JOIN sales s ON p.sale_id = s.id\n                 WHERE p.gateway_reference = ?1 LIMIT 2",
+            )
+            .map_err(read_failed)?;
+        let mapped = stmt
+            .query_map(params![gateway_ref], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, String>(3)?,
                 ))
-            },
-        )
-        .optional()
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed to read the gateway reference mapping: {e}"),
-            )
-        })?
+            })
+            .map_err(read_failed)?;
+        mapped.collect::<Result<Vec<_>, _>>().map_err(read_failed)?
     };
 
-    row.ok_or_else(|| {
-        (
+    match rows.as_slice() {
+        [] => Err((
             StatusCode::NOT_FOUND,
             format!("no sale found for gateway reference: {gateway_ref}"),
-        )
-    })
+        )),
+        [row] => Ok(row.clone()),
+        _ => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "gateway reference {gateway_ref} matches multiple sales; \
+                 refusing to finalise an ambiguous payment"
+            ),
+        )),
+    }
 }
 
 /// Enqueue a `finalize_sale` action into the offline_queue so the local
 /// terminal can complete the pending sale via sync.
+///
+/// Idempotent per sale, not just per event: one payment produces
+/// several DISTINCT paid events (Stripe `charge.captured` +
+/// `payment_intent.succeeded`, Square `payment.created` +
+/// `payment.updated`, a Midtrans settlement after a Stripe capture),
+/// each with its own event id, so the event-id dedup gate cannot stop
+/// the second enqueue. Finalize is a once-per-sale transition, so an
+/// existing `finalize_sale` row for the same sale under the same
+/// tenant (rows are retained 90 days, past every provider's
+/// redelivery window) makes this call a no-op success -- the first
+/// row is still deliverable, and a duplicate landing after a refund
+/// would otherwise dead-letter as a false Conflict on the terminal.
+/// Fully concurrent deliveries can both pass the check (the CC2
+/// class); the sequential twin-event shape providers actually
+/// produce is deduped. A row whose payload was written in another
+/// shape simply misses the match and keeps today's behaviour.
 async fn enqueue_finalize_sale(
     state: &CloudServerState,
     sale_id: &str,
@@ -1222,6 +1269,29 @@ async fn enqueue_finalize_sale(
                     format!("failed to enqueue finalize_sale: {e}"),
                 )
             })?;
+        let already_queued: bool = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM offline_queue
+                 WHERE action = 'finalize_sale' AND tenant_id = $1 AND payload = $2)",
+                &[&tenant_id, &payload],
+            )
+            .await
+            .map(|r| r.get::<_, bool>(0))
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to enqueue finalize_sale: {e}"),
+                )
+            })?;
+        if already_queued {
+            tx.commit().await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to enqueue finalize_sale: {e}"),
+                )
+            })?;
+            return Ok(());
+        }
         tx.execute(
             "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id)
              VALUES ($1, $2, $3, 'pending', $4, $5)",
@@ -1243,7 +1313,25 @@ async fn enqueue_finalize_sale(
         return Ok(());
     }
 
+    // The conn lock is held across check + insert, so the SQLite arm
+    // is atomic against concurrent deliveries on this process.
     let conn = state.db.lock().await;
+    let already_queued: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM offline_queue
+             WHERE action = 'finalize_sale' AND tenant_id = ?1 AND payload = ?2)",
+            params![tenant_id, payload],
+            |row| row.get(0),
+        )
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to enqueue finalize_sale: {e}"),
+            )
+        })?;
+    if already_queued {
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id)
          VALUES (?1, ?2, ?3, 'pending', ?4, ?5)",

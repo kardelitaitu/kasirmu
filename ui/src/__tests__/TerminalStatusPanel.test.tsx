@@ -250,6 +250,37 @@ describe('TerminalStatusPanel', () => {
     expect(screen.getByText('0 / 1 online')).toBeDefined();
   });
 
+  it('does not count a far-future heartbeat as online or "Just now"', async () => {
+    // A writer clock two hours ahead (or a corrupt stamp) must not mask a
+    // dead terminal: unbounded, every negative age is < the 5-minute online
+    // threshold and < 60s, so it would read online/"Just now" for two hours.
+    const twoHoursAhead = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    mockListTerminals.mockResolvedValue([makeTerminal({ lastSeenAt: twoHoursAhead })]);
+    renderPanel();
+
+    await waitFor(() => {
+      expect(screen.getByText('0 / 1 online')).toBeDefined();
+    });
+    expect(document.querySelector('.terminal-status-dot--offline')).toBeTruthy();
+    expect(screen.queryByText('Just now')).toBeNull();
+    // The future date itself is shown, so the clock problem is visible.
+    expect(screen.getByText(new Date(twoHoursAhead).toLocaleDateString())).toBeDefined();
+  });
+
+  it('still counts a heartbeat slightly ahead of this clock as online', async () => {
+    // Small writer/viewer clock skew is normal; within the online window
+    // either side of now the terminal is fresh, not penalised for skew.
+    const twoMinAhead = new Date(Date.now() + 2 * 60_000).toISOString();
+    mockListTerminals.mockResolvedValue([makeTerminal({ lastSeenAt: twoMinAhead })]);
+    renderPanel();
+
+    await waitFor(() => {
+      expect(screen.getByText('1 / 1 online')).toBeDefined();
+    });
+    expect(document.querySelector('.terminal-status-dot--online')).toBeTruthy();
+    expect(screen.getByText('Just now')).toBeDefined();
+  });
+
   // ── ARIA ───────────────────────────────────────────────────────
 
   it('renders terminal list with role=list and listitems', async () => {

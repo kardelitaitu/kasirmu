@@ -191,26 +191,30 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 
 ## Identity exactness
 
-Minted or verbatim-matched identities must be exact: blank, padded, interior-whitespace, or control-character spellings are refused rather than trimmed into another identity. This applies across staff role, shift, offline item, terminal, feature/profile/store/instance, legal-entity, topology/workspace, licence machine/trial/bundle/fingerprint, and portable-settings identities. Usernames are the deliberate exception: they trim and lowercase first, then refuse an empty, interior-whitespace, or control-character result. Tolerant stored/profile values trim padding but blank/control values are absent. Licence renewal preserves two exceptions: a blank tenant means unactivated, and an empty machine ID remains the old-client undecidable spelling. Build-integrity verdicts are the exception on the licence side: the stored and looked-up machine id is trimmed so padding cannot hide a mismatch. Terminal lookup and mirror doors (`Store::get_terminal`, `get_terminal_by_device_id`, `ensure_terminal_addressable`, and the modules-terminal `get_terminal`) refuse blank, padded, or control-character spellings with `Validation` — never resolving a shared blank row, secret included — whether the inexact spelling arrives as the argument or is already stored in the row: core `list_terminals`, `get_terminal`, and `get_terminal_by_device_id` refuse a stored inexact `id` or `device_id` on projection (so one legacy inexact row fails the whole list rather than projecting), and the modules-terminal `get_terminal` refuses a stored inexact `device_id` the same way. `ensure_terminal_addressable` additionally refuses a blank, padded, or control-bearing `tenant_id` or bound location before writing, refuses a covering row whose stored `id`/`device_id` is inexact, and refuses — `Validation` on `tenant_id`, "terminal row belongs to another tenant", writing nothing — when the row covering the device (device identity first) or id belongs to another tenant, rather than rebinding that tenant's terminal. The non-projection doors (row-id resolution, bound location, index id/code, ping/delete, binding read/clear) likewise refuse an inexact argument or stored identity rather than exact-matching a legacy blank/padded/control row; a blank identity in row-id resolution stays the absent spelling and resolves to `None`. An interior plain space exact-matches so legacy terminal ids keep working; that interior-space allowance is specific to those doors. Blank or whitespace-only stored secrets read absent at the platform settings getters too (sync API key, sync terminal device secret, PostgreSQL password, exchange-rate API key; padded real values verbatim). A blank or whitespace-only stored `terminal_secret` is absent, never an empty credential: core terminal reads (`list_terminals`, `get_terminal`, `get_terminal_by_device_id`) and the modules-terminal `get_terminal` present it as `None`, and core `create_terminal`/`update_terminal` store a blank secret as NULL, so no door can mint a credential any blank presentation matches. A padded real secret is exact credential material and round-trips verbatim, never trimmed. Loyalty and gift-card identity lookups are the resolves-to-absent variant: a blank or whitespace-only loyalty account id or gift-card code returns `None` without querying (so a blank redeem can neither debit loyalty nor touch a gift-card balance, and a stored blank-keyed row is unreachable through those doors), rather than the `Validation` refusal the terminal doors give; the raw-id gift-card twins are unchanged. Earning, get-or-create, and redeeming are the refusal variant: a blank or missing customer id answers `NotFound` for the customer, even beside a stored blank customer row, and an erased customer is refused `Validation` on `customer_id` at all three doors (erasure forfeits the balance, so no fresh redeemable value mints onto the tombstone, get-or-create neither mints nor hands back an existing account, and redeem refuses even the idempotent replay of a pre-erasure redemption); the loyalty projection writers skip erased rows, and the pure account read stays ungated. Raising a new receivable for an erased customer refuses the same way — the tombstone cannot take on new debt, directly or through a credit checkout settlement — while an already-existing receivable stays returnable by its idempotency key. Stored negative loyalty points/lifetime, gift-card balances, and customer `loyalty_points`/`total_spent_minor` (core `row_to_customer` and modules-crm `get_customer` alike; no CHECK constraint guards legacy rows) floor at zero on read at those doors, the loyalty projection writers store `MAX(points,0)`, and earn/top-up bases floor the same way, so a negative stored value can neither be spent against nor swallow the next credit. Planting one is refused at the doors that carry balances: modules-crm `create_customer_tx` refuses a negative `loyalty_points` or `total_spent_minor` by name (`Validation` on the field, loyalty points reported first when both are negative) before any insert, matching the import preflight; the scoped runtime create carries no balances and starts at zero.
+Minted or verbatim-matched identities must be exact: blank, padded, interior-whitespace, or control-character spellings are refused rather than trimmed into another identity. This applies across staff role, shift, offline item, terminal, feature/profile/store/instance, legal-entity, topology/workspace, licence machine/trial/bundle/fingerprint, and portable-settings identities. Usernames are the deliberate exception: they trim and lowercase first, then refuse an empty, interior-whitespace, or control-character result. Tolerant stored/profile values trim padding but blank/control values are absent. Licence renewal preserves two exceptions: a blank tenant means unactivated, and an empty machine ID remains the old-client undecidable spelling. Build-integrity verdicts are the exception on the licence side: the stored and looked-up machine id is trimmed so padding cannot hide a mismatch. Terminal lookup and mirror doors (`Store::get_terminal`, `get_terminal_by_device_id`, `ensure_terminal_addressable`, and the modules-terminal `get_terminal`) refuse blank, padded, or control-character spellings with `Validation` — never resolving a shared blank row, secret included — whether the inexact spelling arrives as the argument or is already stored in the row: core `list_terminals`, `get_terminal`, and `get_terminal_by_device_id` refuse a stored inexact `id` or `device_id` on projection (so one legacy inexact row fails the whole list rather than projecting), and the modules-terminal `get_terminal` refuses a stored inexact `device_id` the same way. `ensure_terminal_addressable` additionally refuses a blank, padded, or control-bearing `tenant_id` or bound location before writing, refuses a covering row whose stored `id`/`device_id` is inexact, and refuses — `Validation` on `tenant_id`, "terminal row belongs to another tenant", writing nothing — when the row covering the device (device identity first) or id belongs to another tenant, rather than rebinding that tenant's terminal. The non-projection doors (row-id resolution, bound location, index id/code, ping/delete, binding read/clear) likewise refuse an inexact argument or stored identity rather than exact-matching a legacy blank/padded/control row; a blank identity in row-id resolution stays the absent spelling and resolves to `None`. An interior plain space exact-matches so legacy terminal ids keep working; that interior-space allowance is specific to those doors. Blank or whitespace-only stored secrets read absent at the platform settings getters too (sync API key, sync terminal device secret, PostgreSQL password, exchange-rate API key; padded real values verbatim). A blank or whitespace-only stored `terminal_secret` is absent, never an empty credential: core terminal reads (`list_terminals`, `get_terminal`, `get_terminal_by_device_id`) and the modules-terminal `get_terminal` present it as `None`, and core `create_terminal`/`update_terminal` store a blank secret as NULL, so no door can mint a credential any blank presentation matches. A padded real secret is exact credential material and round-trips verbatim, never trimmed. Core `list_terminals`, `get_terminal`, and `get_terminal_by_device_id`, and the modules-terminal `get_terminal` likewise, refuse a stored `is_active` outside {0, 1} with `Validation` on `is_active` — secret included — rather than reading any nonzero value as active, so no door can present as live a terminal the exact-match eligibility gates (`is_active = 1`) treat as inactive; one such row fails the whole core list rather than projecting. Staff projection doors do the same for user rows: core `list_users`/`list_users_bounded`, `get_user`, `get_user_by_username`, and `list_trashed_users` refuse a stored user `is_active` outside {0, 1} with `Validation` on `is_active` — `pin_hash` included, so the login door behind `get_user_by_username` refuses such a row rather than authenticating it, and one bad row fails the whole roster/trash list; the `is_active = 1` liveness and quota gates already treat it as inactive, and `open_shift` reads it as deactivated (`Validation` on `user_id`). Loyalty and gift-card identity lookups are the resolves-to-absent variant: a blank or whitespace-only loyalty account id or gift-card code returns `None` without querying (so a blank redeem can neither debit loyalty nor touch a gift-card balance, and a stored blank-keyed row is unreachable through those doors), rather than the `Validation` refusal the terminal doors give; the raw-id gift-card twins are unchanged. Earning, get-or-create, and redeeming are the refusal variant: a blank or missing customer id answers `NotFound` for the customer, even beside a stored blank customer row, and an erased customer is refused `Validation` on `customer_id` at all three doors (erasure forfeits the balance, so no fresh redeemable value mints onto the tombstone, get-or-create neither mints nor hands back an existing account, and redeem refuses even the idempotent replay of a pre-erasure redemption); the loyalty projection writers skip erased rows, and the pure account read stays ungated. Raising a new receivable for an erased customer refuses the same way — the tombstone cannot take on new debt, directly or through a credit checkout settlement — while an already-existing receivable stays returnable by its idempotency key. Stored negative loyalty points/lifetime, gift-card balances, and customer `loyalty_points`/`total_spent_minor` (core `row_to_customer` and modules-crm `get_customer` alike; no CHECK constraint guards legacy rows) floor at zero on read at those doors, the loyalty projection writers store `MAX(points,0)`, and earn/top-up bases floor the same way, so a negative stored value can neither be spent against nor swallow the next credit. Planting one is refused at the doors that carry balances: modules-crm `create_customer_tx` refuses a negative `loyalty_points` or `total_spent_minor` by name (`Validation` on the field, loyalty points reported first when both are negative) before any insert, matching the import preflight; the scoped runtime create carries no balances and starts at zero.
+
+**A trashed role grants nothing.** Grant-deciding reads resolve the role live (`Store::get_live_role`/`role_is_live`): `authorize_with` denies a holder whose resolved role (assignment first, `users.role_id` fallback, no fallback to the other spelling while it is trashed) is in the trash with the same `PermissionDenied` ("role {id} not found") as a missing role, `is_active_owner` is false for a trashed owner role, and workspace bypass/type grants list and admit nothing — while an explicit user assignment, the user's own grant, still admits, and an absent role row keeps the id-based workspace resolution (a store database may carry no role rows; only a row proven trashed refuses there). Caller-side staff-policy and import-authority grants likewise read the caller's role live, Owner exemption included; target-side subset checks stay unfiltered, because a restored role revives whole and handing it out needs the same authority as its grants. `get_role` remains unfiltered for trash and roster rendering. A trashed-but-held role arrives only via a crafted write or sync-applied tombstone — the authoring door refuses to trash a referenced or preset role — and `seed_default_roles` un-trashes the presets it owns so such a tombstone cannot brick every holder with no in-app recovery.
 
 <!-- regenerate: parse generate_handler! in both lib.rs for the surface, and the /// doc comments in commands/*.rs for the summaries -->
 ### `commands::analytics` (7)
 
-- **`create_receivable_scoped`** [D+T] — Raise a receivable (a customer debt). ADR #7. A new receivable for an erased customer is refused `Validation` on `customer_id`; an already-existing receivable stays returnable by its idempotency key.
-- **`get_ap_aging_report_scoped`** [D] — Generate the accounts payable aging report. ADR #7.
-- **`get_ar_aging_report_scoped`** [D+T] — Generate the accounts receivable aging report. ADR #7.
-- **`get_customer_receivables_summary_scoped`** [D+T] — Get a customer's outstanding kasbon summary. ADR #7.
-- **`get_receivable_scoped`** [D+T] — Fetch one receivable by ID. ADR #7.
+- **`create_receivable_scoped`** [D+T] — Raise a receivable (a customer debt). ADR #7. A new receivable for an erased customer is refused `Validation` on `customer_id`; an already-existing receivable stays returnable by its idempotency key. Requires `receivables:create`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`get_ap_aging_report_scoped`** [D] — Generate the accounts payable aging report. ADR #7. Requires `payables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_ar_aging_report_scoped`** [D+T] — Generate the accounts receivable aging report. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_customer_receivables_summary_scoped`** [D+T] — Get a customer's outstanding kasbon summary. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_receivable_scoped`** [D+T] — Fetch one receivable by ID. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
 - **`get_staff_analytics_daily_scoped`** [D+T] — Per-day shift + sales series for one staff member over `[from, to]`.
 - **`get_staff_analytics_scoped`** [D+T] — Per-staff shift + sales summary for the session's store over `[from, to]`.
 
 ### `commands::audit` (8)
 
+The audit doors enforce the Premium+ audit tier, then `audit:view` (list/security-list/review-status/mark-reviewed) or `audit:export` (both CSV exports), before any read or write.
+
 - **`export_audit_log_scoped`** [D+T] — Export the session store's audit log to CSV (AUD-09).
 - **`get_audit_review_status_scoped`** [D+T] — Fetch the session store's latest review checkpoint + unreviewed count
 - **`list_audit_log_scoped`** [D+T] — Fetch audit log entries scoped to the session's store (AUD-01).
-- **`list_customer_receivables_scoped`** [D+T] — List receivables for a specific customer. ADR #7.
-- **`list_receivables_scoped`** [D+T] — List receivables, newest first; `status` optionally filters to one lifecycle state. ADR #7.
+- **`list_customer_receivables_scoped`** [D+T] — List receivables for a specific customer. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`list_receivables_scoped`** [D+T] — List receivables, newest first; `status` optionally filters to one lifecycle state. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the status filter is parsed, before any read — session revalidation is windowed, so the door re-reads the live account directly.
 - **`list_security_events_scoped`** [D+T] — Read the ORGANIZATION-level security trail — logins, logouts and staff account changes — from the GLOBAL identity database.
 - **`mark_audit_reviewed_scoped`** [D+T] — Persist a server-side review checkpoint for the session's store (AUD-04).
 
@@ -223,11 +227,11 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`has_users`** [D+T] — Check whether any staff accounts exist in the database.
 - **`impersonate_user_scoped`** [D+T] — Begin an operator impersonation session for support. The caller must present a valid operator session that holds the `operator:impersonate` capability. Both accounts must be live: a missing, trashed, or deactivated target is refused `Invalid` ("no such user: {id}") — dead reads as missing — and a non-live operator (the trashed-but-active shape; a deactivated operator already fails the capability gate) is refused `PermissionDenied` ("operator not live"), target checked before operator, both before the tenant-scope check, the `impersonate.start` audit event, and the mint, so a refused impersonation records nothing and mints nothing.
 - **`print_kasbon_settlement_slip_scoped`** [D+T] — Print a Kasbon (receivable) settlement slip. ADR #7.
-- **`record_receivable_payment_scoped`** [D+T] — Record a payment collected toward a receivable. ADR #7.
+- **`record_receivable_payment_scoped`** [D+T] — Record a payment collected toward a receivable. ADR #7. Requires `receivables:collect`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 - **`refresh_picker_ticket`** [D+T] — Mint a fresh picker ticket for a caller who already holds a valid session token.
 - **`session_keepalive`** [D+T] — Refresh the current session's TTL so long-lived screens stay signed in. Session resolution on both shells re-checks expiry under the write lock, so a session refreshed between a resolver's fast-path check and its slow path is honoured rather than rejected; a still-expired session is removed and rejected with `InvalidSession`, as is an unknown token. The holder is re-read live before extension: a trashed or deactivated holder is refused `InvalidSession` and evicted, so a dead account cannot ping its token forever (a busy identity DB fails open, the same backstop posture as picker-ticket refresh).
 - **`staff_check_username`** [D+T] — Check a username before the PIN step (STAFF-06).
-- **`staff_login`** [D+T] — Authenticate a staff member by username and PIN.
+- **`staff_login`** [D+T] — Authenticate a staff member by username and PIN. A holder whose role is trashed still authenticates but the session carries no permission keys; a missing role row is an `Internal` data fault.
 - **`verify_pin`** [D+T] — Verify the current session user's PIN. The account is re-read live: a missing, deactivated, or trashed (`deleted_at`) account is refused `Invalid` ("user not found") before the PIN limiter is recorded or the PIN compared, so a dead account's still-live token can neither verify nor clear the limiter; a live account keeps the shared per-account limiter (5/60s, global 60/60s, recorded before comparison, cleared on a correct PIN, `Ok(false)` on a bad one).
 
 - **`list_organizations`** [D+T] — Enumerate the Organizations (legal entities) this device knows about.
@@ -237,7 +241,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 
 - **`clear_avatar_scoped`** [D+T] — Clear `user_id`'s avatar back to the initials fallback. Writing your own avatar needs no grant; writing another user's requires scope-aware `staff:update` plus H3 staff reach over the target (the `update_staff_scoped` rule), refused `PermissionDenied` before any image ingest, without disclosing out-of-reach existence. On both arms the target must be on the live roster: an absent or trashed (`deleted_at`) target answers `NotFound` for the user before any ingest or write, so a pre-trash session cannot set a photo that surfaces on restore or clear the hash restore should keep; a merely deactivated target stays writable, as through `update_staff_scoped`. The holder must be live too: a deactivated self-holder, and a trashed-but-active cross-user holder who passes the `staff:update`/H3 gates, are refused `InvalidSession` before any ingest or write — session revalidation is windowed, so the gate re-reads the live roster directly; an absent or trashed target still answers `NotFound` first.
 - **`get_own_avatar_scoped`** [D+T] — Read the SESSION user's own avatar hash, or null when none is set. The holder must be live: a missing, deactivated, or trashed (`deleted_at` set) account is refused `InvalidSession` before any read — session revalidation is windowed, so the door re-reads the live roster directly; no permission gate applies.
-- **`set_avatar_scoped`** [D+T] — Set `user_id`'s avatar from the image at `source_path`. Same self-vs-cross-user and live-holder gate as `clear_avatar_scoped`.
+- **`set_avatar_scoped`** [D+T] — Set `user_id`'s avatar from the image at `source_path`. Same self-vs-cross-user and live-holder gate as `clear_avatar_scoped`. When the media root cannot be resolved the shim refuses `Internal` ("resolving app cache dir: media root unavailable") before any ingest, persisting nothing.
 
 ### `commands::branding` (6)
 
@@ -255,14 +259,16 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 
 ### `commands::bundles` (6)
 
-- **`create_bundle_scoped`** [D+T] — Create a new bundle (scoped).
-- **`delete_bundle_scoped`** [D+T] — Scoped variant of `delete_bundle` (ADR #7).
-- **`get_bundle_scoped`** [D+T] — Scoped variant of `get_bundle` (ADR #7).
-- **`list_bundles_scoped`** [D+T] — Scoped variant of `list_bundles` (ADR #7).
-- **`lookup_bundle_by_sku_scoped`** [D+T] — Scoped variant of `lookup_bundle_by_sku` (ADR #7).
-- **`update_bundle_scoped`** [D+T] — Scoped variant of `update_bundle` (ADR #7).
+- **`create_bundle_scoped`** [D+T] — Create a new bundle (scoped). Requires `products:create`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`delete_bundle_scoped`** [D+T] — Scoped variant of `delete_bundle` (ADR #7). Requires `products:delete`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`get_bundle_scoped`** [D+T] — Scoped variant of `get_bundle` (ADR #7). Requires `products:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`list_bundles_scoped`** [D+T] — Scoped variant of `list_bundles` (ADR #7). Requires `products:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`lookup_bundle_by_sku_scoped`** [D+T] — Scoped variant of `lookup_bundle_by_sku` (ADR #7). Requires `products:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`update_bundle_scoped`** [D+T] — Scoped variant of `update_bundle` (ADR #7). Requires `products:update`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 ### `commands::categories` (4)
+
+Category doors are gated on `products:read`/`products:create`/`products:update`/`products:delete` respectively.
 
 - **`create_category_scoped`** [D+T] — Create category in the store resolved from a session token (CAT-01).
 - **`delete_category_scoped`** [D+T] — Delete a category in the store resolved from a session token (CAT-01/02).
@@ -288,6 +294,8 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`update_customer_scoped`** [D+T] — Update a customer in the store resolved from a session token. ADR #7.
 
 ### `commands::data` (10)
+
+`export_data`/`import_preview`/`import_data` require `settings:edit`; `create_backup_to` requires `data:export`.
 
 - **`create_backup_scoped`** [D] — Create backup, resolved from a session token (the ungated `create_backup` was deleted 2026-12-26).
 - **`export_data`** [D+T] — Export data.
@@ -468,6 +476,8 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 
 ### `commands::kds_device` (6)
 
+KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deactivate/ack; ack returns `false` (not an error) when another device already acked or the ticket is unknown; deactivate is a soft-delete.
+
 - **`ack_kds_order_scoped`** [D] — Acknowledge a KDS order — the device accepted the ticket and started
 - **`deactivate_kds_device_scoped`** [D] — Deactivate a KDS device (soft-delete).
 - **`get_kds_device_scoped`** [D] — Get a single KDS device by ID.
@@ -505,7 +515,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 ### `commands::license` (13)
 
 - **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID. Inexact minted identities (machine, trial vertical, bundle, fingerprint) are refused locally before seal or server access.
-- **`check_license_status_scoped`** [D+T] — Checks the license status against the PocketBase license server (session-scoped).
+- **`check_license_status_scoped`** [D+T] — Checks the license status against the PocketBase license server (session-scoped). Requires `settings:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the stored api_key is sent, the verdict cache written, or any session dropped — session revalidation is windowed, so the door re-reads the live account directly.
 - **`get_hardware_fingerprint`** [D] — Retrieves the device-level hardware fingerprint (SPEC-2026-TRIAL-LOCK).
 - **`get_hardware_fingerprint_scoped`** [D] — Session-scoped variant of [`get_hardware_fingerprint`].
 - **`get_license_status`** [D+T] — Analyzes the local license state and returns a comprehensive status response.
@@ -542,7 +552,7 @@ Regional slice 6 — the payment rails a location accepts, as one read and one w
 - **`get_payment_gateway_config_scoped`** [D+T] — Read a single payment gateway configuration for the session's store.
 - **`list_payment_gateways_scoped`** [D+T] — List all payment gateway configurations for the session's store.
 - **`set_local_payment_methods_scoped`** [D+T] — Replace the location's rail list (the card's whole-list write) and return the freshly effective set. Requires `settings:edit` plus the ADR #47 location-resource check on both shells: a location-scoped assignment cannot replace a sibling location's rails.
-- **`set_payment_gateway_config_scoped`** [D+T] — Upsert a payment gateway configuration for the session's store.
+- **`set_payment_gateway_config_scoped`** [D+T] — Upsert a payment gateway configuration for the session's store. A `config_json` carrying a repeated object key at any depth — nested objects and unicode-escaped spellings included — is refused `Validation` on `config_json` naming the key, before anything is sealed or written, since last-wins parsing would validate a different environment/credential than a first-wins reader sees; the same key name in different objects stays legal.
 
 ### `commands::loyalty` (8)
 
@@ -564,13 +574,13 @@ Regional slice 6 — the payment rails a location accepts, as one read and one w
 
 The terminal memo board. Authoring and publishing are desktop-side; acknowledgement is per-terminal, so the read and ack commands are in both shells.
 
-- **`acknowledge_memo_scoped`** [D+T] — Acknowledge a memo on the caller's terminal. Authenticated-only.
+- **`acknowledge_memo_scoped`** [D+T] — Acknowledge a memo on the caller's terminal. Authenticated-only, but the holder must be live: a missing, deactivated, or trashed (`deleted_at` set) account is refused `InvalidSession` before any cloud contact or write — session revalidation is windowed, so the door re-reads the live roster directly; no permission gate applies.
 - **`create_memo_scoped`** [D] — Create a memo draft as the authenticated author. Requires `memo:write`.
-- **`list_active_memos_scoped`** [D+T] — List the memos the caller's terminal should display, newest tier-stacked, plus the server-issued display cadence. Authenticated-only: the recipient.
-- **`list_authored_memos_scoped`** [D] — List every memo authored by the session user, newest first — the management read behind the authoring screen. Requires `memo:write`; the.
+- **`list_active_memos_scoped`** [D+T] — List the memos the caller's terminal should display, newest tier-stacked, plus the server-issued display cadence. Authenticated-only: the recipient set is already terminal-scoped. The holder must be live: a missing, deactivated, or trashed (`deleted_at` set) account is refused `InvalidSession` before any cloud contact or read — session revalidation is windowed, so the door re-reads the live roster directly; no permission gate applies.
+- **`list_authored_memos_scoped`** [D] — List every memo authored by the session user, newest first — the management read behind the authoring screen. Requires `memo:write`.
 - **`publish_memo_scoped`** [D] — Publish a draft memo. Requires `memo:write`.
 - **`revise_memo_scoped`** [D] — Revise an existing memo with new title and body. Requires `memo:write`.
-- **`stop_memo_scoped`** [D] — Early-stop a published memo (`published → stopped`): it leaves every display surface immediately and `stopped_by` records who ended it.
+- **`stop_memo_scoped`** [D] — Early-stop a published memo (`published → stopped`): it leaves every display surface immediately and `stopped_by` records who ended it. The author may always stop it; anyone else must hold `memo:stop`. Either way the holder must be live — a trashed or deactivated caller account is refused `InvalidSession` before the author/permission gate.
 
 ### `commands::offline` (9)
 
@@ -593,10 +603,10 @@ The terminal memo board. Authoring and publishing are desktop-side; acknowledgem
 
 Supplier debts raised outside a purchase order. Desktop-only for now.
 
-- **`create_payable_scoped`** [D] — Raise a payable (a supplier debt). Requires `payables:create`.
-- **`list_payables_scoped`** [D] — List payables, newest first. `status` optionally filters to one lifecycle state. Requires `payables:view`.
-- **`record_payable_payment_scoped`** [D] — Record a payment against a payable (partial or full settlement). Requires `payables:settle`. Returns the updated payable; the payment history is a.
-- **`write_off_payable_scoped`** [D] — Write off a payable (forgive the remaining balance). Requires `payables:writeoff` — a money-destruction action, terminal and audited.
+- **`create_payable_scoped`** [D] — Raise a payable (a supplier debt). Requires `payables:create`. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`list_payables_scoped`** [D] — List payables, newest first. `status` optionally filters to one lifecycle state. Requires `payables:view`. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the status filter is parsed, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`record_payable_payment_scoped`** [D] — Record a payment against a payable (partial or full settlement). Requires `payables:settle`. Returns the updated payable; the payment history is a. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`write_off_payable_scoped`** [D] — Write off a payable (forgive the remaining balance). Requires `payables:writeoff` — a money-destruction action, terminal and audited. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 ### `commands::pos` (18)
 
@@ -622,6 +632,8 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 
 ### `commands::product_variants` (5)
 
+Variant doors are gated on `products:read` (list/get), `products:create`, `products:update`, `products:delete`; blank sku/name/barcode and invalid currency refuse `Invalid` before any write.
+
 - **`create_product_variant_scoped`** [D+T] — Create a product variant (scoped).
 - **`delete_product_variant_scoped`** [D+T] — Scoped variant of `delete_product_variant` (ADR #7).
 - **`get_product_variant_scoped`** [D+T] — Scoped variant of `get_product_variant` (ADR #7).
@@ -630,7 +642,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 
 ### `commands::products` (15)
 
-- **`adjust_stock_scoped`** [D+T] — Adjust stock for the store resolved from a session token.
+- **`adjust_stock_scoped`** [D+T] — Adjust stock for the store resolved from a session token. Requires `inventory:adjust`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before sku/reason/delta validation and any write or event — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 - **`create_product_scoped`** [D+T] — Create a product within the store resolved from a session token.
 - **`delete_product_scoped`** [D+T] — Delete a product within the store resolved from a session token.
 - **`delete_recipe_scoped`** [D+T] — Delete the recipe for a composite product, store-scoped.
@@ -645,7 +657,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`record_product_search_scoped`** [D+T] — Record an acted-upon product search for the popularity index. Requires `products:read` on both shells, so a session that cannot read the catalog cannot inflate its ranking; the call is fire-and-forget, so a denied signal is simply not recorded.
 
 Both product lookup doors and the `record_product_search_scoped` popularity-ledger write require `products:read`; the Staff preset holds that grant for register lookup, including cost-field visibility in lookup results.
-- **`set_recipe_scoped`** [D+T] — Set or update the recipe for a composite product, store-scoped.
+- **`set_recipe_scoped`** [D+T] — Set or update the recipe for a composite product, store-scoped. Ingredients must be retail products: a `restaurant` or `service` ingredient is refused `Validation` on `ingredient_product_id` ("ingredient {id} is a {type} product and tracks no stock checkout can deduct; recipe ingredients must be retail products"), because checkout deducts only stock-tracking ingredients — a stocked retail sub-assembly (a retail ingredient with its own recipe) stays legal. An ingredient whose recipe subtree reaches back to the parent is likewise refused `Validation` on `ingredient_product_id` ("ingredient {id} would create a recipe cycle back to {parent_id}"); a shared leaf (diamond) is not a cycle, and rewriting a member of an already-stored cycle to a leaf stays open as the repair. A refusal leaves the existing recipe unchanged.
 - **`update_product_scoped`** [D+T] — Update a product within the store resolved from a session token.
 
 
@@ -697,13 +709,13 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
 
-The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`, and grouping-whitespace-separated forms such as `Rp 50 rb` with a non-breaking, thin, or narrow non-breaking space before the suffix) whose scale would have to be guessed and space-grouped amounts (`Rp 50 000`, `50 500 Rp`) whose captured group is not the amount; a refused notification falls back to manual confirmation. Group-summary notifications are dropped before parsing (the aggregate amount never auto-confirms; child notifications still arrive individually), an unreadable notification drops only itself, and a blank title contributes nothing to the parsed text rather than a literal placeholder. Delivery dedupe is atomic: concurrent identical posts confirm once, never twice. Balance-labelled figures are non-payment figures even when the text carries a character whose lowercase form changes length (such as U+0130): labels are matched on segments sliced from the original text, so index drift cannot hide a balance label from its figure and let a balance auto-confirm as a payment. Punctuation does not sever a balance/fee label from its figure either: the dot in `Saldo Rp. 50.000` belongs to the currency spelling, and a comma, semicolon, or line break between label and figure (`Saldo akhir, Rp 50.000`, a label line above the amount, or a label after the figure) is apposition, not a new clause — only a full stop with clause text after it bounds the label, so `Saldo akhir. QRIS masuk Rp 50.000` and `Saldo masuk Rp. 50.000` still parse as payments.
+The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, outgoing-payment texts (including subject-less outgoing direction: a transfer/payment verb or noun followed within the clause by `ke`/`kepada`/`to` a named other party — `Transfer Rp 50.000 ke BUDI berhasil`, `Pembayaran QRIS Rp 50.000 ke TOKO MAJU berhasil`, `ke rekening <number>`, `ke saldo <name>` — plus `dana`/`uang`/`saldo keluar` and `payment sent`; destinations naming the owner's own account — `ke rekening/saldo/akun/dompet/toko kamu|anda`, `ke kamu|anda`, `to you/your …`, or a bare trailing `ke saldo/rekening/akun/dompet` — still parse as settled incoming), and wallet top-up texts (`top up`/`top-up`/`topup`, `isi saldo` — the merchant funding their own e-wallet, even when notified as `berhasil`/`diterima`/`saldo masuk`) are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`, and grouping-whitespace-separated forms such as `Rp 50 rb` with a non-breaking, thin, or narrow non-breaking space before the suffix) whose scale would have to be guessed and space-grouped amounts (`Rp 50 000`, `50 500 Rp`) whose captured group is not the amount; a refused notification falls back to manual confirmation. Group-summary notifications are dropped before parsing (the aggregate amount never auto-confirms; child notifications still arrive individually), an unreadable notification drops only itself, and a blank title contributes nothing to the parsed text rather than a literal placeholder. Delivery dedupe is atomic: concurrent identical posts confirm once, never twice. Balance-labelled figures are non-payment figures even when the text carries a character whose lowercase form changes length (such as U+0130): labels are matched on segments sliced from the original text, so index drift cannot hide a balance label from its figure and let a balance auto-confirm as a payment. Punctuation does not sever a balance/fee label from its figure either: the dot in `Saldo Rp. 50.000` belongs to the currency spelling, and a comma, semicolon, or line break between label and figure (`Saldo akhir, Rp 50.000`, a label line above the amount, or a label after the figure) is apposition, not a new clause — only a full stop with clause text after it bounds the label, so `Saldo akhir. QRIS masuk Rp 50.000` and `Saldo masuk Rp. 50.000` still parse as payments.
 
 ### `commands::refunds` (3)
 
 - **`list_refunds_scoped`** [D+T] — List all refunds for a sale from the store resolved from a session token. Requires `sales:process`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
 - **`lookup_sale_by_receipt_barcode_scoped`** [D+T] — Look up a sale by receipt barcode from the store resolved from a session token. Requires `sales:process`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
-- **`process_refund_scoped`** [D+T] — Process a refund within the store resolved from a session token. Requires `sales:refund`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`process_refund_scoped`** [D+T] — Process a refund within the store resolved from a session token. Requires `sales:refund`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal. Loyalty reversal on refund is proportional to the cumulative refunded share and capped at the sale's award: an over-refund (e.g. duplicate refunds applied from two terminals) never reverses more points than were earned, and a prior reversal already beyond the cumulative target reverses nothing rather than crediting points back.
 
 ### `commands::receipt_format` (3)
 
@@ -731,7 +743,7 @@ compiled cold-boot market profile.
 - **`get_category_forecast_scoped`** [D+T] — Get the next-period demand forecast per top category (simple linear fit
 - **`get_category_popularity_scoped`** [D+T] — Get per-category popularity standings for the session's store: each
 - **`get_category_popularity_trend_scoped`** [D+T] — Get the per-period popularity trend for the session's store: each of the
-- **`get_customer_split_scoped`** [D+T] — Get new vs returning customer counts for the session's store.
+- **`get_customer_split_scoped`** [D+T] — Get new vs returning customer counts for the session's store. Blank or whitespace-only customer ids count as walk-ins like NULL — excluded from both counts, so new + returning partitions the distinct real customers with a completed in-range sale (store-local days).
 - **`get_daily_revenue_scoped`** [D+T] — Get daily revenue for the session's store.
 - **`get_discounts_summary_scoped`** [D+T] — Get discount usage summary for the session's store.
 - **`get_hourly_heatmap_scoped`** [D+T] — Get hourly heatmap for the session's store.
@@ -741,14 +753,14 @@ compiled cold-boot market profile.
 - **`get_inventory_turnover_scoped`** [D+T] — Get a stock-turnover snapshot for the session's store at one location. Units sold are net of refunded units (returned units are back on the shelf), matching the inventory trend.
 - **`get_low_stock_alerts_scoped`** [D+T] — Get low stock alerts for the session's default store location.
 - **`get_menu_engineering_scoped`** [D+T] — Get menu engineering for the session's store.
-- **`get_monthly_revenue_scoped`** [D+T] — Get monthly revenue for the session's store.
+- **`get_monthly_revenue_scoped`** [D+T] — Get monthly revenue for the session's store. A range cutting a month counts revenue, refunds, COGS and refunded cost only for in-range rows, so the partial bucket conserves against the daily sum over the same range instead of importing out-of-range cost.
 - **`get_payment_method_breakdown_scoped`** [D+T] — Get revenue split by payment method for the session's store.
 - **`get_sale_line_margins_scoped`** [D+T] — Get per-line cost and margin for a single sale (HPP exposure).
 - **`get_table_turnover_scoped`** [D+T] — Completed table-bound orders per day for the session's store.
 - **`get_top_products_scoped`** [D+T] — Get top products for the session's store with a bounded limit.
 - **`get_voided_items_scoped`** [D+T] — Get the top voided product lines for the session's store.
 - **`get_voided_sales_summary_scoped`** [D+T] — Get voided-sale totals for the session's store.
-- **`get_weekly_revenue_scoped`** [D+T] — Get weekly revenue for the session's store.
+- **`get_weekly_revenue_scoped`** [D+T] — Get weekly revenue for the session's store. A range cutting a week counts revenue, refunds, COGS and refunded cost only for in-range rows, so the partial bucket conserves against the daily sum over the same range instead of importing out-of-range cost.
 
 ### `commands::scale` (2)
 
@@ -757,8 +769,8 @@ compiled cold-boot market profile.
 
 ### `commands::security` (2)
 
-- **`get_key_rotation_info_scoped`** [D] — Get the current key rotation status (key age, creation timestamp; session-scoped). A blank or whitespace-only stored secret reads as no key (`has_key=false`); a padded real secret still counts.
-- **`rotate_encryption_key_scoped`** [D] — Session-scoped variant of [`rotate_encryption_key`].
+- **`get_key_rotation_info_scoped`** [D] — Get the current key rotation status (key age, creation timestamp; session-scoped). Requires `security:manage`; a trashed-but-active caller account is refused `PermissionDenied` before any keyring access — session revalidation is windowed, so the door re-reads the live account directly. A blank or whitespace-only stored secret reads as no key (`has_key=false`); a padded real secret still counts.
+- **`rotate_encryption_key_scoped`** [D] — Rotate (re-generate) the encryption key; the only registered rotation path (the ungated twin is retired). Requires `security:manage`; a trashed-but-active caller account is refused `PermissionDenied` before any keyring access, so a dead account's still-live token cannot rotate the at-rest key.
 
 ### `commands::settings` (18)
 
@@ -783,23 +795,22 @@ compiled cold-boot market profile.
 ### `commands::setup` (5)
 
 - **`get_enabled_features`** [D+T] — Return the list of currently-enabled feature keys.
-- **`seed_default_roles_scoped`** [D+T] — Requires the `staff:manage_roles` permission.
+- **`seed_default_roles_scoped`** [D+T] — Requires the `staff:manage_roles` permission. Re-syncing also un-trashes preset rows.
 
 - **`get_first_run_state`** [D+T] — The first-run state for one terminal (ADR #56 §2.1); replaces the retired `get_setup_status` boolean.
 - **`get_preset_features`** [D+T] — Return the feature keys a store-type preset enables.
-- **`provision_device`** [D+T] — Provision this terminal in one idempotent transaction (ADR #56 §2.2).
+- **`provision_device`** [D+T] — Provision this terminal in one idempotent transaction (ADR #56 §2.2). Requires a live owner account: a missing, deactivated, or trashed holder, like a non-owner, is refused `PermissionDenied`.
 
 ### `commands::shifts` (8)
 
-- **`close_shift_scoped`** [D+T] — Close a shift in the store resolved from a session token. ADR #7.
-- **`create_cash_payout_scoped`** [D+T] — Scoped variant of `create_cash_payout` (ADR #7).
-- **`get_active_shift_scoped`** [D+T] — Get the active shift for the session user from the store-scoped DB. ADR #7.
-- **`get_shift_expected_cash_scoped`** [D+T] — The drawer expectation a close would store, without closing anything; the same five terms `close_shift_with_actor` uses. Refuses a closed shift.
-- **`get_shift_report_scoped`** [D+T] — Scoped variant of `get_shift_report` (ADR #7).
-- **`get_shift_expected_cash_scoped`** [D+T] — The drawer figure the close will record, from the five terms `close_shift_with_actor` uses; read-only preview, no transaction (SHIFT-EXPECTED-CASH-MISSING-TERMS-01).
-- **`get_shift_scoped`** [D+T] — Scoped variant of `get_shift` (ADR #7).
-- **`list_shifts_scoped`** [D+T] — List shifts for the store resolved from a session token. ADR #7.
-- **`open_shift_scoped`** [D+T] — Open a shift in the store resolved from a session token. ADR #7.
+- **`close_shift_scoped`** [D+T] — Close a shift in the store resolved from a session token. ADR #7. Requires `shifts:close`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after id validation and the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`create_cash_payout_scoped`** [D+T] — Scoped variant of `create_cash_payout` (ADR #7). Requires `payments:cash`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after shift-id/amount validation and the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`get_active_shift_scoped`** [D+T] — Get the active shift for the session user from the store-scoped DB. ADR #7. Deliberately not permission-gated (the session identity scopes the row to the caller), but the holder is re-read on the live roster: a trashed or deactivated caller account is refused `InvalidSession` before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_shift_expected_cash_scoped`** [D+T] — The drawer expectation a close would store, without closing anything; the same five terms `close_shift_with_actor` uses, read-only preview, no transaction (SHIFT-EXPECTED-CASH-MISSING-TERMS-01). Refuses a closed shift. Requires `shifts:close`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after id validation and the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_shift_report_scoped`** [D+T] — Scoped variant of `get_shift_report` (ADR #7). Requires `shifts:view_any`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after shift-id validation and the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_shift_scoped`** [D+T] — Scoped variant of `get_shift` (ADR #7). Requires `shifts:view_any`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after id validation and the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`list_shifts_scoped`** [D+T] — List shifts for the store resolved from a session token. ADR #7. Requires `shifts:view_any`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the store is resolved or read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`open_shift_scoped`** [D+T] — Open a shift in the store resolved from a session token. ADR #7. Requires `shifts:open`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 ### `commands::staff` (16)
 
@@ -818,7 +829,7 @@ compiled cold-boot market profile.
 - **`delete_staff_scoped`** [D+T] — Move a staff member to the trash (the soft delete, 90-day retention window).
 - **`list_role_trash_scoped`** [D+T] — The role trash, newest first. Runs the 90-day purge sweep before listing.
 - **`list_staff_trash_scoped`** [D+T] — The staff trash, newest first. Runs the 90-day purge sweep before listing.
-- **`restore_role_scoped`** [D+T] — Take a custom role back out of the trash.
+- **`restore_role_scoped`** [D+T] — Take a custom role back out of the trash. Restoring revives the role's grants whole for every holder.
 - **`restore_staff_scoped`** [D+T] — Take a staff member back out of the trash (they come back INACTIVE).
 
 ### `commands::stock_transfers` (10)
@@ -985,7 +996,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 - **`set_user_workspace_instances_scoped`** [D] — Replace all instance assignments for a user. Caller permission from session. ADR #7. Every named instance must belong to the session store and sit inside the caller's assignment scope, refused `PermissionDenied` ("instance outside session scope") before any membership row is touched, so a caller cannot grant membership outside their own scope; a missing instance keeps its named `Invalid` ("unknown workspace instance: {id}") refusal, also before the prior assignment is replaced. A missing, deactivated, or trashed caller account is refused `PermissionDenied` ("account is not live").
 - **`suspend_surplus_workspace_instances_scoped`** [D] — Suspend surplus workspace instances after a tier downgrade. ADR #5 Phase 3c. A missing, deactivated, or trashed caller account is refused `PermissionDenied` ("account is not live") before the permission and target-scope checks.
 - **`update_workspace_instance_scoped`** [D] — Update the editable fields of a workspace instance (admin). ADR #7. The named row must belong to the session store and sit inside the caller's assignment scope, refused `PermissionDenied` ("instance outside session scope"); a missing row still answers `NotFound`, and an in-scope archived row keeps its existing update behaviour. The caller must be live: a missing, deactivated, or trashed session account is refused `PermissionDenied` ("account is not live") before the row-scope check and any write.
-- **`write_off_receivable_scoped`** [D+T] — Write off a receivable (forgive the remaining balance) — a money-destruction action, terminal and audited. ADR #7.
+- **`write_off_receivable_scoped`** [D+T] — Write off a receivable (forgive the remaining balance) — a money-destruction action, terminal and audited. ADR #7. Requires `receivables:writeoff`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 
 

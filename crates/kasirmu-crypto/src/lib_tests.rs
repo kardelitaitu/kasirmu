@@ -2130,3 +2130,207 @@ fn decrypt_refuses_non_utf8_plaintext_and_undecodable_payload() {
         "error must name the base64 decode failure: {err}"
     );
 }
+
+/// Mutation survivor (nonce fill removed): sealing the same plaintext
+/// twice under one key must not repeat the nonce. GCM nonce reuse under
+/// one key leaks the XOR of the plaintexts and the authentication key,
+/// so freshness is the security property, not a formatting detail.
+#[test]
+fn sealing_the_same_plaintext_twice_uses_a_fresh_nonce() {
+    let key = [0x42u8; 32];
+    let first = encrypt("same-secret", &key).expect("seal first");
+    let second = encrypt("same-secret", &key).expect("seal second");
+    assert_ne!(
+        first, second,
+        "two seals of one plaintext under one key must differ"
+    );
+    let nonce_of = |sealed: &str| {
+        let payload = sealed.rsplit('.').next().expect("payload segment");
+        base64_decode(payload).expect("payload decodes")[..12].to_vec()
+    };
+    assert_ne!(
+        nonce_of(&first),
+        nonce_of(&second),
+        "the 12-byte nonce prefix must be freshly random per seal"
+    );
+    assert_eq!(decrypt(&first, &key).unwrap(), "same-secret");
+    assert_eq!(decrypt(&second, &key).unwrap(), "same-secret");
+}
+
+/// Mutation survivors (key-id derivation drift, audit domain drift):
+/// both derivations are stored wire format — a changed key-id orphans
+/// every v2 row's survey identity and a changed audit domain makes
+/// every stored MAC unverifiable — so both are pinned to known answers
+/// computed independently of this crate (SHA-256 / HMAC-SHA256 by hand).
+#[test]
+fn envelope_key_id_and_audit_mac_are_known_answers() {
+    assert_eq!(
+        key_id_for(&[7u8; 32]),
+        "c2568ead65ea0d90",
+        "key id is the first 8 bytes of SHA-256(kid-domain || key), hex"
+    );
+    assert_eq!(
+        audit_chain_mac_with_secret(&[7u8; 32], b"3|headhash"),
+        "40c05199eb7b6df3eaa0c6b2ca858871abc2509c53cac37acb17634a008a60d6",
+        "audit MAC is HMAC under HMAC(secret, audit-chain domain)"
+    );
+    assert_eq!(
+        hex::encode(install_key(SYNC_API_KEY_DOMAIN, &[7u8; 32])),
+        "6cbd642e22b94b2e8a8e272fc7714f7c8b49f91107602fa959e6fa1f323eb4ea",
+        "install derivation is HMAC-SHA256(secret, family domain)"
+    );
+}
+
+/// Mutation survivor (one family's domain constant edited): the domain
+/// strings are stored wire format. Encrypt/decrypt share the constant,
+/// so a typo round-trips cleanly while orphaning every existing row of
+/// that family; only the literal table catches it. All eleven families,
+/// including the licence family the distinctness test does not list.
+#[test]
+fn every_family_domain_is_the_stored_wire_format() {
+    let expected: [(AtRestFamily, &[u8]); 11] = [
+        (AtRestFamily::SyncApiKey, b"oz-pos.sync-api-key.v1:"),
+        (
+            AtRestFamily::SyncTerminalSecret,
+            b"oz-pos.sync-terminal-secret.v1:",
+        ),
+        (AtRestFamily::PgSyncPassword, b"oz-pos.pg-sync-password.v1:"),
+        (AtRestFamily::RateApiKey, b"oz-pos.rate-api-key.v1:"),
+        (AtRestFamily::LanPsk, b"oz-pos.lan-psk.v1:"),
+        (AtRestFamily::LocalApiSecret, b"oz-pos.local-api-secret.v1:"),
+        (AtRestFamily::SmtpAtRest, b"oz-pos.smtp-at-rest.v1:"),
+        (
+            AtRestFamily::ProfileAtRest,
+            b"oz-pos.user-profile-at-rest.v1:",
+        ),
+        (
+            AtRestFamily::CloudExportAtRest,
+            b"oz-pos.cloud-export-at-rest.v1:",
+        ),
+        (
+            AtRestFamily::PaymentGatewayAtRest,
+            b"kasirmu.payment-gateway-at-rest.v1:",
+        ),
+        (AtRestFamily::LicenseApiKey, b"oz-pos.license-api-key.v1:"),
+    ];
+    for (family, domain) in expected {
+        assert_eq!(
+            family.derivation().0,
+            domain,
+            "{family:?} domain drifted from the stored wire format"
+        );
+    }
+}
+
+/// Mutation survivor (`version != 2` weakened to `version > 2`): a
+/// v0/v1-labelled envelope is an unknown version, refused — never
+/// surveyed as v2 and never passed through as legacy plaintext.
+#[test]
+fn v0_and_v1_envelopes_are_unknown_versions_not_v2() {
+    let sealed = encrypt_sync_api_key("version-secret").expect("seal");
+    for (label, version) in [("kasirmu.v0.", 0), ("kasirmu.v1.", 1)] {
+        let relabelled = sealed.replacen("kasirmu.v2.", label, 1);
+        assert_eq!(
+            survey_envelope(&relabelled),
+            EnvelopeSurvey::UnknownVersion { version },
+            "{label} must survey as an unknown version"
+        );
+        assert!(has_ciphertext_shape(&relabelled));
+        assert!(decrypt_sync_api_key(&relabelled).is_err());
+        assert!(
+            decrypt_smtp_at_rest(&relabelled).is_err(),
+            "passthrough family must refuse {label}, not return it"
+        );
+        assert_eq!(
+            rewrap_resumable(AtRestFamily::SyncApiKey, &relabelled).unwrap(),
+            RewrapOutcome::Unreadable
+        );
+    }
+}
+
+/// Mutation survivor (uppercase hex admitted as a key id): the writer
+/// emits lowercase hex only, so an uppercase key id is a malformed
+/// envelope — surveyed as such and refused, not classified v2.
+#[test]
+fn uppercase_key_id_is_malformed_not_v2() {
+    let value = format!("kasirmu.v2.ABCDEF0123456789.{}", "A".repeat(43));
+    assert_eq!(survey_envelope(&value), EnvelopeSurvey::Malformed);
+    assert!(has_ciphertext_shape(&value));
+    assert!(decrypt_smtp_at_rest(&value).is_err());
+    assert!(decrypt_sync_api_key(&value).is_err());
+}
+
+/// Mutation survivor (corrupted-brand floor lowered): the brand-length
+/// boundary is deliberate — a 2-char brand is a legacy lookalike the
+/// passthrough family returns, a 3-char brand in exact envelope shape
+/// is a corrupted envelope it refuses.
+#[test]
+fn corrupted_envelope_brand_length_boundary() {
+    let payload = "A".repeat(43);
+    let lookalike = format!("ab.v2.0123456789abcdef.{payload}");
+    assert_eq!(survey_envelope(&lookalike), EnvelopeSurvey::LegacyPlaintext);
+    assert_eq!(decrypt_smtp_at_rest(&lookalike).unwrap(), lookalike);
+
+    let corrupted = format!("abc.v2.0123456789abcdef.{payload}");
+    assert_eq!(survey_envelope(&corrupted), EnvelopeSurvey::Malformed);
+    assert!(has_ciphertext_shape(&corrupted));
+    assert!(decrypt_smtp_at_rest(&corrupted).is_err());
+}
+
+/// Mutation survivor (uppercase hex admitted as the legacy local-api
+/// shape): the shipped generator emits lowercase only, so 64 uppercase
+/// hex chars are not the legacy secret — a sweep leaves the row
+/// unreadable instead of sealing a value it cannot identify.
+#[test]
+fn uppercase_hex_is_not_a_legacy_local_api_secret() {
+    let value = "AB".repeat(32);
+    assert_eq!(value.len(), 64);
+    assert!(!is_legacy_local_api_secret(&value));
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::LocalApiSecret, &value).unwrap(),
+        RewrapOutcome::Unreadable
+    );
+    assert_eq!(rewrap(AtRestFamily::LocalApiSecret, &value).unwrap(), None);
+}
+
+/// Mutation survivor (standard-base64 decode fallback removed): the
+/// reader deliberately accepts the standard dialect for pre-v2 rows,
+/// including payloads whose encoding carries `+` or `/` and so cannot
+/// decode as base64url at all.
+#[test]
+fn standard_base64_v1_payload_still_decrypts() {
+    use base64::Engine;
+    let key = derive_static_key(SMTP_AT_REST_DOMAIN);
+    let cipher = Aes256Gcm::new(&Array::from(key));
+    let mut encoded = None;
+    for i in 0..=255u8 {
+        let nonce_bytes = [i; 12];
+        let ciphertext = cipher
+            .encrypt(
+                &Array::from(nonce_bytes),
+                Payload {
+                    msg: b"standard-dialect-secret",
+                    aad: b"",
+                },
+            )
+            .expect("craft v1 payload");
+        let mut combined = nonce_bytes.to_vec();
+        combined.extend_from_slice(&ciphertext);
+        let candidate = base64::engine::general_purpose::STANDARD.encode(&combined);
+        if candidate.contains('+') || candidate.contains('/') {
+            encoded = Some(candidate);
+            break;
+        }
+    }
+    let encoded = encoded.expect("some nonce yields a + or / in standard base64");
+    assert!(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&encoded)
+            .is_err(),
+        "fixture must be undecodable as base64url, or it pins nothing"
+    );
+    assert_eq!(
+        decrypt(&encoded, &key).expect("standard-dialect v1 row must read"),
+        "standard-dialect-secret"
+    );
+}

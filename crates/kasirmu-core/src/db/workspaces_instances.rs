@@ -114,7 +114,15 @@ impl Store<'_> {
         // are still two copies" defect this tree names elsewhere, and its failure
         // mode is silent — a taxonomy change would not be a compile error here.
         // `the_workspace_bypass_ids_are_the_canonical_ones` pins the set.
-        if platform_core::rbac::role_bypasses_workspace_assignment(role_id) {
+        // A trashed role grants nothing, workspace grants included: the
+        // bypass and the phase-3 type fallback are ROLE grants and die
+        // with the role, while an explicit user assignment (phase 2) is
+        // the user's own grant and survives. Only a row proven trashed
+        // refuses — this listing also runs against a store database
+        // that may carry no role rows, where absence must keep the
+        // id-based resolution (see `role_is_trashed`).
+        let role_trashed = self.role_is_trashed(role_id)?;
+        if !role_trashed && platform_core::rbac::role_bypasses_workspace_assignment(role_id) {
             return self.list_store_instances(store_id, user_id);
         }
 
@@ -139,7 +147,11 @@ impl Store<'_> {
             }
         }
 
-        // 3. Fall back to role-based type access.
+        // 3. Fall back to role-based type access — unless the role is
+        // trashed, in which case its type grant lists nothing.
+        if role_trashed {
+            return Ok(vec![]);
+        }
         self.list_store_instances_by_role(role_id, store_id, user_id)
     }
 
@@ -496,7 +508,8 @@ impl Store<'_> {
     /// both desktop and tablet clients (ADR #4 / ADR #7). It FAILS CLOSED:
     ///
     /// 0. The caller identity is bound to the database — the user must
-    ///    exist, be active, and the claimed `role_id` must equal the user's
+    ///    exist, be live (active and not trashed, [`Self::user_is_live`]),
+    ///    and the claimed `role_id` must equal the user's
     ///    actual role. A claimed role is never trusted for the privilege
     ///    checks below; otherwise any caller who knew an owner's user id
     ///    could mint a session as that owner (privilege escalation) in any
@@ -508,7 +521,8 @@ impl Store<'_> {
     ///
     /// Returns `Ok(true)` if the user may create a session against this
     /// instance, `Ok(false)` if access is denied. Denials (unknown user,
-    /// inactive user, forged role, missing instance) all return `Ok(false)`
+    /// inactive or trashed user, forged role, missing instance) all
+    /// return `Ok(false)`
     /// so the caller surfaces one uniform "no access" error without
     /// revealing which identity records exist.
     pub fn verify_instance_access(
@@ -523,8 +537,8 @@ impl Store<'_> {
         let Some(user) = self.get_user(user_id)? else {
             return Ok(false); // unknown identity — fail closed
         };
-        if !user.is_active {
-            return Ok(false); // deactivated account — fail closed
+        if !self.user_is_live(user_id)? {
+            return Ok(false); // deactivated or trashed holder — fail closed
         }
         if user.role_id != claimed_role_id {
             return Ok(false); // forged role claim — fail closed
@@ -560,7 +574,11 @@ impl Store<'_> {
         // here. This copy and the one in `list_workspaces_inner` had drifted from
         // the role table in the same way (three dead `admin`/`manager`/`auditor`
         // arms apiece); one predicate now serves both.
-        if platform_core::rbac::role_bypasses_workspace_assignment(role_id) {
+        // A trashed role grants nothing: neither the bypass below nor
+        // the phase-3 type grant admits. An explicit user assignment
+        // (phase 2) is the user's own grant and still admits.
+        let role_trashed = self.role_is_trashed(role_id)?;
+        if !role_trashed && platform_core::rbac::role_bypasses_workspace_assignment(role_id) {
             // Instance must exist and be active in this store.
             let exists: bool = self
                 .conn
@@ -597,7 +615,7 @@ impl Store<'_> {
             |row| row.get(0),
         )?;
 
-        Ok(has_role_access)
+        Ok(has_role_access && !role_trashed)
     }
 }
 

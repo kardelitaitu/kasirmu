@@ -135,7 +135,8 @@ def _family(fallback: str) -> str:
     return fallback.rsplit("-", 1)[0] if "-" in fallback else ""
 
 
-def _is_concrete_state(fallback: str, case_values: list[str]) -> str | None:
+def _is_concrete_state(fallback: str, case_values: list[str],
+                       case_labels: list[str] | None = None) -> str | None:
     """The case value the fallback imitates, or None when the fallback is honest.
 
     The defect this catches is NOT "the fallback repeats a case" -- the three that
@@ -152,6 +153,12 @@ def _is_concrete_state(fallback: str, case_values: list[str]) -> str | None:
         return None
     fam = _family(fallback)
     if not fam:
+        # Bare word: no family to be a sibling of, so the header rule is
+        # whole-value equality -- the fallback repeats a case return value
+        # (bare-label mapper) or names a handled case label beside id
+        # returns. Either way it answers with a concrete state.
+        if fallback in case_values or fallback in (case_labels or []):
+            return fallback
         return None
     for cv in case_values:
         if _family(cv) == fam:
@@ -164,12 +171,13 @@ def findings_in(text: str) -> list[tuple[int, str, str]]:
     if len(cases) < 2:
         return []
     case_values = [c[1] for c in cases]
+    case_labels = [c[0] for c in cases]
     out = []
     for m in DEFAULT_RE.finditer(text):
         val = m.group(1)
         if "unknown" in val:
             continue
-        cv = _is_concrete_state(val, case_values)
+        cv = _is_concrete_state(val, case_values, case_labels)
         if cv is not None:
             line = text[: m.start()].count("\n") + 1
             out.append((line, val, cv))
@@ -201,39 +209,14 @@ def grade(root=None) -> int:
     return 0
 
 
-def self_test() -> int:
-    """Prove the check fires on the three defects that shipped and accepts the fixes."""
-    failures = 0
-    q = chr(39)
-    def sw(cases, default):
-        arms = " ".join(f"case {q}{a}{q}: return {q}{b}{q};" for a, b in cases)
-        return f"switch (s) {{ {arms} default: return {q}{default}{q}; }}"
-    bad = [
-        ("offline pending", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "q-status-pending")),
-        ("sales completed", sw([("pending", "h-status-pending"), ("voided", "h-status-voided")], "h-status-completed")),
-        ("void active", sw([("completed", "v-status-completed"), ("pending", "v-status-pending")], "v-status-active")),
-    ]
-    for name, text in bad:
-        if not findings_in(text):
-            print(f"FAIL self-test: the {name} defect was NOT detected", file=sys.stderr)
-            failures += 1
-    good = [
-        ("unknown fallback", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "q-status-unknown")),
-        ("neutral tone", sw([("pending", "warning"), ("failed", "danger")], "info")),
-        ("null for a closed enum", sw([("pending", "alpha"), ("ready", "bravo")], "muted")),
-    ]
-    for name, text in good:
-        hits = findings_in(text)
-        if hits:
-            print(f"FAIL self-test: the {name} case was wrongly flagged {hits}", file=sys.stderr)
-            failures += 1
-
+def _read_self_test_failures() -> int:
     # _read() -- the ONLY way a file reaches the rule, and the one function whose failure
     # direction is invisible. The sabotage sweep scored it SURVIVED on 2026-11-06: gutting
     # it left the three defect cases and the three honest shapes green, because every case
     # grades a string already in memory. Nothing proved the two things callers rely on:
     # that it returns the file's TEXT, and that a file which will not open is a REFUSAL
     # (exit 2) rather than an empty string that reads as "this file had no findings".
+    failures = 0
     with tempfile.TemporaryDirectory(dir=fixture_root(),
                                      ignore_cleanup_errors=True) as td:
         tmp = Path(td)
@@ -258,59 +241,108 @@ def self_test() -> int:
                 print(f"FAIL self-test: _read() accepted {label} instead of refusing",
                       file=sys.stderr)
                 failures += 1
-    if failures:
-        print(f"self-test: {failures} FAILURE(S)", file=sys.stderr)
-        return 1
+    return failures
+
+
+def _shell_case(files, argv=None):
     # r185: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166..r184 pattern. The census-floor refusal and the finding's
-    # file:line report go through main, which the string cases above never
-    # reach. The fixture's status family is synthetic (fixture-status-*), so
-    # a mutant that grades the real tree cannot find the names.
+    # file:line report go through main, which the string cases never reach.
+    # The fixture's status family is synthetic (fixture-status-*), so a
+    # mutant that grades the real tree cannot find the names.
     import contextlib as _ctx
     import io as _io
     import tempfile as _tempfile
-    shell = 0
-    def _shell(files, argv=None):
-        with _tempfile.TemporaryDirectory(dir=fixture_root(),
-                                           ignore_cleanup_errors=True) as td:
-            base = Path(td)
-            for rel, content in files.items():
-                dst = base / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_text(content, encoding="utf-8")
-            out, err = _io.StringIO(), _io.StringIO()
-            with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
-                try:
-                    rc = main(argv=[] if argv is None else argv, root=base)
-                except SystemExit as se:
-                    rc = se.code  # refusal strings live here in-process
-            return rc, out.getvalue() + err.getvalue()
+    with _tempfile.TemporaryDirectory(dir=fixture_root(),
+                                       ignore_cleanup_errors=True) as td:
+        base = Path(td)
+        for rel, content in files.items():
+            dst = base / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(content, encoding="utf-8")
+        out, err = _io.StringIO(), _io.StringIO()
+        with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
+            try:
+                rc = main(argv=[] if argv is None else argv, root=base)
+            except SystemExit as se:
+                rc = se.code  # refusal strings live here in-process
+        return rc, out.getvalue() + err.getvalue()
+
+
+def _shell_self_test() -> tuple[int, bool]:
+    """(cases run, all behaved) for main()'s shell cases."""
     # the vocabulary is deliberately closed: the fixture must borrow REAL
     # state words (failed/pending) for the finding arm, while the honest arm
     # uses the unknown convention.
-    BAD = ("export function f(s: string) {\n"
-           "  switch (s) {\n"
-           "    case 'failed': return 'fixture-status-failed';\n"
-           "    case 'pending': return 'fixture-status-pending';\n"
-           "    default: return 'fixture-status-pending';\n"
-           "  }\n"
-           "}\n")
-    OKC = BAD.replace("default: return 'fixture-status-pending';",
-                      "default: return 'fixture-status-unknown';")
-    shell += 1
-    rc, text = _shell({"ui/src/x/A.tsx": BAD})
-    if rc != 1 or "ui/src/x/A.tsx:5" not in text or "fixture-status-pending" not in text:
-        print(f"  x a dishonest fallback must exit 1 naming file:line (rc={rc} text={text[-90:]!r})", file=sys.stderr)
+    bad_text = ("export function f(s: string) {\n"
+                "  switch (s) {\n"
+                "    case 'failed': return 'fixture-status-failed';\n"
+                "    case 'pending': return 'fixture-status-pending';\n"
+                "    default: return 'fixture-status-pending';\n"
+                "  }\n"
+                "}\n")
+    ok_text = bad_text.replace("default: return 'fixture-status-pending';",
+                               "default: return 'fixture-status-unknown';")
+    cases = [
+        ({"ui/src/x/A.tsx": bad_text},
+         lambda rc, text: rc == 1 and "ui/src/x/A.tsx:5" in text
+         and "fixture-status-pending" in text,
+         "a dishonest fallback must exit 1 naming file:line"),
+        ({"ui/src/x/A.tsx": ok_text},
+         lambda rc, text: rc == 0
+         and "no default names a concrete status" in text,
+         "an unknown fallback must exit 0"),
+        ({"README.md": "no sources"},
+         lambda rc, text: rc == 2 and "REFUSED" in text,
+         "an empty corpus must refuse with exit 2"),
+    ]
+    for run, (files, behaved, label) in enumerate(cases, start=1):
+        rc, text = _shell_case(files)
+        if not behaved(rc, text):
+            print(f"  x {label} (rc={rc} text={text[-90:]!r})",
+                  file=sys.stderr)
+            return run, False
+    return len(cases), True
+
+
+def self_test() -> int:
+    """Prove the check fires on the three defects that shipped and accepts the fixes."""
+    failures = 0
+    q = chr(39)
+    def sw(cases, default):
+        arms = " ".join(f"case {q}{a}{q}: return {q}{b}{q};" for a, b in cases)
+        return f"switch (s) {{ {arms} default: return {q}{default}{q}; }}"
+    bad = [
+        ("offline pending", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "q-status-pending")),
+        ("sales completed", sw([("pending", "h-status-pending"), ("voided", "h-status-voided")], "h-status-completed")),
+        ("void active", sw([("completed", "v-status-completed"), ("pending", "v-status-pending")], "v-status-active")),
+        # Bare-word fallbacks: the header promises "the whole value equals a
+        # case" is a sibling, but _is_concrete_state required a dash family,
+        # so a mapper returning bare labels (or bare default beside id
+        # returns) named a concrete state and graded clean.
+        ("bare pending repeat", sw([("pending", "pending"), ("failed", "failed")], "pending")),
+        ("bare pending beside ids", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "pending")),
+    ]
+    for name, text in bad:
+        if not findings_in(text):
+            print(f"FAIL self-test: the {name} defect was NOT detected", file=sys.stderr)
+            failures += 1
+    good = [
+        ("unknown fallback", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "q-status-unknown")),
+        ("neutral tone", sw([("pending", "warning"), ("failed", "danger")], "info")),
+        ("null for a closed enum", sw([("pending", "alpha"), ("ready", "bravo")], "muted")),
+    ]
+    for name, text in good:
+        hits = findings_in(text)
+        if hits:
+            print(f"FAIL self-test: the {name} case was wrongly flagged {hits}", file=sys.stderr)
+            failures += 1
+    failures += _read_self_test_failures()
+    if failures:
+        print(f"self-test: {failures} FAILURE(S)", file=sys.stderr)
         return 1
-    shell += 1
-    rc, text = _shell({"ui/src/x/A.tsx": OKC})
-    if rc != 0 or "no default names a concrete status" not in text:
-        print(f"  x an unknown fallback must exit 0 (rc={rc} text={text[-90:]!r})", file=sys.stderr)
-        return 1
-    shell += 1
-    rc, text = _shell({"README.md": "no sources"})
-    if rc != 2 or "REFUSED" not in text:
-        print(f"  x an empty corpus must refuse with exit 2 (rc={rc} text={text[-90:]!r})", file=sys.stderr)
+    shell, behaved = _shell_self_test()
+    if not behaved:
         return 1
     print(f"self-test: OK ({len(bad)} defects detected, {len(good)} honest shapes accepted,"
           f" 3 _read cases, {shell} shell cases)")

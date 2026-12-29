@@ -58,16 +58,21 @@ a `CloudServerConfig`.
 - **No production `unsafe`.** The only `unsafe` is test-only `std::env::set_var`
   in `db_tests.rs`.
 - Logging stays on stdout by design: the container already collects it.
-- **A Midtrans settlement after refund/void never finalizes.** The ledger
-  terminal set is five statuses — `settlement`, `capture`, `amount_mismatch`,
-  `refund`, `void` — held identically in `mark_status`'s SQL guard and the
-  webhook's `is_terminal_ledger_status`; an out-of-order settlement
-  notification after a recorded refund/void is logged and does not enqueue
-  `finalize_sale`. `partial_refund`, `expire`, `cancel` and `pending` stay
+- **A Midtrans settlement after refund/partial_refund/chargeback/
+  partial_chargeback/void never finalizes.** The ledger terminal set is
+  eight statuses — `settlement`, `capture`, `amount_mismatch`, `refund`,
+  `partial_refund`, `chargeback`, `partial_chargeback`, `void` — held
+  identically in `mark_status`'s SQL guard and the webhook's
+  `is_terminal_ledger_status`; an out-of-order settlement notification
+  after a recorded money-back status is logged and does not enqueue
+  `finalize_sale` at the full gross (the net-kept rule the Stripe/Square
+  refund gates apply). A money-back status is only recorded from a
+  notification whose signed `status_code` is `200`, so a flipped pending
+  notification cannot mint it. `expire`, `cancel` and `pending` stay
   non-terminal (a later signed settlement is late-paid).
 - **Refunded Stripe/Square money never finalizes the full sale.** Paid
   Stripe (`charge.captured`/`payment_intent.succeeded`) and Square
-  (`payment.updated`, COMPLETED) events are compared net of refunds —
+  (`payment.created`/`payment.updated`, COMPLETED) events are compared net of refunds —
   collected amount minus `amount_refunded` / `refunded_money.amount` —
   against the issued payment row, so a charge captured then refunded (fully
   or partly) before delivery, or a post-refund Square update still reading
@@ -90,7 +95,35 @@ a `CloudServerConfig`.
   `finalize_sale`; the first evidence-bearing delivery still answers
   `amount_currency_mismatch`. An explicit zero refund with no
   `refund_ids` and no marker finalizes normally
-  (`src/webhooks/refund_gate.rs`).
+  (`src/webhooks/refund_gate.rs`). Formal dispute evidence is terminal
+  the same way, reusing those markers: a Stripe
+  `charge.dispute.created`/`updated`/`closed` in a formal-dispute
+  status (`needs_response`, `under_review`, `appeal_needs_response`,
+  `appeal_under_review`, `lost`),
+  `charge.dispute.funds_withdrawn`, a `charge.captured` carrying
+  `disputed: true`, or a Square `dispute.created`/
+  `dispute.state.updated`/`dispute.state.changed` in
+  `EVIDENCE_REQUIRED`/`PROCESSING`/`LOST`/
+  `ACCEPTED` (payment in `object.dispute.disputed_payment.payment_id`)
+  blocks a delayed gross paid/completed delivery from finalizing.
+  Inquiry states (`warning_*`, `INQUIRY_*`) and won/prevented disputes
+  withdraw no money and record nothing.
+- **A gateway reference naming more than one sale never finalizes.**
+  `gateway_reference` has no uniqueness constraint, so the Stripe/Square sale
+  lookup takes `DISTINCT (sale, tenant, amount, currency)` rows: no match is a
+  404, a read failure is a 500, and more than one distinct match is a
+  retryable 500 that finalizes neither sale and records no processed event —
+  removing the duplicate payment row lets a provider redelivery finalize the
+  real sale. Duplicate rows for the same sale and amount (sync replay of one
+  tender) collapse and stay unambiguous.
+- **`finalize_sale` is enqueued once per sale, not once per event.** Distinct
+  paid events for one payment (Stripe `charge.captured` +
+  `payment_intent.succeeded`, Square `payment.created` + `payment.updated`, a
+  Midtrans settlement after a Stripe capture) each carry their own event id,
+  so an existing `finalize_sale` queue row for the same tenant and sale
+  payload (rows are retained 90 days) makes a later enqueue a no-op success.
+  Fully concurrent Postgres deliveries can both pass the check; the SQLite
+  arm is atomic under the connection lock.
 - **Stale Stripe subscription events never move the plan.** Plan-changing
   events carry an applied-event watermark per tenant (the event `created`
   second); an older redelivery is accepted as `stale_event` with the plan

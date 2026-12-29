@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Image processing for kasir.mu — thumbnails, compression, auto-crop. PLANNED (stubs)."
+description = "Image processing for kasir.mu — thumbnails, compression, auto-crop. Implemented; storage persistence still planned."
 
 # Inherits [workspace.lints] from the root Cargo.toml (missing_docs = warn).
 [lints]

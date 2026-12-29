@@ -590,6 +590,8 @@ Pinned by `create_cache_without_the_feature_is_distinguishable_from_a_dead_serve
 
 The marker now records both dispositions and `next:` reads `none`.
 
+**Superseded 2026-12-29 (`b845d4ee9`).** The `.ok()` disposition above no longer holds. A bound canonical `stock_summary` row too thin to absorb a sale makes the nonnegative trigger refuse the summary update, and swallowing that settled the sale with `inventory` deducted and `SUM(stock_summary)` unmoved. Both summary writes in `InventoryStockHandler::handle_line` (simple-product and BOM-ingredient arms) now propagate, so the refusal rolls back the whole deduction and its replay receipt, and the same `sale_id` can settle after a branch-to-canonical transfer; a missing canonical row still updates zero rows. The handler remains a dead/test-only mirror — live deduction stays synchronous in `complete_sale`. Pinned by `handler_refuses_when_canonical_summary_cannot_absorb_the_deduction` in `modules/inventory/src/handlers_tests.rs`.
+
 ## The media pipeline's `next:` contradicted its own findings (marker correction, 2026-10-04)
 
 `crates/kasirmu-media/src/pipeline.rs` said `M-2 FIXED` in its findings line — with evidence — while its `next:` line still read `M-2 INFO | perf: decode once when perf matters`, which reads as pending work one line below the statement that it is done.

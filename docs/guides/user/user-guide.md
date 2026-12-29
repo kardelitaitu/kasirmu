@@ -71,6 +71,7 @@ For kitchen staff:
 - If deleting a section cannot be saved, the section reappears in its old position so the operator can retry; once the deletion is saved, a later refresh failure does not bring it back.
 - In arrange mode, if a table shape or size change cannot be saved, the floor plan returns to the previous shape/size instead of keeping the refused edit.
 - When merging tabs, discount, service-charge and tip compatibility is based on the rate each tab actually charges when resumed: stored rates are clamped to 0-100 and rounded to a whole percent, so a legacy negative, fractional or above-100 stored rate does not by itself block the merge. A stored service percentage on a tab with service disabled likewise does not block it.
+- A table claims an open bill only when the bill's label starts with that table (for example `Table 2 (Budi)` or a reservation label beginning `Table 1 · Res: …`). A number appearing later in the label — a reservation time, a party size, a bill number, or part of a customer name — never attaches the bill to that table, so seating one table cannot open another party's tab.
 
 ## Tablet Usage
 

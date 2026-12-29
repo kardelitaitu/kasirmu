@@ -298,6 +298,19 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 				"error": "could not register an account, please try again",
 			})
 		}
+		// Mint the confirmation code BEFORE creating the tenant: an
+		// entropy failure must not claim the email with a tenant row no
+		// code was ever issued for (a retry would then hit the uniform
+		// existing-account arm and never receive a code). The code is
+		// only stored/emailed after creation succeeds, so a create
+		// failure (reserved identity, DB error) discards it unused.
+		code, err := generateOtpCode()
+		if err != nil {
+			log.Printf("/web/register: code generation failed: %v", err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "could not register an account, please try again",
+			})
+		}
 		tenant, err := createTenant(app, email, hash)
 		if err != nil {
 			if errors.Is(err, errReservedAdminEmail) {
@@ -309,14 +322,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		// ── Email the confirmation code ──────────────────────────
-		code, err := generateOtpCode()
-		if err != nil {
-			log.Printf("/web/register: code generation failed: %v", err)
-			return e.JSON(http.StatusInternalServerError, map[string]any{
-				"error": "could not register an account, please try again",
-			})
-		}
+		// ── Email the confirmation code (minted above, pre-create) ──
 		webOtpStore.storeCode(email, hashOtpCode(code))
 		if err := sendOTPEmail(email, code); err != nil {
 			log.Printf("/web/register: confirmation email failed for tenant %q: %v", tenant.Id, err)
@@ -652,6 +658,9 @@ func handleSetPassword(app core.App) func(e *core.RequestEvent) error {
 		// Credential rotation revokes every other session for the tenant;
 		// only the session that proved itself here survives.
 		webOtpStore.deleteSessionsForTenantExcept(tenant.Id, hashWebToken(token))
+		// Pending exchange codes follow the same rule: only the
+		// surviving session keeps its in-flight redirect.
+		webExchangeStore.deleteForTenantExcept(tenant.Id, hashWebToken(token))
 
 		log.Printf("/web/set-password: password set for tenant %q", tenant.Id)
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
@@ -886,6 +895,7 @@ func handleResetPassword(app core.App) func(e *core.RequestEvent) error {
 		// Reset proves inbox ownership, not any existing session: every
 		// prior session dies before the fresh one below is issued.
 		webOtpStore.deleteSessionsForTenant(tenant.Id)
+		webExchangeStore.deleteForTenant(tenant.Id)
 
 		// ── Issue a session so the user lands signed in ──────────
 		token, expiresAt, err := issueWebSession(tenant.Id)

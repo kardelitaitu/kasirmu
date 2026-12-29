@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "description": "Baseline for scripts/verify/verify-holder-liveness.py: holder-liveness census updated 2026-12-29 after the last 9 bypass fns migrated onto the seam (seam 550 doors + 6 definitions credited, bypass 0, session-only 0, root gate live-backed in core authorize_with / user_is_live). SHRINK-ONLY: when a door migrates to require_permission_live / account_is_live or a bypass fn adopts the seam, delete or lower its entry in the same change -- a stale entry fails the gate. Adding an entry or raising a count is a reviewed decision recorded in its reason, not a way to silence the gate. Bypass entries are keyed by path + fn + params + detail; session-only entries aggregate per file (fn '*') with count and the exact gate vocabulary in detail, never line numbers.",
+  "entries": []
+}

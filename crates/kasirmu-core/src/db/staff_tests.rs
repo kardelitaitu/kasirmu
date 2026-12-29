@@ -126,6 +126,187 @@ fn gate_denies_inactive_user() {
 }
 
 #[test]
+fn gate_denies_trashed_but_active_user() {
+    let conn = fresh();
+    seed_users(&conn);
+    // Positive control: alice (active, role-lite) holds sales:view.
+    assert!(
+        store(&conn)
+            .require_permission("user-1", "sales:view")
+            .is_ok()
+    );
+    // The trash normally requires deactivation first, so this row state
+    // arrives only via a crafted write or a sync-applied tombstone — but
+    // the gate must not read `is_active` alone and keep granting a holder
+    // every roster and login lookup already treats as gone.
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'user-1'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn).get_user("user-1").unwrap().unwrap().is_active,
+        "fixture: the trashed row is still flagged active"
+    );
+    let err = store(&conn)
+        .require_permission("user-1", "sales:view")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+    // The scoped sibling funnels through the same authorize_with seam.
+    let err = store(&conn)
+        .require_permission_scoped("user-1", "sales:view", None, None)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+}
+
+#[test]
+fn gate_denies_holder_whose_role_is_trashed() {
+    let conn = fresh();
+    seed_users(&conn);
+    // Positive control: alice (live holder, live role-lite) holds sales:view.
+    assert!(
+        store(&conn)
+            .require_permission("user-1", "sales:view")
+            .is_ok()
+    );
+    // soft_delete_role refuses a referenced role, so a trashed-but-held
+    // role arrives only via a crafted write or a sync-applied tombstone.
+    // The ruling: a trashed role grants nothing, exactly as a missing one.
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn).get_role("role-lite").unwrap().is_some(),
+        "fixture: get_role still renders the trashed row for the trash UI"
+    );
+    let err = store(&conn)
+        .require_permission("user-1", "sales:view")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+    // The scoped sibling funnels through the same authorize_with seam.
+    let err = store(&conn)
+        .require_permission_scoped("user-1", "sales:view", None, None)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+    // Restoring the role restores the grant: the holder was never touched.
+    conn.execute(
+        "UPDATE roles SET deleted_at = NULL WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn)
+            .require_permission("user-1", "sales:view")
+            .is_ok()
+    );
+}
+
+#[test]
+fn gate_denies_assignment_role_trashed_even_when_row_role_live() {
+    let conn = fresh();
+    seed_users(&conn);
+    // Assignment-first resolution: alice's row names live role-lite, her
+    // assignment names role-staff. Trashing the ASSIGNMENT role must deny
+    // even though the fallback row role is live and granting.
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope)
+         VALUES ('user-1', 'role-staff', 'global', 'all', 'all')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn)
+            .require_permission("user-1", "sales:process")
+            .is_ok(),
+        "positive control: assignment role grants before the trash"
+    );
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-staff'",
+        [],
+    )
+    .unwrap();
+    let err = store(&conn)
+        .require_permission("user-1", "sales:process")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+    // No fallback to the live row role either: resolution picked the
+    // assignment role, and that role grants nothing while trashed.
+    let err = store(&conn)
+        .require_permission("user-1", "sales:view")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+}
+
+#[test]
+fn role_is_live_requires_existing_untrashed_row() {
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    assert!(s.role_is_live("role-lite").unwrap(), "role-lite is live");
+    assert!(!s.role_is_live("nope").unwrap(), "unknown is not live");
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !s.role_is_live("role-lite").unwrap(),
+        "a trashed role is not live"
+    );
+    assert!(
+        s.get_live_role("role-lite").unwrap().is_none(),
+        "the live read hides the trashed row get_role still renders"
+    );
+}
+
+#[test]
+fn is_active_owner_false_when_owner_role_trashed() {
+    let conn = fresh();
+    seed_users(&conn);
+    assert!(store(&conn).is_active_owner("user-2").unwrap(), "bob live");
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !store(&conn).is_active_owner("user-2").unwrap(),
+        "a trashed owner role grants no owner door"
+    );
+    let err = store(&conn)
+        .require_permission("user-2", "sales:void")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::PermissionDenied(_)),
+        "the global wildcard grants nothing from the trash: {err:?}"
+    );
+}
+
+#[test]
+fn seed_default_roles_untrashes_preset_roles() {
+    let conn = fresh();
+    seed_roles(&conn);
+    // A preset role cannot be trashed through the authoring door, so this
+    // state is crafted/sync-applied. The seeder owns preset rows outright:
+    // re-syncing one must also take it out of the trash, or the ruling
+    // above bricks every holder of that preset with no in-app recovery
+    // (the restore door itself sits behind a permission the trashed
+    // owner role no longer grants).
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    store(&conn).seed_default_roles().unwrap();
+    assert!(
+        store(&conn).role_is_live("role-owner").unwrap(),
+        "seeding un-trashes the preset it owns"
+    );
+}
+
+#[test]
 fn gate_denies_user_with_unresolvable_role() {
     let conn = fresh();
     seed_roles(&conn);
@@ -507,6 +688,70 @@ fn count_staff_users_excludes_owner_and_inactive() {
     // alice (active, role-lite) counts; bob (role-owner) and
     // carol (inactive) do not.
     assert_eq!(store(&conn).count_staff_users().unwrap(), 1);
+}
+
+#[test]
+fn counts_exclude_trashed_but_active_users() {
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    assert_eq!(s.count_staff_users().unwrap(), 1, "alice counts live");
+    assert_eq!(s.count_active_owners().unwrap(), 1, "bob counts live");
+    // Trash both rows while they are still flagged active (crafted/sync
+    // state): neither the quota census nor last-owner protection may
+    // keep counting a holder the trash has taken.
+    conn.execute_batch(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id IN ('user-1', 'user-2');",
+    )
+    .unwrap();
+    assert_eq!(
+        s.count_staff_users().unwrap(),
+        0,
+        "a trashed-but-active staff row consumes no quota slot"
+    );
+    assert_eq!(
+        s.count_active_owners().unwrap(),
+        0,
+        "a trashed-but-active owner row is not a live last owner"
+    );
+    // The quota gate reads the same census: Free (1 staff) has headroom.
+    assert!(s.enforce_staff_quota(&SubscriptionTier::Free).is_ok());
+}
+
+#[test]
+fn staff_quota_vetoes_ignore_trashed_but_active_users() {
+    // The in-transaction vetoes carry their own literal count; each must
+    // use the live predicate too, or the veto refuses rows the gate that
+    // armed it does not measure.
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'user-1'",
+        [],
+    )
+    .unwrap();
+    // Create veto: Free allows 1 live staff; the trashed alice must not
+    // make the first live hire look like the second.
+    s.arm_creation_quota(QuotaDimension::Staff, SubscriptionTier::Free);
+    s.create_user("dave", "hash", "Dave", "role-lite")
+        .expect("first live staff hire fits Free despite the trashed row");
+    assert_eq!(s.count_staff_users().unwrap(), 1);
+    // Update veto: deactivate dave, then reactivate carol under an armed
+    // Free cap — live count goes 0 -> 1 and fits; counting the trashed
+    // alice would read 2 and refuse.
+    let dave = s.get_user_by_username("dave").unwrap().unwrap();
+    s.update_user(&dave.id, "dave", "Dave", "role-lite", false)
+        .unwrap();
+    assert_eq!(s.count_staff_users().unwrap(), 0);
+    let tx = conn.unchecked_transaction().unwrap();
+    let in_tx = Store::new(&tx);
+    in_tx.arm_creation_quota(QuotaDimension::Staff, SubscriptionTier::Free);
+    in_tx
+        .update_user_in_tx("user-3", "carol", "Carol", "role-lite", true)
+        .expect("reactivation to one live staff fits Free despite the trashed row");
+    tx.commit().unwrap();
+    assert_eq!(s.count_staff_users().unwrap(), 1);
 }
 
 #[test]
@@ -1750,6 +1995,41 @@ fn is_active_owner_unknown_inactive_and_non_owner_are_false_not_errors() {
 }
 
 #[test]
+fn user_is_live_requires_existing_active_untrashed_row() {
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    assert!(s.user_is_live("user-1").unwrap(), "alice is live");
+    assert!(!s.user_is_live("user-3").unwrap(), "carol is inactive");
+    assert!(!s.user_is_live("nope").unwrap(), "unknown is not live");
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'user-1'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !s.user_is_live("user-1").unwrap(),
+        "trashed-but-active is not live — the half is_active alone missed"
+    );
+}
+
+#[test]
+fn is_active_owner_false_for_trashed_but_active_owner() {
+    let conn = fresh();
+    seed_users(&conn);
+    assert!(store(&conn).is_active_owner("user-2").unwrap(), "bob live");
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'user-2'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !store(&conn).is_active_owner("user-2").unwrap(),
+        "a trashed-but-active owner row holds no owner door"
+    );
+}
+
+#[test]
 fn is_active_owner_resolves_through_the_assignment_not_the_row() {
     let conn = fresh();
     // Row says owner, assignment says staff: demoted, exactly as the
@@ -2130,4 +2410,52 @@ fn create_and_update_refuse_a_control_or_blank_username() {
         "alice",
         "refused updates must leave the stored username alone"
     );
+}
+
+/// A stored `is_active` outside {0, 1} must refuse on every core
+/// staff projection door, never read as active: writers land a bool
+/// and the schema has no CHECK, so a 2 / -1 row is legacy/mirrored
+/// material. Reading any nonzero as active (rusqlite bool) lets the
+/// login door (`get_user_by_username` + `!user.is_active`) mint a
+/// session and presents `pin_hash` for an account the exact-match
+/// liveness gate (`user_is_live`, quota and last-owner counts,
+/// `is_active = 1`) treats as inactive — the doors disagree about
+/// whether the account may act. Twin of the terminal refusals.
+#[test]
+fn staff_projections_refuse_stored_non_boolean_is_active() {
+    let conn = fresh();
+    seed_roles(&conn);
+    for (id, username, is_active, deleted_at) in [
+        ("user-two", "two", 2_i64, None),
+        ("user-negative", "negative", -1_i64, None),
+        (
+            "user-trashed",
+            "trashed",
+            2_i64,
+            Some("2025-01-02T00:00:00.000Z"),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, deleted_at) \
+             VALUES (?1, ?2, 'pin-hash', ?2, 'role-staff', ?3, ?4)",
+            rusqlite::params![id, username, is_active, deleted_at],
+        )
+        .unwrap();
+    }
+    let s = store(&conn);
+    // The exact-match gates already treat these rows as inactive.
+    assert!(!s.user_is_live("user-two").unwrap());
+    assert_eq!(s.count_staff_users().unwrap(), 0);
+    let validation = |err: CoreError| {
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "expected Validation on is_active, got {err:?}"
+        );
+    };
+    for (id, username) in [("user-two", "two"), ("user-negative", "negative")] {
+        validation(s.get_user(id).unwrap_err());
+        validation(s.get_user_by_username(username).unwrap_err());
+    }
+    validation(s.list_users().unwrap_err());
+    validation(s.list_trashed_users().unwrap_err());
 }

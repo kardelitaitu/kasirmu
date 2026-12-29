@@ -115,3 +115,7 @@ pub async fn ack_kds_order_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "kds_device_tests.rs"]
+mod tests;

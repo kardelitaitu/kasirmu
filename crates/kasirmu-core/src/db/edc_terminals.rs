@@ -5,16 +5,10 @@ findings: the stubs were the reason card terminals could never be configured —
 next: commands should take a terminal_id once more than one terminal is configured | perf: idx_edc_terminals_tenant covers the active list
 */
 //! EDC terminal registry — CRUD for configured card-payment terminals.
-//!
-//! Backs the `edc_terminals` table from migration `20260824_media_edc.sql`.
-//! This is the configuration source the HAL reads at startup: rows become
-//! `kasirmu_hal::TerminalConfig` entries through `platform_startup::hardware`,
-//! which is what lets a card tender reach real hardware instead of failing
-//! closed with `NotFound`.
-//!
-//! A terminal is only ever *described* here. Nothing in this module opens a
-//! port or probes a device; registration builds a driver that records
-//! addressing, and the first real I/O happens on the operation that needs it.
+//! Backs `edc_terminals` (migration `20260824_media_edc.sql`); the HAL
+//! reads it at startup via `platform_startup::hardware`, which is what
+//! lets a card tender reach real hardware instead of failing closed.
+//! A terminal is only *described* here — no port is opened or probed.
 
 use foundation::identity::classify_identity;
 use rusqlite::{OptionalExtension, params};
@@ -77,11 +71,10 @@ pub struct NewEdcTerminal {
 /// the database and then produce a terminal the HAL cannot build a driver
 /// for. Pairing them here is what makes a stored row registrable.
 fn transport_is_valid(connection_type: &str, transport: &str) -> bool {
-    match connection_type {
-        "wired" => matches!(transport, "serial" | "usb"),
-        "wireless" => matches!(transport, "bluetooth" | "tcp"),
-        _ => false,
-    }
+    matches!(
+        (connection_type, transport),
+        ("wired", "serial" | "usb") | ("wireless", "bluetooth" | "tcp")
+    )
 }
 
 /// `true` when `address` ends in `:port` with a usable port number.
@@ -89,10 +82,32 @@ fn transport_is_valid(connection_type: &str, transport: &str) -> bool {
 /// Split on the LAST colon so an IPv6 literal's own colons are not mistaken for the
 /// port separator; the port must parse and be non-zero.
 fn tcp_address_has_port(address: &str) -> bool {
-    let Some((host, port)) = address.rsplit_once(':') else {
-        return false;
+    address.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.trim().is_empty() && port.parse::<u16>().is_ok_and(|p| p != 0)
+    })
+}
+
+/// Trim an optional free-text field: blank becomes `None`, a control
+/// character refuses, `lower` lowercases (vendor only).
+fn optional_text(
+    value: Option<&str>,
+    field: &'static str,
+    lower: bool,
+) -> Result<Option<String>, CoreError> {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
     };
-    !host.trim().is_empty() && port.parse::<u16>().is_ok_and(|p| p != 0)
+    if v.chars().any(char::is_control) {
+        return Err(CoreError::Validation {
+            field,
+            message: "must not contain control characters".into(),
+        });
+    }
+    Ok(Some(if lower {
+        v.to_ascii_lowercase()
+    } else {
+        v.to_owned()
+    }))
 }
 
 /// The validated, normalised row [`NewEdcTerminal::normalize`] hands the
@@ -193,39 +208,11 @@ impl NewEdcTerminal {
             });
         }
 
-        // Free text keeps its trim (and vendor its lowercase, blank
-        // optionals still become None), but a control character surviving
-        // the trim is garbled material, not a label an operator typed.
-        let vendor = match self
-            .vendor
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            Some(v) if v.chars().any(char::is_control) => {
-                return Err(CoreError::Validation {
-                    field: "vendor",
-                    message: "must not contain control characters".into(),
-                });
-            }
-            Some(v) => Some(v.to_ascii_lowercase()),
-            None => None,
-        };
-        let model = match self
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
-            Some(m) if m.chars().any(char::is_control) => {
-                return Err(CoreError::Validation {
-                    field: "model",
-                    message: "must not contain control characters".into(),
-                });
-            }
-            Some(m) => Some(m.to_owned()),
-            None => None,
-        };
+        // Free text keeps its trim (vendor also lowercases, blank
+        // optionals become None); a surviving control character is
+        // garbled material, not a label an operator typed.
+        let vendor = optional_text(self.vendor.as_deref(), "vendor", true)?;
+        let model = optional_text(self.model.as_deref(), "model", false)?;
 
         Ok(NormalizedEdcTerminal {
             name: name.to_owned(),
@@ -303,7 +290,7 @@ impl Store<'_> {
              ORDER BY created_at, id",
         )?;
         let rows = stmt.query_map([], row_to_terminal)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        rows.map(|r| exact_stored_terminal(r?)).collect()
     }
 
     /// Only the terminals an operator has left switched on, oldest first.
@@ -319,7 +306,7 @@ impl Store<'_> {
              ORDER BY created_at, id",
         )?;
         let rows = stmt.query_map([], row_to_terminal)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        rows.map(|r| exact_stored_terminal(r?)).collect()
     }
 
     /// Fetch one terminal by id.
@@ -441,12 +428,26 @@ fn read_terminal(
             row_to_terminal,
         )
         .optional()?;
-    Ok(row)
+    row.map(exact_stored_terminal).transpose()
 }
 
-/// Map a result row onto [`EdcTerminalConfig`].
-fn row_to_terminal(row: &rusqlite::Row<'_>) -> Result<EdcTerminalConfig, rusqlite::Error> {
-    Ok(EdcTerminalConfig {
+/// Exact booleans only: no schema CHECK, so `is_active` outside {0, 1}
+/// is legacy/mirrored material the `= 1` bootstrap never registers;
+/// projecting it active would let driver-sync register it anyway.
+fn exact_stored_terminal((t, v): (EdcTerminalConfig, i64)) -> Result<EdcTerminalConfig, CoreError> {
+    match v {
+        0 | 1 => Ok(t),
+        _ => Err(CoreError::Validation {
+            field: "is_active",
+            message: format!("0 or 1, got {v}"),
+        }),
+    }
+}
+
+/// Map a row onto [`EdcTerminalConfig`] plus its raw `is_active`.
+fn row_to_terminal(row: &rusqlite::Row<'_>) -> Result<(EdcTerminalConfig, i64), rusqlite::Error> {
+    let is_active: i64 = row.get("is_active")?;
+    let terminal = EdcTerminalConfig {
         id: row.get("id")?,
         name: row.get("name")?,
         connection_type: row.get("connection_type")?,
@@ -454,10 +455,11 @@ fn row_to_terminal(row: &rusqlite::Row<'_>) -> Result<EdcTerminalConfig, rusqlit
         address: row.get("address")?,
         vendor: row.get("vendor")?,
         model: row.get("model")?,
-        is_active: row.get::<_, i64>("is_active")? != 0,
+        is_active: is_active == 1,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
-    })
+    };
+    Ok((terminal, is_active))
 }
 
 #[cfg(test)]

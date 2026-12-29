@@ -121,4 +121,14 @@ as an unknown action. The conflict resolver likewise refuses a tenant
 mismatch on its own, so no strategy can let a foreign item win or merge
 its delta into a winner stamped with the local tenant.
 
-> last audited 28-12-26 by docs-auditor
+A remote-won conflict winner is receipt-checked before it applies, exactly
+as on the pull lane: if the winner's item id or effect key is already in
+`sync_applied_items` — pulled earlier under another item id, or the same
+winner presented to a second resolution — the resolution records only the
+delivery and does not re-apply the effect, so a receipted sale never deducts
+twice and a flat stock delta never lands twice. Divergent same-identity
+content still conflicts, and an effect still owed (an absent-sale payment or
+refund whose sale has since landed, a pending finalize, an active void)
+still applies despite the receipt.
+
+> last audited 29-12-26 by docs-auditor

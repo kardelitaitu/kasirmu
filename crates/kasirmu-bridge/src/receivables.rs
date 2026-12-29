@@ -195,7 +195,7 @@ pub async fn list_receivables_scoped(
     session_token: &str,
 ) -> Result<Vec<ReceivableDto>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::RECEIVABLES_VIEW)
+    ctx.require_permission_live(&session, permissions::RECEIVABLES_VIEW)
         .await?;
     let filter = parse_status_filter(status.as_deref())?;
     let conn = ctx.lock_global().await;
@@ -215,7 +215,7 @@ pub async fn list_customer_receivables_scoped(
     session_token: &str,
 ) -> Result<Vec<ReceivableDto>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::RECEIVABLES_VIEW)
+    ctx.require_permission_live(&session, permissions::RECEIVABLES_VIEW)
         .await?;
     let filter = parse_status_filter(status.as_deref())?;
     let conn = ctx.lock_global().await;
@@ -234,7 +234,7 @@ pub async fn get_receivable_scoped(
     session_token: &str,
 ) -> Result<Option<ReceivableDto>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::RECEIVABLES_VIEW)
+    ctx.require_permission_live(&session, permissions::RECEIVABLES_VIEW)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
@@ -250,7 +250,7 @@ pub async fn get_customer_receivables_summary_scoped(
     session_token: &str,
 ) -> Result<CustomerReceivablesSummaryDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::RECEIVABLES_VIEW)
+    ctx.require_permission_live(&session, permissions::RECEIVABLES_VIEW)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
@@ -297,7 +297,7 @@ pub async fn create_receivable_scoped(
     session_token: &str,
 ) -> Result<ReceivableDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::RECEIVABLES_CREATE)
+    ctx.require_permission_live(&session, permissions::RECEIVABLES_CREATE)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
@@ -344,7 +344,7 @@ pub async fn record_receivable_payment_scoped(
     session_token: &str,
 ) -> Result<ReceivableDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::RECEIVABLES_COLLECT)
+    ctx.require_permission_live(&session, permissions::RECEIVABLES_COLLECT)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
@@ -367,7 +367,7 @@ pub async fn write_off_receivable_scoped(
     session_token: &str,
 ) -> Result<ReceivableDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::RECEIVABLES_WRITEOFF)
+    ctx.require_permission_live(&session, permissions::RECEIVABLES_WRITEOFF)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
@@ -388,7 +388,7 @@ pub async fn get_ar_aging_report_scoped(
     session_token: &str,
 ) -> Result<kasirmu_core::receivable::ReceivableAgingReport, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::RECEIVABLES_VIEW)
+    ctx.require_permission_live(&session, permissions::RECEIVABLES_VIEW)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);

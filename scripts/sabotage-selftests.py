@@ -1072,18 +1072,17 @@ CENSUS_UNFLAGGED = (
     # the defect this registry exists to catch, so the entry is removed and
     # the reason is recorded in its place. The wiring it now carries is
     # dev-ci.yml:1721 plus check.sh:144-145, and both name its --self-test.
-    # Four convention-matching files measured 2026-12-28 with no --self-test
-    # and no silent shed allowed. verify-rust-cov-preflight.sh is an
-    # operator-run pre-flight (its header: run it before a coverage pair);
-    # no runner invokes it, and a flag would grade cargo suites, not a
-    # detector. The other three are library modules split out of censused
-    # gates -- check-seo-copy/corpus.mjs imported by check-seo.mjs,
+    # verify-rust-cov-preflight.sh LEFT this list 2026-12-29: its service-URL
+    # parse (which endpoint "proves" a lane reachable) grew a graded
+    # --self-test wired in scripts/check.sh, so it is a flagged carrier now;
+    # the flag grades the parse/refusal logic only, never the cargo suites
+    # its normal mode runs. The three below are library modules split out
+    # of censused gates -- check-seo-copy/corpus.mjs imported by check-seo.mjs,
     # verify-deploy-headers.mjs imported by verify-deploy.mjs -- graded
     # through the parent gate's self-test, so each account pins BOTH facts:
     # the module itself is runner-invisible, and the parent stays wired
     # exactly where declared. A module that grows its own flag, or a parent
     # that loses its wiring, reddens instead of rotting.
-    ("scripts/verify/verify-rust-cov-preflight.sh", ()),
     ("website/scripts/check-seo-copy.mjs",
      (("check-seo-copy.mjs", ()),
       ("check-seo.mjs", ("website/package.json",)))),

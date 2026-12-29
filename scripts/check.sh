@@ -7,7 +7,7 @@
 # lint-i18n — and it never calls check.sh. So a red pre-push is not a failure of
 # this matrix, and a green push does not mean these steps ran.
 # Nothing here mirrors .github/workflows/ci.yml either: that workflow was
-# retired to ci.yml.bak in 23c96330. There are NINE live workflows, not two, and
+# retired to ci.yml.bak in 23c96330. There are TEN live workflows, not two, and
 # this line said "two" for months after the others were reinstated:
 #   dev-ci.yml    PRs and pushes to main
 #   release.yml   v* tags
@@ -16,11 +16,12 @@
 #   docker-digest-drift.yml  restored 54d877434, advisory issue-opener
 #   website-visual-baselines.yml  manual-only Linux visual baseline generator
 #   cli-package-dev.yml  manual-only unsigned CLI packaging proof
+#   desktop-package-dev.yml manual-only unsigned kasir.mu desktop app test builds + dev-builds prerelease
 #   fuzz-nightly.yml     nightly coverage-guided fuzz runs, not a merge gate
 #   stats.yml            publishes the lines-of-code badge to the stats-badge branch on push to main
 # Count them rather than trust this comment:
 #   ls .github/workflows/*.yml
-# See docs/operations/ci-pipeline.md, which now says nine throughout.
+# See docs/operations/ci-pipeline.md, which now says ten throughout.
 # NOTE for whoever adds the next workflow: this comment AND the matching line in
 # docs/operations/agent-gates.md are both policed by verify-agents-mirrors.py,
 # which fails on a live workflow the docs do not count. Restoring the digest-drift
@@ -1040,9 +1041,10 @@ fi
 
 # ── Go: license-server (mirrors the Go steps in CI `static-gates` — auto-detected) ────────────
 # The license-server is a Go service (auth, licensing, webhooks, revenue).
-# CI gates on gofmt + go vet + `go test -short`; the local gate mirrors
-# that so a push can't pass locally then fail CI. Only the -short suite
-# runs here (the full suite runs nightly in CI).
+# CI gates on gofmt + go vet + `go test -short` + coverage floors graded
+# from that run's coverprofile (per-file >=95%, total >=96% --
+# scripts/go-coverage-floors.json); the local gate mirrors that so a push
+# can't pass locally then fail CI. Only the -short suite runs here.
 if command -v go &>/dev/null && [ -f apps/license-server/go.mod ]; then
     # Build on the toolchain go.mod DECLARES, the way CI does (setup-go's
     # go-version-file reads the same line). GOTOOLCHAIN=auto silently runs a
@@ -1062,7 +1064,11 @@ if command -v go &>/dev/null && [ -f apps/license-server/go.mod ]; then
     export GOTOOLCHAIN="$GO_PINNED"
     step "go fmt" "gofmt -l apps/license-server" gofmt -l apps/license-server
     step "go vet" "go -C apps/license-server vet ./..." go -C apps/license-server vet ./...
-    step "go test (short)" "go -C apps/license-server test -short ./..." go -C apps/license-server test -short ./...
+    step "go coverage floors self-test" "$PYTHON scripts/verify/verify-go-coverage-floors.py --self-test" "$PYTHON" scripts/verify/verify-go-coverage-floors.py --self-test
+    GO_COVER_PROFILE="$(mktemp "${TMPDIR:-/tmp}/go-coverage.XXXXXX.out")"
+    step "go test (short)" "go -C apps/license-server test -short -coverprofile=<tmp> ./..." go -C apps/license-server test -short -coverprofile="$GO_COVER_PROFILE" ./...
+    step "go coverage floors" "$PYTHON scripts/verify/verify-go-coverage-floors.py --profile <tmp>" "$PYTHON" scripts/verify/verify-go-coverage-floors.py --profile "$GO_COVER_PROFILE"
+    rm -f "$GO_COVER_PROFILE"
 else
     echo -e "${YELLOW}⚠ Go license-server checks skipped (go not found or apps/license-server missing)${NC}"
 fi
@@ -1545,6 +1551,14 @@ step "ci python pin self-test" "node scripts/checks/check-ci-python-pin.mjs --se
 # reasoning: docs/records/findings/audit-open-findings.md, finding GI-4.
 step "quota coverage self-test" "bash scripts/verify/verify-quota-coverage.sh --self-test" bash scripts/verify/verify-quota-coverage.sh --self-test
 
+# The rust-cov preflight itself is operator-run -- no step here runs its cargo
+# suites -- but its service-URL parse decides which endpoint "proves" a
+# service lane reachable, and a mis-parse probes the wrong endpoint and
+# reports a dark lane green (measured 2026-12-29: a query value containing
+# @host:port won over the authority). Only the parse/refusal self-test is
+# wired; normal mode stays a manual pre-flight before a coverage pair.
+step "rust cov preflight self-test" "bash scripts/verify/verify-rust-cov-preflight.sh --self-test" bash scripts/verify/verify-rust-cov-preflight.sh --self-test
+
 # The two SQLite maintenance scripts carry a --self-test each, because the defect
 # they guard is invisible on the documented (relative-path) invocation: a
 # sqlite3 .backup destination embedded in a dot-command is NOT path-translated by
@@ -1649,6 +1663,13 @@ step "identity helpers self-test" "$PYTHON scripts/verify/verify-identity-helper
 # custom-policy exception is baselined shrink-only.
 step "redirect policy" "$PYTHON scripts/verify/verify-redirect-policy.py" "$PYTHON" scripts/verify/verify-redirect-policy.py
 step "redirect policy self-test" "$PYTHON scripts/verify/verify-redirect-policy.py --self-test" "$PYTHON" scripts/verify/verify-redirect-policy.py --self-test
+# Holder-liveness census: a trashed-but-active holder keeps a
+# resolving session (windowed revalidation, core gate is_active
+# only). Doors are classified seam / bypass / session-only; the
+# baseline is shrink-only, so migrating a door to
+# require_permission_live must lower its entry in the same change.
+step "holder liveness" "$PYTHON scripts/verify/verify-holder-liveness.py" "$PYTHON" scripts/verify/verify-holder-liveness.py
+step "holder liveness self-test" "$PYTHON scripts/verify/verify-holder-liveness.py --self-test" "$PYTHON" scripts/verify/verify-holder-liveness.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

@@ -102,24 +102,32 @@ pub fn thumbnail_img(
     }
 
     // Compute the largest dimensions that fit the box while preserving
-    // aspect ratio. Use u64 math with saturating multiplication to avoid
-    // overflow on huge sources, and explicit try_from clamping (O-L21).
-    let scale = (max_dimensions.width as u64)
-        .min((max_dimensions.height as u64).saturating_mul(w as u64) / (h as u64));
-    let new_w = u32::try_from(scale)
-        .unwrap_or(u32::MAX)
-        .max(1)
-        .min(max_dimensions.width);
-    let new_h_u64 = (new_w as u64).saturating_mul(h as u64) / (w as u64);
-    let new_h = u32::try_from(new_h_u64)
-        .unwrap_or(u32::MAX)
-        .max(1)
-        .min(max_dimensions.height);
+    // aspect ratio: the binding side saturates the box exactly and the
+    // other side follows the source ratio (floored, at least 1px for
+    // extreme ratios). u64 math cannot overflow here — the box side is
+    // capped at 8192 above and the source sides are u32.
+    //
+    // The previous width-first derivation undershot the box whenever
+    // height bound (800x600 into 100x10 reported 13x9, saturating
+    // neither side), and `resize` then re-fit that inexact-ratio box,
+    // returning a 12x9 frame whose size disagreed with the reported
+    // dimensions. `resize_exact` to the computed size keeps the frame
+    // and the reported dimensions identical by construction.
+    let (box_w, box_h) = (max_dimensions.width as u64, max_dimensions.height as u64);
+    let (new_w, new_h) = if box_w * (h as u64) <= box_h * (w as u64) {
+        // Width binds.
+        let scaled_h = (box_w * (h as u64) / (w as u64)).clamp(1, box_h);
+        (max_dimensions.width, scaled_h as u32)
+    } else {
+        // Height binds.
+        let scaled_w = (box_h * (w as u64) / (h as u64)).clamp(1, box_w);
+        (scaled_w as u32, max_dimensions.height)
+    };
 
     // Triangle (bilinear) is the recommended high-quality downscale
     // filter; CatmullRom is sharper but slower. Triangle is the standard
     // trade-off for thumbnails.
-    let thumb = img.resize(new_w, new_h, FilterType::Triangle);
+    let thumb = img.resize_exact(new_w, new_h, FilterType::Triangle);
 
     Ok((thumb, ImageDimensions::new(new_w, new_h)))
 }

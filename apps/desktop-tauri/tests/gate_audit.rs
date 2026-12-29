@@ -239,9 +239,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         7,
         &["REPORTS_EXPORT", "SALES_PROCESS", "SALES_VIEW"],
     ),
+    // 25 -> 24: the dead require_inventory_permission helper (one counted
+    // gate call, no production caller) was deleted from the desktop shell.
     (
         "inventory",
-        25,
+        24,
         &[
             "INVENTORY_LOCATIONS_MANAGE",
             "INVENTORY_VIEW",
@@ -671,7 +673,9 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // tablet parity"). Pinned as `0, &[]` so its absence is recorded rather than
     // inferred -- a zero-call module is ungated by construction, per this file's
     // header, so there is no unreviewed gate here, only a missing expectation.
-    ("inventory", 1, &[]),
+    // 1 -> 0: the same dead helper was deleted from the tablet shell, so
+    // the module now gates nothing, as the comment above records.
+    ("inventory", 0, &[]),
     ("hardware", 0, &[]),
     ("health", 0, &[]),
     // Re-pinned 13-09-26: 3a15dafe8 put a real permission check in the five

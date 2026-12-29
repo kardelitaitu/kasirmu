@@ -1311,3 +1311,124 @@ async fn set_store_rollback_restore_failure_restarts_with_persisted_store() {
         "the refused restore leaves the new selection persisted"
     );
 }
+
+// ── The two command wrappers reachable without an AppHandle ────────
+//
+// The other four wrappers (set_enabled / set_port / set_store /
+// rotate_secret) take a concrete tauri::AppHandle for image_dir_for,
+// so AppHandle<MockRuntime> cannot call them - the same wall as
+// products_images and health. status and mint_token take only the
+// state, so they are driven here through a real mock app.
+
+async fn local_api_app() -> tauri::App<tauri::test::MockRuntime> {
+    let state = crate::state::AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = state.db.lock().await;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-local-api', 'Local API', 'Settings grant', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('role-reader', 'Reader', 'Read only', '[\"settings:read\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');
+             INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-local-api', 'localapi', 'hash', 'Local API', 'role-local-api', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('user-reader', 'reader', 'hash', 'Reader', 'role-reader', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let mut guard = state.session_store.write().unwrap();
+    for (token, user, role) in [
+        ("local-api-token", "user-local-api", "role-local-api"),
+        ("reader-token", "user-reader", "role-reader"),
+    ] {
+        guard.insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user.into(),
+                role.into(),
+                "term-1".into(),
+                "store-1".into(),
+                "inst-1".into(),
+                "admin".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    drop(guard);
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn status_wrapper_projects_the_persisted_intent() {
+    let app = local_api_app().await;
+
+    let s = local_api_status_scoped("local-api-token".into(), app.state())
+        .await
+        .unwrap();
+    assert!(!s.enabled);
+    assert!(!s.running);
+    assert_eq!(s.port, local_api::DEFAULT_PORT);
+
+    {
+        let state = app.state::<crate::state::AppState>();
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "1").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4020").unwrap();
+    }
+    let s = local_api_status_scoped("local-api-token".into(), app.state())
+        .await
+        .unwrap();
+    assert!(s.enabled);
+    assert_eq!(s.port, 4020);
+}
+
+#[tokio::test]
+async fn status_and_mint_wrappers_enforce_their_own_permission() {
+    let app = local_api_app().await;
+    // status is a READ door (settings:read), so the reader is allowed it -
+    // only minting demands settings:edit.
+    let allowed = local_api_status_scoped("reader-token".into(), app.state())
+        .await
+        .unwrap();
+    assert!(!allowed.running);
+
+    let ghost = local_api_status_scoped("ghost".into(), app.state()).await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
+}
+
+#[tokio::test]
+async fn mint_wrapper_issues_a_token_bound_to_the_persisted_secret() {
+    let app = local_api_app().await;
+    let minted = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "kds-tablet".into(),
+        Some(2),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert!(!minted.token.is_empty());
+    assert!(!minted.expires_at.is_empty());
+    assert!(!minted.token_id.is_empty());
+
+    // A second mint reuses the SAME persisted secret: different jti, same key.
+    let again = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "kds-tablet".into(),
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_ne!(again.token_id, minted.token_id);
+
+    // A blank label is legal (defaults to "local-script"); a reader is not.
+    let _ = local_api_mint_token_scoped("local-api-token".into(), "  ".into(), None, app.state())
+        .await
+        .unwrap();
+    let refused =
+        local_api_mint_token_scoped("reader-token".into(), "x".into(), None, app.state()).await;
+    assert!(refused.is_err(), "settings:read is not enough to mint");
+}

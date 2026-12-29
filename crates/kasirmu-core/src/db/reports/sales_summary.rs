@@ -509,14 +509,14 @@ impl Store<'_> {
         start_date: &str,
         end_date: &str,
     ) -> Result<CustomerSplitRow, CoreError> {
-        // REP-03: "new vs returning" is decided on store-local days.
+        // REP-03: "new vs returning" is decided on store-local days. Blank ids are walk-ins, like NULL.
         check_date_bound("start_date", start_date)?;
         check_date_bound("end_date", end_date)?;
         let tz = self.tz_modifier();
         let row = self.conn.query_row(
             "WITH range_customers AS (
                 SELECT DISTINCT customer_id FROM sales
-                WHERE status = 'completed' AND customer_id IS NOT NULL
+                WHERE status = 'completed' AND TRIM(customer_id, char(9, 10, 11, 12, 13, 32)) <> ''
                   AND DATE(created_at, ?3) BETWEEN ?1 AND ?2
              )
              SELECT

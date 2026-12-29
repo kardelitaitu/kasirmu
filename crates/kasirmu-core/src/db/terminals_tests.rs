@@ -1442,3 +1442,41 @@ fn ensure_terminal_addressable_refuses_inexact_tenant_bound_and_foreign_row() {
         .unwrap();
     assert_eq!(bound, None, "the shared blank row must not be re-bound");
 }
+
+/// A stored `is_active` outside {0, 1} must refuse on every core
+/// projection door, never read as active: writers land
+/// `i64::from(bool)` and the schema has no CHECK, so a 2 / -1 row
+/// is legacy/mirrored material. Reading any nonzero as active
+/// presents — secret included — a terminal the exact-match
+/// eligibility gate (`terminals.is_active = 1`, stock-transfer
+/// destination) treats as inactive, so the doors disagree about
+/// whether the terminal may act. Twin of the modules-terminal
+/// refusal; this is the production-reachable core projection.
+#[test]
+fn terminal_projections_refuse_stored_non_boolean_is_active() {
+    let conn = fresh();
+    for (id, is_active) in [("t-two", 2_i64), ("t-negative", -1_i64)] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', ?3)",
+            rusqlite::params![id, format!("dev-{id}"), is_active],
+        )
+        .unwrap();
+    }
+    let store = store(&conn);
+    let validation = |err: CoreError| {
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "expected Validation on is_active, got {err:?}"
+        );
+    };
+
+    for id in ["t-two", "t-negative"] {
+        validation(store.get_terminal(id).unwrap_err());
+        validation(
+            store
+                .get_terminal_by_device_id(&format!("dev-{id}"))
+                .unwrap_err(),
+        );
+    }
+    validation(store.list_terminals().unwrap_err());
+}

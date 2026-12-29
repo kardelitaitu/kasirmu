@@ -164,7 +164,7 @@ jobs:
           # PR regardless. Splitting the Go steps into their own job without
           # this output would have silently stopped checking Go on exactly the
           # PRs that change it -- a gate that goes quiet is worse than no gate.
-          grep -qE '^apps/license-server/' "$files_file" \
+          grep -qE '^apps/license-server/|^scripts/verify/verify-go-coverage-floors\.py$|^scripts/go-coverage-floors\.json$' "$files_file" \
             && echo "go=true" >> "$GITHUB_OUTPUT" || echo "go=false" >> "$GITHUB_OUTPUT"
 
           # UI: `ui/` is the vitest suite's boundary, but it is NOT self-contained.
@@ -1957,6 +1957,14 @@ jobs:
         run: python3 scripts/verify/verify-redirect-policy.py
       - name: Redirect policy self-test
         run: python3 scripts/verify/verify-redirect-policy.py --self-test
+      # Holder-liveness census: seam / bypass / session-only tiers at
+      # auth doors; the baseline is shrink-only and a stale entry
+      # fails, so migrating a door to require_permission_live must
+      # lower its entry in the same change.
+      - name: Holder liveness
+        run: python3 scripts/verify/verify-holder-liveness.py
+      - name: Holder liveness self-test
+        run: python3 scripts/verify/verify-holder-liveness.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the
@@ -2560,17 +2568,35 @@ jobs:
         with:
           go-version-file: apps/license-server/go.mod
           cache-dependency-path: apps/license-server/go.sum
+      # The Python floor (AGENTS.md section 5: gate scripts need >= 3.12);
+      # the coverage-floors verifier below is a python3 invocation, so this
+      # job pins the interpreter like every other python-running job.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - name: Go fmt
         run: test -z "$(gofmt -l apps/license-server)" || { gofmt -l apps/license-server; exit 1; }
       - name: Go vet
         run: go -C apps/license-server vet ./...
+      # Coverage floors (2026-12-29): every prod file >=95% statements,
+      # total >=96%, graded from the profile the -short run below already
+      # produces -- no second suite. Self-test first (milliseconds): a
+      # verifier that cannot fail makes the grade step meaningless.
+      # Floors + protocol: scripts/go-coverage-floors.json.
+      - name: Go coverage floors self-test
+        run: python3 scripts/verify/verify-go-coverage-floors.py --self-test
       - name: Go test (short)
-        run: go -C apps/license-server test -short -coverprofile=cover.out ./...
+        run: go -C apps/license-server test -short -coverprofile="$RUNNER_TEMP/go-coverage.out" ./...
+      # Report-only DeepSource upload of the same profile the floors
+      # step below grades (no second suite run), mirroring the Rust/UI
+      # jobs: report first so coverage lands even when floors go red.
       - name: DeepSource coverage (Go, report-only)
         continue-on-error: true
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: bash scripts/ci/report-deepsource-coverage.sh go apps/license-server/cover.out
+        run: bash scripts/ci/report-deepsource-coverage.sh go "$RUNNER_TEMP/go-coverage.out"
+      - name: Go coverage floors
+        run: python3 scripts/verify/verify-go-coverage-floors.py --profile "$RUNNER_TEMP/go-coverage.out"
 
   # ── 7c. IPC parity: the checker and its liveness proof ────────────────
   #

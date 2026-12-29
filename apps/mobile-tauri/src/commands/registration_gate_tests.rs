@@ -2559,6 +2559,14 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
             "require_pre_update_backup",
             "fail-closed pre-update backup preflight, not a per-user permission check",
         ),
+        // commands/memo.rs: require_holder_live re-reads the session holder on
+        // the live roster (trashed/deactivated refuse) before any cloud
+        // contact. It names no permission and grants none: the memo doors
+        // stay session-only debt in the ledger, deliberately.
+        (
+            "require_holder_live",
+            "holder-liveness re-read, not a per-user permission check",
+        ),
     ]);
 
     let sweep = run_sweep();

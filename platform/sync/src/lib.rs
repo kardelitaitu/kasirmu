@@ -964,6 +964,12 @@ pub(crate) fn import_snapshot(
     // EXISTING local hash is preserved (the UPDATE clause omits pin_hash),
     // so an import can neither replicate credentials nor lock out an
     // operator who already has a working PIN.
+    // The conflict arm likewise never reactivates a locally trashed
+    // user (twin of core `sync_pull::upsert_users`): the snapshot
+    // carries no `deleted_at`, so an unconditional
+    // `excluded.is_active` manufactured a trashed-but-active holder.
+    // A pull is not a restore door, so a trashed row stays inactive
+    // while its profile fields still sync.
     {
         let mut stmt = tx
             .prepare(
@@ -973,7 +979,8 @@ pub(crate) fn import_snapshot(
                  ON CONFLICT (tenant_id, username) DO UPDATE SET
                      display_name = excluded.display_name,
                      role_id      = excluded.role_id,
-                     is_active    = excluded.is_active,
+                     is_active    = CASE WHEN users.deleted_at IS NOT NULL
+                                         THEN 0 ELSE excluded.is_active END,
                      updated_at   = COALESCE(excluded.updated_at, ?9)",
             )
             .map_err(|e| SyncError::Replication(format!("prepare users: {e}")))?;

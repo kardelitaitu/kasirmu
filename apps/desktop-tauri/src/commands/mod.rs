@@ -35,6 +35,9 @@ pub mod desktop_link;
 pub mod edc;
 /// Email report commands.
 pub mod email;
+#[cfg(test)]
+#[path = "email_tests.rs"]
+mod email_tests;
 /// Exchange-rate commands.
 pub mod exchange_rates;
 /// Feature-flag commands.
@@ -95,6 +98,9 @@ pub mod promotions;
 pub mod purchasing;
 /// QRIS Auto dynamic charge & settlement-poll IPC (cloud Midtrans).
 pub mod qris_auto;
+#[cfg(test)]
+#[path = "qris_auto_tests.rs"]
+mod qris_auto_tests;
 /// Zero-MDR QRIS push notification listener & simulation IPC.
 pub mod qris_listener;
 /// Receipt format commands (receipt-format axis).
@@ -135,6 +141,11 @@ pub mod tables;
 pub mod tax;
 /// Payment-terminal commands.
 pub mod terminals;
+/// Release-profile vocabulary shared by the `*_tests` modules (paid-tier fork
+/// predicate + the seeded-row refusal guard). Test-only.
+#[cfg(test)]
+#[path = "testing_tests.rs"]
+pub(crate) mod testing;
 /// Node-topology persistence commands.
 pub mod topology;
 /// Void / cancel commands.

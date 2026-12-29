@@ -44,9 +44,10 @@ impl Store<'_> {
         // "Grill"); the name keeps interior space, the ids keep none.
         validate_identity_exact("name", &input.name)?;
         validate_identity("restaurant_pos_id", &input.restaurant_pos_id)?;
-        for station_id in &input.station_ids {
-            validate_identity("station_ids", station_id)?;
-        }
+        input
+            .station_ids
+            .iter()
+            .try_for_each(|id| validate_identity("station_ids", id))?;
         // Enforce unique name per restaurant POS.
         let existing: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM kds_devices WHERE name = ?1 AND restaurant_pos_id = ?2",
@@ -71,13 +72,7 @@ impl Store<'_> {
         self.conn.execute(
             "INSERT INTO kds_devices (id, name, restaurant_pos_id, station_ids, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![
-                id,
-                input.name,
-                input.restaurant_pos_id,
-                station_ids_json,
-                now,
-            ],
+            params![id, input.name, input.restaurant_pos_id, station_ids_json, now],
         )?;
 
         Ok(KdsDevice {
@@ -103,10 +98,7 @@ impl Store<'_> {
              FROM kds_devices WHERE id = ?1",
         )?;
         let mut rows = stmt.query(params![id])?;
-        match rows.next()? {
-            Some(row) => Ok(Some(Self::row_to_kds_device(row)?)),
-            None => Ok(None),
-        }
+        rows.next()?.map(Self::row_to_kds_device).transpose()
     }
 
     /// List all KDS devices for a Restaurant POS.
@@ -129,18 +121,14 @@ impl Store<'_> {
                 name: row.get("name")?,
                 restaurant_pos_id: row.get("restaurant_pos_id")?,
                 station_ids: row.get("station_ids")?,
-                is_active: row.get::<_, i64>("is_active")? != 0,
+                is_active: row.get("is_active")?,
                 last_seen_at: row.get("last_seen_at")?,
                 connection_status: row.get("connection_status")?,
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,
             })
         })?;
-        rows.map(|r| {
-            let row = r?;
-            Self::row_from_kds_device_row(row)
-        })
-        .collect()
+        rows.map(|r| Self::row_from_kds_device_row(r?)).collect()
     }
 
     /// Update a KDS device's connection status.
@@ -151,22 +139,17 @@ impl Store<'_> {
     ) -> Result<(), CoreError> {
         validate_identity("id", id)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let last_seen = if status == KdsConnectionStatus::Connected {
-            Some(now.clone())
-        } else {
-            None
-        };
+        let last_seen = (status == KdsConnectionStatus::Connected).then(|| now.clone());
         let affected = self.conn.execute(
             "UPDATE kds_devices SET connection_status = ?1, last_seen_at = ?2, updated_at = ?3 WHERE id = ?4",
             params![status.as_str(), last_seen, now, id],
         )?;
-        if affected == 0 {
-            return Err(CoreError::NotFound {
+        (affected > 0)
+            .then_some(())
+            .ok_or_else(|| CoreError::NotFound {
                 entity: "kds_device",
                 id: id.to_string(),
-            });
-        }
-        Ok(())
+            })
     }
 
     /// Deactivate a KDS device.
@@ -177,16 +160,15 @@ impl Store<'_> {
             "UPDATE kds_devices SET is_active = 0, updated_at = ?1 WHERE id = ?2",
             params![now, id],
         )?;
-        if affected == 0 {
-            return Err(CoreError::NotFound {
+        (affected > 0)
+            .then_some(())
+            .ok_or_else(|| CoreError::NotFound {
                 entity: "kds_device",
                 id: id.to_string(),
-            });
-        }
-        Ok(())
+            })
     }
 
-    fn row_to_kds_device(row: &rusqlite::Row) -> rusqlite::Result<KdsDevice> {
+    fn row_to_kds_device(row: &rusqlite::Row) -> Result<KdsDevice, CoreError> {
         let station_ids_str: String = row.get("station_ids")?;
         // Fail CLOSED. An empty `station_ids` is the BROADCAST sentinel — see
         // [`KdsDevice::station_ids`] and `resolve_targets_by_station` Phase 2
@@ -198,9 +180,9 @@ impl Store<'_> {
         // `Disconnected` is the NARROW end of that enum, so defaulting there is
         // already fail-closed.)
         let station_ids: Vec<String> = serde_json::from_str(&station_ids_str).map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
+            CoreError::Internal(format!(
+                "kds_devices.station_ids is not a JSON string array: {e}"
+            ))
         })?;
         let status_str: String = row.get("connection_status")?;
         Ok(KdsDevice {
@@ -208,7 +190,7 @@ impl Store<'_> {
             name: row.get("name")?,
             restaurant_pos_id: row.get("restaurant_pos_id")?,
             station_ids,
-            is_active: row.get::<_, i64>("is_active")? != 0,
+            is_active: exact_is_active(row.get("is_active")?)?,
             last_seen_at: row.get("last_seen_at")?,
             connection_status: KdsConnectionStatus::parse_db(&status_str)
                 .unwrap_or(KdsConnectionStatus::Disconnected),
@@ -230,7 +212,7 @@ impl Store<'_> {
             name: row.name,
             restaurant_pos_id: row.restaurant_pos_id,
             station_ids,
-            is_active: row.is_active,
+            is_active: exact_is_active(row.is_active)?,
             last_seen_at: row.last_seen_at,
             connection_status: KdsConnectionStatus::parse_db(&row.connection_status)
                 .unwrap_or(KdsConnectionStatus::Disconnected),
@@ -246,11 +228,23 @@ struct KdsDeviceRow {
     name: String,
     restaurant_pos_id: String,
     station_ids: String,
-    is_active: bool,
+    is_active: i64,
     last_seen_at: Option<String>,
     connection_status: String,
     created_at: String,
     updated_at: String,
+}
+
+/// Exact booleans only: no schema CHECK, so `is_active` outside
+/// {0, 1} is legacy/mirrored material routing must not receive as a
+/// live device.
+fn exact_is_active(value: i64) -> Result<bool, CoreError> {
+    matches!(value, 0 | 1)
+        .then_some(value == 1)
+        .ok_or_else(|| CoreError::Validation {
+            field: "is_active",
+            message: format!("0 or 1, got {value}"),
+        })
 }
 
 #[cfg(test)]

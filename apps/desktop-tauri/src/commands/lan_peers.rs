@@ -55,3 +55,7 @@ pub async fn reject_lan_peer_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "lan_peers_tests.rs"]
+mod tests;

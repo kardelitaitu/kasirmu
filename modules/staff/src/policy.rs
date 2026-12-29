@@ -276,6 +276,10 @@ pub fn role_grants_subset_of_caller(
     caller_role: Option<&Role>,
     role_id: &str,
 ) -> Result<bool, StaffPolicyError> {
+    // Target side deliberately unfiltered: a trashed target role
+    // grants nothing today but revives whole on restore, so handing
+    // it out (or resetting its holder's PIN) still needs the same
+    // authority as handing out its grants.
     let Some(role) = store.get_role(role_id)? else {
         return Ok(false);
     };
@@ -308,7 +312,9 @@ pub fn requested_role_grants(grants_json: &str) -> Vec<String> {
 
 /// The caller's effective role, resolved exactly as authorization resolves it:
 /// the assignment row first, `users.role_id` as the legacy fallback (see
-/// [`effective_role_id`]).
+/// [`effective_role_id`]). Read LIVE: a trashed role grants nothing, so
+/// its holder is an unresolvable caller here — including the Owner
+/// exemption, which is a role grant like any other.
 fn effective_caller_role(
     store: &Store<'_>,
     caller_user_id: &str,
@@ -317,7 +323,7 @@ fn effective_caller_role(
         return Ok(None);
     };
     let role_id = effective_role_id(store, &user)?;
-    Ok(store.get_role(&role_id)?)
+    Ok(store.get_live_role(&role_id)?)
 }
 
 /// Enforce the role-authoring grant ceiling (M5).
@@ -402,7 +408,7 @@ pub fn enforce_role_assignment_policy(
     let caller_role = match store.get_user(caller_user_id)? {
         Some(caller) => {
             let role_id = effective_role_id(store, &caller)?;
-            store.get_role(&role_id)?
+            store.get_live_role(&role_id)?
         }
         None => None,
     };

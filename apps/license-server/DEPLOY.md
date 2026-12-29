@@ -437,7 +437,8 @@ In the Midtrans dashboard (**Settings → Configuration → Webhook Notification
 2. Enable the **Payment** notification type (`payment.status`/transaction notifications). Midtrans subscription (`subscription.status`) notifications are acknowledged but provisioning is keyed on settled transaction charges — see `midtrans_webhook.go`.
 3. **Signature verification:** every notification carries `signature_key`; the server recomputes `SHA512(order_id + status_code + gross_amount + serverkey)` with the `MIDTRANS_SERVER_KEY` secret and compares constant-time. Nothing else is trusted — an unsigned or mismatched request answers **401** and provisions nothing.
 4. **Idempotency:** Midtrans retries non-2xx responses; the server dedups by `transaction_id` (in-memory) and upserts on `midtrans_sub_id` / `midtrans_order_id`, so replays are no-ops.
-5. **Sandbox vs production:** the sandbox dashboard sends test notifications signed with the sandbox key — point the sandbox webhook at the same URL and the server answers 401 unless `MIDTRANS_SERVER_KEY` is the matching sandbox key. Test end-to-end in sandbox first (§11.7), then flip `MIDTRANS_SERVER_KEY`/`MIDTRANS_SNAP_URL` to production values.
+5. **Checkout intents are canonicalized on read** (tier/bundle/status case and padding, `monthly`/`yearly` period vocabulary, `49000.00`-style amount formatting), so a hand-written `midtrans_checkout_intents` rescue row for a genuinely paid no-intent order compares like with like. An intent naming an unknown tier/period or a zero/non-integer amount is refused (500, provisions nothing) even when the notification echoes it faithfully.
+6. **Sandbox vs production:** the sandbox dashboard sends test notifications signed with the sandbox key — point the sandbox webhook at the same URL and the server answers 401 unless `MIDTRANS_SERVER_KEY` is the matching sandbox key. Test end-to-end in sandbox first (§11.7), then flip `MIDTRANS_SERVER_KEY`/`MIDTRANS_SNAP_URL` to production values.
 
 ---
 
@@ -492,7 +493,21 @@ the callback redirects to the loopback listener with
 registration, or code is created (the callback state is spent, so a
 reactivated account restarts), and consume answers 403 before the code is
 taken, preserving it for reactivation inside the TTL; a flow that would
-create a fresh account is not refused. `/license/attest` with no signing key configured
+create a fresh account is not refused. The web Google callback applies the
+same non-active refusal before identity resolution (plus a post-resolve
+re-check before minting): a suspended/revoked tenant is redirected to login
+with `?oauth=account_not_active` and gains no identity link, no
+email-verified flip (which would clear the password hash), no `last_login`
+touch and no exchange code; a flow naming no existing tenant is a fresh
+signup and proceeds, and an identity-store failure answers the generic
+`failed` redirect, minting nothing. Pending exchange codes are purged
+wherever sessions are killed — admin revoke, admin email rename (a
+phone-only edit does not), password reset and tenant erasure drop every
+pending code for the tenant, and password change drops every code except
+those minted by the surviving session (empty-origin Google codes never
+survive it) — so a code minted before revocation cannot resurrect on
+reactivation inside its 30-second TTL; other tenants' codes are untouched.
+`/license/attest` with no signing key configured
 answers a plain 500 `could not sign` rather than panicking into router
 recovery. The signed CRL pages all revoked keys/tenants/devices (5000 rows/page, no truncation cap) and never populates entry `reason` — internal key notes are not published.
 
@@ -911,6 +926,7 @@ curl -X POST https://license.kasir.mu/api/v1/midtrans/snap \
 |---|---|
 | No/malformed `Authorization` | `401 {"error":"missing or invalid session token"}`
 | Expired/unknown session | `401 {"error":"invalid or expired session"}`
+| Suspended/revoked tenant (session issued while active) | `401 {"error":"invalid or expired session"}` — status rechecked at checkout; no checkout intent recorded, no Snap call |
 | Tier/period not in the map | `400 {"error":"tier "pro" (weekly, bundle=) is not mapped in MIDTRANS_PRICE_TIERS"}`
 | Disallowed `Origin` header (browser only) | `403 {"error":"origin not allowed"}`
 | Midtrans unreachable / wrong server key | `502 {"error":"checkout provider error"}` + server log `midtrans snap: token creation failed`

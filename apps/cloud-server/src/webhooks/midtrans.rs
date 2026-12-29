@@ -40,7 +40,8 @@ pub(super) struct MidtransNotification {
     #[allow(dead_code)]
     transaction_id: Option<String>,
     /// Lifecycle status: `pending`, `authorize`, `capture`, `settlement`,
-    /// `expire`, `cancel`, `refund`, `void`.
+    /// `expire`, `cancel`, `refund`, `partial_refund`, `chargeback`,
+    /// `partial_chargeback`, `void`.
     transaction_status: String,
     /// Numeric status code as sent (part of the signed preimage). The
     /// wire name is `status_code`; this struct previously read a
@@ -206,8 +207,10 @@ pub(super) async fn midtrans_webhook_handler(
         })));
     }
 
-    // The mirror image: `refund`/`void` are TERMINAL once recorded, so
-    // the unsigned status must not mint them from a notification whose
+    // The mirror image: `refund`/`partial_refund`/`chargeback`/
+    // `partial_chargeback`/`void` are TERMINAL
+    // once recorded, so the unsigned status must not mint them from a
+    // notification whose
     // SIGNED code says something else. A genuine pending (201) or
     // expire (203) notification flipped to `refund` would otherwise
     // poison the ledger and the later genuine settlement would be
@@ -216,7 +219,13 @@ pub(super) async fn midtrans_webhook_handler(
     // is ignored without touching the ledger. (A flipped copy of the
     // settlement notification itself is indistinguishable — same
     // signed fields — and stays the named fail-closed residual.)
-    if (status == "refund" || status == "void") && status_code != "200" {
+    if (status == "refund"
+        || status == "partial_refund"
+        || status == "chargeback"
+        || status == "partial_chargeback"
+        || status == "void")
+        && status_code != "200"
+    {
         tracing::warn!(
             order_id = %event.order_id,
             transaction_status = %status,
@@ -266,7 +275,12 @@ pub(super) async fn midtrans_webhook_handler(
             })));
         }
         if is_terminal_ledger_status(&entry.status) {
-            if entry.status == "refund" || entry.status == "void" {
+            if entry.status == "refund"
+                || entry.status == "partial_refund"
+                || entry.status == "chargeback"
+                || entry.status == "partial_chargeback"
+                || entry.status == "void"
+            {
                 // Out-of-order money-back: the payment was returned before
                 // this settlement notification arrived. Never finalize;
                 // the ledger row stays as the reconciliation record.
@@ -396,20 +410,25 @@ fn signed_amount_matches_ledger(event: &MidtransNotification, entry: &LedgerEntr
 
 /// The terminal ledger statuses a redelivery must not move a row out of:
 /// the two settled statuses, `amount_mismatch` (the incident record that
-/// must survive for manual reconciliation), and `refund`/`void` (the
-/// money went back to the customer). Notifications can arrive out of
-/// order, so a `refund`/`void` recorded before the delayed `settlement`
-/// notification must win: finalizing on that settlement would complete
-/// the sale and deduct stock for a payment that was returned.
-/// `partial_refund` is deliberately NOT terminal — most of the money
-/// stayed and the sale should still complete; neither are
-/// `expire`/`cancel`/`pending`, where a later signed settlement is
-/// late-paid money that did arrive. This is one of the two places that
-/// set lives; `mark_status`'s SQL guard is the other, and they must
+/// must survive for manual reconciliation), and
+/// `refund`/`partial_refund`/`chargeback`/`partial_chargeback`/
+/// `void` (money went back to the customer). Notifications can
+/// arrive out of order, so a money-back
+/// status recorded before the delayed `settlement` notification must
+/// win: finalizing on that settlement would complete the sale at
+/// the full gross and deduct full stock even though some or all of
+/// the payment was returned — the same net-kept rule the
+/// Stripe/Square refund gates apply to a partial refund. Neither
+/// `expire`/`cancel`/`pending` are terminal, where a later signed
+/// settlement is late-paid money that did arrive. This is one of the
+/// two places that set lives; `mark_status`'s SQL guard is the other, and they must
 /// agree (see `midtrans_ledger`).
 fn is_terminal_ledger_status(status: &str) -> bool {
     is_settlement_status(status)
         || status == "amount_mismatch"
         || status == "refund"
+        || status == "partial_refund"
+        || status == "chargeback"
+        || status == "partial_chargeback"
         || status == "void"
 }

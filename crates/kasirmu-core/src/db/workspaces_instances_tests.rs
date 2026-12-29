@@ -86,3 +86,107 @@ fn list_workspaces_falls_through_to_role_types_when_no_assignment_exists() {
         "role-type fallback must still grant the role's allowed types"
     );
 }
+
+/// A trashed role grants no workspace types: the phase-3 fallback is a
+/// role grant, so it dies with the role. An explicit user assignment is
+/// the USER's grant, not the role's, and survives.
+#[test]
+fn trashed_role_grants_no_workspace_types_but_explicit_assignment_survives() {
+    let store_db = migrations::fresh_db();
+    let (store, conn) = fresh(&store_db);
+    // Positive control: role-type fallback lists the KDS instance and
+    // verify_instance_access admits it.
+    assert_eq!(
+        store
+            .list_workspaces("role-test", Some("user-1"), "default")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .verify_instance_access("role-test", "user-1", "default-kds", "default")
+            .unwrap()
+    );
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-test'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store
+            .list_workspaces("role-test", Some("user-1"), "default")
+            .unwrap()
+            .is_empty(),
+        "a trashed role's type grant lists nothing"
+    );
+    assert!(
+        !store
+            .verify_instance_access("role-test", "user-1", "default-kds", "default")
+            .unwrap(),
+        "a trashed role's type grant admits nothing"
+    );
+    // Explicit assignment is not a role grant: it still admits.
+    conn.execute(
+        "INSERT INTO user_workspace_instances (user_id, instance_id, is_default)
+         VALUES ('user-1', 'default-store-pos', 0)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store
+            .verify_instance_access("role-test", "user-1", "default-store-pos", "default")
+            .unwrap(),
+        "explicit user assignment survives the role trash"
+    );
+    assert_eq!(
+        store
+            .list_workspaces("role-test", Some("user-1"), "default")
+            .unwrap()
+            .iter()
+            .map(|d| d.instance_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["default-store-pos"]
+    );
+}
+
+/// The management bypass is a role grant too: a trashed bypass role
+/// (crafted/sync-applied; presets cannot be trashed through the door)
+/// lists and admits nothing through the bypass arm.
+#[test]
+fn trashed_bypass_role_grants_no_workspace_bypass() {
+    let store_db = migrations::fresh_db();
+    let (store, conn) = fresh(&store_db);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-owner', 'Owner', 'Owner', '[\"*\"]', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         UPDATE users SET role_id = 'role-owner' WHERE id = 'user-1';",
+    )
+    .unwrap();
+    assert_eq!(
+        store
+            .list_workspaces("role-owner", Some("user-1"), "default")
+            .unwrap()
+            .len(),
+        2,
+        "positive control: live bypass role lists every instance"
+    );
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store
+            .list_workspaces("role-owner", Some("user-1"), "default")
+            .unwrap()
+            .is_empty(),
+        "a trashed bypass role lists nothing"
+    );
+    assert!(
+        !store
+            .verify_instance_access("role-owner", "user-1", "default-kds", "default")
+            .unwrap(),
+        "a trashed bypass role admits nothing"
+    );
+}

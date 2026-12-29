@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -255,10 +254,12 @@ func findOrCreateEnterpriseTenant(app core.App, e *core.RequestEvent, email stri
 }
 
 // generateEnterpriseTrialKey creates a license key in the format
-// OZ-ENTR-XXXXX-XXXXX where X is alphanumeric. The prefix makes
+// OZ-ENTR-XXXXX-XXXXXXXXXXX where X is alphanumeric. The prefix makes
 // enterprise trial keys visually distinguishable from paid keys.
 //
-// LSE-17: the characters come from crypto/rand — the previous
+// LSE-17: the characters come from the shared randRead CSPRNG seam
+// (crypto/rand in production, the same seam every sibling minter
+// uses) — the previous
 // implementation derived each byte from time.Now().UnixNano()%32 with a
 // time.Sleep(1) in between, i.e. clock jitter rather than entropy. These
 // keys mint 30-day enterprise trials, so a predictable keyspace would let
@@ -269,8 +270,8 @@ func findOrCreateEnterpriseTenant(app core.App, e *core.RequestEvent, email stri
 func generateEnterpriseTrialKey() string {
 	const charset = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // no I/O/0/1 to avoid ambiguity
 	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
-		log.Fatalf("crypto/rand.Read failed: %v — cannot generate secure trial key", err)
+	if _, err := randRead(raw); err != nil {
+		log.Fatalf("randRead failed: %v — cannot generate secure trial key", err)
 	}
 	key := make([]byte, 16)
 	for i := range raw {

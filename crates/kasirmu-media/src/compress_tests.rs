@@ -33,13 +33,14 @@ fn jpeg_compress_produces_valid_output() {
 }
 
 #[test]
-fn higher_quality_is_larger_or_equal() {
+fn higher_quality_is_strictly_larger() {
     let src = source_image();
     let low = compress(&src, ImageFormat::Jpeg, Quality::Low).unwrap();
     let high = compress(&src, ImageFormat::Jpeg, Quality::High).unwrap();
-    // Quality 90 ≥ quality 65 in size (strictly greater on this gradient).
+    // Quality 90 > quality 65 in size on this gradient. Strict, so a
+    // fixed-quality encoder mutant (ignoring the preset) fails here.
     assert!(
-        high.len() >= low.len(),
+        high.len() > low.len(),
         "high={} low={}",
         high.len(),
         low.len()
@@ -187,4 +188,26 @@ fn jpeg_output_keeps_source_dimensions_and_format() {
     assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Jpeg);
     let decoded = image::load_from_memory(&out).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (100, 100));
+}
+
+#[test]
+fn png_and_webp_preserve_alpha_exactly() {
+    // Mutation survivors: encoding PNG/WebP from an RGB frame passed
+    // because every fixture was opaque. A translucent logo pixel must
+    // keep its alpha through both lossless formats.
+    let frame = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([200, 30, 60, 128]),
+    ));
+    for format in [ImageFormat::Png, ImageFormat::WebP] {
+        let out = compress_img(&frame, format, Quality::Medium).unwrap();
+        let decoded = image::load_from_memory(&out).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (4, 4), "{format:?}");
+        assert_eq!(
+            decoded.to_rgba8().get_pixel(0, 0).0,
+            [200, 30, 60, 128],
+            "{format:?} must preserve alpha"
+        );
+    }
 }

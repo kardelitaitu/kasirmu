@@ -5,6 +5,8 @@
 
 use super::*;
 
+use proptest::prelude::*;
+
 // ── LoyaltyTier ─────────────────────────────────────────────────
 
 #[test]
@@ -419,4 +421,87 @@ fn lifetime_spend_reversal_delta_telescopes_exactly() {
         lifetime_spend_reversal_delta(Some(i64::MAX), 1_000, 1, 0),
         i64::MAX
     );
+}
+
+#[test]
+fn loyalty_reversal_delta_nonpositive_cumulative_and_overflow() {
+    // A non-positive cumulative refund reverses nothing even when a
+    // prior reversal is already recorded: the delta must not go
+    // negative and credit points back (mutation pin: `<= 0` -> `< 0`
+    // returned `Some(-5)` for the first case).
+    assert_eq!(loyalty_reversal_delta(10, 0, 100, 5), Some(0));
+    assert_eq!(loyalty_reversal_delta(10, -5, 100, 5), Some(0));
+    // The share cap binds even at the extreme: an over-refund of a
+    // maximal award reverses exactly the award (the capped target
+    // always fits i64), never a wrapped or doubled deduction. The
+    // exact-fit boundary reverses the whole award too.
+    assert_eq!(loyalty_reversal_delta(i64::MAX, 2, 1, 0), Some(i64::MAX));
+    assert_eq!(loyalty_reversal_delta(i64::MAX, 1, 1, 0), Some(i64::MAX));
+}
+
+#[test]
+fn lifetime_spend_reversal_delta_negative_prior_and_raw_floor() {
+    // A negative prior cumulative (corrupt rows) clamps to zero, so a
+    // full refund reverses exactly the accrued base and never more
+    // (mutation pin: dropping the clamp's lower bound reversed
+    // 19_999 of a 10_000 base here).
+    assert_eq!(
+        lifetime_spend_reversal_delta(Some(10_000), 100, 100, -100),
+        10_000
+    );
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), -50, 100, 0), 0);
+    // The no-denominator branch floors at zero too: a prior beyond
+    // the cumulative reverses nothing rather than crediting lifetime
+    // spend back (mutation pin: removing that branch's `max(0)`).
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), 20, 0, 70), 0);
+    assert_eq!(lifetime_spend_reversal_delta(None, 20, -100, 70), 0);
+}
+
+#[test]
+fn loyalty_reversal_never_exceeds_the_award() {
+    // Over-refund (cumulative refunded beyond the sale total, e.g.
+    // duplicate refunds applied from two terminals) caps at the award,
+    // exactly as the lifetime-spend twin caps at the accrued base:
+    // the parts of a reversal must never sum past the whole.
+    assert_eq!(loyalty_reversal_delta(10, 200, 100, 0), Some(10));
+    assert_eq!(loyalty_reversal_delta(10, 200, 100, 4), Some(6));
+    // A prior reversal already beyond the cumulative target (corrupt
+    // rows) reverses nothing rather than crediting points back.
+    assert_eq!(loyalty_reversal_delta(10, 50, 100, 8), Some(0));
+    // A corrupt negative prior reversal cannot inflate the delta
+    // past the award either.
+    assert_eq!(loyalty_reversal_delta(10, 100, 100, -5), Some(10));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Partition conservation: refunding a sale in any pieces (the
+    /// last piece may over-refund past the sale total) reverses
+    /// points piece by piece whose sum is exactly the cumulative
+    /// half-up share of the award capped at the award itself, each
+    /// delta non-negative, so no partition creates or loses a point.
+    #[test]
+    fn loyalty_reversal_partition_conserves_award(
+        earned in 0_i64..=10_000,
+        sale_total in 1_i64..=100_000,
+        pieces in prop::collection::vec(0_i64..=60_000, 1..=8),
+    ) {
+        let mut cumulative: i64 = 0;
+        let mut reversed: i64 = 0;
+        for piece in &pieces {
+            cumulative += piece;
+            let delta = loyalty_reversal_delta(earned, cumulative, sale_total, reversed)
+                .expect("bounded inputs cannot overflow");
+            prop_assert!(delta >= 0, "delta never credits points back: {delta}");
+            reversed += delta;
+            prop_assert!(reversed <= earned, "parts never exceed the award");
+        }
+        // Independent i128 oracle: half-up share of the capped
+        // cumulative refund.
+        let capped = i128::from(cumulative.min(sale_total));
+        let expected = (2 * i128::from(earned) * capped + i128::from(sale_total))
+            / (2 * i128::from(sale_total));
+        prop_assert_eq!(i128::from(reversed), expected, "partition telescopes");
+    }
 }

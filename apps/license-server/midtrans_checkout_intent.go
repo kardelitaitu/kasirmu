@@ -168,7 +168,16 @@ func createMidtransCheckoutIntent(app core.App, orderID, tenantID, tier, period,
 
 // findMidtransCheckoutIntent loads the intent for an order_id, or
 // (nil, nil) when none exists — absence is a policy decision for the
-// caller (see the file header), not an error.
+// caller (see the file header), not an error. The returned intent is
+// canonicalized on read (tier/bundle/status case and padding, website
+// period vocabulary, Midtrans ".00" amount formatting): checkout writes
+// canonical rows, but the documented operator remedy for a genuinely
+// paid no-intent order is a hand-written row, and that row must compare
+// like with like — a monthly rescue row must not read as an unknown
+// period (year-default expiry) or refuse on amount formatting alone.
+// Canonicalization never invents values: an unknown tier/period or a
+// non-integer amount survives to verifyAgainstNotification, which
+// refuses it.
 func findMidtransCheckoutIntent(app core.App, orderID string) (*midtransCheckoutIntent, error) {
 	if strings.TrimSpace(orderID) == "" {
 		return nil, nil
@@ -189,12 +198,12 @@ func findMidtransCheckoutIntent(app core.App, orderID string) (*midtransCheckout
 		RecordID: rec.Id,
 		OrderID:  rec.GetString("order_id"),
 		TenantID: rec.GetString("tenant_id"),
-		Tier:     rec.GetString("tier_key"),
-		Period:   rec.GetString("period"),
-		Bundle:   rec.GetString("bundle_id"),
-		Amount:   rec.GetString("gross_amount"),
-		Status:   rec.GetString("status"),
-		TxnID:    rec.GetString("transaction_id"),
+		Tier:     strings.ToLower(strings.TrimSpace(rec.GetString("tier_key"))),
+		Period:   normalizeBillingPeriod(rec.GetString("period")),
+		Bundle:   strings.ToLower(strings.TrimSpace(rec.GetString("bundle_id"))),
+		Amount:   normalizeMidtransAmount(rec.GetString("gross_amount")),
+		Status:   strings.ToLower(strings.TrimSpace(rec.GetString("status"))),
+		TxnID:    strings.TrimSpace(rec.GetString("transaction_id")),
 	}, nil
 }
 
@@ -207,9 +216,20 @@ func findMidtransCheckoutIntent(app core.App, orderID string) (*midtransCheckout
 // value); "" skips the email check when the tenant row is gone (the
 // caller then fails on the missing tenant anyway).
 func (in *midtransCheckoutIntent) verifyAgainstNotification(n midtransNotification, tenantEmail string) error {
-	if got := normalizeMidtransAmount(n.GrossAmount); got != in.Amount {
+	// The intent itself must be provisionable before it is compared:
+	// an unknown tier/period would silently default quotas/expiry
+	// downstream (free-ish quotas, a year for any period), and a zero
+	// or non-integer amount is not a price anybody sold. Refuse even
+	// when the notification echoes the row faithfully.
+	amount := normalizeMidtransAmount(in.Amount)
+	if amount == "" || strings.IndexFunc(amount, func(r rune) bool { return r < '0' || r > '9' }) >= 0 ||
+		!knownTierKey(in.Tier) || !knownBillingPeriod(in.Period) {
+		return fmt.Errorf("checkout intent for order %s is not provisionable (tier %q period %q amount %q) — rejecting",
+			in.OrderID, in.Tier, in.Period, in.Amount)
+	}
+	if got := normalizeMidtransAmount(n.GrossAmount); got != amount {
 		return fmt.Errorf("gross_amount %q does not match checkout intent amount %q for order %s — rejecting",
-			n.GrossAmount, in.Amount, in.OrderID)
+			n.GrossAmount, amount, in.OrderID)
 	}
 	if cf := strings.TrimSpace(n.CustomField1); cf != "" && cf != in.Tier {
 		return fmt.Errorf("custom_field1 tier %q disagrees with checkout intent tier %q for order %s — rejecting",

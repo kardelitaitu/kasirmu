@@ -649,9 +649,18 @@ impl PaymentProcessor for StripePaymentProcessor {
         Self::verify_refund(&refund, transaction_id, amount.as_ref())?;
         let refunded = Self::to_money(refund.amount, &refund.currency)?;
 
+        // Only a succeeded refund is money returned (Square twin): an
+        // unconfirmed refund is Issued, not Confirmed, so a
+        // phase-checking caller does not book money Stripe may
+        // still fail to return.
+        let confirmed = refund.status == "succeeded";
         Ok(PaymentResult {
-            success: refund.status == "succeeded",
-            phase: PaymentPhase::Confirmed,
+            success: confirmed,
+            phase: if confirmed {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(refund.id),
             auth_code: None,
             amount_charged: refunded,

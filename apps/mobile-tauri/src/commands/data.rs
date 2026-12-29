@@ -173,3 +173,7 @@ pub async fn export_data_without_session(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "data_tests.rs"]
+mod tests;

@@ -1893,3 +1893,157 @@ fn format_money_prints_each_table_currency_symbol_not_a_dollar() {
         );
     }
 }
+
+// ── Mutation-survivor pins (Coding Agent #3, 2026-12-29) ──
+// Manual mutants that the suite above did not kill; each assertion
+// below is the exact behaviour/bytes the mutant changed.
+
+#[test]
+fn truncate_at_two_cells_keeps_one_character_plus_ellipsis() {
+    assert_eq!(truncate("abc", 2), "a\u{2026}");
+    assert_eq!(truncate("abc", 1), "\u{2026}");
+    assert_eq!(truncate("ab", 2), "ab");
+}
+
+#[test]
+fn zero_discount_service_and_tip_print_no_rows() {
+    // Some(0) is "no adjustment", like None: a DISCOUNT:/SERVICE:/TIP:
+    // row reading 0.00 would be an empty row on the customer copy.
+    let mut r = sample_receipt();
+    r.discount = Some(usd_money(0));
+    r.service_charge = Some(usd_money(0));
+    r.tip = Some(usd_money(0));
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+    assert!(!text.contains("DISCOUNT:"), "{text}");
+    assert!(!text.contains("SERVICE:"), "{text}");
+    assert!(!text.contains("TIP:"), "{text}");
+}
+
+#[test]
+fn paper_widths_are_exactly_32_and_48_cells() {
+    assert_eq!(PaperWidth::Narrow.chars(), 32);
+    assert_eq!(PaperWidth::Standard.chars(), 48);
+    for (paper, cells) in [(PaperWidth::Narrow, 32usize), (PaperWidth::Standard, 48)] {
+        let cfg = ReceiptConfig {
+            paper_width: paper,
+            ..default_config()
+        };
+        let data = format_sales_receipt(&sample_receipt(), &cfg);
+        let text = String::from_utf8_lossy(&data);
+        let separator = text
+            .lines()
+            .map(strip_esc)
+            .find(|line| line.contains('\u{2500}'))
+            .expect("receipt has a separator line");
+        assert_eq!(cell_width(&separator), cells, "separator spans the paper");
+    }
+}
+
+#[test]
+fn item_and_per_line_tax_rows_end_exactly_on_the_margin() {
+    let data = format_sales_receipt(&sample_receipt(), &default_config());
+    let text = String::from_utf8_lossy(&data);
+    let lines: Vec<String> = text.lines().map(strip_esc).collect();
+    let item = lines
+        .iter()
+        .find(|line| line.contains("Milk 2%"))
+        .expect("item row");
+    assert_eq!(
+        item,
+        &format!(
+            "Milk 2%{}1{}3.50{}3.50",
+            " ".repeat(17),
+            " ".repeat(7),
+            " ".repeat(8)
+        )
+    );
+    assert_eq!(cell_width(item), 48);
+    let tax = lines
+        .iter()
+        .find(|line| line.contains("Tax:"))
+        .expect("per-line tax row");
+    assert_eq!(tax, &format!("{}Tax:   0.35", " ".repeat(37)));
+    assert_eq!(cell_width(tax), 48);
+}
+
+#[test]
+fn barcode_payload_is_the_hash_prefixed_receipt_number() {
+    // The date line also prints "#REC-001" as text, so a bare
+    // contains() cannot prove the barcode encodes it: pin the whole
+    // GS k command, length byte included.
+    let cfg = ReceiptConfig {
+        barcode_enabled: true,
+        ..default_config()
+    };
+    let data = format_sales_receipt(&sample_receipt(), &cfg);
+    let mut command = vec![0x1D, 0x6B, 73, 8];
+    command.extend_from_slice(b"#REC-001");
+    assert!(
+        data.windows(command.len()).any(|w| w == command.as_slice()),
+        "GS k must encode #REC-001"
+    );
+}
+
+#[test]
+fn kasbon_slip_at_exactly_zero_remaining_prints_paid_off() {
+    let slip = KasbonSettlementReceipt {
+        store: StoreInfo {
+            name: "Warung".into(),
+            address: "Jl. Sudirman".into(),
+            tax_id: None,
+            tax_id_label: None,
+        },
+        date: "2026-10-21".into(),
+        settlement_number: "PAY-1".into(),
+        customer_name: "Ahmad".into(),
+        customer_phone: None,
+        receivable_reference: None,
+        payment_method: "cash".into(),
+        previous_balance: idr_money(50_000),
+        amount_paid: idr_money(50_000),
+        remaining_balance: idr_money(0),
+        cashier_name: None,
+        note: None,
+    };
+    let text = String::from_utf8_lossy(&format_kasbon_settlement_slip(&slip, &default_config()))
+        .into_owned();
+    assert!(text.contains("*** LUNAS / PAID OFF ***"), "{text}");
+    let date_line = text
+        .lines()
+        .map(strip_esc)
+        .find(|line| line.starts_with("2026-10-21"))
+        .expect("kasbon date line");
+    assert_eq!(cell_width(&date_line), 48, "{date_line:?}");
+    assert!(date_line.ends_with("#PAY-1"), "{date_line:?}");
+
+    let mut still_owed = slip.clone();
+    still_owed.remaining_balance = idr_money(1);
+    let text = String::from_utf8_lossy(&format_kasbon_settlement_slip(
+        &still_owed,
+        &default_config(),
+    ))
+    .into_owned();
+    assert!(!text.contains("LUNAS"), "{text}");
+}
+
+#[test]
+fn wrap_text_keeps_words_that_exactly_fill_the_line() {
+    assert_eq!(wrap_text("hello world", 11), ["hello world"]);
+    assert_eq!(wrap_text("aa bb cc", 5), ["aa bb", "cc"]);
+}
+
+#[test]
+fn date_and_receipt_number_line_ends_exactly_on_the_margin() {
+    // Every other right-aligned row (totals, table number) ends on the
+    // paper margin; the date/#number line landed one cell short, so the
+    // receipt number jagged against the separator above it.
+    let data = format_sales_receipt(&sample_receipt(), &default_config());
+    let text = String::from_utf8_lossy(&data);
+    let line = text
+        .lines()
+        .map(strip_esc)
+        .find(|line| line.starts_with("01 Jan 2026"))
+        .expect("date line");
+    assert_eq!(cell_width(&line), 48, "{line:?}");
+    assert!(line.ends_with("#REC-001"), "{line:?}");
+}

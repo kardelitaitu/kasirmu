@@ -1404,6 +1404,54 @@ fn import_snapshot_overwrites_existing_user() {
 }
 
 #[test]
+fn import_snapshot_never_reactivates_a_trashed_local_user() {
+    // Twin of the core sync_pull pin: the snapshot carries no
+    // deleted_at, so an active snapshot row conflicting with a
+    // locally trashed user used to set is_active = 1 over the
+    // tombstone, manufacturing a trashed-but-active holder.
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_role(&conn, "role-admin");
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, deleted_at) \
+         VALUES ('u-trashed', 'staff-1', 'REAL-LOCAL-HASH', 'Old Display', 'role-admin', 0, \
+                 '2026-12-29T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let snapshot = transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![],
+        tax_rates: vec![],
+        users: vec![transport::SnapshotUser {
+            id: "u-remote".into(),
+            username: "staff-1".into(),
+            display_name: "New Display".into(),
+            role_id: "role-admin".into(),
+            is_active: true,
+            created_at: None,
+            updated_at: None,
+        }],
+    };
+    import_snapshot(&store, &snapshot).unwrap();
+
+    let (active, deleted_at, display, hash): (i64, Option<String>, String, String) = conn
+        .query_row(
+            "SELECT is_active, deleted_at, display_name, pin_hash FROM users WHERE username = 'staff-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        active, 0,
+        "a trashed user must not be reactivated by a pull"
+    );
+    assert_eq!(deleted_at.as_deref(), Some("2026-12-29T00:00:00.000Z"));
+    assert_eq!(display, "New Display", "profile fields still sync");
+    assert_eq!(hash, "REAL-LOCAL-HASH", "the local credential is preserved");
+}
+
+#[test]
 fn import_snapshot_rejects_corrupted_product() {
     // RUST-04: a corrupted row (missing required fields) is rejected at
     // deserialization; a blank name is rejected here before the

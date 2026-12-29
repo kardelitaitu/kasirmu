@@ -1,7 +1,7 @@
 /*
 last audited 25-07-26 by RSA-Agent (modules-inventory slice A: handlers deep read)
 crate: modules-inventory | status: SAFE | lint: CLEAN
-findings: MSL-3 — InventoryStockHandler deduction is tx-safe (error path drops tx, rollback) and BOM-aware. Pattern (2) FIXED in 0ae9a43bb 'fix(inventory): refuse a sale whose recipe row cannot be read' — the old `ings.flatten()` dropped row-level FromSql errors, so an empty list made the code take the simple-product arm and deduct the COMPOSITE while leaving ingredients untouched; every row must now decode (`ingredients.push(i?)`), so an unreadable recipe row refuses the sale and rolls the deduction back. Pinned by an_undecodable_recipe_row_refuses_the_sale_rather_than_mis_deducting (modules/inventory/src/handlers_tests.rs:39). Pattern (1) is DELIBERATE and verified, not pending: the stock_summary writes stay .ok()-swallowed best-effort because stock_summary is a derived cache rebuilt from the movement ledger (rebuild_stock_summary) by the sync daemon (platform/sync/src/daemon_tick.rs, pg_daemon.rs); the authoritative deduction is fail-closed via `UPDATE inventory ... RETURNING qty` + the new_qty>=0 check. UPDATE-RETURNING no-row maps to insufficient-stock error (fail-closed, misleading message)
+findings: MSL-3 — InventoryStockHandler deduction is tx-safe (error path drops tx, rollback) and BOM-aware. Pattern (2) FIXED in 0ae9a43bb 'fix(inventory): refuse a sale whose recipe row cannot be read' — the old `ings.flatten()` dropped row-level FromSql errors, so an empty list made the code take the simple-product arm and deduct the COMPOSITE while leaving ingredients untouched; every row must now decode (`ingredients.push(i?)`), so an unreadable recipe row refuses the sale and rolls the deduction back. Pinned by an_undecodable_recipe_row_refuses_the_sale_rather_than_mis_deducting (modules/inventory/src/handlers_tests.rs:39). Pattern (1) was DELIBERATE best-effort .ok() until the canonical-thin cell was measured: a bound canonical row too thin to absorb the sale makes the nonnegative trigger refuse the summary update, and swallowing that settled the sale with inventory deducted and SUM(stock_summary) unmoved. The summary writes now propagate, so that refusal rolls the whole deduction (and its replay receipt) back; a missing canonical row still updates zero rows (branch-only summary stale until rebuild, recorded residual). UPDATE-RETURNING no-row maps to insufficient-stock error (fail-closed, misleading message)
 next: none | perf: N/A
 */
 //! Event handlers for the Inventory module.
@@ -239,8 +239,13 @@ impl InventoryStockHandler {
                     // update would deduct from every location row and
                     // break SUM(stock_summary) = inventory. This is the
                     // same location-less rule the sync complete-sale
-                    // applier follows.
-                    tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3 AND location_id = ?4", params![qty, now, &product_id, kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID]).ok();
+                    // applier follows. A refused summary update (the
+                    // nonnegative trigger on a bound canonical row too
+                    // thin to absorb the sale) propagates: swallowing
+                    // it settled the sale with inventory deducted and
+                    // SUM(stock_summary) unmoved, diverging the two
+                    // surfaces by the sold quantity.
+                    tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3 AND location_id = ?4", params![qty, now, &product_id, kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID])?;
                     info!(
                         sku,
                         qty = -qty,
@@ -314,7 +319,7 @@ impl InventoryStockHandler {
                 match new_qty {
                     Ok(q) if q >= 0 => {
                         // Canonical-location scoping as in the simple arm.
-                        tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3 AND location_id = ?4", params![deduct_qty, now, &ingredient_product_id, kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID]).ok();
+                        tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3 AND location_id = ?4", params![deduct_qty, now, &ingredient_product_id, kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID])?;
                         info!(
                             sku = ingredient_sku.as_deref().unwrap_or(""),
                             qty = -deduct_qty,

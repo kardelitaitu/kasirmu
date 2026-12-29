@@ -76,7 +76,50 @@ pub const SUPPORTED_SCHEMA_VERSION_PUBLIC: u32 = SUPPORTED_SCHEMA_VERSION;
 #[serde(deny_unknown_fields)]
 struct GrantsFile {
     schema_version: u32,
+    #[serde(deserialize_with = "deserialize_grants_map")]
     grants: HashMap<String, Vec<String>>,
+}
+
+/// Deserialize the grants map refusing a repeated plugin id.
+///
+/// A plain `HashMap` keeps only the last copy of a repeated key, so a
+/// file listing one plugin twice would arm the last permission list
+/// while a reviewer reading the first entry sees a different approval
+/// -- the same ambiguous-identity hole the kasirpkg manifest parser
+/// refuses duplicate JSON keys for, reopened in the approval store.
+/// (Repeated top-level fields already refuse via the derive.)
+fn deserialize_grants_map<'de, D>(deserializer: D) -> Result<HashMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct GrantsMapVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for GrantsMapVisitor {
+        type Value = HashMap<String, Vec<String>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a grants object without duplicate plugin ids")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut grants = HashMap::with_capacity(map.size_hint().unwrap_or(0));
+            while let Some(plugin_id) = map.next_key::<String>()? {
+                if grants.contains_key(&plugin_id) {
+                    return Err(serde::de::Error::custom(format!(
+                        "duplicate key '{plugin_id}' in grants"
+                    )));
+                }
+                let names = map.next_value::<Vec<String>>()?;
+                grants.insert(plugin_id, names);
+            }
+            Ok(grants)
+        }
+    }
+
+    deserializer.deserialize_map(GrantsMapVisitor)
 }
 
 /// Operator-approved permissions, keyed by plugin id.

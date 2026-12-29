@@ -456,3 +456,41 @@ fn content_hash_empty_input_is_the_sha256_empty_vector() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
 }
+
+#[test]
+fn transform_max_side_binds_the_height_side_too() {
+    // Mutation survivor: dropping the height half of the max_side
+    // check passed because every boundary fixture was wider than tall
+    // (the width check fired first). A tall source at the bound is
+    // accepted; one pixel of bound less refuses it.
+    let tall = RgbImage::from_pixel(300, 400, image::Rgb([200u8, 30, 30]));
+    let mut src = Vec::new();
+    tall.write_to(&mut Cursor::new(&mut src), image::ImageFormat::Png)
+        .unwrap();
+
+    for (max_side, accepted) in [(400, true), (399, false)] {
+        let limits = MediaLimits {
+            max_side,
+            ..MediaLimits::default()
+        };
+        let pipeline = MediaPipeline::with_limits(LocalStorage::new("/fixtures/media"), limits);
+        let result = pipeline.transform(
+            "tall.png",
+            &src,
+            CropMode::TrimBorders,
+            None,
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[],
+        );
+        if accepted {
+            let variants = result.unwrap();
+            assert_eq!(variants[0].dimensions, ImageDimensions::new(300, 400));
+        } else {
+            assert!(
+                matches!(result, Err(MediaError::InvalidDimensions(_))),
+                "max_side {max_side} must refuse a 300x400 source"
+            );
+        }
+    }
+}

@@ -960,7 +960,7 @@ pub async fn update_staff_scoped(
                 .query_row(
                     "SELECT is_active FROM users WHERE id = ?1 AND deleted_at IS NULL",
                     rusqlite::params![args.id],
-                    |row| row.get::<_, bool>(0),
+                    |row| row.get::<_, i64>(0).map(|v| v == 1),
                 )
                 .optional()?
                 .is_some_and(|active| !active);

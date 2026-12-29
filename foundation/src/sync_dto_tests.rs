@@ -325,6 +325,15 @@ fn conflict_outcomes_classify_statuses() {
         conflict_list_outcome(500, "plan_required"),
         ConflictListOutcome::Refused(500)
     );
+    // Prose mentioning plan_required cannot flip a structured refusal
+    // into the terminal subscription outcome.
+    assert_eq!(
+        conflict_list_outcome(
+            403,
+            r#"{"error":"forbidden","message":"plan_required for other tenants"}"#
+        ),
+        ConflictListOutcome::Refused(403)
+    );
     assert_eq!(
         conflict_resolve_outcome(200),
         ConflictResolveOutcome::Recorded

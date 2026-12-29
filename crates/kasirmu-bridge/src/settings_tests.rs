@@ -2369,7 +2369,7 @@ async fn scoped_settings_writer_denies_a_settings_edit_holder_out_of_scope() {
     // matches!() on the variant passes either way — proved by mutating this setter
     // back to the unscoped form, which left a variant-only assertion GREEN. The
     // scope-aware path is the one that names the scope:
-    // `crates/kasirmu-core/src/db/staff.rs:322`.
+    // `crates/kasirmu-core/src/db/staff.rs:627`.
     match result {
         Err(BridgeError::PermissionDenied(message)) => assert!(
             message.contains("out of scope"),

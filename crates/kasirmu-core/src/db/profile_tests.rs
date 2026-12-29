@@ -1028,6 +1028,36 @@ fn create_with_profile_tx_veto_closes_staff_limit_race() {
 }
 
 #[test]
+fn create_with_profile_veto_ignores_trashed_but_active_users() {
+    // Mirror of the staff veto pin for the profile door: its literal
+    // count must use the live predicate, or a trashed-but-active row
+    // makes the first live hire look over the Free cap.
+    let conn = migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, permissions) VALUES
+             ('role-staff', 'staff', '[\"sales:view\"]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at)
+             VALUES ('user-trashed', 'trashed', 'h', 'Trashed', 'role-staff', 1,
+                     '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z', '2026-08-02T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(store.count_staff_users().unwrap(), 0);
+    store.arm_creation_quota(QuotaDimension::Staff, SubscriptionTier::Free);
+    store
+        .create_user_with_profile(
+            "dave",
+            "hash",
+            "Dave",
+            "role-staff",
+            &complete_profile(),
+            None,
+        )
+        .expect("first live staff hire fits Free despite the trashed row");
+    assert_eq!(store.count_staff_users().unwrap(), 1);
+}
+
+#[test]
 fn sha256_hex_returns_64_char_hex() {
     let hash = sha256_hex("test");
     assert_eq!(hash.len(), 64);

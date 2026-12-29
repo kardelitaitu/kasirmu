@@ -1,5 +1,5 @@
 /*
-findings: exemplary — MONEY-AUDIT-3 fixes verified intact (CartLine::total fails closed on serde-bypassed qty<=0; discount_amount never masks with .or(Some(zero))); fixed discount capped at the payable floored at zero; negative persisted fixed discount reads as none in both total and discount_amount; debug_assert currency guards for direct-field mutation.
+findings: exemplary — MONEY-AUDIT-3 fixes verified intact (CartLine::total fails closed on serde-bypassed qty<=0; discount_amount never masks with .or(Some(zero))); fixed discount capped at the payable floored at zero; negative persisted fixed discount reads as none in both total and discount_amount; currency-mismatch totals fail closed in every profile.
 next: none | perf: discount folds lines once
 */
 //! Cart and CartLine — the in-memory sale pipeline.
@@ -145,17 +145,12 @@ impl CartLine {
     /// Total for this line: `unit_price * qty`, in minor units.
     /// If [`overridden_price`](Self::overridden_price) is set, uses that instead.
     ///
-    /// # Panics (debug only)
-    ///
-    /// In debug builds, panics if `overridden_price` is set but its currency
-    /// does not match `unit_price.currency`. This guards against direct field
-    /// mutation bypassing [`set_overridden_price`](Self::set_overridden_price).
-    ///
     /// # Errors
     ///
-    /// Returns `None` on `i64` overflow, when `qty <= 0`, or when the
-    /// unit or overridden price is negative. Neither can occur through
-    /// the doors (the constructor asserts `qty > 0`; add-line and
+    /// Returns `None` on `i64` overflow, when `qty <= 0`, when the
+    /// unit or overridden price is negative, or when the overridden
+    /// price's currency differs from the unit price's. None of these
+    /// can occur through the doors (the constructor asserts `qty > 0`; add-line and
     /// price-override refuse a negative price, zero staying a
     /// legitimate comped line), but both CAN occur through `serde`
     /// deserialization of a persisted cart (the fields are public and
@@ -168,19 +163,13 @@ impl CartLine {
     pub fn total(&self) -> Option<Money> {
         if self.qty <= 0
             || self.unit_price.minor_units < 0
-            || self
-                .overridden_price
-                .is_some_and(|price| price.minor_units < 0)
+            || self.overridden_price.is_some_and(|price| {
+                price.minor_units < 0 || price.currency != self.unit_price.currency
+            })
         {
             return None;
         }
         let price = self.overridden_price.unwrap_or(self.unit_price);
-        debug_assert!(
-            price.currency == self.unit_price.currency,
-            "CartLine::total: overridden_price currency ({}) does not match unit_price currency ({})",
-            price.currency,
-            self.unit_price.currency
-        );
         price.checked_mul(self.qty)
     }
 
@@ -381,23 +370,20 @@ impl Cart {
 
     /// Sum of all line totals, minus any discount.
     ///
-    /// # Panics (debug only)
-    ///
-    /// In debug builds, panics if any line's effective currency (unit_price
-    /// or overridden_price) does not match the cart's currency.
-    ///
-    /// Returns `None` on overflow or currency mismatch (both are
-    /// caught by [`Money::checked_add`] in every profile).
+    /// Returns `None` on overflow, on a corrupt line, or when any
+    /// line's unit or overridden price currency differs from the
+    /// cart's -- in every profile, never a panic.
     #[must_use]
     pub fn total(&self) -> Option<Money> {
         let mut acc = Money::zero(self.currency);
         for line in &self.lines {
-            debug_assert!(
-                line.unit_price.currency == self.currency,
-                "Cart::total: line unit_price currency ({}) does not match cart currency ({})",
-                line.unit_price.currency,
-                self.currency
-            );
+            // A foreign-currency line can only arrive past the add_line
+            // door (serde / direct mutation); fail closed rather than
+            // panic in debug or rely on checked_add in release -- an
+            // override in the cart currency would otherwise launder it.
+            if line.unit_price.currency != self.currency {
+                return None;
+            }
             let t = line.total()?;
             acc = acc.checked_add(t)?;
         }
@@ -419,11 +405,6 @@ impl Cart {
 
     /// The discount amount in minor units, or 0 if no discount.
     ///
-    /// # Panics (debug only)
-    ///
-    /// In debug builds, panics if any line's effective currency does not
-    /// match the cart's currency.
-    ///
     /// Returns `None` on overflow, currency mismatch, or a corrupt line
     /// (`qty <= 0` deserialized from a persisted cart) — the same
     /// fail-closed contract as [`Cart::total`](Self::total).
@@ -431,12 +412,13 @@ impl Cart {
     pub fn discount_amount(&self) -> Option<Money> {
         let mut subtotal = Money::zero(self.currency);
         for line in &self.lines {
-            debug_assert!(
-                line.unit_price.currency == self.currency,
-                "Cart::discount_amount: line unit_price currency ({}) does not match cart currency ({})",
-                line.unit_price.currency,
-                self.currency
-            );
+            // A foreign-currency line can only arrive past the add_line
+            // door (serde / direct mutation); fail closed rather than
+            // panic in debug or rely on checked_add in release -- an
+            // override in the cart currency would otherwise launder it.
+            if line.unit_price.currency != self.currency {
+                return None;
+            }
             let t = line.total()?;
             subtotal = subtotal.checked_add(t)?;
         }

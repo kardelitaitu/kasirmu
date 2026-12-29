@@ -196,3 +196,7 @@ fn push_dim_row(
         suspended,
     );
 }
+
+#[cfg(test)]
+#[path = "subscription_tests.rs"]
+mod tests;

@@ -106,6 +106,8 @@ pub const DAILY_REVENUE_SQL: &str = "WITH s AS (
 ///
 /// Returns one row per (store-local week start, currency): gross revenue, sale
 /// count, COGS net of refunded goods, refunds and net revenue.
+/// A range cutting a week counts COGS/refunded cost only for in-range rows,
+/// so the row conserves against the daily sum over the same range.
 ///
 /// Hoisted so the plan test reads the same text the product runs — see
 /// [`DAILY_REVENUE_SQL`] for why the refunds side is nested and for the honest
@@ -120,7 +122,7 @@ pub const WEEKLY_REVENUE_SQL: &str = "WITH s AS (
                          WHERE s2.status = 'completed'
                            AND s2.currency = s1.currency
                            AND DATE(s2.created_at, ?3, '-6 days', 'weekday 1')
-                                = DATE(s1.created_at, ?3, '-6 days', 'weekday 1')) AS cogs
+                                = DATE(s1.created_at, ?3, '-6 days', 'weekday 1') AND DATE(s2.created_at, ?3) BETWEEN ?1 AND ?2) AS cogs
                  FROM sales s1
                  WHERE s1.status = 'completed' AND DATE(s1.created_at, ?3) BETWEEN ?1 AND ?2
                  GROUP BY DATE(s1.created_at, ?3, '-6 days', 'weekday 1'), s1.currency
@@ -144,6 +146,7 @@ pub const WEEKLY_REVENUE_SQL: &str = "WITH s AS (
                              LEFT JOIN products p3 ON p3.id = COALESCE((SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku AND p5.tenant_id = rf3.tenant_id), (SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku))
                              WHERE DATE(rf3.created_at, ?3, '-6 days', 'weekday 1')
                                    = DATE(rf1.created_at, ?3, '-6 days', 'weekday 1')
+                               AND DATE(rf3.created_at, ?3) BETWEEN ?1 AND ?2
                                AND rf3.currency = rf1.currency)) AS rcost_sum
                  FROM refunds rf1
                  WHERE DATE(rf1.created_at, ?3) BETWEEN ?1 AND ?2
@@ -166,6 +169,8 @@ pub const WEEKLY_REVENUE_SQL: &str = "WITH s AS (
 ///
 /// Returns one row per (store-local month, currency): gross revenue, sale
 /// count, COGS net of refunded goods, refunds and net revenue.
+/// A range cutting a month counts COGS/refunded cost only for in-range rows,
+/// so the row conserves against the daily sum over the same range.
 ///
 /// Hoisted so the plan test reads the same text the product runs — see
 /// [`DAILY_REVENUE_SQL`] for why the refunds side is nested and for the honest
@@ -179,7 +184,7 @@ pub const MONTHLY_REVENUE_SQL: &str = "WITH s AS (
                          LEFT JOIN products p2 ON p2.id = COALESCE((SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl2.sku AND p4.tenant_id = s2.tenant_id), (SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl2.sku))
                          WHERE s2.status = 'completed'
                            AND s2.currency = s1.currency
-                           AND strftime('%Y-%m', s2.created_at, ?3) = strftime('%Y-%m', s1.created_at, ?3)) AS cogs
+                           AND strftime('%Y-%m', s2.created_at, ?3) = strftime('%Y-%m', s1.created_at, ?3) AND DATE(s2.created_at, ?3) BETWEEN ?1 AND ?2) AS cogs
                  FROM sales s1
                  WHERE s1.status = 'completed' AND DATE(s1.created_at, ?3) BETWEEN ?1 AND ?2
                  GROUP BY strftime('%Y-%m', s1.created_at, ?3), s1.currency
@@ -203,6 +208,7 @@ pub const MONTHLY_REVENUE_SQL: &str = "WITH s AS (
                              LEFT JOIN products p3 ON p3.id = COALESCE((SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku AND p5.tenant_id = rf3.tenant_id), (SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku))
                              WHERE strftime('%Y-%m', rf3.created_at, ?3)
                                    = strftime('%Y-%m', rf1.created_at, ?3)
+                               AND DATE(rf3.created_at, ?3) BETWEEN ?1 AND ?2
                                AND rf3.currency = rf1.currency)) AS rcost_sum
                  FROM refunds rf1
                  WHERE DATE(rf1.created_at, ?3) BETWEEN ?1 AND ?2

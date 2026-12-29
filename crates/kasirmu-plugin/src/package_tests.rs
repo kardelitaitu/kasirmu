@@ -1603,3 +1603,100 @@ fn archive_with_duplicate_manifest_keys_is_rejected() {
         Some("benign")
     );
 }
+
+#[test]
+fn archive_with_non_object_or_identityless_manifest_is_rejected() {
+    // The archive door claims the manifest validates against the
+    // module manifest schema (id/name/version required strings), but
+    // any JSON value used to open cleanly: a future installer or
+    // reviewer extracting identity from `null`, `[]`, or a numeric
+    // `id` would default/coerce differently per reader, so the
+    // validated plugin and the installed plugin need not agree.
+    let cases: [(&str, &[u8]); 12] = [
+        ("null manifest", b"null"),
+        (
+            "array manifest",
+            b"[{\"id\":\"x\",\"name\":\"X\",\"version\":\"1.0.0\"}]",
+        ),
+        ("string manifest", br#""x""#),
+        ("number manifest", b"42"),
+        ("bool manifest", b"true"),
+        ("empty object", b"{}"),
+        ("missing version", br#"{"id":"x","name":"X"}"#),
+        ("numeric id", br#"{"id":42,"name":"X","version":"1.0.0"}"#),
+        ("null name", br#"{"id":"x","name":null,"version":"1.0.0"}"#),
+        (
+            "object version",
+            br#"{"id":"x","name":"X","version":{"major":1}}"#,
+        ),
+        ("blank id", br#"{"id":"  ","name":"X","version":"1.0.0"}"#),
+        ("empty version", br#"{"id":"x","name":"X","version":""}"#),
+    ];
+    for (label, manifest) in cases {
+        let bytes = build_kasirpkg(&[("manifest.json", manifest)]);
+        let err = KasirpkArchive::from_bytes(&bytes, "shape.kasirpkg")
+            .expect_err("identityless manifest must refuse")
+            .to_string();
+        assert!(
+            err.contains("manifest.json"),
+            "{label}: refusal must name manifest.json, got: {err}"
+        );
+    }
+
+    // Positive control: identity fields plus extra sections stay
+    // legal — this door pins identity shape, not the full schema.
+    let ok = br#"{"id":"x","name":"X","version":"1.0.0","hooks":[{"name":"a"}]}"#;
+    let bytes = build_kasirpkg(&[("manifest.json", ok)]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "ok.kasirpkg")
+        .expect("manifest with identity and extra sections must stay legal");
+    assert_eq!(
+        archive
+            .manifest()
+            .and_then(|m| m.get("id"))
+            .and_then(|v| v.as_str()),
+        Some("x")
+    );
+}
+
+#[test]
+fn archive_manifest_trailing_garbage_bom_deep_nesting_and_escaped_duplicate_refuse() {
+    // Parser-shape pins beside the identity-shape refusal: a second
+    // JSON document, a BOM, nesting past serde_json's recursion
+    // bound, and a duplicate key spelled with a unicode escape
+    // (which decodes to the same key) must all refuse, never parse
+    // as a truncated or first/last-wins manifest.
+    let deep = format!(
+        "{{\"id\":\"x\",\"name\":\"X\",\"version\":\"1.0.0\",\"deep\":{}1{}}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "trailing garbage",
+            br#"{"id":"x","name":"X","version":"1.0.0"} garbage"#.to_vec(),
+        ),
+        (
+            "trailing second document",
+            br#"{"id":"x","name":"X","version":"1.0.0"}{"id":"y"}"#.to_vec(),
+        ),
+        (
+            "bom",
+            b"\xef\xbb\xbf{\"id\":\"x\",\"name\":\"X\",\"version\":\"1.0.0\"}".to_vec(),
+        ),
+        ("deeply nested", deep.into_bytes()),
+        (
+            "escaped duplicate id",
+            br#"{"id":"x","name":"X","version":"1.0.0","\u0069d":"y"}"#.to_vec(),
+        ),
+    ];
+    for (label, manifest) in cases {
+        let bytes = build_kasirpkg(&[("manifest.json", &manifest)]);
+        let err = KasirpkArchive::from_bytes(&bytes, "shape.kasirpkg")
+            .expect_err("malformed manifest shape must refuse")
+            .to_string();
+        assert!(
+            err.contains("manifest.json"),
+            "{label}: refusal must name manifest.json, got: {err}"
+        );
+    }
+}

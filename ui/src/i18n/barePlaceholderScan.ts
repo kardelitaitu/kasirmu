@@ -16,34 +16,62 @@ export interface BarePlaceholderHit {
   ident: string;
 }
 
-/** A placeable holding a bare identifier (no `$` / `-` prefix). */
-const BARE_PLACEHOLDER = /\{\s*([a-zA-Z][\w-]*)\s*\}/g;
+/** A placeable holding a bare identifier (no `$` / `-` prefix), with an
+ *  optional attribute: `{ customer.name }` is a message reference to
+ *  `customer` attribute `name`, not a variable — the dot must not hide
+ *  it from the scan (the runtime renders the literal `{customer}`). */
+const BARE_PLACEHOLDER = /\{\s*([a-zA-Z][\w-]*)(?:\.([\w-]+))?\s*\}/g;
 
-/** Message ids (and the id prefix of each line) in an FTL source. */
-function messageIds(source: string): Set<string> {
-  return new Set([...source.matchAll(/^([\w-]+)\s*=/gm)].map((m) => m[1]!));
+/** Message id → attribute names defined for it. */
+export type KnownMessages = ReadonlyMap<string, ReadonlySet<string>>;
+
+/** The messages (and their attributes) one FTL source defines, via the
+ *  real Fluent parser — a message the parser drops as junk defines
+ *  nothing at runtime either, so it must not excuse a reference. */
+function definedMessages(source: string): Map<string, Set<string>> {
+  const defined = new Map<string, Set<string>>();
+  for (const [id, contract] of messageDeclaredVars(source)) {
+    defined.set(id, new Set(contract.attributes.keys()));
+  }
+  return defined;
 }
 
 /**
  * Find bare-`{}` placeholders in one FTL source. A placeholder whose
- * identifier matches a message defined in the same file is a
- * legitimate message reference and is ignored; anything else is the
- * round-150 defect (renders literally in the real runtime).
+ * identifier matches a message defined in the same file — or in
+ * `knownMessages`, the sibling files production joins into the same
+ * locale bundle (`i18n/index.ts`) — is a legitimate message reference
+ * and is ignored, provided any attribute it names is also defined
+ * (an unknown attribute renders literally, like an unknown message).
+ * Anything else is the round-150 defect (renders literally in the
+ * real runtime).
  */
 export function findBarePlaceholders(
   source: string,
+  knownMessages?: KnownMessages,
 ): Array<{ line: number; ident: string }> {
-  const ids = messageIds(source);
+  const own = definedMessages(source);
   const hits: Array<{ line: number; ident: string }> = [];
   for (const match of source.matchAll(BARE_PLACEHOLDER)) {
     const ident = match[1]!;
+    const attr = match[2];
     // A comment line (column-0 `#`, `##` or `###` in Fluent) renders
     // nothing, so a bare placeholder MENTIONED there — a translator
-    // documenting `{created}` vs `{ $created }` — is not the defect.
+    // documenting `{created}` vs `{  }` — is not the defect.
     const lineStart = source.lastIndexOf('\n', match.index - 1) + 1;
     if (source[lineStart] === '#') continue;
-    if (ids.has(ident)) continue;
-    hits.push({ line: source.slice(0, match.index).split('\n').length, ident });
+    const attrs = own.get(ident) ?? knownMessages?.get(ident);
+    // Attribute sets merge across the bundle: a message defined in
+    // both this file and a sibling contributes both attribute sets.
+    const knownAttrs = new Set([
+      ...(own.get(ident) ?? []),
+      ...(knownMessages?.get(ident) ?? []),
+    ]);
+    if (attrs !== undefined && (attr === undefined || knownAttrs.has(attr))) continue;
+    hits.push({
+      line: source.slice(0, match.index).split('\n').length,
+      ident: attr === undefined ? ident : ident + '.' + attr,
+    });
   }
   return hits;
 }
@@ -122,20 +150,57 @@ export function loadLocalizedSites(): Map<string, LocalizedSite[]> {
   return map;
 }
 
+/** Merge the defined messages of several sources into one bundle map. */
+function mergeDefined(sources: Iterable<string>): Map<string, Set<string>> {
+  const merged = new Map<string, Set<string>>();
+  for (const source of sources) {
+    for (const [id, attrs] of definedMessages(source)) {
+      const existing = merged.get(id);
+      if (existing) for (const attr of attrs) existing.add(attr);
+      else merged.set(id, new Set(attrs));
+    }
+  }
+  return merged;
+}
+
 /**
- * Scan every locale bundle in `src/locales` (both `.ftl` and
- * `.id.ftl`) for bare placeholders. Returns one hit per occurrence,
- * naming the file and line — the caller's `expect(...).toEqual([])`
- * turns a regression into a readable report.
+ * Scan a set of locale sources for bare placeholders, resolving
+ * references against every file of the SAME locale: production joins
+ * each locale’s domain files into one FluentBundle, so a reference
+ * to a sibling file’s message resolves at runtime, while the other
+ * locale’s definitions (a separate bundle) excuse nothing.
  */
-export function scanLocaleFiles(): BarePlaceholderHit[] {
+export function scanLocaleSources(
+  sources: Record<string, string>,
+): BarePlaceholderHit[] {
+  const entries = Object.entries(sources);
+  const byLocale = new Map<boolean, Map<string, Set<string>>>();
+  for (const isId of [false, true]) {
+    byLocale.set(
+      isId,
+      mergeDefined(
+        entries.filter(([path]) => path.endsWith('.id.ftl') === isId).map(([, src]) => src),
+      ),
+    );
+  }
   const hits: BarePlaceholderHit[] = [];
-  for (const [path, source] of Object.entries(loadLocaleSources())) {
-    for (const hit of findBarePlaceholders(source)) {
+  for (const [path, source] of entries) {
+    const known = byLocale.get(path.endsWith('.id.ftl'));
+    for (const hit of findBarePlaceholders(source, known)) {
       hits.push({ file: path, ...hit });
     }
   }
   return hits;
+}
+
+/**
+ * Scan every locale bundle in `src/locales` (both `.ftl` and
+ * `.id.ftl`) for bare placeholders. Returns one hit per occurrence,
+ * naming the file and line — the caller’s `expect(...).toEqual([])`
+ * turns a regression into a readable report.
+ */
+export function scanLocaleFiles(): BarePlaceholderHit[] {
+  return scanLocaleSources(loadLocaleSources());
 }
 
 // ── Localized-vars cross-check (round 164) ───────────────────────

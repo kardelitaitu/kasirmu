@@ -2352,9 +2352,9 @@ fn debug_redacts_credential_fields_but_keeps_the_row_readable() {
 }
 // -- The two date engines: what they really promise ---------------------
 //
-// `lifecycle_state_at` (subscription.rs:1055) and `is_within_grace_period_at`
-// (:708) are PARALLEL implementations over the same fields, and the doc
-// paragraph at :1025 records that it used to claim the two can never disagree
+// `lifecycle_state_at` (subscription.rs:1100) and `is_within_grace_period_at`
+// (:750) are PARALLEL implementations over the same fields, and the doc
+// paragraph at :1070 records that it used to claim the two can never disagree
 // with `effective_tier`.
 //
 // **That claim is false.** The two ask different questions and deliberately
@@ -2849,4 +2849,42 @@ fn a_missing_or_garbage_licence_keeps_the_pos_sellable() {
         gated.enforce_pos_writable().is_ok(),
         "an unverifiable licence must not block selling"
     );
+}
+
+/// The server status verdict is written verbatim from an unsigned
+/// response (`apply_license_verdict_to_cache`), and the revoked checks
+/// already read it case-insensitively. The grace/lifecycle engines
+/// matched exact lowercase, so a verdict spelled `Expired`/`Canceled`
+/// kept the paid tier while `verify_signature_with_crl` treated
+/// `Revoked` as revoked — one verdict, two readings, paid side winning.
+#[test]
+fn server_status_verdict_spelling_variants_still_narrow_the_grant() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-29T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let future = Some("2027-06-01T00:00:00Z".to_string());
+    for (status, state) in [
+        ("Canceled", SubscriptionLifecycleState::Canceled),
+        ("REVOKED", SubscriptionLifecycleState::Revoked),
+        (" Paused ", SubscriptionLifecycleState::Paused),
+        ("Expired", SubscriptionLifecycleState::Expired),
+    ] {
+        let sub = state_sub(SubscriptionTier::Pro, status, future.clone());
+        assert_eq!(sub.lifecycle_state_at(now), state, "status={status:?}");
+        assert!(
+            !sub.is_within_grace_period_at(now),
+            "status={status:?} must never be within grace"
+        );
+        assert_eq!(
+            sub.effective_tier_at(now),
+            SubscriptionTier::Free,
+            "status={status:?} must not keep the paid tier"
+        );
+    }
+    let active = state_sub(SubscriptionTier::Pro, "Active", future);
+    assert_eq!(
+        active.lifecycle_state_at(now),
+        SubscriptionLifecycleState::Active
+    );
+    assert!(active.is_within_grace_period_at(now));
 }

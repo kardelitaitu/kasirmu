@@ -702,3 +702,60 @@ fn money_ceiling_upsert_products_skips_over_ceiling_price_and_keeps_local_copy()
         .unwrap();
     assert_eq!(landed, 1_000_000_000_000, "boundary price lands");
 }
+
+/// A locally trashed user must stay inactive when a snapshot pull
+/// carries the same username as active: the snapshot has no
+/// `deleted_at`, so the conflict arm used to set `is_active = 1`
+/// while leaving the tombstone in place, manufacturing the
+/// trashed-but-active shape every holder gate then has to refuse.
+/// The pull is not a restore door (that would also resurrect the
+/// preserved local PIN), so the tombstone wins on the active flag
+/// while profile fields still sync.
+#[test]
+fn upsert_users_never_reactivates_a_trashed_local_user() {
+    let mut conn = crate::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, permissions) VALUES ('r-staff', 'Staff', '[]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, deleted_at)
+         VALUES ('u-trashed', 'alice', 'REAL-LOCAL-HASH', 'Alice', 'r-staff', 0,
+                 '2026-12-29T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let rows: Vec<SnapshotUser> = serde_json::from_str(
+        r#"[{"id":"u-remote","username":"alice","display_name":"Alice Synced","role_id":"r-staff","is_active":true},
+            {"id":"u-live","username":"bob","display_name":"Bob","role_id":"r-staff","is_active":true}]"#,
+    )
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    assert_eq!(upsert_users(&tx, &rows).unwrap(), 2);
+    tx.commit().unwrap();
+
+    let (active, deleted_at, display, hash): (i64, Option<String>, String, String) = conn
+        .query_row(
+            "SELECT is_active, deleted_at, display_name, pin_hash FROM users WHERE username = 'alice'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        active, 0,
+        "a trashed user must not be reactivated by a pull"
+    );
+    assert_eq!(
+        deleted_at.as_deref(),
+        Some("2026-12-29T00:00:00.000Z"),
+        "the tombstone itself is untouched"
+    );
+    assert_eq!(display, "Alice Synced", "profile fields still sync");
+    assert_eq!(hash, "REAL-LOCAL-HASH", "the local credential is preserved");
+
+    let bob_active: i64 = conn
+        .query_row(
+            "SELECT is_active FROM users WHERE username = 'bob'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bob_active, 1, "a live snapshot user still lands active");
+}

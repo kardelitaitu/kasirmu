@@ -538,6 +538,17 @@ async fn staff_login_with(
     };
     let attempt_device = accepted_device.clone().unwrap_or(host_device);
 
+    // The four refusal arms below differ only in reason and whether an
+    // account resolved; the failure event is built once here so the
+    // arms cannot drift on what a refusal records.
+    let record_failure = |reason: &'static str, user_id: Option<&str>| {
+        record_security_event(
+            &store,
+            &SecurityEvent::login_failed(&username, reason, user_id, Some(&attempt_device)),
+            ctx.debug_upgrade,
+        );
+    };
+
     // Check rate limiter (persistent — survives app restarts).
     // Records the attempt — on success (PIN correct) we clear the
     // counter; on failure the attempt stays recorded.
@@ -563,16 +574,7 @@ async fn staff_login_with(
         // A lockout is the strongest brute-force signal the limiter emits, so
         // it is recorded even though no credential was ever compared. No
         // account resolved at this point, hence the None user id.
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_RATE_LIMITED,
-                None,
-                Some(attempt_device.as_str()),
-            ),
-            ctx.debug_upgrade,
-        );
+        record_failure(SECURITY_REASON_RATE_LIMITED, None);
         return Err(BridgeError::Invalid(format!(
             "Too many attempts. Try again in {retry_after}s."
         )));
@@ -585,16 +587,7 @@ async fn staff_login_with(
         let _ = verifier.verify(&args.pin, DUMMY_PIN_HASH)?;
         // Recorded against the attempted name: an unknown-account probe
         // is reconnaissance and the only identity here is the username.
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_UNKNOWN_USER,
-                None,
-                Some(attempt_device.as_str()),
-            ),
-            ctx.debug_upgrade,
-        );
+        record_failure(SECURITY_REASON_UNKNOWN_USER, None);
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     };
 
@@ -609,16 +602,7 @@ async fn staff_login_with(
         let _ = verifier.verify(&args.pin, DUMMY_PIN_HASH)?;
         // The client still hears the uniform message; the distinction lives
         // only in the audit row, which is where it belongs.
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_INACTIVE,
-                Some(&user.id),
-                Some(attempt_device.as_str()),
-            ),
-            ctx.debug_upgrade,
-        );
+        record_failure(SECURITY_REASON_INACTIVE, Some(&user.id));
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     }
 
@@ -632,16 +616,7 @@ async fn staff_login_with(
             username = %username,
             "staff login: wrong PIN (uniform error returned)"
         );
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_BAD_PIN,
-                Some(&user.id),
-                Some(attempt_device.as_str()),
-            ),
-            ctx.debug_upgrade,
-        );
+        record_failure(SECURITY_REASON_BAD_PIN, Some(&user.id));
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     }
 
@@ -654,6 +629,16 @@ async fn staff_login_with(
     let role = store
         .get_role(&user.role_id)?
         .ok_or_else(|| BridgeError::Internal(format!("role {} not found", user.role_id)))?;
+
+    // Granted keys ride the session so UI gates mirror the backend
+    // registry. A trashed role grants nothing, so it carries no keys
+    // either; the role row still names the session (identity, not a
+    // grant), and a MISSING row above stays an Internal data fault.
+    let permissions = if store.role_is_live(&role.id)? {
+        role.permission_keys()
+    } else {
+        vec![]
+    };
 
     // L3: the device identity is issued here, not accepted from the caller. A
     // registered id is echoed back unchanged (existing pairings keep working);
@@ -687,10 +672,6 @@ async fn staff_login_with(
         &user.id,
         now_ts + picker::PICKER_TICKET_TTL_SECS,
     );
-
-    // Granted keys ride the session so UI gates mirror the backend
-    // registry (wildcards included) instead of role-name strings.
-    let permissions = role.permission_keys();
 
     Ok(StaffLoginResult {
         session: LoginSession {
@@ -958,18 +939,12 @@ pub async fn create_session(
     let (derived_type_key, derived_terminal_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
-        // Live roster row: trashing sets deleted_at but leaves
-        // is_active = 1, and get_user never selects deleted_at, so
-        // instance access alone let a trashed ticket holder mint a
-        // session. Folded into the same uniform denial below, so a
-        // dead account reads identically to no access.
-        let live: bool = db
-            .query_row(
-                "SELECT COUNT(*) > 0 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
-                rusqlite::params![verified_user_id],
-                |row| row.get(0),
-            )
-            .map_err(kasirmu_core::CoreError::from)?;
+        // Live roster row via the core seam: trashing sets deleted_at
+        // but leaves is_active = 1, and get_user never selects
+        // deleted_at, so instance access alone let a trashed ticket
+        // holder mint a session. Folded into the same uniform denial
+        // below, so a dead account reads identically to no access.
+        let live = store.user_is_live(&verified_user_id)?;
         if !live
             || !store.verify_instance_access(
                 &args.role_id,
@@ -1442,10 +1417,10 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
         // clock. Doing so was the exact bypass MSL-32 closed one layer down:
         // `compute_max_ledger_timestamp` propagates its read errors precisely so a
         // failure is not answered with `Utc::now()` (see its MSL-32 note at
-        // `crates/kasirmu-core/src/subscription.rs:599-606`, "the guard would then compare the OS clock
+        // `crates/kasirmu-core/src/subscription.rs:601-608`, "the guard would then compare the OS clock
         // against itself and pass"), and every core caller fails CLOSED on that
         // error — `is_within_grace_period_for_connection` -> `false`,
-        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:1029`;
+        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:1033`;
         // grace at `:733`).
         // The `.unwrap_or_else(|_| Utc::now())` here undid that at the outermost
         // caller, where a tenant with a rolled-back OS clock would never enter the
@@ -1556,10 +1531,18 @@ pub async fn verify_pin(
     let db = ctx.lock_global().await;
     // Wave 5: key the limiter by username (the staff_login bucket); keying
     // by user_id gave this door a second, independent PIN-guess allowance.
+    // Dead = missing, through the core liveness seam, checked before
+    // the credential row is read so a dead account's hash is never
+    // loaded and the limiter is never recorded against it.
+    if !Store::new(&db).user_is_live(&session.user_id)? {
+        return Err(BridgeError::Invalid("user not found".into()));
+    }
     let (username, hash): (String, String) = rusqlite::OptionalExtension::optional(db.query_row(
-        "SELECT username, pin_hash FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
-        rusqlite::params![session.user_id], |row| Ok((row.get(0)?, row.get(1)?)),
-    ))?.ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
+        "SELECT username, pin_hash FROM users WHERE id = ?1",
+        rusqlite::params![session.user_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ))?
+    .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
 
     record_session_pin_attempt(&Store::new(&db), &username)?;
 

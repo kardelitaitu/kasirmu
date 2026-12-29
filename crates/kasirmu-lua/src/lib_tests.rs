@@ -3147,3 +3147,58 @@ fn sandbox_refuses_table_move_with_huge_range() {
         "a move past the hook deadline must abort, got {result:?}"
     );
 }
+
+/// Fuzz-harness contract, shadow arm: a script may legitimately assign
+/// to a removed global name (`io = 1`, `os = nil`). That shadows the
+/// name with the script's own value; it grants no capability, so the
+/// lua_sandbox fuzz target must not assert the name is still nil /
+/// restricted after a SUCCESSFUL load (that assert false-crashes on
+/// `io = 1`). The sound post-load invariant is the failed-load arm:
+/// `load_str` is atomic, so a load that shadows and then errors must
+/// restore the exact sandbox contract.
+#[test]
+fn shadowed_dangerous_globals_grant_no_capability_and_failed_load_restores_contract() {
+    let lua = runtime();
+    lua.load_str("io = 1").unwrap();
+    assert!(matches!(
+        lua.inner().globals().get::<mlua::Value>("io").unwrap(),
+        mlua::Value::Integer(1)
+    ));
+    lua.load_str("os = nil").unwrap();
+    assert!(matches!(
+        lua.inner().globals().get::<mlua::Value>("os").unwrap(),
+        mlua::Value::Nil
+    ));
+
+    // A fresh VM still starts from the real contract: shadowing in one
+    // runtime neither leaks capability nor mutates the sandbox setup.
+    let fresh = runtime();
+    assert!(matches!(
+        fresh.inner().globals().get::<mlua::Value>("io").unwrap(),
+        mlua::Value::Nil
+    ));
+
+    // Failed load after shadowing: atomic restore must bring back the
+    // restricted os table and nil dangerous globals.
+    let lua = runtime();
+    assert!(lua.load_str("io = 1 os = nil error('boom')").is_err());
+    let globals = lua.inner().globals();
+    for name in ["io", "require", "load", "print", "warn", "coroutine"] {
+        assert!(
+            matches!(globals.get::<mlua::Value>(name).unwrap(), mlua::Value::Nil),
+            "dangerous global '{name}' must be restored to nil after a failed load"
+        );
+    }
+    let os_table = match globals.get::<mlua::Value>("os").unwrap() {
+        mlua::Value::Table(t) => t,
+        other => panic!("os must be restored to the restricted table, got {other:?}"),
+    };
+    assert!(!matches!(
+        os_table.get::<mlua::Value>("time").unwrap(),
+        mlua::Value::Nil
+    ));
+    assert!(matches!(
+        os_table.get::<mlua::Value>("execute").unwrap(),
+        mlua::Value::Nil
+    ));
+}

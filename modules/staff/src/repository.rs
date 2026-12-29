@@ -50,19 +50,34 @@ impl<'a> StaffRepository<'a> {
              FROM users WHERE id = ?1",
             rusqlite::params![id],
             |row| {
-                Ok(User {
-                    id: row.get(0)?,
-                    username: row.get(1)?,
-                    pin_hash: row.get(2)?,
-                    display_name: row.get(3)?,
-                    role_id: row.get(4)?,
-                    is_active: row.get::<_, i64>(5)? != 0,
-                    created_at: row.get(6)?,
-                    updated_at: row.get(7)?,
-                })
+                let is_active: i64 = row.get(5)?;
+                Ok((
+                    User {
+                        id: row.get(0)?,
+                        username: row.get(1)?,
+                        pin_hash: row.get(2)?,
+                        display_name: row.get(3)?,
+                        role_id: row.get(4)?,
+                        is_active: is_active == 1,
+                        created_at: row.get(6)?,
+                        updated_at: row.get(7)?,
+                    },
+                    is_active,
+                ))
             },
         )?;
-        Ok(rows.into_iter().next())
+        // Exact booleans only, as on the core projection doors: a stored
+        // value outside {0, 1} is inactive to every `is_active = 1` gate,
+        // so presenting it (pin_hash included) as active would split the
+        // roster/login view from liveness and quota.
+        match rows.into_iter().next() {
+            Some((user, 0 | 1)) => Ok(Some(user)),
+            Some((_, stored)) => Err(StaffError::validation(
+                "is_active",
+                format!("user is_active must be 0 or 1, got {stored}"),
+            )),
+            None => Ok(None),
+        }
     }
 
     /// Retrieve a role by ID.

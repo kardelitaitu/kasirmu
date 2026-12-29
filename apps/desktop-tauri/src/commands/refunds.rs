@@ -93,3 +93,7 @@ pub async fn list_refunds_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "refunds_tests.rs"]
+mod tests;

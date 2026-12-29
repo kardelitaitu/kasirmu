@@ -68,7 +68,11 @@ func tfCovRetain(t *testing.T, app *tests.TestApp, email string, devices []strin
 
 func tfCovAssertBlocked(t *testing.T, app *tests.TestApp, email, device string, want bool, label string) {
 	t.Helper()
-	if got := trialFraudBlocked(app, email, device); got != want {
+	got, err := trialFraudBlocked(app, email, device)
+	if err != nil {
+		t.Errorf("%s: trialFraudBlocked(%q, %q) error = %v, want nil", label, email, device, err)
+	}
+	if got != want {
 		t.Errorf("%s: trialFraudBlocked(%q, %q) = %v, want %v", label, email, device, got, want)
 	}
 }

@@ -66,11 +66,11 @@ pub async fn check_license_status_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<ServerLicenseStatusDto, BridgeError> {
-    // SETTINGS_READ: this door sends the stored api_key to the license
-    // server, writes the verdict cache, and drops every live session on
-    // a revoked verdict — not a session-only read.
+    // SETTINGS_READ on the LIVE roster: this door sends the stored api_key
+    // to the license server, writes the verdict cache, and drops every live
+    // session on a revoked verdict — no trashed-but-active holder triggers it.
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+    ctx.require_permission_live(&session, permissions::SETTINGS_READ)
         .await?;
     check_license_status(ctx).await
 }

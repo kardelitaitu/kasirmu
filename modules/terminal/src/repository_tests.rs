@@ -215,3 +215,31 @@ fn get_terminal_refuses_stored_inexact_device_id() {
         "POS host 1"
     );
 }
+
+/// A stored `is_active` outside {0, 1} must refuse, never read as
+/// active: every writer lands `i64::from(bool)` and the schema has
+/// no CHECK, so a 2 / -1 row is legacy/mirrored material. Reading
+/// any nonzero as active presents a terminal the exact-match
+/// eligibility gates (`is_active = 1`, e.g. stock-transfer
+/// destination) treat as inactive as live — secret included — so
+/// the two doors disagree about whether the terminal may act.
+#[test]
+fn get_terminal_refuses_stored_non_boolean_is_active() {
+    let conn = fresh();
+    for (id, is_active) in [("t-two", 2_i64), ("t-negative", -1_i64)] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', ?3)",
+            rusqlite::params![id, format!("dev-{id}"), is_active],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in ["t-two", "t-negative"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "is_active"),
+            "{id}: expected Validation on is_active, got {err:?}"
+        );
+    }
+}

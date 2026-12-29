@@ -208,7 +208,14 @@ func enforceTrialLock(app core.App, hardwareFingerprint, machineID, tenantID str
 	if tenant, terr := app.FindRecordById("tenants", tenantID); terr == nil {
 		tenantEmail = tenant.GetString("email")
 	}
-	if trialFraudBlocked(app, tenantEmail, fp) {
+	blocked, fraudErr := trialFraudBlocked(app, tenantEmail, fp)
+	if fraudErr != nil {
+		// Fail closed: propagate as a non-denial error so the handler
+		// renders its generic 500 and mints nothing, instead of a
+		// database error silently resetting the lock.
+		return fmt.Errorf("checking retained trial fraud hashes: %w", fraudErr)
+	}
+	if blocked {
 		return &trialLockDenied{
 			code:        "TRIAL_ALREADY_CLAIMED",
 			message:     "A trial has already been claimed for this device. Purchase a license to continue.",
@@ -343,6 +350,16 @@ func registerMachine(app core.App, machineID, tenantID string, checkOwnership bo
 		machine.Set("first_seen_at", time.Now().UTC())
 	} else if checkOwnership && machine.GetString("tenant_id") != tenantID {
 		return true, nil
+	}
+	// Persist the machine_id FIELD alongside the record id: the CRL
+	// (revoked devices) and the device dashboards read the field, so an
+	// id-only row is invisible to revocation. Setting it on every
+	// registration also heals legacy id-only rows on re-activation.
+	// Guarded to the field's ^[a-f0-9]{15}$ pattern — a legacy non-hex
+	// id must still register (seat counting keys on the record id),
+	// with the field left empty rather than failing the save.
+	if fp := normalizeHardwareFingerprint(machineID); len(fp) == 15 {
+		machine.Set("machine_id", fp)
 	}
 	machine.Set("last_seen_at", time.Now().UTC())
 	if err := app.Save(machine); err != nil {
@@ -880,7 +897,13 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 						"hardware_fingerprint": denied.fingerprint,
 					})
 				}
-				return err
+				// Infra failure (e.g. lock store missing): fail closed
+				// with a generic 500 - returning the raw error lets
+				// PocketBase render it as a misleading 404.
+				log.Printf("trial lock check failed for tenant %q: %v", tenantID, err)
+				return e.JSON(http.StatusInternalServerError, map[string]any{
+					"error": "failed to verify trial eligibility; try again shortly",
+				})
 			}
 		}
 

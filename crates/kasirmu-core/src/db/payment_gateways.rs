@@ -54,6 +54,56 @@ pub struct UpsertPaymentGateway {
     pub config_json: String,
 }
 
+/// Refuse a repeated object key at any depth. `serde_json::Value`
+/// keeps only the last copy, so a config carrying two `env` (or
+/// credential) fields would seal verbatim and read as production to a
+/// last-wins parser while a first-wins reader or reviewer sees
+/// sandbox — the ambiguous-identity hole the plugin manifest and
+/// grants parsers already refuse. The same key in different objects
+/// stays legal.
+fn refuse_duplicate_keys(config: &str) -> Result<(), serde_json::Error> {
+    use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+    macro_rules! accept {
+        ($($name:ident $ty:ty),+) => {
+            $(fn $name<E>(self, _: $ty) -> Result<NoDup, E> { Ok(NoDup) })+
+        };
+    }
+    struct NoDup;
+    impl<'de> serde::Deserialize<'de> for NoDup {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = NoDup;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON value without duplicate object keys")
+                }
+                accept!(visit_bool bool, visit_i64 i64, visit_u64 u64, visit_f64 f64, visit_str &str, visit_string String);
+                fn visit_unit<E>(self) -> Result<NoDup, E> {
+                    Ok(NoDup)
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<NoDup, A::Error> {
+                    while seq.next_element::<NoDup>()?.is_some() {}
+                    Ok(NoDup)
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<NoDup, A::Error> {
+                    let mut seen = std::collections::HashSet::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        if !seen.insert(key.clone()) {
+                            return Err(A::Error::custom(format!(
+                                "duplicate key '{key}' in config_json"
+                            )));
+                        }
+                        map.next_value::<NoDup>()?;
+                    }
+                    Ok(NoDup)
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+    serde_json::from_str::<NoDup>(config).map(|_| ())
+}
+
 fn validate_gateway_input(input: &UpsertPaymentGateway) -> Result<(String, String), CoreError> {
     let name = input.name.trim().to_ascii_lowercase();
     if name.is_empty() {
@@ -86,6 +136,10 @@ fn validate_gateway_input(input: &UpsertPaymentGateway) -> Result<(String, Strin
     } else {
         config_raw
     };
+    refuse_duplicate_keys(config_str).map_err(|err| CoreError::Validation {
+        field: "config_json",
+        message: format!("config_json must be valid JSON: {err}"),
+    })?;
     let parsed: serde_json::Value =
         serde_json::from_str(config_str).map_err(|err| CoreError::Validation {
             field: "config_json",
@@ -169,6 +223,30 @@ impl Store<'_> {
         })
     }
 
+    fn query_gateways<P: rusqlite::Params>(
+        &self,
+        sql: &str,
+        params: P,
+    ) -> Result<Vec<PaymentGatewayConfig>, CoreError> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(params, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        rows.map(|item| {
+            let (id, tenant, name, active, raw, created, updated) = item?;
+            decrypt_row(id, tenant, name, active != 0, raw, created, updated)
+        })
+        .collect()
+    }
+
     /// Load a single gateway configuration by name for a tenant.
     pub fn get_payment_gateway(
         &self,
@@ -176,33 +254,12 @@ impl Store<'_> {
         name: &str,
     ) -> Result<Option<PaymentGatewayConfig>, CoreError> {
         let norm_name = name.trim().to_ascii_lowercase();
-        let mut stmt = self.conn.prepare(
-            "SELECT id, tenant_id, name, is_active, config_json, created_at, updated_at
-             FROM payment_gateways
-             WHERE tenant_id = ?1 AND name = ?2",
-        )?;
-        let mut rows = stmt.query(params![tenant_id, norm_name])?;
-        if let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            let tenant: String = row.get(1)?;
-            let row_name: String = row.get(2)?;
-            let active_int: i64 = row.get(3)?;
-            let raw_config: String = row.get(4)?;
-            let created_at: String = row.get(5)?;
-            let updated_at: String = row.get(6)?;
-            let config = decrypt_row(
-                id,
-                tenant,
-                row_name,
-                active_int != 0,
-                raw_config,
-                created_at,
-                updated_at,
-            )?;
-            Ok(Some(config))
-        } else {
-            Ok(None)
-        }
+        let sql = "SELECT id, tenant_id, name, is_active, config_json, created_at, updated_at
+             FROM payment_gateways WHERE tenant_id = ?1 AND name = ?2";
+        Ok(self
+            .query_gateways(sql, params![tenant_id, norm_name])?
+            .into_iter()
+            .next())
     }
 
     /// List all payment gateways configured for a tenant.
@@ -210,38 +267,9 @@ impl Store<'_> {
         &self,
         tenant_id: &str,
     ) -> Result<Vec<PaymentGatewayConfig>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, tenant_id, name, is_active, config_json, created_at, updated_at
-             FROM payment_gateways
-             WHERE tenant_id = ?1
-             ORDER BY name ASC",
-        )?;
-        let rows = stmt.query_map(params![tenant_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-            ))
-        })?;
-
-        let mut results = Vec::new();
-        for item in rows {
-            let (id, tenant, name, active_int, raw_config, created_at, updated_at) = item?;
-            results.push(decrypt_row(
-                id,
-                tenant,
-                name,
-                active_int != 0,
-                raw_config,
-                created_at,
-                updated_at,
-            )?);
-        }
-        Ok(results)
+        let sql = "SELECT id, tenant_id, name, is_active, config_json, created_at, updated_at
+             FROM payment_gateways WHERE tenant_id = ?1 ORDER BY name ASC";
+        self.query_gateways(sql, params![tenant_id])
     }
 
     /// List active payment gateways configured for a tenant.
@@ -249,38 +277,9 @@ impl Store<'_> {
         &self,
         tenant_id: &str,
     ) -> Result<Vec<PaymentGatewayConfig>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, tenant_id, name, is_active, config_json, created_at, updated_at
-             FROM payment_gateways
-             WHERE tenant_id = ?1 AND is_active = 1
-             ORDER BY name ASC",
-        )?;
-        let rows = stmt.query_map(params![tenant_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-            ))
-        })?;
-
-        let mut results = Vec::new();
-        for item in rows {
-            let (id, tenant, name, active_int, raw_config, created_at, updated_at) = item?;
-            results.push(decrypt_row(
-                id,
-                tenant,
-                name,
-                active_int != 0,
-                raw_config,
-                created_at,
-                updated_at,
-            )?);
-        }
-        Ok(results)
+        let sql = "SELECT id, tenant_id, name, is_active, config_json, created_at, updated_at
+             FROM payment_gateways WHERE tenant_id = ?1 AND is_active = 1 ORDER BY name ASC";
+        self.query_gateways(sql, params![tenant_id])
     }
 
     /// Delete a payment gateway configuration by name for a tenant.

@@ -21,9 +21,11 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -303,7 +305,7 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 		// gains no identity link, machine registration, or loopback
 		// code. The state is already spent, so a reactivated account
 		// simply restarts the flow.
-		if refused, err := linkAccountNotActive(app, pending.tenantID, claims); err != nil {
+		if refused, err := identityAccountNotActive(app, pending.tenantID, claims); err != nil {
 			log.Printf("/desktop/link/google/callback: status check failed: %v", err)
 			return linkErrorRedirect(e, pending.redirectURI, "server_error", state)
 		} else if refused {
@@ -360,14 +362,15 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 	}
 }
 
-// linkAccountNotActive reports whether the account this callback would
-// link is not active, mirroring the tenant resolveIdentity would land
+// identityAccountNotActive reports whether the account this callback
+// would resolve to is not active, mirroring the tenant resolveIdentity
+// would land
 // on: the device-proven tenant when the flow claimed one, else the
 // tenant already bound to the Google subject, else — for a verified,
 // non-reserved address — the tenant owning that email. A flow that
 // would create a fresh account names no existing tenant and is not
 // refused here; creation mints an active tenant.
-func linkAccountNotActive(app core.App, claimedTenantID string, claims *oauthIDClaims) (bool, error) {
+func identityAccountNotActive(app core.App, claimedTenantID string, claims *oauthIDClaims) (bool, error) {
 	tenantID := claimedTenantID
 	if tenantID == "" {
 		if existing, err := findIdentity(app, providerGoogle, claims.Subject); err != nil {
@@ -376,8 +379,11 @@ func linkAccountNotActive(app core.App, claimedTenantID string, claims *oauthIDC
 			tenantID = existing.GetString("tenant")
 		} else if claims.EmailVerified && !reservedAdminEmails()[normalizeEmail(claims.Email)] {
 			tenant, err := app.FindFirstRecordByData("tenants", "email", normalizeEmail(claims.Email))
-			if err != nil || tenant == nil {
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && tenant == nil) {
 				return false, nil // no account yet; resolveIdentity creates one
+			}
+			if err != nil {
+				return false, err // a failed read cannot prove no account exists
 			}
 			return tenant.GetString("status") != "active", nil
 		} else {

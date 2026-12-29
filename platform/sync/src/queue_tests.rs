@@ -4303,6 +4303,98 @@ fn a_remote_won_conflict_applies_the_winning_row_locally() {
     );
 }
 
+/// Replay twin of the remote-won winner apply: a winner whose effect
+/// already landed through the pull lane (receipted under
+/// `sale:<id>:deduct`) must not deduct a second time when a push
+/// conflict later presents the same sale as the remote winner under a
+/// fresh item id. The pull lane recognises the effect receipt; the
+/// resolution lane applied the winner unconditionally, so stock was
+/// deducted twice for one sale.
+#[test]
+fn a_remote_won_winner_already_receipted_does_not_deduct_twice() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let payload = r#"{"sale_id":"sale-winner-replay","line_items":[{"sku":"COFFEE","qty":2}]}"#;
+
+    // The sale lands through the pull lane first: 50 -> 48, receipted.
+    let pulled = OfflineQueueItem::new("complete_sale", payload);
+    assert!(queue.apply_remote_atomic(&store, &pulled).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 48);
+
+    // A push conflict then presents the same sale as the remote winner
+    // under a fresh item id. The effect is already receipted, so the
+    // resolution must record the delivery without deducting again.
+    let local = queue.enqueue(&store, "complete_sale", payload).unwrap();
+    let remote = OfflineQueueItem::new("complete_sale", payload);
+    assert_ne!(remote.id, pulled.id);
+    queue
+        .apply_resolution(
+            &store,
+            &ResolvedItem {
+                local: Some(local),
+                remote: Some(remote.clone()),
+                winner: remote.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        48,
+        "one sale deducts exactly once however it is presented"
+    );
+    assert!(
+        store.is_remote_item_applied(&remote.id).unwrap(),
+        "the skipped winner delivery is still receipted"
+    );
+}
+
+/// Effectless twin: a flat `stock.adjusted` winner names no effect
+/// key, so its only replay guard is the item-id receipt. Presenting
+/// the same winner item to a second resolution must not apply the
+/// delta again, while the first resolution still lands it.
+#[test]
+fn a_remote_won_effectless_winner_replayed_by_item_id_applies_once() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let payload = r#"{"sku":"COFFEE","delta":5}"#;
+    let mut remote = OfflineQueueItem::new("stock.adjusted", payload);
+    remote.id = "remote-winner-adj-1".into();
+
+    let local = queue.enqueue(&store, "stock.adjusted", payload).unwrap();
+    queue
+        .apply_resolution(
+            &store,
+            &ResolvedItem {
+                local: Some(local),
+                remote: Some(remote.clone()),
+                winner: remote.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(inventory_qty(&store, "COFFEE"), 55, "the winner lands once");
+
+    let local = queue.enqueue(&store, "stock.adjusted", payload).unwrap();
+    queue
+        .apply_resolution(
+            &store,
+            &ResolvedItem {
+                local: Some(local),
+                remote: Some(remote.clone()),
+                winner: remote,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        55,
+        "the same winner item replayed must not re-apply its delta"
+    );
+}
+
 /// The other half: a winning action with no applier in this build must not turn the
 /// resolution into an error — it is logged and left to the snapshot pull.
 #[test]

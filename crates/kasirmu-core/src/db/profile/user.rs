@@ -155,7 +155,7 @@ impl Store<'_> {
         // the verdict and the user+profile write commit or roll back
         // together. Post-insert because a pre-insert count under WAL would
         // read only its own snapshot. Literal counting predicate of
-        // count_staff_users (active, owner excluded) — the veto must not
+        // count_staff_users (live, owner excluded) — the veto must not
         // disagree with the gate that armed it. An un-armed Store (pre-auth
         // bootstrap) is the legacy un-gated path: take_armed_quota returns
         // None.
@@ -165,7 +165,7 @@ impl Store<'_> {
             .and_then(|t| QuotaDimension::Staff.limit_for(t))
         {
             let current: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id != ?1",
+                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id != ?1",
                 params![crate::builtin_roles::OWNER],
                 |r| r.get(0),
             )?;

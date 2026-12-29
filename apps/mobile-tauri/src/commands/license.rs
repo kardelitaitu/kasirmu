@@ -64,3 +64,7 @@ pub async fn check_license_status_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "license_tests.rs"]
+mod tests;

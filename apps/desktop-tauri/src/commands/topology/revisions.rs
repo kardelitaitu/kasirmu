@@ -100,3 +100,7 @@ pub(crate) fn audit_topology_apply(
     )
     .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "revisions_tests.rs"]
+mod tests;

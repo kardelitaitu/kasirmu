@@ -448,6 +448,99 @@ func handleWebOAuthGoogleStart(app core.App) func(e *core.RequestEvent) error {
 // handleWebOAuthGoogleCallback completes the flow: state checked against both the
 // store and the browser cookie, the code exchanged server-side, the claims validated,
 // the identity resolved, and a one-time F1 code handed to the marketing host.
+// oauthCallbackState validates the callback's provider answer and
+// state round-trip (query, browser cookie, pending store), spending
+// the state. failure is the webOAuthFailure reason, "" on success.
+func oauthCallbackState(e *core.RequestEvent) (code string, pending *oauthPending, failure string) {
+	query := e.Request.URL.Query()
+	// The user declined, or Google reported a problem: land them back on the
+	// login page rather than on a JSON error they cannot act on.
+	if refused := query.Get("error"); refused != "" {
+		log.Printf("/web/oauth/google/callback: provider refused: %s", refused)
+		return "", nil, refused
+	}
+	state := query.Get("state")
+	code = query.Get("code")
+	if state == "" || code == "" {
+		clearOAuthStateCookie(e)
+		return "", nil, "state"
+	}
+	cookie, cookieErr := e.Request.Cookie(oauthStateCookie)
+	if cookieErr != nil || cookie.Value == "" ||
+		subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) != 1 {
+		clearOAuthStateCookie(e)
+		return "", nil, "state"
+	}
+	pending, ok := googleOAuthState.take(state)
+	clearOAuthStateCookie(e)
+	if !ok {
+		// Unknown, expired, or already used — one answer for all three.
+		return "", nil, "state"
+	}
+	return code, pending, ""
+}
+
+// resolveGoogleCallbackTenant exchanges the code, validates the
+// claims, refuses non-active accounts, and resolves the identity.
+// failure is the webOAuthFailure reason, "" with the tenant on success.
+func resolveGoogleCallbackTenant(app core.App, e *core.RequestEvent, clientID, clientSecret, code string, pending *oauthPending) (*core.Record, string) {
+	token, err := exchangeOAuthCode(googleTokenEndpoint, clientID, clientSecret,
+		oauthRedirectURI(e), code, pending.verifier)
+	if err != nil {
+		// The body can carry a redirect_uri or client_id diagnosis; log it, answer
+		// generically so nothing about our configuration reaches the browser.
+		log.Printf("/web/oauth/google/callback: token exchange failed: %v", err)
+		return nil, "failed"
+	}
+	claims, err := validateIDToken(token.IDToken, clientID, time.Now())
+	if err != nil {
+		log.Printf("/web/oauth/google/callback: id_token rejected: %v", err)
+		return nil, "failed"
+	}
+
+	// A non-active account must not complete sign-in: checked
+	// before resolveIdentity so a suspended/revoked tenant gains
+	// no identity link, no email-verified flip (which clears the
+	// password hash), no last_login touch, and no exchange code
+	// (desktop-link precedent). The state is already spent, so a
+	// reactivated account simply restarts the flow. A flow naming
+	// no existing tenant is a fresh signup and proceeds.
+	if refused, err := identityAccountNotActive(app, "", claims); err != nil {
+		log.Printf("/web/oauth/google/callback: status check failed: %v", err)
+		return nil, "failed"
+	} else if refused {
+		return nil, "account_not_active"
+	}
+
+	tenant, outcome, err := resolveIdentity(app, providerGoogle, claims.Subject,
+		claims.Email, claims.EmailVerified, "")
+	if err != nil {
+		log.Printf("/web/oauth/google/callback: resolve failed: %v", err)
+		return nil, "failed"
+	}
+	switch outcome {
+	case IdentityBound, IdentityLinked, IdentityCreated:
+		log.Printf("/web/oauth/google: %s identity for tenant %s (%s)", providerGoogle, tenant.Id, outcome)
+	case IdentityRefusedReserved:
+		return nil, "reserved"
+	case IdentityRefusedUnverified:
+		return nil, "unverified"
+	case IdentityConflict:
+		return nil, "conflict"
+	default:
+		log.Printf("/web/oauth/google/callback: unexpected outcome %q", outcome)
+		return nil, "failed"
+	}
+
+	// Belt to the pre-resolve check: an account suspended between
+	// that check and resolution still earns no code; consume
+	// re-checks before any session is issued.
+	if tenant.GetString("status") != "active" {
+		return nil, "account_not_active"
+	}
+	return tenant, ""
+}
+
 func handleWebOAuthGoogleCallback(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		clientID := strings.TrimSpace(os.Getenv("OZ_GOOGLE_CLIENT_ID"))
@@ -457,65 +550,13 @@ func handleWebOAuthGoogleCallback(app core.App) func(e *core.RequestEvent) error
 				"error": "google sign-in is not configured",
 			})
 		}
-
-		query := e.Request.URL.Query()
-		// The user declined, or Google reported a problem: land them back on the
-		// login page rather than on a JSON error they cannot act on.
-		if refused := query.Get("error"); refused != "" {
-			log.Printf("/web/oauth/google/callback: provider refused: %s", refused)
-			return webOAuthFailure(e, refused)
+		code, pending, failure := oauthCallbackState(e)
+		if failure != "" {
+			return webOAuthFailure(e, failure)
 		}
-		state := query.Get("state")
-		code := query.Get("code")
-		if state == "" || code == "" {
-			clearOAuthStateCookie(e)
-			return webOAuthFailure(e, "state")
-		}
-		cookie, cookieErr := e.Request.Cookie(oauthStateCookie)
-		if cookieErr != nil || cookie.Value == "" ||
-			subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) != 1 {
-			clearOAuthStateCookie(e)
-			return webOAuthFailure(e, "state")
-		}
-		pending, ok := googleOAuthState.take(state)
-		clearOAuthStateCookie(e)
-		if !ok {
-			// Unknown, expired, or already used — one answer for all three.
-			return webOAuthFailure(e, "state")
-		}
-
-		token, err := exchangeOAuthCode(googleTokenEndpoint, clientID, clientSecret,
-			oauthRedirectURI(e), code, pending.verifier)
-		if err != nil {
-			// The body can carry a redirect_uri or client_id diagnosis; log it, answer
-			// generically so nothing about our configuration reaches the browser.
-			log.Printf("/web/oauth/google/callback: token exchange failed: %v", err)
-			return webOAuthFailure(e, "failed")
-		}
-		claims, err := validateIDToken(token.IDToken, clientID, time.Now())
-		if err != nil {
-			log.Printf("/web/oauth/google/callback: id_token rejected: %v", err)
-			return webOAuthFailure(e, "failed")
-		}
-
-		tenant, outcome, err := resolveIdentity(app, providerGoogle, claims.Subject,
-			claims.Email, claims.EmailVerified, "")
-		if err != nil {
-			log.Printf("/web/oauth/google/callback: resolve failed: %v", err)
-			return webOAuthFailure(e, "failed")
-		}
-		switch outcome {
-		case IdentityBound, IdentityLinked, IdentityCreated:
-			log.Printf("/web/oauth/google: %s identity for tenant %s (%s)", providerGoogle, tenant.Id, outcome)
-		case IdentityRefusedReserved:
-			return webOAuthFailure(e, "reserved")
-		case IdentityRefusedUnverified:
-			return webOAuthFailure(e, "unverified")
-		case IdentityConflict:
-			return webOAuthFailure(e, "conflict")
-		default:
-			log.Printf("/web/oauth/google/callback: unexpected outcome %q", outcome)
-			return webOAuthFailure(e, "failed")
+		tenant, failure := resolveGoogleCallbackTenant(app, e, clientID, clientSecret, code, pending)
+		if failure != "" {
+			return webOAuthFailure(e, failure)
 		}
 
 		// The session token itself must never reach a URL: hand the Worker a

@@ -130,3 +130,143 @@ fn void_sale_completed_errors_routes_to_refund_flow() {
     let err = SalesService::void_sale(&conn, &sale.id).unwrap_err();
     assert!(err.to_string().contains("refund flow"));
 }
+
+// ── Void state-machine invariant (exhaustive over SaleStatus) ──
+//
+// Invariant: `void_sale` succeeds exactly from Active, landing in
+// Voided with version bumped once. From every other status it is a
+// Validation refusal on `status` and the persisted sale — status,
+// total, version, and lines — is byte-for-byte the pre-attempt
+// snapshot. A refused void that still wrote (status flip or a
+// version bump) would corrupt money state: a Completed sale voided
+// without a refund erases revenue with no stock/money reversal, and
+// a Pending sale voided skips the Active stage the DAG requires.
+// Existing pins checked the error message for Voided/Completed only
+// and never asserted no-state-change; Pending was untested.
+
+fn seed_sale_in_status(conn: &rusqlite::Connection, status: SaleStatus) -> String {
+    let sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    {
+        let repo = SalesRepository::new(conn);
+        let tx = conn.unchecked_transaction().unwrap();
+        repo.create_sale_tx(&tx, &sale).unwrap();
+        tx.commit().unwrap();
+    }
+    if status != SaleStatus::Pending {
+        SalesRepository::new(conn)
+            .update_sale_status(&sale.id, status)
+            .unwrap();
+    }
+    sale.id
+}
+
+type SaleSnapshot = (SaleStatus, i64, i64, Vec<(String, i64, i64)>);
+
+fn snapshot(conn: &rusqlite::Connection, id: &str) -> SaleSnapshot {
+    let sale = SalesService::get_sale(conn, id).unwrap().unwrap();
+    (
+        sale.status,
+        sale.total.minor_units,
+        sale.version,
+        sale.lines
+            .iter()
+            .map(|l| (l.sku.clone(), l.qty, l.line_total.minor_units))
+            .collect(),
+    )
+}
+
+#[test]
+fn void_sale_exhaustive_status_invariant_no_state_change_on_refusal() {
+    for status in [
+        SaleStatus::Pending,
+        SaleStatus::Active,
+        SaleStatus::Completed,
+        SaleStatus::Voided,
+    ] {
+        let conn = fresh_conn();
+        let id = seed_sale_in_status(&conn, status);
+        let before = snapshot(&conn, &id);
+        assert_eq!(before.0, status);
+
+        let result = SalesService::void_sale(&conn, &id);
+        let after = snapshot(&conn, &id);
+
+        if status == SaleStatus::Active {
+            result.unwrap();
+            assert_eq!(after.0, SaleStatus::Voided);
+            assert_eq!(after.1, before.1, "void must not move money");
+            assert_eq!(after.2, before.2 + 1, "exactly one version bump");
+            assert_eq!(after.3, before.3, "void must not rewrite lines");
+
+            // Repeated void: refused, and the terminal snapshot holds.
+            let err = SalesService::void_sale(&conn, &id).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    SalesError::Validation {
+                        field: "status",
+                        ..
+                    }
+                ),
+                "repeated void must be a status validation refusal, got {err:?}"
+            );
+            assert_eq!(snapshot(&conn, &id), after);
+        } else {
+            let err = result.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    SalesError::Validation {
+                        field: "status",
+                        ..
+                    }
+                ),
+                "void from {status:?} must be a status validation refusal, got {err:?}"
+            );
+            assert_eq!(
+                after, before,
+                "refused void from {status:?} must not change persisted state"
+            );
+        }
+    }
+}
+
+#[test]
+fn void_sale_refunded_stored_status_refused_without_overwrite() {
+    // The schema CHECK permits a stored 'refunded' status that
+    // SaleStatus cannot represent. Voiding such a sale must fail
+    // closed and leave the row untouched, never overwrite a
+    // refunded sale into Voided (which would double-count the
+    // reversal: refund recorded plus sale voided).
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "INSERT INTO sales (id, status, total_minor, line_count, currency, payment_method, \
+         tendered_minor, user_id, created_at, updated_at, discount_percent, discount_label, \
+         subtotal_minor, tax_total_minor) VALUES \
+         ('refunded-sale', 'refunded', 700, 1, 'USD', 'cash', NULL, 'u-1', \
+         '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 0, NULL, 700, 0);",
+    )
+    .unwrap();
+    let row = |conn: &rusqlite::Connection| -> (String, i64, i64) {
+        conn.query_row(
+            "SELECT status, total_minor, version FROM sales WHERE id = 'refunded-sale'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
+    let before = row(&conn);
+
+    let err = SalesService::void_sale(&conn, "refunded-sale").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SalesError::Validation {
+                field: "status",
+                ..
+            }
+        ),
+        "void of refunded sale must fail closed on status, got {err:?}"
+    );
+    assert_eq!(row(&conn), before, "refunded row must not be overwritten");
+}

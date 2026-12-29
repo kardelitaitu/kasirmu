@@ -49,13 +49,15 @@ kafe, dan restoran.</em>
 
 ## Platforms
 
-**Windows 10/11** production-ready · **macOS** pilot (Apple Silicon) ·
+**Windows 10/11** primary pilot platform · **macOS** pilot (Apple Silicon) ·
 **Android tablet** pilot, still in testing · **Linux** developer/operator
 only · **iOS / iPad** out for beta.
 
-v0.0.43 publishes only the unsigned macOS arm64 DMG — no Windows, Android,
-or Linux build is attached, and Gatekeeper will warn on first launch.
-**Current release** | **v0.0.44**
+v0.0.43 is the latest published release and publishes only the unsigned
+macOS arm64 DMG — no Windows, Android, or Linux build is attached, and
+Gatekeeper will warn on first launch. v0.0.44 is in development.
+
+**Current release** | **v0.0.44** (in development; v0.0.43 is the latest published release)
 
 
 ## Pricing
@@ -104,51 +106,69 @@ event is raised for a manager — checkout never blocks.
 ## Engineering
 
 <p align="center">
-  <img src="./assets/engineering-stack.svg" width="920" alt="Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates">
+  <img src="./assets/engineering-stack.svg" width="920" alt="Engineering stack: Tauri v2 shells, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 18,000+ tests, coverage floors, and CI gates">
 </p>
 
-Native Rust core and Tauri v2 shell, React/TypeScript frontend, SQLite on
-each terminal, PostgreSQL as the cloud sync receiver, and a Go licensing
-server. The engineering detail — architecture, commands, verified figures —
-lives in [`README-technical.md`](./README-technical.md) and
+Native Rust core with Tauri v2 shells for desktop and Android tablet, a
+React/TypeScript frontend, SQLite on each terminal, PostgreSQL as the
+cloud sync receiver, and a Go licensing server. Terminals sell offline
+first and sync when a connection returns; registers on the same LAN can
+also work against each other locally. The engineering detail —
+architecture, commands, verified figures — lives in
+[`README-technical.md`](./README-technical.md) and
 [`docs/architecture/`](./docs/architecture/).
 
-- **13,000+ Rust test functions** and **900+ frontend test files**, with
-  per-crate coverage floors enforced in CI
-  ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json);
-  per-crate floors and measurement protocol in that file).
+- **18,000+ Rust test functions** and **1,000+ frontend test files**, with
+  coverage floors enforced in CI: per-crate for Rust
+  ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json)) and
+  per-file (95%) plus total (96%) for the Go licensing server
+  ([`scripts/go-coverage-floors.json`](./scripts/go-coverage-floors.json)).
+  The floors and their measurement protocols live in those files, not in
+  prose that can drift.
 - **Invariants at the type and database layer:** `Money` is an `i64` of
-  minor units, all writes run in explicit transactions, and pre-commit
-  gates check formatting, schema drift, and staged-crate compilation.
+  minor units, never a float; multi-statement writes run in explicit
+  transactions, and a census gate baselines every write site without
+  transaction evidence so a new one cannot land silently. Pre-commit
+  gates grade the materialized commit tree — formatting, schema drift,
+  staged-crate compilation, and identity, holder-liveness, redirect, and
+  write-transaction censuses.
 - **Lua rule engine** for pricing, happy hours, and local tax rules,
-  loaded at startup from `plugins/`; on-disk changes are refused until
-  restart, never applied live.
-- Built by a solo developer working with AI agents, with the emphasis on
-  exhaustive tests and gates rather than generated volume. Repository
-  statistics are published to the [`stats-badge`](https://github.com/kardelitaitu/kasirmu/blob/stats-badge/stats.json) branch on every push to `main`.
+  loaded at startup from `plugins/`; a changed on-disk plugin set is
+  refused until restart, never applied live.
+- Built by a solo developer working with AI agents in parallel lanes,
+  with the emphasis on exhaustive tests and gates rather than generated
+  volume. Repository statistics are published to the [`stats-badge`](https://github.com/kardelitaitu/kasirmu/blob/stats-badge/stats.json) branch on every push to `main`.
 
 ## Status and roadmap
 
 Phases 1–7 of the [20-phase roadmap](./docs/guides/product/ROADMAP.md) are
 delivered: core sales pipeline, security hardening, transaction lifecycle,
 multi-store cloud sync, analytics and i18n, restaurant ecosystem, and the
-zero-compute cloud. Next is Phase 8, a full financial ledger.
+zero-compute cloud. Next is Phase 8, a full financial ledger, not yet
+started.
 
-### Transparent gap disclosure (v0.0.44 current state)
+### Transparent gap disclosure (v0.0.44 in development; v0.0.43 latest published)
 
-- **Platform readiness:** Windows 10/11 is the production-ready build.
-  macOS and the Android tablet APK are pilot platforms — promised to the
-  pilot cohort, not yet production-proven at scale; the Android APK is
-  developed and signed, but still needs more testing before a production
-  promise. Linux has no pilot or merchant-support promise, iOS/iPad is out
-  for beta, and the `kasir` CLI is internal-only. v0.0.43 publishes only
-  the unsigned macOS arm64 DMG (+checksum); Windows, Android and Linux
-  builds are not attached and there is no auto-update in this build.
+- **Platform readiness:** Windows 10/11 is the primary pilot platform;
+  macOS and the Android tablet are also pilot-promised. None is
+  production-proven at scale yet, and signing/notarization is still a
+  pilot-entry gate to meet: no signed Windows/macOS installer and no
+  signed Android APK (sideload or closed track, not Play Store) has been
+  published. Linux is developer/operator only, with no pilot or
+  merchant-support promise; iOS/iPad is out for beta, and the `kasir` CLI
+  is internal-only. v0.0.43 publishes only the unsigned macOS arm64 DMG
+  (+checksum); Windows, Android and Linux builds are not attached and
+  there is no auto-update in that build.
+  Unsigned desktop and Android debug test builds may appear on the
+  rolling `dev-builds` prerelease; they are not pilot builds.
 - **No full accounting ledger yet:** revenue, COGS, gross profit, shift
-  cash tracking, and purchase history exist; chart of accounts and journal
-  entries arrive with Phase 8.
-- **Payments in progress:** Midtrans e-wallet/cards (Plus) and Stripe cards
-  (Pro) are work in progress and not yet enforced; QRIS works today.
+  cash tracking, purchase history, and receivables/payables exist; chart
+  of accounts and double-entry journal entries arrive with Phase 8.
+- **Payments in progress:** QRIS (static and dynamic) works today, free on
+  every plan including Free. In-store Midtrans e-wallet/cards (Plus+) and
+  Stripe cards (Pro+) are not live yet — webhook hardening has landed,
+  tender and tier enforcement have not. Paddle global checkout is
+  disabled and fails safe until it is enabled.
 - **Deferred:** custom cloud report builder and voice checkout.
 
 ## Quick start for developers

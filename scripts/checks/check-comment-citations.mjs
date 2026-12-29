@@ -540,7 +540,10 @@ function selfTest() {
 // Lowered 107 -> 100 on 2026-12-28: the origin/main reconciliation merge
 // measured 100 unresolvable on the merged tree (both sides' citation
 // qualifications combined), so the ratchet banks the improvement.
-const UNRESOLVED_BASELINE = 100;
+// Lowered 100 -> 99 on 2026-12-29: qualifying the bare license.rs
+// citations in subscription.rs to the bridge path resolved two rows
+// while one new row arrived with the branch, netting 99 measured.
+const UNRESOLVED_BASELINE = 99;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

@@ -11,8 +11,9 @@
 //! maps [`BridgeError`](crate::error::BridgeError) back to `AppError` so the wire shape never moves.
 //! Note the deliberate asymmetry preserved from the shell: `open`/`close`
 //! authorize through the scope-aware global-identity gate, but
-//! [`get_active_shift_scoped`](crate::shifts::get_active_shift_scoped) does not gate at all (the session identity
-//! itself scopes the row), and the `get_shift`/`list`/`payout`/`report`
+//! [`get_active_shift_scoped`](crate::shifts::get_active_shift_scoped) names no permission (the session identity
+//! itself scopes the row, but the holder is re-read live), and the
+//! `get_shift`/`list`/`payout`/`report`
 //! family carries the shell's F-017 comments verbatim.
 
 use serde::{Deserialize, Serialize};
@@ -167,7 +168,7 @@ pub async fn open_shift_scoped(
     args: &OpenShiftScopedArgs,
 ) -> Result<ShiftDto, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SHIFTS_OPEN)
+    ctx.require_permission_live(&session, permissions::SHIFTS_OPEN)
         .await?;
 
     let db = conn
@@ -202,7 +203,7 @@ pub async fn close_shift_scoped(
     validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SHIFTS_CLOSE)
+    ctx.require_permission_live(&session, permissions::SHIFTS_CLOSE)
         .await?;
 
     let db = conn
@@ -355,14 +356,17 @@ pub struct CreateCashPayoutArgs {
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`] and [`BridgeError::Core`] on store
-/// errors. Deliberately NOT permission-gated — preserved verbatim from the
-/// shell (the session identity scopes the row).
+/// [`BridgeError::InvalidSession`] for a dead holder and
+/// [`BridgeError::Core`] on store errors. Deliberately NOT
+/// permission-gated (the session identity scopes the row), but the
+/// holder is re-read on the live roster: session revalidation is
+/// windowed, so a trashed/deactivated holder must refuse directly.
 pub async fn get_active_shift_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Option<ShiftDto>, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_holder_live(&session).await?;
 
     let db = conn
         .lock()
@@ -387,7 +391,7 @@ pub async fn list_shifts_scoped(
 ) -> Result<Vec<ShiftDto>, BridgeError> {
     // F-017: cross-shift visibility is manager-tier data.
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::SHIFTS_VIEW_ANY)
+    ctx.require_permission_live(&session, permissions::SHIFTS_VIEW_ANY)
         .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
@@ -421,7 +425,7 @@ pub async fn get_shift_scoped(
 
     // F-017: enforce per-domain permission on this scoped command.
 
-    ctx.require_session_permission(&session, permissions::SHIFTS_VIEW_ANY)
+    ctx.require_permission_live(&session, permissions::SHIFTS_VIEW_ANY)
         .await?;
     let db = conn
         .lock()
@@ -456,7 +460,7 @@ pub async fn create_cash_payout_scoped(
 
     // F-017: enforce per-domain permission on this scoped command.
 
-    ctx.require_session_permission(&session, permissions::PAYMENTS_CASH)
+    ctx.require_permission_live(&session, permissions::PAYMENTS_CASH)
         .await?;
     let db = conn
         .lock()
@@ -488,7 +492,7 @@ pub async fn get_shift_report_scoped(
 
     // F-017: enforce per-domain permission on this scoped command.
 
-    ctx.require_session_permission(&session, permissions::SHIFTS_VIEW_ANY)
+    ctx.require_permission_live(&session, permissions::SHIFTS_VIEW_ANY)
         .await?;
     let db = conn
         .lock()
@@ -564,7 +568,7 @@ pub async fn get_shift_expected_cash_scoped(
     validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SHIFTS_CLOSE)
+    ctx.require_permission_live(&session, permissions::SHIFTS_CLOSE)
         .await?;
 
     let db = conn

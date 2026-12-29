@@ -933,7 +933,7 @@
    "path": "docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md",
    "class": "claims",
    "title": "ADR #21: Sync Conflict Resolution Strategy",
-   "lines": 767,
+   "lines": 769,
    "headings": [
     "ADR #21: Sync Conflict Resolution Strategy",
     "Context",
@@ -1883,7 +1883,7 @@
    "path": "docs/decisions/2026-09-19-adr54-google-sign-in.md",
    "class": "claims",
    "title": "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
-   "lines": 965,
+   "lines": 971,
    "headings": [
     "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
     "1. Context",
@@ -2511,7 +2511,7 @@
    "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
    "class": "claims",
    "title": "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
-   "lines": 209,
+   "lines": 231,
    "headings": [
     "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
     "1. Context",
@@ -2525,9 +2525,10 @@
     "3. Consequences",
     "4. Clarifying decisions (2026-12-25, delegated by owner)",
     "D-CLI - G7.4 stands; cli-package becomes internal-only",
-    "D-PLATFORM - pilot platform matrix, canonical"
+    "D-PLATFORM - pilot platform matrix, canonical",
+    "Amendment 2026-12-29 - narrow G7.2 exception: unsigned dev-builds prerelease"
    ],
-   "keywords": "amplop android any artifact build built cloud cutover desktop entry installs ios key lands macos merchant migration operator option post promised published recovery refund rejected release restore retur schema sideload sideloading signed support unsigned update v1 v2 v3"
+   "keywords": "amplop android any apk artifact built cashier cloud cutover desktop entry installer installs ios kasir key lands macos manual merchant migration operator option pos promised published refund rejected release retur schema sideload sideloading signed support update v1 v2 v3 workflow"
   },
   {
    "path": "docs/decisions/2026-12-25-adr80-phase0-g3-6-sync-canonicality.md",
@@ -2698,7 +2699,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 594,
+   "lines": 626,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2727,7 +2728,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against amplop any app audit auth both cannot carries cashier categories command contract crates dashboard default delivery desktop dev envelope events every exchange full http images install internal invalid inventory json kasirmu kategori list live memos never openapi opname payment pembayaran penjualan plan pos post products produk push rates reference refund register retur returns revision router row sales scope scripts secret served settings signed sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 valid without",
+   "keywords": "against amount amplop any app audit auth both cannot cashier crates created default delivery desktop dev dispute envelope events every exchange full http invalid inventory json kasirmu list live memos money never openapi opname partial payment pembayaran penjualan plan pos post products produk push rates reference refund register retur returns revision router row sales scope scripts secret served settings settlement signed sinkronisasi square src state status stok store sync table tauri tenant toko topology v1 v7 valid without",
    "audited": "2026-12-09"
   },
   {
@@ -2785,7 +2786,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1066,
+   "lines": 1077,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2859,7 +2860,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel card cashier check count create deactivated delete desktop device dinamis directly door entity every gift instance jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi listed live lokasi loyalitas missing name opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied process produk profile quota rate read refused registered requires resolved resume retur revalidation row sale sales scoped server session set sinkronisasi specta src status stock stok store stored table tauri tenant token toko trashed update url user variant workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel card cashier check count create deactivated delete desktop device dinamis directly door every gift instance jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi listed live lokasi loyalitas missing must name nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused registered requires resolved resume retur revalidation role row sale sales scoped server session set sinkronisasi specta status still stock stok store stored table tauri tenant token toko trashed update user variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -2900,7 +2901,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 358,
+   "lines": 364,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2922,7 +2923,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply because bindings call cart case cashier dev diskon error every fail function install invocation kasirmu key load loaded log lua mode name never pajak path pos read refused refuses register scripts signature tax time v1 write",
+   "keywords": "apply because bindings call cart cashier dev diskon error every fail field function install invocation kasirmu key load loaded log lua mode must name never pajak path pos read refused refuses register scripts signature tax time v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -3442,7 +3443,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 956,
+   "lines": 958,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -3551,7 +3552,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 96,
+   "lines": 97,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3567,7 +3568,7 @@
     "Language",
     "Session Lock"
    ],
-   "keywords": "above available buttons cannot card cart cashier change discount diskon enter lanjutkan left min name open pembayaran pengguna penjualan pin produk read receipt red refund resume retry retur saved screen section select service size stored struk swipe tab table tap ticket urgent workspace",
+   "keywords": "available bill buttons cannot card cart cashier change discount diskon enter label lanjutkan left min name number open party pembayaran pengguna penjualan pin produk read receipt red refund resume retry retur saved screen section select service size stored struk tab table tap urgent",
    "audited": "2026-10-11"
   },
   {
@@ -3832,7 +3833,7 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3586,
+   "lines": 3587,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
@@ -3941,7 +3942,7 @@
     "Re-run 2026-10-26 (round 243): 94 of 97, and the number keeps growing for a good reason",
     "Two environment prerequisites, and the red they produce when missing (2026-11-05)"
    ],
-   "keywords": "above across add added against alone answer any apps argument artifact asserts block body branch cabang cargo carries case cases change core corrected coverage covered crate create dead debt deliberately desktop dev diff digest docker docstring documented edit either error evidence exactly exit failed features finds fixed fixture floor full gateways grades handler header inside instead jeda job json kasirmu kuota lane lanjutkan lesson lines live main makes matches measurement message migration mirrors mjs module modules moved must mutation name naming needed next outlet output paragraph parity passed pattern pause payment pembayaran pin place plus point printed prints push quota ran rather reading ref refund release replay result resume retur returns row rule rust scan screen scripts sentence session seven single sites six src staged state statement stops struk symbol table target tool total true tsx v1 v2 v3 website without written yml",
+   "keywords": "above across add added against alone answer any app argument artifact asserts block body branch cabang cargo carries case cases change core corrected coverage covered crate create dead debt deliberately desktop dev diff digest docker docstring documented edit either error evidence exactly exit failed features finds fixed fixture floor full gateways grades handler header inside instead jeda job json kasirmu kuota lane lanjutkan lesson lines live main makes matches measurement message migration mirrors mjs module modules moved must mutation name naming needed next outlet output paragraph parity passed pattern pause payment pembayaran pin place plus point printed prints push quota ran rather reading ref refund release replay result resume retur returns row rule rust scan screen scripts sentence session seven single sites six src staged state statement stops struk symbol table target tool total true tsx v1 v2 v3 website without written yml",
    "audited": "2026-10-11"
   },
   {
@@ -3968,7 +3969,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 575,
+   "lines": 580,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3984,7 +3985,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment commit coverage deploy dev dispatch dmg docker drift every fails file fmt github guard ipc json key kuota leg list live main manifest migration never nextest nightly northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added adr advisory android apps audit bak bindings block blocking build cargo checker cli comment commit coverage deploy desktop dev dispatch dmg docker drift every fails file floors fmt github guard ipc json key kuota list live main manifest migration never nextest nightly nothing opname parity path push quota read records release required retired row run rust self shell sideload sideloading specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -4203,7 +4204,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 2000,
+   "lines": 1998,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4270,7 +4271,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false function gate github grep holds host image init itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform probe production push rather read records recovery refuses registered release reports restart resume role scripts section server session set settings shell since single sinkronisasi smtp split sql src stale state status stays still store table tables tauri tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back bak because branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false function gate github grep holds host image init itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer matches means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform probe production push rather read records recovery refuses registered release reports restart resume role scripts section server session set settings shell since single sinkronisasi smtp split sql src stale state status stays still store table tables tauri tests three toko total trigger true unset until v0 v1 v2 value verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -16340,7 +16341,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17015,
+   "lines": 17488,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16672,9 +16673,27 @@
     "Round 306 - the first full desktop-lib coverage baseline, and the ranking it bought",
     "Round 307 - the desktop customer doors, 43 tablet cases ported plus the two Wave-B helpers",
     "Round 308 - the desktop health doors, and the AppHandle wall",
-    "Round 309 - the seven fiscal doors, driven through their gates"
+    "Round 309 - the seven fiscal doors, driven through their gates",
+    "Round 310 - the seven memo doors, driven through the authoring lifecycle",
+    "Round 311 - the subscription shim, its four doors and the shared release vocabulary",
+    "Round 312 - the exchange-rate shim: global door, scoped lifecycle, gates",
+    "Round 313 - the six KDS-device doors",
+    "Round 314 - three 0% shims ported: audit, categories, product variants",
+    "Round 315 - the setup wizard shim and the reachable half of product images",
+    "Round 316 - the branding doors, and the line count that was not a gap",
+    "Round 317 - features, legal entities and avatars: three more door files",
+    "Round 318 - the data shim: export, import, backup and the session-free twin",
+    "Round 319 - the topology template and revision doors",
+    "Round 320 - the two local-API wrappers that need no AppHandle",
+    "Round 321 - the Google link door's refusal arms",
+    "Round 322 - the QRIS listener wrappers (0% -> 84.1%)",
+    "Round 323 - the security shim: adapters through an in-memory keyring, doors through their gate",
+    "Round 324 - the Specta bindings guard, and an honest app-lib baseline",
+    "Round 325 - the KDS routing shim",
+    "Round 326 - the currency doors: the unscoped half was never called",
+    "Round 327 - the topology revision adapters (a whole file at 100%)"
    ],
-   "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
+   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather real retur return sinkronisasi src still stok struk tmp toko v1 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

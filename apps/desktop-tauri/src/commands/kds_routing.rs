@@ -69,3 +69,7 @@ pub async fn save_kds_routing_rules_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "kds_routing_tests.rs"]
+mod tests;

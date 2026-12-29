@@ -977,7 +977,7 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     // ── Date / receipt number ─────────────────────────
     let right_text = format!("#{}", r.receipt_number);
     let left_text = &r.date;
-    let gap = " ".repeat(w.saturating_sub(cell_width(left_text) + cell_width(&right_text) + 1));
+    let gap = " ".repeat(w.saturating_sub(cell_width(left_text) + cell_width(&right_text)));
     b.text(&format!("{left_text}{gap}{right_text}"));
 
     // ── Table number ───────────────────────────────────
@@ -1458,7 +1458,7 @@ pub fn format_kasbon_settlement_slip(
 
     let right_num = format!("#{}", slip.settlement_number);
     let left_date = &slip.date;
-    let gap = " ".repeat(w.saturating_sub(cell_width(left_date) + cell_width(&right_num) + 1));
+    let gap = " ".repeat(w.saturating_sub(cell_width(left_date) + cell_width(&right_num)));
     b.text(&format!("{left_date}{gap}{right_num}"));
     b.separator();
 

@@ -788,3 +788,342 @@ async fn stripe_authorize_blank_intent_id_is_invalid_response_not_success() {
         );
     }
 }
+
+// ── Mutation survivors (Agent #3, 2026-12-29) ─────────────────
+// Manual mutation of stripe.rs: 38 mutants, 22 killed, 16 survived
+// (one equivalent: dropping `api_error` from the Network list only
+// changes the message prefix). The pins below kill the rest. One
+// survivor was a real bug, not a missing assertion: a pending/failed
+// refund reported `phase: Confirmed` — money "definitively
+// confirmed" that Stripe had not returned — where the Square twin
+// reports Issued for every unconfirmed refund.
+
+#[test]
+fn stripe_non_success_intent_statuses_never_report_success() {
+    // Only the operation's own terminal state is success. In
+    // particular `requires_action` (customer must still authenticate)
+    // is not an authorization, and a partial capture reports the
+    // received amount, not the authorized one.
+    for (op, statuses) in [
+        (
+            IntentOp::Authorize,
+            [
+                "requires_payment_method",
+                "requires_confirmation",
+                "requires_action",
+                "processing",
+                "canceled",
+            ],
+        ),
+        (
+            IntentOp::Capture,
+            [
+                "requires_capture",
+                "requires_action",
+                "processing",
+                "canceled",
+                "requires_payment_method",
+            ],
+        ),
+        (
+            IntentOp::Void,
+            [
+                "succeeded",
+                "requires_capture",
+                "processing",
+                "requires_action",
+                "requires_payment_method",
+            ],
+        ),
+    ] {
+        for status in statuses {
+            let intent = PaymentIntentResponse {
+                id: "pi_ns".into(),
+                amount: 5000,
+                amount_received: Some(0),
+                currency: "usd".into(),
+                status: status.into(),
+            };
+            let (success, _) = StripePaymentProcessor::intent_result(&intent, op).unwrap();
+            assert!(!success, "{op:?} {status} is not success");
+        }
+    }
+    let partial = PaymentIntentResponse {
+        id: "pi_partial_capture".into(),
+        amount: 5000,
+        amount_received: Some(3000),
+        currency: "usd".into(),
+        status: "succeeded".into(),
+    };
+    let (success, amount) =
+        StripePaymentProcessor::intent_result(&partial, IntentOp::Capture).unwrap();
+    assert!(success);
+    assert_eq!(
+        amount.minor_units, 3000,
+        "a partial capture moved 3000, not the authorized 5000"
+    );
+}
+
+#[tokio::test]
+async fn stripe_authorize_result_shape_and_request_currency_on_the_wire() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    // 201 is a 2xx success, not an error to classify.
+    Mock::given(method("POST"))
+        .and(path("/payment_intents"))
+        .respond_with(ResponseTemplate::new(201).set_body_string(
+            r#"{"id":"pi_eur","amount":2500,"amount_received":0,"currency":"eur","status":"requires_capture"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let mut request = stripe_request(2500);
+    request.amount.currency = "EUR".parse().unwrap();
+    let result = proc.authorize(&request).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.transaction_id.as_deref(), Some("pi_eur"));
+    assert_eq!(result.auth_code, None);
+    assert_eq!(result.message.as_deref(), Some("requires_capture"));
+    assert_eq!(result.amount_charged.minor_units, 2500);
+    assert_eq!(currency_code(&result.amount_charged.currency), "EUR");
+    let reqs = server.received_requests().await.unwrap();
+    let body = std::str::from_utf8(&reqs[0].body).unwrap();
+    // The charge currency comes from the Money value: a hardcoded
+    // USD here would charge EUR-denominated sales in dollars.
+    assert!(body.contains("currency=EUR"), "body: {body}");
+    assert!(body.contains("amount=2500"), "body: {body}");
+
+    // 300 is not a success status: the error body decides.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payment_intents"))
+        .respond_with(
+            ResponseTemplate::new(300)
+                .set_body_string(r#"{"error":{"type":"api_error","message":"moved"}}"#),
+        )
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let err = proc.authorize(&stripe_request(1000)).await.unwrap_err();
+    assert!(matches!(err, PaymentError::Network(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn stripe_refund_wire_amount_and_result_shape() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_wire"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_wire","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"re_wire","amount":1000,"currency":"usd","status":"succeeded","payment_intent":"pi_wire"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let partial = Money {
+        minor_units: 1000,
+        currency: "USD".parse().unwrap(),
+    };
+    let result = proc.refund("pi_wire", Some(partial), None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.transaction_id.as_deref(), Some("re_wire"));
+    assert_eq!(result.message.as_deref(), Some("succeeded"));
+    let reqs = server.received_requests().await.unwrap();
+    let body = std::str::from_utf8(&reqs[1].body).unwrap();
+    // A partial refund that omits `amount` refunds the WHOLE charge
+    // at Stripe, whatever the mock above echoes back.
+    assert!(body.contains("amount=1000"), "body: {body}");
+    assert!(body.contains("payment_intent=pi_wire"), "body: {body}");
+
+    // A full refund omits `amount` so Stripe refunds the remaining
+    // balance; sending a stated amount would cap it wrongly.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"re_full","amount":5000,"currency":"usd","status":"succeeded","payment_intent":"pi_wire"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let result = proc.refund("pi_wire", None, None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged.minor_units, 5000);
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "a full refund needs no intent lookup");
+    let body = std::str::from_utf8(&reqs[0].body).unwrap();
+    assert!(!body.contains("amount="), "body: {body}");
+}
+
+#[tokio::test]
+async fn stripe_unconfirmed_refund_is_issued_not_confirmed() {
+    // Twin of the Square pending-refund rule: only `succeeded` is
+    // money returned. An unconfirmed refund reporting
+    // `phase: Confirmed` tells a phase-checking caller the money is
+    // definitively back when Stripe may still fail it.
+    for status in ["pending", "failed", "canceled", "requires_action"] {
+        let body = format!(
+            r#"{{"id":"re_x","amount":1000,"currency":"usd","status":"{status}","payment_intent":"pi_refund_x"}}"#
+        );
+        let result = stripe_refund_response_case(&body).await.unwrap();
+        assert!(!result.success, "{status} must not report success");
+        assert_eq!(result.phase, PaymentPhase::Issued, "{status}");
+        assert_eq!(result.message.as_deref(), Some(status), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn stripe_full_refund_response_must_be_positive_and_named() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // A full refund has no stated amount to echo, so the positive
+    // check and the refund-id check are the only guards against
+    // booking a zero/negative or unreconcilable refund as success.
+    for (label, body) in [
+        (
+            "zero amount",
+            r#"{"id":"re_x","amount":0,"currency":"usd","status":"succeeded","payment_intent":"pi_full"}"#,
+        ),
+        (
+            "negative amount",
+            r#"{"id":"re_x","amount":-500,"currency":"usd","status":"succeeded","payment_intent":"pi_full"}"#,
+        ),
+        (
+            "empty id",
+            r#"{"id":"","amount":5000,"currency":"usd","status":"succeeded","payment_intent":"pi_full"}"#,
+        ),
+        (
+            "whitespace id",
+            r#"{"id":"   ","amount":5000,"currency":"usd","status":"succeeded","payment_intent":"pi_full"}"#,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/refunds"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let err = proc
+            .refund("pi_full", None, None)
+            .await
+            .expect_err(&format!("{label}: full refund response must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stripe_refund_lookup_must_name_the_same_intent() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // The ceiling/currency checks read the looked-up intent: if the
+    // lookup answers for another intent, those checks grade the
+    // wrong charge and the refund must not be submitted.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_mine"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_other","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"re_1","amount":1000,"currency":"usd","status":"succeeded","payment_intent":"pi_mine"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let amount = Money {
+        minor_units: 1000,
+        currency: "USD".parse().unwrap(),
+    };
+    let err = proc
+        .refund("pi_mine", Some(amount), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "only the lookup may run");
+
+    // Ceiling fallback: `amount_received: 0` means nothing captured
+    // YET on the intent record, so the refundable ceiling is the
+    // authorized amount, not zero — a zero ceiling would refuse
+    // every refund against such a record locally.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_held"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_held","amount":5000,"amount_received":0,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"re_2","amount":5000,"currency":"usd","status":"succeeded","payment_intent":"pi_held"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let full = Money {
+        minor_units: 5000,
+        currency: "USD".parse().unwrap(),
+    };
+    let result = proc.refund("pi_held", Some(full), None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged.minor_units, 5000);
+}
+
+#[tokio::test]
+async fn stripe_receipt_reports_received_amount_on_partial_capture() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // A receipt proves settled money: on a partial capture that is
+    // the received 3000, not the authorized 5000.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_receipt_partial"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_receipt_partial","amount":5000,"amount_received":3000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let receipt = proc.receipt("pi_receipt_partial").await.unwrap();
+    assert_eq!(receipt.transaction_id, "pi_receipt_partial");
+    assert_eq!(receipt.method, PaymentMethod::Card);
+    assert_eq!(receipt.amount.minor_units, 3000);
+    assert!(receipt.timestamp.contains('T'), "{}", receipt.timestamp);
+}
+
+#[test]
+fn stripe_error_without_message_names_the_error_type() {
+    // A message-less gateway error must still name what failed; an
+    // operator reading "unknown" cannot tell an auth failure from a
+    // rate limit.
+    let err = StripePaymentProcessor::classify_stripe_error("api_error", None, None);
+    assert!(matches!(err, PaymentError::Network(_)), "got {err:?}");
+    assert!(err.to_string().contains("api_error"), "{err}");
+    let err = StripePaymentProcessor::parse_error(500, r#"{"error":{"type":"rate_limit_error"}}"#);
+    assert!(matches!(err, PaymentError::Network(_)), "got {err:?}");
+    assert!(err.to_string().contains("rate_limit_error"), "{err}");
+}

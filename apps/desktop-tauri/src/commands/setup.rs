@@ -113,3 +113,7 @@ pub async fn seed_default_roles_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "setup_tests.rs"]
+mod tests;

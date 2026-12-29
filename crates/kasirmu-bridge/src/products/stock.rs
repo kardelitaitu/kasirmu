@@ -49,7 +49,7 @@ pub async fn adjust_stock_scoped(
 ) -> Result<i64, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::INVENTORY_ADJUST)
+    ctx.require_permission_live(&session, permissions::INVENTORY_ADJUST)
         .await?;
     validate_not_empty("sku", &args.sku).map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_not_empty("reason", &args.reason).map_err(|e| BridgeError::Invalid(e.to_string()))?;

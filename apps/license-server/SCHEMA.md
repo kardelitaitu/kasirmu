@@ -100,7 +100,7 @@ Tracks which specific POS hardware devices have connected to a tenant's subscrip
 | `tenant_id` | Relation | **Mandatory** | Links to the `tenants` collection. |
 | `first_seen_at` | Date | *Auto-filled* | First time this machine connected to the activation endpoint. |
 | `last_seen_at` | Date | *Auto-filled* | Most recent connection from this machine. |
-| `machine_id` | Text | *Auto-filled* | The device's hardware/machine identifier, as presented at activation. |
+| `machine_id` | Text | *Auto-filled* | Normalized 15-char lowercase-hex machine identifier persisted at registration/re-activation (legacy non-hex ids register with this field empty; seat counting keys on the record id). The CRL and device dashboards read this field — an id-only row is invisible to revocation. |
 | `revoked_at` | Date | *Optional* | Set when an admin deactivates this machine; a revoked machine no longer counts against the seat quota. |
 
 ---

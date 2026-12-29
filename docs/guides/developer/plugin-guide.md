@@ -59,6 +59,12 @@ approved on the record. That is the intended fail-closed default, not a bug.
 The log names the file, the plugin and each missing permission, and prints the
 JSON shape to paste. **There is no file = nothing loads.**
 
+A plugin id may appear only once inside `grants`. A repeated id — including
+an escaped spelling of the same id — refuses the whole file as invalid,
+naming the duplicate key, rather than letting the last entry silently
+replace the approval a reviewer read first. The same refusal already
+applies to repeated top-level fields.
+
 **What this does and does not buy you.** It turns a self-declaration into an
 explicit, auditable approval, and it fails closed by default. It is **not**
 tamper resistance on its own: `plugin-grants.json` sits in the plugins
@@ -318,7 +324,7 @@ Key requirements:
 - Manifests are validated: kebab-case plugin IDs, strict SemVer, recognised
   permissions only, unique IDs, and script paths confined to the plugin
   directory (no `..`, absolute paths, or symlink escapes)
-- `.kasirpkg` archives are parsed with path-traversal and zip-bomb protections, and entry identity is unambiguous or the archive is refused at open: a second entry repeating an earlier normalised name, any second `manifest.json` at any depth, full paths colliding under case folding, a case-variant manifest lookalike (`Manifest.json`, refused even alone), `.lua`/`.sql` basenames differing only by case across directories (flattening would overwrite on a case-insensitive filesystem), decomposed (NFD) entry names — recompose to NFC, as macOS tooling often emits NFD — and file/directory ancestor pairs (`scripts` beside `scripts/<name>.lua`, checked case-folded), and duplicate keys inside `manifest.json` itself — the same key twice in one object at any depth (two `id` or nested permission fields), refused as invalid `manifest.json` naming the key, since last-wins parsing would validate a different plugin than a first-wins reader sees; the same key name in different objects stays legal. Exact duplicate central-directory entries still collapse last-wins in the zip reader, exact duplicate flattened basenames keep first-wins, and a mere string prefix (`scripts.lua`) stays legal
+- `.kasirpkg` archives are parsed with path-traversal and zip-bomb protections, and entry identity is unambiguous or the archive is refused at open: a second entry repeating an earlier normalised name, any second `manifest.json` at any depth, full paths colliding under case folding, a case-variant manifest lookalike (`Manifest.json`, refused even alone), `.lua`/`.sql` basenames differing only by case across directories (flattening would overwrite on a case-insensitive filesystem), decomposed (NFD) entry names — recompose to NFC, as macOS tooling often emits NFD — and file/directory ancestor pairs (`scripts` beside `scripts/<name>.lua`, checked case-folded), and duplicate keys inside `manifest.json` itself — the same key twice in one object at any depth (two `id` or nested permission fields), refused as invalid `manifest.json` naming the key, since last-wins parsing would validate a different plugin than a first-wins reader sees; the same key name in different objects stays legal. The manifest body must also carry a usable identity or the archive is refused at open: a JSON object (not `null`, an array, or a scalar) whose `id`, `name`, and `version` are each present, a string, and non-blank — refused as invalid `manifest.json` naming the defect (`manifest must be a JSON object`, `manifest is missing required field '<field>'`, `manifest field '<field>' must be a string`, or `manifest field '<field>' must not be blank`). Extra sections stay legal, and this door pins identity shape only: it does not by itself validate `id`/`version` format. Exact duplicate central-directory entries still collapse last-wins in the zip reader, exact duplicate flattened basenames keep first-wins, and a mere string prefix (`scripts.lua`) stays legal
 
 ## Creating a Plugin
 

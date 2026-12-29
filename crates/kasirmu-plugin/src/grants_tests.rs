@@ -105,6 +105,41 @@ fn unknown_top_level_field_is_rejected_rather_than_ignored() {
 }
 
 #[test]
+fn duplicate_keys_are_rejected_rather_than_last_wins() {
+    // Twin of the kasirpkg manifest.json duplicate-key refusal: a
+    // grants file repeating a plugin id would arm the LAST list
+    // (here cart:write) while a reviewer reading the first entry
+    // sees only cart:read approved. Ambiguous approval must fail
+    // closed, including the unicode-escaped spelling of the same id
+    // and a repeated top-level key.
+    for (label, body) in [
+        (
+            "duplicate plugin id",
+            r#"{"schema_version":1,"grants":{"p":["cart:read"],"p":["cart:write"]}}"#,
+        ),
+        (
+            "escaped duplicate plugin id",
+            r#"{"schema_version":1,"grants":{"p":["cart:read"],"\u0070":["cart:write"]}}"#,
+        ),
+        (
+            "duplicate top-level grants",
+            r#"{"schema_version":1,"grants":{},"grants":{"p":["cart:write"]}}"#,
+        ),
+    ] {
+        let dir = kasirmu_test_support::tempdir();
+        std::fs::write(dir.path().join(GRANTS_FILE_NAME), body).unwrap();
+
+        let err = load(dir.path())
+            .expect_err("duplicate grants key must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate") && err.contains(GRANTS_FILE_NAME),
+            "{label}: refusal must name the duplicate key and file, got: {err}"
+        );
+    }
+}
+
+#[test]
 fn wrong_schema_version_is_rejected() {
     let dir = kasirmu_test_support::tempdir();
     std::fs::write(

@@ -42,8 +42,7 @@ impl Store<'_> {
                 unit: row.get("unit")?,
             })
         })?;
-        let results: Result<Vec<_>, _> = rows.collect();
-        Ok(results?)
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// Look up all recipe ingredients for a composite product with joined product details.
@@ -76,14 +75,13 @@ impl Store<'_> {
                 cost_minor: row.get("cost_minor")?,
             })
         })?;
-        let results: Result<Vec<_>, _> = rows.collect();
-        Ok(results?)
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// Author or replace the recipe for a parent product.
     ///
     /// Atomically validates that the parent product exists, that each ingredient
-    /// exists, that no self-references or duplicates exist, and replaces existing
+    /// exists, that no self-references, cycles, or duplicates exist, and replaces existing
     /// recipe rows with the new ingredients list in a single transaction.
     ///
     /// If `ingredients` is empty, existing recipe rows are deleted.
@@ -106,21 +104,16 @@ impl Store<'_> {
         // became `NotFound { entity: "product" }`, and the caller's next move
         // after "product missing" is to CREATE it — the worst possible response
         // to a broken store. Only `QueryReturnedNoRows` means absence.
-        let parent_exists: bool = tx
-            .query_row(
-                "SELECT 1 FROM products WHERE id = ?1",
-                params![parent_product_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-
-        if !parent_exists {
-            return Err(CoreError::NotFound {
-                entity: "product",
-                id: parent_product_id.to_string(),
-            });
-        }
+        tx.query_row(
+            "SELECT 1 FROM products WHERE id = ?1",
+            params![parent_product_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .ok_or_else(|| CoreError::NotFound {
+            entity: "product",
+            id: parent_product_id.to_string(),
+        })?;
 
         // 2. Validate ingredients
         let mut seen = std::collections::HashSet::new();
@@ -150,18 +143,50 @@ impl Store<'_> {
                 });
             }
 
-            let ing_exists: bool = tx
-                .query_row(
-                    "SELECT 1 FROM products WHERE id = ?1",
-                    params![item.ingredient_product_id],
-                    |_| Ok(true),
-                )
-                .unwrap_or(false);
-
-            if !ing_exists {
-                return Err(CoreError::NotFound {
-                    entity: "product",
-                    id: item.ingredient_product_id.clone(),
+            // Only a missing row is NotFound; a read fault stays a
+            // storage error, as at the parent probe above. Checkout
+            // deducts an ingredient only when its type tracks stock
+            // (retail): a nested restaurant dish or a service named
+            // here would be skipped silently -- neither it nor its
+            // leaves move -- while availability reads 0 servings and
+            // costing reads 0. Refuse at authoring; a stocked retail
+            // sub-assembly stays legal.
+            // The same query probes for a transitive cycle
+            // (cheese -> bun -> patty -> cheese), self-reference one
+            // hop out: availability is bounded round the ring and
+            // selling a member deducts the next member as its own
+            // sub-assembly. UNION (not UNION ALL) dedupes the
+            // reachable set, so the probe terminates even when the
+            // stored graph already contains a planted cycle, and
+            // rewriting a member to a leaf stays open as the repair.
+            let (ing_type, cyclic): (Option<String>, bool) = tx.query_row(
+                "WITH RECURSIVE reach(id) AS (SELECT ?1 UNION SELECT r.ingredient_product_id \
+                 FROM product_recipes r JOIN reach ON r.parent_product_id = reach.id) \
+                 SELECT (SELECT product_type FROM products WHERE id = ?1), \
+                 EXISTS(SELECT 1 FROM reach WHERE id = ?2)",
+                params![item.ingredient_product_id, parent_product_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let ing_type = ing_type.ok_or_else(|| CoreError::NotFound {
+                entity: "product",
+                id: item.ingredient_product_id.clone(),
+            })?;
+            if matches!(ing_type.as_str(), "restaurant" | "service") {
+                return Err(CoreError::Validation {
+                    field: "ingredient_product_id",
+                    message: format!(
+                        "ingredient {} is a {} product and tracks no stock checkout can deduct; recipe ingredients must be retail products",
+                        item.ingredient_product_id, ing_type
+                    ),
+                });
+            }
+            if cyclic {
+                return Err(CoreError::Validation {
+                    field: "ingredient_product_id",
+                    message: format!(
+                        "ingredient {} would create a recipe cycle back to {}",
+                        item.ingredient_product_id, parent_product_id
+                    ),
                 });
             }
         }
@@ -175,21 +200,15 @@ impl Store<'_> {
         // 4. Insert new recipe rows
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         for item in ingredients {
-            let row_id = uuid::Uuid::now_v7().to_string();
-            let unit = if item.unit.trim().is_empty() {
-                "pcs"
-            } else {
-                item.unit.trim()
-            };
             tx.execute(
                 "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required, unit, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                 params![
-                    row_id,
+                    uuid::Uuid::now_v7().to_string(),
                     parent_product_id,
                     item.ingredient_product_id,
                     item.quantity_required,
-                    unit,
+                    match item.unit.trim() { "" => "pcs", trimmed => trimmed },
                     now,
                 ],
             )?;
@@ -202,16 +221,13 @@ impl Store<'_> {
 
     /// Delete a recipe for a product.
     ///
-    /// Deletes all ingredient rows for `parent_product_id` in a single transaction.
+    /// Deletes all ingredient rows for parent_product_id (one atomic statement).
     /// Returns the number of recipe rows removed.
     pub fn delete_recipe(&self, parent_product_id: &str) -> Result<usize, CoreError> {
-        let tx = self.conn.unchecked_transaction()?;
-        let count = tx.execute(
+        Ok(self.conn.execute(
             "DELETE FROM product_recipes WHERE parent_product_id = ?1",
             params![parent_product_id],
-        )?;
-        tx.commit()?;
-        Ok(count)
+        )?)
     }
 }
 

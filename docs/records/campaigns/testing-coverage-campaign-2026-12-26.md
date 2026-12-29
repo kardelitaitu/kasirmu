@@ -17012,3 +17012,476 @@ Four cases over the flow_state fixture (store db opened through StoreDatabaseMan
 apps/desktop-tauri/src/commands/fiscal.rs 0/92 (0.0%) -> 85/92 (92.4%), 4/4 green. The seven dark lines are the per-door decorator/signature lines 27, 53, 74, 90, 114, 129, 145. Report /Volumes/External/kasirmu-tmp/fiscal46.json.
 
 Commit: test(coverage): drive the seven fiscal doors through their gates.
+
+## Round 310 - the seven memo doors, driven through the authoring lifecycle
+
+Goal round 47. memo.rs was 0/83. The tablet suite ported 12 of its 15 cases and covered just the display read and the local ack (21/83, 25.3%) because most of its cases are about the CLOUD leg of the read: three of them seed a fake cloud and assert the wire contract, and they fail on the desktop shell for a structural reason worth recording - the desktop memo table lives in the GLOBAL database while the tablet fixture passes one connection that is both global and store, so the cloud-ack fallback resolves no recipient. Those three were dropped rather than adapted; the desktop coverage instead comes from the authoring doors the tablet suite never drives.
+
+### What landed
+
+Four cases over a single global-db fixture (seeded roles + owner/lite users + one terminal-1 row):
+
+1. author lifecycle: create -> list_authored -> publish -> list_active (pending) -> acknowledge (acknowledged) -> revise (revision 2, blank title allowed) -> stop -> list_active empty.
+2. publish fan-out refusal: with the terminal row deleted, an Organization memo with zero recipients stays a draft and is refused with a message naming recipients.
+3. gates: a sales:view-only role is PermissionDenied on create, publish, list_authored, stop and revise; an unknown token on list_authored is InvalidSession. The stop/revise cases run against a REAL published memo so the refusal is the authorization gate, not the store's not-found short circuit.
+4. state refusals: revise on a draft is refused naming published, and a blank correction body is refused.
+
+### Traps
+
+- AppState::for_test_with_conn takes ONE connection used as the global db; a memo test's terminal row must be seeded there because that is where the memo tables and memo_recipients live.
+- AppState::db is a tokio::sync::Mutex, so blocking_lock() inside a #[tokio::test] panics with "Cannot block the current thread from within a runtime" - use .lock().await.
+- state() returns State, not &AppState: author_session needs app.state::<AppState>().inner().
+- stop_memo_scoped on a MISSING memo returns Invalid("memo not found"), not PermissionDenied, because a missing memo skips the author-or-memo:stop gate.
+
+### Measured
+
+apps/desktop-tauri/src/commands/memo.rs 0/83 (0.0%) -> 76/83 (91.6%), 16/16 green. The seven dark lines are the per-door decorator/signature lines 51, 65, 81, 94, 111, 129, 143. Report /Volumes/External/kasirmu-tmp/memo47b.json.
+
+Commit: test(coverage): drive the seven memo doors through the authoring lifecycle.
+
+## Round 311 - the subscription shim, its four doors and the shared release vocabulary
+
+Goal round 48. subscription.rs was 0/100. The tablet suite ported in full (9 cases, no adaptation beyond the shared-vocabulary module) but covered only 64/100 because it drives the ADAPTERS and not the wired doors; the four doors plus the remaining adapter layer closed the rest.
+
+### What landed
+
+1. Port of the tablet suite (9 cases). One expectation had to change: the tablet asserts the seeded row projects tier free, but the DESKTOP read policy runs the dev-shim Free->Premium bootstrap, so the desktop assertion now follows seeded_row_reaches_a_paid_tier() and pins state active in both profiles.
+2. capabilities_door_answers_from_the_seeded_row: the door answers state/status active, the policy-owned tier, empty feature map, not-a-trial.
+3. verdict_door_is_gated_on_settings_read_and_names_unknown_features: owner allowed, sales:view-only role PermissionDenied, unknown feature key AppError::Invalid, unknown token InvalidSession.
+4. over_quota_doors_assess_the_effective_tier_and_share_one_gate: fresh baseline within every quota, five tenant-global dimensions, the unscoped twin answers the same tier and the same dimension count, both twins refuse the sales:view role, unknown token InvalidSession. NOTE the report answers the row's OWN tier (free) while caps/verdict project premium - the report does not run the DESKTOP policy's upgrade.
+5. adapter_layer_answers_the_same_reads_the_doors_delegate_to: load_capabilities, load_over_quota_report, push_dim_row (None limit never marks; current>limit marks Over with the given store id/limit/current/timestamp) and per_location_over_quota_rows with an empty location list.
+
+### New shared module
+
+apps/desktop-tauri/src/commands/testing_tests.rs copied from the tablet, wired in mod.rs as #[cfg(test)] #[path = "testing_tests.rs"] pub(crate) mod testing; - the release-profile vocabulary (seeded_row_reaches_a_paid_tier, assert_verdict_fail_closed, pin_seeded_row). It carries #![allow(dead_code)] because a port uses a subset.
+
+### Traps
+
+- The provisioned baseline does NOT seed roles, so any users insert needs Store::seed_default_roles first (FOREIGN KEY 787 otherwise).
+- The desktop users insert in a provisioned ledger works after that; the same statement failed before.
+- SubscriptionTier has tier_key(), not as_str(); OverQuotaSeverity variants are Over and At, not OverQuota.
+- app.state::<AppState>() is a temporary guard: bind state first, then lock state.db, or the MutexGuard outlives it (E0716).
+
+### Measured
+
+apps/desktop-tauri/src/commands/subscription.rs 0/100 (0.0%) -> 96/100 (96.0%), 13/13 green. The four dark lines are the per-door decorator/signature lines 44, 64, 91, 113. Report /Volumes/External/kasirmu-tmp/sub47b.json.
+
+Commit: test(coverage): drive the subscription doors and port the release vocabulary.
+
+## Round 312 - the exchange-rate shim: global door, scoped lifecycle, gates
+
+Goal round 49. exchange_rates.rs was 0/79. The desktop shim was the tablet's 4-case suite plus six doors nobody had driven; this round covers all six.
+
+### What landed
+
+Four cases over a fresh global db (seeded currencies + default roles + owner/lite users) whose manager also opens store-a and seeds the same currencies there:
+
+1. validate_adapter_refuses_the_three_cur05_cases: same pair, non-ISO code, malformed date, plus a zero rate - each refused as AppError::Invalid with its own field wording; a valid ISO pair passes.
+2. legacy_door_writes_the_global_catalog: create_exchange_rate on the unscoped door returns the row it wrote.
+3. scoped_doors_read_back_what_they_write: create -> list -> list_latest (one row per pair) -> get_latest as-of 12-15 (the 12-01 rate) -> the forward-looking fallback BEFORE the first date -> an absent pair None -> malformed date Invalid -> delete -> empty.
+4. scoped_doors_gate_on_settings_permissions: a sales:view-only role is PermissionDenied on all five scoped doors (read and write share settings:read/edit); unknown token InvalidSession.
+
+### Traps
+
+- The squashed SQLite init CREATES currencies but seeds NO rows (only the PG twin does), so every fixture that writes a rate must insert its own ISO codes.
+- fresh_db seeds no roles either: Store::seed_default_roles must run before any users insert (FOREIGN KEY 787).
+- get_latest_exchange_rate is TWO-STEP by design: when no rate is effective on or before the date it falls FORWARD to the earliest future rate (module/currency/src/repository.rs:214-245). "Before the first date" answers Some, not None - the None case is a pair with no row at all.
+- Another lane left modules/inventory/src/handlers.rs mid-edit (unexpected token at :322), which broke every cargo command for ~a minute; the build recovered when their edit settled. A compile error in a crate you never touched is a foreign lane, not your change.
+
+### Measured
+
+apps/desktop-tauri/src/commands/exchange_rates.rs 0/79 (0.0%) -> 74/79 (93.7%), 4/4 green. The five dark lines are the per-door decorator/signature lines 76, 94, 111, 128, 147. Report /Volumes/External/kasirmu-tmp/er48.json.
+
+Commit: test(coverage): drive the exchange-rate doors and their forward fallback.
+
+## Round 313 - the six KDS-device doors
+
+Goal round 50. kds_device.rs was 0/73 and had no tablet twin (the tablet has the shim but no suite), so the whole file was written fresh.
+
+### What landed
+
+Four cases. The fixture resolves the SESSION STORE (not the global db): it opens store-a through the manager, seeds a terminal there for the kds_devices.restaurant_pos_id FK, and seeds one sale plus one pending kds_order for the ack door.
+
+1. register_list_and_get_answer_the_store_rows: a fresh device is active, Disconnected, last_seen None, station_ids round-trips; list finds it; get finds it; an unknown id is None (not an error).
+2. status_changes_stamp_last_seen_and_deactivate_is_a_soft_delete: Connected stamps last_seen_at; Stale CLEARS it (the store only stamps on Connected - a behaviour the door's older doc comment does not spell out); deactivate flips is_active but the row is retained and still listed; unknown ids on both writes are typed not-found.
+3. ack_advances_once_and_reports_the_race_as_false: first ack true (pending -> preparing), a second device gets false (optimistic lock), unknown order false.
+4. every_door_gates_on_the_kds_permissions: the lite sales:view role is PermissionDenied on all six doors - kds:view covers list/get, kds:update covers register/status/deactivate/ack; unknown token InvalidSession.
+
+### Traps
+
+- kds_devices.lives in the STORE db and its restaurant_pos_id FK points at terminals.id THERE, not the global terminals row (that one exists for memo fan-out); both fixtures need their own terminal.
+- kds_orders.sale_id carries a real FK, so the ack fixture needs a minimal sales row: INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at).
+- list_kds_devices resolves restaurant_pos_id from the session, falling back to terminal_id; both collapse to "terminal-1" here.
+- AppError::Core sub_kind needs a core enum import; matching on the message is enough for a not-found assertion.
+
+### Measured
+
+apps/desktop-tauri/src/commands/kds_device.rs 0/73 (0.0%) -> 67/73 (91.8%), 4/4 green. The six dark lines are the per-door decorator/signature lines 25, 39, 52, 69, 87, 105. Report /Volumes/External/kasirmu-tmp/kds49.json.
+
+Commit: test(coverage): drive the six KDS-device doors.
+
+## Round 314 - three 0% shims ported: audit, categories, product variants
+
+Goal round 51. Three command shims were still 0% after the singles: audit.rs 71 lines, categories.rs 50, product_variants.rs 60. All three had tablet suites (audit_tests, categories_tests, product_variants_tests) and none had a desktop mount.
+
+### What landed
+
+- audit.rs 0/71 -> 65/71 (91.5%), 19/19 green.
+- categories.rs 0/50 -> 46/50 (92.0%), 10/10 green.
+- product_variants.rs 0/60 -> 55/60 (91.7%), 23/23 green.
+
+The three dark lines left in each file are the #[tauri::command] decorators - the mock runtime cannot execute an attribute macro.
+
+Port adaptations:
+1. AUDIT: two tablet cases assert a Free-tier Premium refusal, which the DESKTOP dev promotion turns into an allowed read. They were rewritten to pin BOTH directions against the build's own policy (testing::seeded_row_reaches_a_paid_tier()): a served page proves the upgrade ran, a PermissionDenied naming Premium proves it did not. Added mark_audit_reviewed_scoped, which the tablet suite never drove: checkpoint fields (store_id default, reviewer user, high-water id and timestamp, server-issued reviewed_at), a lite session refused, an unknown session InvalidSession.
+2. CATEGORIES: the tablet suite drives create/list only. Added the update/delete lifecycle against a real store-a (create, update name/colour/icon, run_list_categories adapter read-back, delete with affected_products 0 and the row gone) plus the lite gates on both write doors and an InvalidSession case.
+3. PRODUCT VARIANTS: the desktop doors take the PAYLOAD FIRST and the session token SECOND, the reverse of the tablet's argument order, so every call had to be swapped. The identical String types on both sides mean the compiler never catches a missed swap for the list/get/delete doors - it only caught the create/update ones on type mismatch.
+
+### Traps
+
+- Rewriting the same call order twice (an earlier partial swap plus a second regex pass) silently undid the first swap: a token-first argument position must be normalized from the FIRST argument being a known token variable (t, v, VA_TOKEN), not from "is an identifier".
+- audit tests seed the provisioned baseline and default roles, so role-lite/user-lite can be inserted into the already-built app's global db through state.db.lock().await; a StoreDatabaseManager pointed at a tempdir supplies the store db the mark door writes its checkpoint into.
+- MarkAuditReviewedArgs derives no Clone in foundation: build it through a closure in a test that needs it more than once.
+
+### Measured
+
+Reports /Volumes/External/kasirmu-tmp/three50.json (before) and three50b.json (after).
+
+Commit: test(coverage): port the audit, category and product-variant door suites.
+
+## Round 315 - the setup wizard shim and the reachable half of product images
+
+Goal round 52. setup.rs was 0/55 and products_images.rs 0/60.
+
+### setup.rs 0/55 -> 50/55 (90.9%), 9/9 green
+
+Ported the tablet wire-contract suite (6 cases) and added three door cases over a real app (global fresh_db + a tempdir store manager, owner and lite sessions):
+1. get_preset_features reads the one owner (kasirmu_core::features::preset_feature_keys) for simple-retail and restaurant, returns the sorted registry order, and refuses an unknown slug with a message naming it.
+2. first_run_state -> provision_device -> first_run_state again: unprovisioned before, Provisioned { location, owner, mode local } after; get_enabled_features then contains the preset key the provisioning persisted; and a REPLAY of provision_device is accepted (idempotent) rather than erroring.
+3. seed_default_roles_scoped: the owner seeds a non-zero role set, a lite session is PermissionDenied, an unknown token InvalidSession.
+
+Provisioning traps: provision_device REFUSES a session-less call once the install has users ("provisioning another terminal on an install that already has users requires an owner session"), so the fixture passes the owner token; the owner_username must not collide with an existing user (Conflict: user already exists (username)); ProvisionDeviceArgs also carries device_credential_id, seed_sample_products (Option<bool>) and tax_preset; FirstRunStateDto is an ENUM (Unprovisioned / Provisioned { .. }) with a "state" wire tag, so a test matches the variant, not a .state field.
+
+### products_images.rs 0/60 -> 23/60 (38.3%), 3/3 green - and that is the reachable ceiling
+
+1. list_images is slot-ordered (not insertion order) and answers an empty list for an unknown product.
+2. clearing the PRIMARY slot PROMOTES the first alternative into slot 1 - the row that survives is slot 1 carrying the alternative's hash - and repeating the clear is still Ok.
+3. both reachable doors gate on products:read/update; an unknown token is InvalidSession.
+
+The other 37 lines are the AppHandle wall: products_set_image_scoped takes a concrete tauri::AppHandle (it resolves the media root through the live handle), so AppHandle<MockRuntime> does not satisfy the signature and the door cannot be called from a mock-runtime test; resolve_image_path is the same. Recorded as a boundary, not a gap: the ingest pipeline itself has its own bridge tests.
+
+The five dark setup lines (27, 44, 75, 91, 105) are #[tauri::command] decorators.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/setup51.json, setup51b.json and si51.json.
+
+Commit: test(coverage): drive the setup doors and the reachable product-image doors.
+
+## Round 316 - the branding doors, and the line count that was not a gap
+
+Goal round 53. Before choosing a target the desktop-lib report was refreshed (the previous ranking still named setup_lan.rs 289 dark and setup_daemons.rs 206, but a "dark" count summed SEGMENTS, not lines, so it over-read every file with multi-segment expressions by 2-3x). The honest measure is count - covered. branding.rs was 5/99 dark-line, nearly untouched behind a 37-line suite that only drove the app-data seam.
+
+### What landed: branding.rs 5/99 -> 60/99 (60.6%), 5/5 green
+
+Three door cases:
+1. scoped round trip: setBrandPrimaryColour then setBrandStoreName then getBrandSettingsScoped returns both, and logo_path stays None.
+2. pre-auth read: get_brand_settings (no session) resolves the primary location through the global db and reads THAT store's settings; the assertion is equality against the same store read directly (Settings::get_brand_* on the opened store db), not a guess at a default colour - a fresh provisioned store's colour is the empty string, which the first draft got wrong.
+3. gates and the handle wall: a sales:view-only role is PermissionDenied on get/setColour/setName/setLogo; an unknown token is InvalidSession; a NON-EMPTY logo path is refused with "cannot be validated" because the shim derives app_data from state.app and a mock runtime has no AppHandle, while the empty path is the documented clear and succeeds.
+
+Remaining 39 lines are the two pick_logo_file fns (concrete tauri::AppHandle + tauri_plugin_dialog) and the #[tauri::command] decorators - a boundary, not a gap.
+
+### Traps
+
+- A fresh store's brand colour is EMPTY, not a default hex: assert the round trip, never an assumed default.
+- The pre-auth door reads the PRIMARY LOCATION's store db, not the session store; in a mock-runtime fixture the two can be different databases, so compare against the same opened store.
+- Segment counts overstate uncovered LINES; rank by summary.lines.count - covered.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/brand53.json. Desktop lib total at refresh: 7306/9932 instrumented lines (73.6%) across 83 app files.
+
+Commit: test(coverage): drive the branding doors and the pre-auth read.
+
+## Round 317 - features, legal entities and avatars: three more door files
+
+Goal round 54. Their honest dark-line counts were features 45, legal_entities 47, avatars 47; the tablet had suites for all three and none was mounted on the desktop.
+
+### What landed
+
+- features.rs 0/45 -> 41/45 (91.1%), 15/15 green (port plus a door case).
+- legal_entities.rs 0/47 -> 43/47 (91.5%), 4/4 green (port plus lifecycle and gate cases).
+- avatars.rs 0/47 -> 35/47 (74.5%), 8/8 green (port only) - the ceiling.
+
+Door cases:
+1. features: set_feature on and set_features_bulk off across TWO HARDWARE features (barcode-scanning, receipt-printing), list_all_features returns the whole registry, and a sales:view-only session is refused. Module-backed features were deliberately avoided: enabling simple-retail in a unit fixture fails with "module 'sales' is not registered" because the kernel registry is empty, so a test that picks metadata[0] is a trap.
+2. legal_entities: list (seeded baseline already holds entities, so assert count+1), create -> get -> update -> list, unknown id answers None; a second case refuses all four doors for a lite session.
+3. avatars: the tablet suite's refusal path (no media root in a mock runtime) is the only set_avatar branch reachable here.
+
+### Traps
+
+- legal_entities doors take ARGS FIRST and the session token SECOND - the mirror of the features doors, in the same round. Read the signature, never assume the file convention.
+- The provisioned baseline seeds a legal entity, so "list is empty" is false from the first line; anchor on the count.
+- Module-backed features cannot be toggled without a kernel registry; pick hardware flags for door tests.
+- AppState has no media_cache_dir field to override: the media root comes from the AppHandle inside bridge_ctx(), so set_avatar's happy path is unreachable from a mock runtime. 74.5% is that boundary.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/four54.json. App lib at the same moment: 7392/9932 (74.4%) over 83 files.
+
+Commit: test(coverage): mount the feature, legal-entity and avatar door suites.
+
+## Round 318 - the data shim: export, import, backup and the session-free twin
+
+Goal round 55. commands/data.rs was 38/112 (33.9%) behind a 218-line desktop suite that only drove the restore surface. The six remaining doors - export (session-free and scoped), import preview, import, backup status, backup create - were untouched.
+
+### What landed: 38/112 -> 103/112 (92.0%), 8/8 green
+
+Two cases:
+1. backup_status + permissions: get_backup_status_scoped answers for the owner against a nonexistent db path (last_backup and last_backup_size both None - DbPath is deliberately absent from the DTO per M-7, so "no backup at all" is the farthest provable assertion); export_data succeeds for the owner to a tempdir zip and is PermissionDenied for the settings:read-only auditor; import_preview, import_data and create_backup_scoped are PermissionDenied for that auditor; an unknown token is InvalidSession.
+2. export_without_session: the session-free twin REFUSES an install that is neither revoked nor trialled-out, telling the caller to sign in and use the gated export. That refusal is the invariant - the twin is deliberately not a general escape hatch.
+
+The 9 remaining dark lines are the #[tauri::command] decorators (7) and three permission-gate lines in the restore doors that the pre-existing cases never reach with a valid session (137, 157, 189).
+
+### Traps
+
+- state_with_users returns USER IDS, not session tokens; call session_for(&state, user, role) to mint one (and app.state::<AppState>().inner() to borrow the &AppState it wants).
+- BackupStatus has only last_backup / last_backup_size - there is no db path or backups dir field, by design.
+- ImportDataArgs is exactly { file_path, password }: no mode, no import_roles.
+- export_data_without_session is NOT the happy local export: without a revoked tenant it refuses by design.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/data55.json.
+
+Commit: test(coverage): drive the data export, import and backup doors.
+
+## Round 319 - the topology template and revision doors
+
+Goal round 56. commands/topology/commands.rs was 96/199 (48.2%): the mounted suite drove save/load/apply/pin, but the four template doors and the two revision reads were never called, and load_topology only through one session fixture.
+
+### What landed: 96/199 -> 189/199 (95.0%), 64/64 green (+3 cases)
+
+1. template CRUD: save -> load (payload equality) -> list contains the name -> OVERWRITE replaces in place (still exactly one listed name) -> delete true -> second delete false -> load None.
+2. revision reads: list_topology_revisions on a fresh install is empty; load_topology_revision(99) answers a graph SHAPE (Ok, not an error - the diff view renders "nothing changed"); pin_topology_revision(1) answers a typed STATUS ("not-found") rather than an error.
+3. gates: a sales:view-only session is PermissionDenied on all six doors (save/load/list/delete template, list/load revision).
+
+The remaining 11 dark lines are the #[tauri::command] decorators plus one settings-key line in the apply path.
+
+### Traps
+
+- The writer role needs audit:view AS WELL AS topology:read|write: list_topology_revisions is gated on the audit family, so a topology-only grant fails with "role 'Topology Writer' lacks audit:view".
+- TopologyRevisionGraphResult derives no Debug and TopologyRevisionPinResult carries the verdict in a STATUS field; assert the field, never format the Ok value.
+- The fixture must be async (state.db is a tokio Mutex): blocking_lock() inside #[tokio::test] panics with "Cannot block the current thread from within a runtime".
+- A foreign lane's mid-edit in crates/kasirmu-core/src/db/payment_gateways.rs (macro_rules inside an impl) broke every cargo command for about a minute; the build recovered when their edit settled.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/topo55.json.
+
+Commit: test(coverage): drive the topology template and revision doors.
+
+## Round 320 - the two local-API wrappers that need no AppHandle
+
+Goal round 57. commands/local_api.rs was 213/291 (73.2%): the 1,313-line suite drove every run_* helper directly, but not one #[tauri::command] wrapper.
+
+### What landed: 213/291 -> 236/291 (81.1%), 33/33 green (+3 cases)
+
+1. local_api_status_scoped: fresh install projects off / not running / DEFAULT_PORT, then a persisted enabled intent + port 4020 surface without a server.
+2. status + mint permissions: status is a settings:read door, so a settings:read-only reader IS allowed it; the ghost token is InvalidSession; minting a reader is refused.
+3. local_api_mint_token_scoped: token / expires_at / token_id are non-empty, a second mint reuses the persisted secret (same key, different jti), a blank label is legal (defaults to "local-script").
+
+### Why 81.1% is the ceiling, not a gap
+
+The other four wrappers (set_enabled, set_port, set_store, rotate_secret) and image_dir_for take a concrete tauri::AppHandle (AppHandle<MockRuntime> does not satisfy them), and the remaining ~15 dark lines are map_err closures on error paths the healthy fixtures never enter. That is 30 wrapper lines + 4 image_dir lines + 13 error-arm lines = the 55 dark.
+
+### Traps
+
+- status is gated settings:read, NOT settings:edit; only mint needs the edit grant.
+- The fixture must be async (state.db is a tokio Mutex).
+- A comment containing backticks inside a String.raw template in run_code dies with "Expected a semicolon"; plain quotes only.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/la56b.json.
+
+Commit: test(coverage): drive the two local-API wrappers the mock runtime can reach.
+
+## Round 321 - the Google link door's refusal arms
+
+Goal round 58. commands/desktop_link.rs was 99/150 (66.0%): the mounted suite drove the six email and pairing doors through a loopback server, but link_device_google had never run.
+
+### What landed: 99/150 -> 121/150 (80.7%), 15/15 green (+2 cases)
+
+1. Unconfigured install: a 200 carrying an EMPTY authorizeUrl makes the bridge refuse right after the start exchange ("answered without a consent URL"), BEFORE the opener is handed anything - and the POST carries pre_activation, because an install with no stored credential declares itself pre-activation.
+2. Seeded install: a 503 start makes the door return the server refusal, and the same POST does NOT carry pre_activation.
+
+### Why the success path stays dark
+
+A successful link opens the real browser (tauri-plugin-opener) and then waits five minutes for a loopback round trip, so covering lines 68-88 from a headless test would open the developer's browser and block. That is 20 lines, and it is the reachable ceiling here: 80.7%. The rest are #[tauri::command] decorators and three map_err arms on paths these fixtures do not enter.
+
+### Traps
+
+- StartResponse renames authorizeUrl (serde rename), and an empty string is checked before the URL is ever opened - which is what makes the refusal arm reachable without a browser.
+- The two cases distinguish the credential arms by the pre_activation flag on the POST, not by the error text.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/dl57b.json.
+
+Commit: test(coverage): drive the Google link door's two refusal arms.
+
+## Round 322 - the QRIS listener wrappers (0% -> 84.1%)
+
+Goal round 59. commands/qris_listener.rs had NO desktop test file at all: 0/44 instrumented lines. Its three doors are registered, gated on sales:process, and referenced by registration_gate_tests only as a ledger entry, so nothing exercised them on this shell.
+
+### What landed: 0/44 -> 37/44 (84.1%), 3/3 green
+
+1. status: the desktop answer is platform "desktop" with supported/enabled/connected ALL false (the listener is an Android feature; claiming it here would offer a control that cannot work), a read-only auditor is PermissionDenied, a ghost token InvalidSession.
+2. open_qris_listener_settings_scoped: a deliberate no-op that reports success for an owner, still gated (auditor refused, ghost InvalidSession).
+3. simulate: a real-shaped BCA push with title "BCA mobile" and text "QRIS Masuk: Rp 50.000 dari BUDI" parses to provider BCA / amount_minor 50_000 / formatted "Rp 50.000" / package com.bca / sender BUDI; a promo push is a silent None (not an error); the auditor is refused BEFORE parsing.
+
+### Ceiling
+
+84.1% is the ceiling: the 3 #[tauri::command] decorators plus the 3-line emitter branch. ctx.emitter is built from the state's concrete AppHandle, which AppState::for_test_with_conn leaves None, so the emit arm needs the AppHandle wall to cross.
+
+### Traps
+
+- All three doors share ONE permission (sales:process), so the only discriminator is role-owner ("*") against role-auditor (read-only).
+- The status DTO shapes are pinned per host deliberately: the Android arm is unreachable in a desktop run.
+- qris_core::parse_notification requires a KNOWN package AND an incoming keyword AND an amount AND no reject keyword - a promo is None, never an Err.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/ql58.json. New file apps/desktop-tauri/src/commands/qris_listener_tests.rs, mounted by a tail module block in qris_listener.rs.
+
+Commit: test(coverage): drive the three QRIS listener wrappers.
+
+## Round 323 - the security shim: adapters through an in-memory keyring, doors through their gate
+
+Goal round 60. commands/security.rs was 0/43: the file had NO desktop test at all, even though it keeps three allow(dead_code) adapters "for the sibling test module" that did not exist on this shell.
+
+### What landed: 0/43 -> 41/43 (95.3%), 4/4 green
+
+1. An empty in-memory keyring projects has_key false with no timestamp and no age.
+2. A created key projects has_key true, echoes the timestamp and reports age 0 days.
+3. key_rotation_info_with runs the operation on its own worker thread and surfaces a failing factory verbatim ("no keyring here").
+4. The two scoped doors refuse an auditor with PermissionDenied (security:manage) before any keyring is touched, and a ghost token is InvalidSession.
+
+The 2 remaining dark lines are the two #[tauri::command] decorators.
+
+### Why the adapters are the right target
+
+The doors' happy path opens the real OS keychain, which a unit fixture must not do. The adapters were factored out of the shell precisely so the thread-isolated pipeline and the status projection could be driven through an in-memory keyring, and nothing on this shell had ever called them - the tablet shell has the sibling suite. 95.3% is as much as a headless test can claim here.
+
+### Traps
+
+- kasirmu_core::session::SessionContext, not kasirmu_bridge::session.
+- seed_default_roles is a Store METHOD: Store::new(&conn).seed_default_roles(), not an associated fn on Store.
+- App::state needs tauri::Manager in scope (use tauri::Manager as _;).
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/sec59.json.
+
+Commit: test(coverage): drive the security adapters and the key-rotation gate.
+
+## Round 324 - the Specta bindings guard, and an honest app-lib baseline
+
+Goal round 61. ipc_specta_export.rs was 0/39: the transform that keeps generated TS bindings off raw Tauri invoke had no test at all, on either shell.
+
+### What landed: 0/39 -> 36/39 (92.3%), 5/5 green
+
+1. A raw invoke import is rewritten to loggedInvoke, the raw import is dropped, the body survives, and the @generated header is prepended.
+2. A file with NO invoke import is refused ("had no Tauri invoke import to route"): routing nothing would silently keep a raw import elsewhere.
+3. A second, non-type reference to @tauri-apps/api/core is refused ("still reference raw Tauri invoke").
+4. A type-only InvokeOptions import is allowed through - types cannot call invoke.
+5. export_bindings writes a routed file, and a MISSING parent directory is CREATED rather than refused (the export provisions the generated tree on a fresh checkout).
+
+The 4 remaining dark lines are the read/write/map_err continuations of export_bindings itself.
+
+### Honest app-lib baseline at this point
+
+Full lib sweep: 7730/9922 lines = 77.9% over 83 files (74.4% at round 53). Ranked remainder: setup_lan.rs 289, setup_daemons.rs 206, state.rs 147, app_setup.rs 130 - all four dominated by &mut tauri::App / AppHandle plumbing rather than per-command doors - then commands/fiscal.rs (92) and legal_entities.rs (47), which read 0.0% in this sweep ONLY because another lane holds those two files (plus a new analytics suite) with uncommitted edits that unmount their test modules; their committed suites measure 85/92 and 43/47. The rest: local_api 55, setup_cloud 43, sync_bootstrap 41, setup_local_api 41, ipc_specta_export 39 (now 3), branding 39, health 38, sync 37, products_images 37, currencies 37.
+
+### Traps
+
+- ipc_specta_export.rs is mounted from ipc_specta.rs as "mod export" (path attr), so its test filter is ipc_specta::export, not ipc_specta_export.
+- cargo test ran 0 tests when the filter was wrong and still exited 0 - check the "0 passed" line, do not read exit status alone.
+- export_bindings creates missing parent directories (tauri-specta), so an unwritable-path assertion is the wrong contract.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/exp61.json (module), full61.json (baseline).
+
+Commit: test(coverage): pin the Specta bindings guard and its refusal arms.
+
+## Round 325 - the KDS routing shim
+
+Goal round 62. commands/kds_routing.rs was 0/35: three thin adapters over kasirmu_bridge::kds_routing, never called by any desktop test.
+
+### What landed: 0/35 -> 32/35 (91.4%), 3/3 green
+
+1. Rule set round trip: an unconfigured restaurant lists empty; saving one Sku rule returns it with a SERVER-assigned id, the session's terminal as restaurant_pos_id, and the station intact; the list reads it back by id; saving an empty list is a legal CLEAR (the submitted list is the new truth).
+2. resolve_targets on a real ticket with no registered devices answers an empty Vec (not an error).
+3. Refusals: an unknown order id is Invalid "KDS order not found: ..."; a sales:view-only session is PermissionDenied on get (kds:view); a ghost token is InvalidSession on save (kds:update).
+
+The 3 remaining dark lines are the three #[tauri::command] decorators.
+
+### Traps
+
+- The restaurant scope comes from the SESSION (restaurant_pos_id, falling back to terminal_id), never from the payload; the fixture's Restaurant POS session scopes rules to "terminal-1".
+- kds:view gates both reads (resolve + get) while kds:update gates save, so a reader role can be refused on get but the save gate must be tested through a ghost token (the reader is refused earlier by the same permission check on the resolve path).
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/kdsr62.json.
+
+Commit: test(coverage): drive the KDS routing doors.
+
+## Round 326 - the currency doors: the unscoped half was never called
+
+Goal round 63. commands/currencies.rs was 16/53 (30.2%): the one committed case pinned the list_currencies_scoped gate (sales:process OR settings:read), and the other four doors had never run.
+
+### What landed: 16/53 -> 48/53 (90.6%), 3/3 green (+2 cases, one extended)
+
+1. currency_info is pure: USD gives code USD and exponent 2, IDR gives exponent 0 (the table records the rupiah without a circulating sub-unit, not the ISO 2), and a MALFORMED code ("US") is Invalid "invalid currency code".
+2. The scoped default pair round trips: a fresh store reads None, the editor sets IDR, the read sees it; the settings:read-only role reads the same value but is refused the write (settings:edit); the malformed code is refused as Invalid BEFORE the permission gate; and the UNSCOPED twin reads the GLOBAL db, which does not hold the store's IDR - which is exactly why the scoped pair exists.
+
+The 5 remaining dark lines are the five #[tauri::command] decorators.
+
+### Traps
+
+- Currency::parse is a SHAPE check (three uppercase letters), not ISO membership: "ZZZ" parses and reports exponent 2. Do not write an "unknown code is refused" test against it.
+- IDR's exponent in this table is 0, not 2.
+- The fixture needed a settings:read+settings:edit role added: the existing three sessions were sales:process / settings:read / neither, none of which may write.
+- The fixture's store db and the global db are DIFFERENT scopes: seed_provisioned_baseline on both, but the default-currency setting lives per-store, so the unscoped read answering something other than IDR is the assertion that proves the split rather than a broken write.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/cur62c.json.
+
+Commit: test(coverage): drive the currency info and default-currency doors.
+
+## Round 327 - the topology revision adapters (a whole file at 100%)
+
+Goal round 64. A refreshed full app-lib sweep (7874/9922 = 79.4%) surfaced one file at 0% that no earlier ranking had named: commands/topology/revisions.rs (33 instrumented lines, four allow(dead_code) adapters over kasirmu_bridge::topology::revisions).
+
+### What landed: 0/33 -> 33/33 (100%), 4/4 green
+
+1. Change-note normalization: absent and whitespace-only notes are EMPTY (not padded), a supplied note is trimmed but not otherwise rewritten, and 501 characters (one over the 500-char limit) is REJECTED rather than truncated - asserted on the actual message ("500 characters or fewer").
+2. Listing a branch with no deploy history answers no rows.
+3. Pinning a revision that does not exist answers a STATUS "not-found" with the requested state echoed, not an error - the same contract the topology doors have.
+4. audit_topology_apply writes ONE audit_log row: action topology.apply, target_type topology, target_id the BRANCH (so the entity filter finds every change to one graph), and details carrying the revision and node/wire counts.
+
+### Traps
+
+- TopologyRevisionContext is the foundation struct: change_note, published_by, workspace_creations/updates/archives, org_id: Option, actor: Option, key_id, signature, base_revision. There is no tenant_id field, and org_id is Optional.
+- audit_log's column is target_type (the PG twin says target_type too), not entity_type - the audit entry's "entity" is a field of the entry, not a column.
+- TOPOLOGY_CHANGE_NOTE_MAX_CHARS is 500, counted in characters (the limit is deliberately char-based so a Thai note of the same visible length is not rejected for its bytes).
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/rev63.json; refreshed baseline /Volumes/External/kasirmu-tmp/full63.json (7874/9922 = 79.4%, up from 77.9% at round 61).
+
+Commit: test(coverage): drive the topology revision adapters.

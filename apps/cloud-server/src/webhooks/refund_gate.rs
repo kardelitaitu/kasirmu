@@ -18,6 +18,13 @@
 /// `refunded` flag without a positive integer `amount_refunded`, or
 /// a negative/non-integer amount, is unreadable and returns `None`.
 pub(super) fn stripe_refunded_amount(object: &serde_json::Value) -> Option<i64> {
+    // A charge already carrying `disputed: true` has had money
+    // withdrawn by the issuer; the kept amount is unreadable here,
+    // so it fails closed exactly like unreadable refund state and
+    // records the terminal marker in the handler's mismatch arm.
+    if matches!(object.get("disputed"), Some(serde_json::Value::Bool(true))) {
+        return None;
+    }
     match object.get("amount_refunded") {
         None => match object.get("refunded") {
             None | Some(serde_json::Value::Bool(false)) => Some(0),
@@ -211,4 +218,83 @@ pub(super) async fn square_refunded_ignore_if_terminal(
     );
     super::record_event_processed(state, event_id, "square", Some(event_type)).await?;
     Ok(Some(refunded_ignore(event_id, event_type)))
+}
+
+/// Payment intent a Stripe dispute event proves charged back, if
+/// any. A formal dispute (`needs_response`/`under_review`, appeal
+/// variants, `lost`) withdraws the money; `charge.dispute.created`
+/// is the first notice and a delayed gross
+/// `payment_intent.succeeded` created before it carries no dispute
+/// fields, so the evidence is terminal for finalizing the same way
+/// `charge.refunded` is, reusing its per-payment marker. An inquiry
+/// (`warning_*`) withdraws nothing, and `won`/`prevented`/
+/// `warning_closed` return the money, so none of those record.
+/// `funds_withdrawn` is evidence whatever the status snapshot says;
+/// `funds_reinstated` is not. A dispute object whose
+/// `payment_intent` is null cannot be mapped to a sale here and
+/// records nothing (named residual).
+pub(super) fn stripe_dispute_event_payment_id(
+    event_type: &str,
+    object: &serde_json::Value,
+) -> Option<String> {
+    if !matches!(
+        event_type,
+        "charge.dispute.created"
+            | "charge.dispute.updated"
+            | "charge.dispute.closed"
+            | "charge.dispute.funds_withdrawn"
+    ) {
+        return None;
+    }
+    let status = object.get("status").and_then(|v| v.as_str());
+    let evidence = event_type == "charge.dispute.funds_withdrawn"
+        || matches!(
+            status,
+            Some(
+                "needs_response"
+                    | "under_review"
+                    | "appeal_needs_response"
+                    | "appeal_under_review"
+                    | "lost"
+            )
+        );
+    if !evidence {
+        return None;
+    }
+    super::extract_stripe_payment_id(object)
+}
+
+/// Payment id a Square dispute event proves charged back, if any.
+/// `dispute.created`/`dispute.state.updated` name the payment only
+/// in `object.dispute.disputed_payment.payment_id` (`data.id` is
+/// the dispute id). A formal dispute state (`EVIDENCE_REQUIRED`,
+/// `PROCESSING`, `LOST`, `ACCEPTED`) holds or forfeits the money,
+/// so it is terminal for finalizing like refund evidence, reusing
+/// its per-payment marker; inquiry states withdraw nothing and
+/// `WON` returns the money, so neither records.
+pub(super) fn square_dispute_event_payment_id<'a>(
+    event_type: &str,
+    object: Option<&'a serde_json::Value>,
+) -> Option<&'a str> {
+    if !matches!(
+        event_type,
+        "dispute.created" | "dispute.state.updated" | "dispute.state.changed"
+    ) {
+        return None;
+    }
+    let dispute = object.and_then(|o| o.get("dispute"));
+    let state = dispute
+        .and_then(|d| d.get("state"))
+        .and_then(|v| v.as_str());
+    if !matches!(
+        state,
+        Some("EVIDENCE_REQUIRED" | "PROCESSING" | "LOST" | "ACCEPTED")
+    ) {
+        return None;
+    }
+    dispute
+        .and_then(|d| d.get("disputed_payment"))
+        .and_then(|p| p.get("payment_id"))
+        .and_then(|v| v.as_str())
+        .filter(|id| foundation::identity::classify_identity(id).is_ok())
 }

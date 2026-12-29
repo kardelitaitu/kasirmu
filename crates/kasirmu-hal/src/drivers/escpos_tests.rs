@@ -276,3 +276,17 @@ fn hal2_legacy_receipt_neutralises_control_bytes() {
         "visible characters survive: {text}"
     );
 }
+
+#[test]
+fn qr_module_size_clamp_pins_the_exact_size_byte() {
+    // Length-only assertions let clamp(3, 7) survive: the size byte in
+    // the GS ( k function-043 command is the behaviour.
+    for (requested, expected) in [(1u8, 3u8), (3, 3), (8, 8), (10, 8)] {
+        let cmd = qr_code(b"x", requested);
+        assert!(
+            cmd.windows(8)
+                .any(|w| w == [0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, expected]),
+            "module size {requested} must print at {expected}"
+        );
+    }
+}

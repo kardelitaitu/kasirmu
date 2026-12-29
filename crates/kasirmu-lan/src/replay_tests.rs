@@ -622,3 +622,45 @@ async fn counts_track_per_peer_and_global_eviction() {
     assert_eq!(order.len(), MAX_OFFLINE_BUFFER_TOTAL);
     assert!(order[0].1.starts_with("device:f"), "{:?}", order[0]);
 }
+
+/// Mutation pin (2026-12-29): `source_addr` is the address of the
+/// NEWEST push into the queue, not the first. A mutant that only
+/// recorded `last_addr` when it was `None` survived the suite because
+/// every existing drain followed pushes from a single address (or a
+/// drain in between). Two pushes from different addresses before one
+/// drain must report the second address — that is the handoff the
+/// caller logs when a reconnecting peer moved.
+#[tokio::test]
+async fn drain_source_addr_is_the_newest_push_not_the_first() {
+    let buffer = OfflineReplayBuffer::new();
+    buffer
+        .push(&dev("kds-9"), "10.0.0.5:41000", "x".into())
+        .await;
+    buffer
+        .push(&dev("kds-9"), "10.0.0.5:42000", "y".into())
+        .await;
+    let drained = buffer.drain(&dev("kds-9")).await;
+    assert_eq!(drained.events, vec!["x".to_string(), "y".to_string()]);
+    assert_eq!(
+        drained.source_addr.as_deref(),
+        Some("10.0.0.5:42000"),
+        "source_addr must track the newest push into the queue"
+    );
+}
+
+/// Mutation pin (2026-12-29): the eviction/log label names the
+/// identity namespace. The device label was pinned hard-coded
+/// (`device:d1`), but an `addr:` label mutated to `device:` survived
+/// because the scan oracle derives its labels from the same
+/// `label()` under test. Pin the address namespace literally.
+#[tokio::test]
+async fn addr_key_eviction_label_names_the_addr_namespace() {
+    let buffer = OfflineReplayBuffer::new();
+    buffer
+        .push(&addr("10.0.0.9:5000"), "10.0.0.9:5000", "line".into())
+        .await;
+    assert_eq!(
+        buffer.eviction_order().await,
+        vec![(0, "addr:10.0.0.9:5000".to_string())]
+    );
+}

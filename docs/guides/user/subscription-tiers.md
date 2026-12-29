@@ -252,8 +252,9 @@ carried it before the ruling) and from Plus's. A zero cap with nothing in it is 
 a category a tier does not include.
 
 \* Max staff users — **enforced** (`enforce_staff_quota`, C1.1: "§9 pre-launch item 1:
-prevents revenue leakage from unlimited Free/Plus team accounts"). Counts active staff
-users with the owner excluded.
+prevents revenue leakage from unlimited Free/Plus team accounts"). Counts live staff users (active and not trashed) with the owner excluded;
+a trashed-but-active row consumes no quota and does not count toward
+last-owner protection.
 
 \*\* Sales history cap — **enforced in BOTH clients**, and the mechanism is shared rather
 than duplicated per shell. `list_sales_scoped` in both shells
@@ -438,6 +439,7 @@ A **hardware-fingerprint trial lock** prevents trial reset abuse by limiting one
 - **Implementation:** Server-side `trial_registrations` collection keyed by hardware fingerprint; claim endpoint (`POST /api/v1/license/trial`) and activation-time gate (`enforceTrialLock`). Claims validate up front as 400s, never save-time 500s: `platform` must be one of windows/android/linux/macos (blank = unknown), `app_version` at most 32 chars, and a supplied email must be one well-formed address.
 - **Trust boundary:** Only **trial keys** are gated; paid keys are never locked.
 - **Client:** `get_hardware_fingerprint()` computes `hw_` + SHA-256 of the same hardware anchor `machine_id` uses (Windows MachineGuid / motherboard UUID / `/etc/machine-id`).
+- **Failure mode:** A trial-lock infrastructure failure fails closed with a generic `500` (`failed to verify trial eligibility; try again shortly`), never a raw error rendered as 404. Web register likewise mints the confirmation code before creating the tenant: an entropy failure answers a generic 500 and claims no email, so signup can simply be retried; a tenant-create failure discards the code unused.
 - **Remaining gap:** Devices with no queryable hardware anchor (minimal containers) fall back to a random UUID stable only within a process; claims are permanent by design, so an expired trial never frees the device.
 
 > For the full specification, see `docs/specs/hardware-fingerprint-trial-lock.md`.

@@ -371,7 +371,7 @@ impl Store<'_> {
     /// changed because resolving it is a product ruling: the two gates are
     /// STRICTER than the enforcement path, so 'fixing' them would LOOSEN access
     /// for row-less users, and tightening the enforcement path instead is the
-    /// change the `db/staff.rs:543` note deliberately defers.
+    /// change the `crates/kasirmu-core/src/db/staff.rs:648` note deliberately defers.
     ///
     /// Read-only and non-authoritative — it never consults the permission
     /// registry. Enforcement stays in

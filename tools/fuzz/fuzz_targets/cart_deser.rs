@@ -17,7 +17,27 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(s) = std::str::from_utf8(data) {
         // Attempt to deserialize a Cart from arbitrary JSON.
         // This must never panic — only return Err or Ok.
-        let _result: Result<foundation::cart::Cart, _> = serde_json::from_str(s);
+        if let Ok(cart) = serde_json::from_str::<foundation::cart::Cart>(s) {
+            // A deserialized cart bypasses the add_line /
+            // set_overridden_price doors, so its totals are part of the
+            // never-accept invariant: computing them must never panic
+            // (a debug_assert here once crashed debug builds on a
+            // foreign-currency line), and any total that does compute
+            // must be in the cart currency, non-negative, and conserve
+            // against the discount amount.
+            for line in cart.lines() {
+                if let Some(t) = line.total() {
+                    assert_eq!(t.currency, line.unit_price.currency);
+                    assert!(t.minor_units >= 0, "line total must not be negative");
+                }
+            }
+            if let (Some(total), Some(discount)) = (cart.total(), cart.discount_amount()) {
+                assert_eq!(total.currency, cart.currency());
+                assert_eq!(discount.currency, cart.currency());
+                assert!(total.minor_units >= 0, "cart total must not be negative");
+                assert!(discount.minor_units >= 0, "discount must not be negative");
+            }
+        }
     }
 });
 

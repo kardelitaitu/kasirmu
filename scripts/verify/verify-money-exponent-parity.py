@@ -68,7 +68,18 @@ def parse_rust(text: str) -> tuple[dict[str, int], int]:
     for arm in re.finditer(r'(b"[A-Z]{3}"(?:\s*\|\s*b"[A-Z]{3}")*)\s*=>\s*(\d+)', body):
         exp = int(arm.group(2))
         for code in re.findall(r"b\"([A-Z]{3})\"", arm.group(1)):
-            out[code] = exp
+            # A code named by two arms is graded by the FIRST arm at runtime
+            # (the later arm is unreachable), so a disagreeing duplicate must
+            # be refused like disagreeing seed rows in parse_sql: taking the
+            # last arm here would grade a value the Rust map never returns,
+            # and a UI/seed updated to that value would pass while the Rust
+            # side still renders at the first arm's exponent.
+            if code in out and out[code] != exp:
+                raise ValueError(
+                    f"rust map arms disagree for {code}: {out[code]} vs {exp} "
+                    "(the first arm is the one that runs)"
+                )
+            out.setdefault(code, exp)
     tail = re.search(r"(?m)^\s*_\s*=>\s*(\d+)", body)
     if tail:
         default = int(tail.group(1))
@@ -195,15 +206,43 @@ SELF_TEST_CASES = (
 )
 
 
-def self_test() -> int:
+def _expect_parse(bad: list, label: str, parse, fixture: str,
+                  expected, wrong: str) -> None:
+    try:
+        got = parse(fixture)
+    except ValueError as exc:
+        bad.append("  %s parser: refused a valid fixture (%s)"
+                   % (label, exc))
+        return
+    if got != expected:
+        bad.append("  %s parser: %s, got %r" % (label, wrong, got))
+
+
+def _expect_refused(bad: list, label: str, parse, fixture: str,
+                    wrong: str) -> None:
+    try:
+        parse(fixture)
+    except ValueError:
+        return
+    bad.append("  %s parser: %s" % (label, wrong))
+
+
+def _compare_problems() -> list:
     bad = []
     for name, args, expected in SELF_TEST_CASES:
         got = compare(*args)
         if expected is None:
             if not any("default differs" in line for line in got):
-                bad.append("  %s: expected a default-differs finding, got %r" % (name, got))
+                bad.append("  %s: expected a default-differs finding, "
+                           "got %r" % (name, got))
         elif got != expected:
-            bad.append("  %s: expected %r, compare returned %r" % (name, expected, got))
+            bad.append("  %s: expected %r, compare returned %r"
+                       % (name, expected, got))
+    return bad
+
+
+def self_test() -> int:
+    bad = _compare_problems()
     # The parsers, driven by fixture text rather than the live tree, so a source
     # file that moves cannot turn the self-test green by finding nothing.
     rust_fixture = """
@@ -215,17 +254,32 @@ def self_test() -> int:
         }
     }
     """
-    try:
-        got = parse_rust(rust_fixture)
-        if got != ({"IDR": 0, "JPY": 0, "KWD": 3}, 2):
-            bad.append("  rust parser: expected the fixture map, got %r" % (got,))
-    except ValueError as exc:
-        bad.append("  rust parser: refused a valid fixture (%s)" % exc)
-    try:
-        parse_rust("fn other() {}")
-        bad.append("  rust parser: a body-less fixture must be refused, not parsed empty")
-    except ValueError:
-        pass
+    _expect_parse(bad, "rust", parse_rust, rust_fixture,
+                  ({"IDR": 0, "JPY": 0, "KWD": 3}, 2),
+                  "expected the fixture map")
+    _expect_refused(bad, "rust", parse_rust, "fn other() {}",
+                    "a body-less fixture must be refused, not parsed empty")
+    # A code in two arms: the first arm runs and the second is unreachable, so
+    # a disagreeing duplicate graded at the last arm would pass a UI/seed
+    # updated to a value the Rust map never returns. Refused, like disagreeing
+    # seed rows below; an agreeing duplicate still parses at the first value.
+    dup_fixture = """
+    pub fn minor_unit_exponent(&self) -> u32 {
+        match &self.0 {
+            b"IDR" => 0,
+            b"IDR" => 2,
+            _ => 2,
+        }
+    }
+    """
+    _expect_refused(
+        bad, "rust", parse_rust, dup_fixture,
+        "disagreeing duplicate arms for one code must be refused")
+    _expect_parse(
+        bad, "rust", parse_rust,
+        dup_fixture.replace('b"IDR" => 2', 'b"IDR" => 0'),
+        ({"IDR": 0}, 2),
+        "agreeing duplicate arms parse at the first value")
     ts_fixture = """
     export const MINOR_UNIT_EXPONENT: Record<string, number> = {
       IDR: 0, KWD: 3,
@@ -233,27 +287,21 @@ def self_test() -> int:
     export const minorUnitExponent = (currency: string): number =>
       MINOR_UNIT_EXPONENT[currency] ?? 2;
     """
-    try:
-        got = parse_ts(ts_fixture)
-        if got != ({"IDR": 0, "KWD": 3}, 2):
-            bad.append("  ts parser: expected the fixture map, got %r" % (got,))
-    except ValueError as exc:
-        bad.append("  ts parser: refused a valid fixture (%s)" % exc)
-    try:
-        got = parse_sql("    ('IDR', '360', 'Indonesian Rupiah', 0, 'Rp'),\n")
-        if got != {"IDR": 0}:
-            bad.append("  sql parser: expected {IDR: 0}, got %r" % (got,))
-    except ValueError as exc:
-        bad.append("  sql parser: refused a valid fixture (%s)" % exc)
-    try:
-        parse_sql("    ('IDR', '360', 'Rupiah', 0, 'Rp'),\n    ('IDR', '360', 'Rupiah', 2, 'Rp'),\n")
-        bad.append("  sql parser: two disagreeing rows for one code must be refused")
-    except ValueError:
-        pass
+    _expect_parse(bad, "ts", parse_ts, ts_fixture,
+                  ({"IDR": 0, "KWD": 3}, 2),
+                  "expected the fixture map")
+    _expect_parse(bad, "sql", parse_sql,
+                  "    ('IDR', '360', 'Indonesian Rupiah', 0, 'Rp'),\n",
+                  {"IDR": 0}, "expected {IDR: 0}")
+    _expect_refused(
+        bad, "sql", parse_sql,
+        "    ('IDR', '360', 'Rupiah', 0, 'Rp'),\n"
+        "    ('IDR', '360', 'Rupiah', 2, 'Rp'),\n",
+        "two disagreeing rows for one code must be refused")
     if bad:
         sys.stderr.write("SELF-TEST WRONG:\n\n" + "\n".join(bad) + "\n")
         return 2
-    print("SELF-TEST OK (%d compare case(s) + 5 parser case(s), live tree untouched)" % len(SELF_TEST_CASES))
+    print("SELF-TEST OK (%d compare case(s) + 7 parser case(s), live tree untouched)" % len(SELF_TEST_CASES))
     return 0
 
 

@@ -1,0 +1,20 @@
+{
+  "_comment": "Per-file Go statement-coverage floors for apps/license-server. Read by scripts/verify/verify-go-coverage-floors.py. The Go twin of scripts/coverage-floors.json (Rust): a ratchet, not a target -- each floor freezes a level already reached so a regression fires, without demanding unfunded work.",
+  "_measured": {
+    "date": "2026-12-29",
+    "command": "GOTOOLCHAIN=go1.27.0 go -C apps/license-server test -short -count=1 -coverprofile=<profile> ./...",
+    "note": "The -short form is deliberate: it is the suite CI's go-gate job already runs, so the gate grades the profile that run produces instead of paying for a second suite. Measured on the shared tree at the 2026-12-29 campaign close (full-suite statement total 98.15%, every file >=95): -short profile total 12293/12444 = 98.79%, minimum file web_oauth_google.go 201/208 = 96.63%, 56 files in profile. The three testing.Short() skips (midtrans webhook) do not drop any file near the floor.",
+    "total_covered": 12293,
+    "total_statements": 12444,
+    "total_pct": 98.79,
+    "min_file": "web_oauth_google.go",
+    "min_file_pct": 96.63
+  },
+  "_policy": "per_file_floor 95.0 is the owner-set campaign bar every file reached on 2026-12-29; it is NOT measured-minus-2 per file, because the bar itself is the commitment. total_floor 96.0 is measured (98.79) minus ~2, the Rust ratchet rule, so ordinary churn cannot fire it but a real slide can. Floors ratchet only upward; lowering one is a deliberate, recorded decision in this file, never a drive-by to make a red gate green.",
+  "_moving_a_floor": "Raise per_file_floor only when every file clears the new bar in the -short profile with margin. Raise total_floor toward measured-2 after a campaign that lifts the total. A new prod .go file must appear in the profile at/above the floor or carry a reasoned _exemptions entry -- the verifier derives the file list from apps/license-server/*.go, so a new file cannot slip past ungraded.",
+  "per_file_floor": 95.0,
+  "total_floor": 96.0,
+  "_exemptions": {
+    "healthcheck.go": "//go:build ignore standalone binary (container healthcheck), built outside the module test build; it never appears in a coverprofile. Its logic is exercised by the docker persistence checks, not go test."
+  }
+}

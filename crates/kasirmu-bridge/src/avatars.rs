@@ -65,19 +65,26 @@ async fn require_avatar_write(
     // (a set would surface on restore; a clear would destroy its hash). A
     // merely deactivated target stays writable/editable. The HOLDER must be
     // live too (not trashed, still active, as in own_prefs), checked pre-ingest.
-    let sql = "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND deleted_at IS NULL),\
-               EXISTS(SELECT 1 FROM users WHERE id=?2 AND deleted_at IS NULL AND is_active=1)";
-    match db.query_row(sql, [user_id, &session.user_id], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })? {
-        (false, _) => Err(CoreError::NotFound {
+    // Target-not-trashed stays a plain existence read (a deactivated
+    // target is still writable); only the holder half is liveness,
+    // and it goes through the core seam. Target refusal keeps
+    // precedence over holder refusal, as the one-statement read had.
+    let target_present: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND deleted_at IS NULL)",
+        [user_id],
+        |r| r.get(0),
+    )?;
+    if !target_present {
+        return Err(CoreError::NotFound {
             entity: "user",
             id: user_id.into(),
         }
-        .into()),
-        (_, false) => Err(BridgeError::InvalidSession),
-        _ => Ok(()),
+        .into());
     }
+    if !Store::new(&db).user_is_live(&session.user_id)? {
+        return Err(BridgeError::InvalidSession);
+    }
+    Ok(())
 }
 
 /// Set `user_id`'s avatar from the image at `source_path`.
@@ -173,12 +180,18 @@ pub async fn get_own_avatar_scoped(
 ) -> Result<Option<String>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
     let db = ctx.lock_global().await;
-    // Dead holder (trashed/deactivated since minting) reads nothing, as own_prefs.
-    let sql = "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND deleted_at IS NULL \
-               AND is_active=1),(SELECT avatar FROM users WHERE id=?1)";
-    let (live, avatar): (bool, Option<String>) =
-        db.query_row(sql, [&session.user_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    live.then_some(avatar).ok_or(BridgeError::InvalidSession)
+    // Dead holder (trashed/deactivated since minting) reads nothing,
+    // as own_prefs: liveness through the core seam, then the plain
+    // avatar read.
+    if !Store::new(&db).user_is_live(&session.user_id)? {
+        return Err(BridgeError::InvalidSession);
+    }
+    let avatar: Option<Option<String>> = rusqlite::OptionalExtension::optional(db.query_row(
+        "SELECT avatar FROM users WHERE id=?1",
+        [&session.user_id],
+        |r| r.get(0),
+    ))?;
+    Ok(avatar.flatten())
 }
 
 #[cfg(test)]

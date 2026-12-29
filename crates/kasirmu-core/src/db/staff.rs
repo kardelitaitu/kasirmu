@@ -56,9 +56,53 @@ pub struct LoginLimits {
     pub max_backoff_secs: u64,
 }
 
+/// Map one `roles` row to [`Role`] for every role read.
+fn role_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Role> {
+    Ok(Role {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        description: row.get("description")?,
+        permissions: row.get("permissions")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
 // ── Preset role seeding + role reads (role AUTHORING: super::roles) ──────
 
 pub mod login;
+
+/// One stored user row plus its raw `is_active`, so projection doors
+/// can refuse a non-boolean value instead of reading it as active.
+fn user_from_row(row: &rusqlite::Row) -> rusqlite::Result<(User, i64)> {
+    let is_active: i64 = row.get("is_active")?;
+    let user = User {
+        id: row.get("id")?,
+        username: row.get("username")?,
+        pin_hash: row.get("pin_hash")?,
+        display_name: row.get("display_name")?,
+        role_id: row.get("role_id")?,
+        is_active: is_active == 1,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    };
+    Ok((user, is_active))
+}
+
+/// Stored rows project exact booleans only: writers land a bool and
+/// the schema has no CHECK, so an `is_active` outside {0, 1} is
+/// legacy/mirrored material whose projection (`pin_hash` included,
+/// and the login door behind `get_user_by_username`) must refuse —
+/// the `is_active = 1` liveness/quota gates treat it as inactive.
+fn exact_stored_user((user, is_active): (User, i64)) -> Result<User, CoreError> {
+    let message = format!("user is_active must be 0 or 1, got {is_active}");
+    matches!(is_active, 0 | 1)
+        .then_some(user)
+        .ok_or_else(|| CoreError::Validation {
+            field: "is_active",
+            message,
+        })
+}
 
 impl Store<'_> {
     /// Seed built-in roles from their presets.
@@ -67,7 +111,13 @@ impl Store<'_> {
     /// wizard. Uses an upsert on the fixed preset id, so roles that already
     /// exist are re-synced to the preset (name, description, permissions) —
     /// existing databases converge on the current preset model instead of
-    /// keeping stale grants.
+    /// keeping stale grants. The upsert also clears `deleted_at`: a preset
+    /// cannot be trashed through the authoring door, so a trashed preset
+    /// row is crafted or sync-applied, and since a trashed role grants
+    /// nothing ([`Self::role_is_live`]) leaving it trashed would brick
+    /// every holder with no in-app recovery — the restore door sits
+    /// behind a permission the trashed role no longer grants. The seeder
+    /// owns preset rows outright, so it un-trashes what it owns.
     ///
     /// Returns the number of roles that were created or re-synced.
     ///
@@ -84,7 +134,8 @@ impl Store<'_> {
                  ON CONFLICT(id) DO UPDATE SET
                      name = excluded.name,
                      description = excluded.description,
-                     permissions = excluded.permissions",
+                     permissions = excluded.permissions,
+                     deleted_at = NULL",
                 params![
                     role.id,
                     role.name,
@@ -112,16 +163,7 @@ impl Store<'_> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, description, permissions, created_at, updated_at FROM roles\n             WHERE deleted_at IS NULL ORDER BY name",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(Role {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                description: row.get("description")?,
-                permissions: row.get("permissions")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
+        let rows = stmt.query_map([], role_from_row)?;
         rows.map(|r| Ok(r?)).collect()
     }
 
@@ -167,19 +209,75 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_role(&self, id: &str) -> Result<Option<Role>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, description, permissions, created_at, updated_at FROM roles WHERE id = ?1",
-        )?;
-        let result = stmt.query_row(params![id], |row| {
-            Ok(Role {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                description: row.get("description")?,
-                permissions: row.get("permissions")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        self.role_by_id(id, false)
+    }
+
+    /// Whether this role is a LIVE role: the row exists and is not in
+    /// the trash (`deleted_at IS NULL`).
+    ///
+    /// The role half of the holder-liveness seam ([`Self::user_is_live`]
+    /// is the account half), and the ruling it encodes: **a trashed role
+    /// grants nothing**. `soft_delete_role` refuses a referenced or
+    /// preset role, so a trashed-but-held role arrives only via a
+    /// crafted write or a sync-applied tombstone — but `get_role`
+    /// deliberately does not filter `deleted_at` (the trash renders
+    /// through it), so without this check such a role kept granting
+    /// every permission while `list_roles` hid it from every picker:
+    /// an author-visible grant with no row to revoke. Every
+    /// grant-deciding read asks here instead of trusting `get_role`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails. An unknown
+    /// or trashed role is `Ok(false)`, not an error.
+    pub fn role_is_live(&self, role_id: &str) -> Result<bool, CoreError> {
+        Ok(self.get_live_role(role_id)?.is_some())
+    }
+
+    /// Whether this role row exists AND is in the trash.
+    ///
+    /// Distinct from `!role_is_live`: an ABSENT row is neither live nor
+    /// trashed. The workspace listing resolves role grants against a
+    /// store database that may carry no role rows at all (identity
+    /// lives in the global DB), so it must refuse only the row it can
+    /// prove is trashed and keep its id-based resolution for the rest;
+    /// the global-DB gates use [`Self::role_is_live`] and fail closed
+    /// on absence too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
+    pub fn role_is_trashed(&self, role_id: &str) -> Result<bool, CoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM roles WHERE id = ?1 AND deleted_at IS NOT NULL)",
+            params![role_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Look up a single LIVE role by id: `None` for a missing OR
+    /// trashed row.
+    ///
+    /// The grant-deciding sibling of [`Self::get_role`], which stays
+    /// unfiltered for the trash and roster rendering. A caller that
+    /// turns a role into grants reads here, so a trashed role is
+    /// indistinguishable from a missing one and grants nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
+    pub fn get_live_role(&self, id: &str) -> Result<Option<Role>, CoreError> {
+        self.role_by_id(id, true)
+    }
+
+    fn role_by_id(&self, id: &str, live_only: bool) -> Result<Option<Role>, CoreError> {
+        let sql = if live_only {
+            "SELECT id, name, description, permissions, created_at, updated_at FROM roles WHERE id = ?1 AND deleted_at IS NULL"
+        } else {
+            "SELECT id, name, description, permissions, created_at, updated_at FROM roles WHERE id = ?1"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let result = stmt.query_row(params![id], role_from_row);
         match result {
             Ok(r) => Ok(Some(r)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -264,53 +362,70 @@ impl Store<'_> {
              FROM users WHERE deleted_at IS NULL ORDER BY display_name
              LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map(params![limit, offset], |row| {
-            Ok(User {
-                id: row.get("id")?,
-                username: row.get("username")?,
-                pin_hash: row.get("pin_hash")?,
-                display_name: row.get("display_name")?,
-                role_id: row.get("role_id")?,
-                is_active: row.get("is_active")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        let rows = stmt.query_map(params![limit, offset], user_from_row)?;
+        rows.map(|r| exact_stored_user(r?)).collect()
     }
 
-    /// Count active staff users (non-owner) for C1.1 quota enforcement.
+    /// Count live staff users (non-owner) for C1.1 quota enforcement.
     ///
     /// The owner license-holder is not "staff" — the limit applies to team
-    /// members (subscription-tiers.md §3). Inactive users don't consume quota.
+    /// members (subscription-tiers.md §3). Inactive or trashed users don't
+    /// consume quota — the census reads the same liveness predicate as
+    /// [`Self::user_is_live`].
     ///
     /// # Errors
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_staff_users(&self) -> Result<i64, CoreError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id != ?1",
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id != ?1",
             params![crate::builtin_roles::OWNER],
             |row| row.get(0),
-        )?;
-        Ok(count)
+        )?)
     }
 
-    /// Count active owner users for last-owner protection.
+    /// Count live owner users for last-owner protection.
+    ///
+    /// A trashed-but-active owner row must not keep this count up: it
+    /// would let the last live owner be removed behind a holder no
+    /// roster shows and no gate admits.
     ///
     /// # Errors
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_active_owners(&self) -> Result<i64, CoreError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id = ?1",
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id = ?1",
             params![crate::builtin_roles::OWNER],
             |row| row.get(0),
-        )?;
-        Ok(count)
+        )?)
     }
 
-    /// Whether this user is an active Owner under the same
+    /// Whether this user is a LIVE holder: the row exists, is active,
+    /// and is not in the trash (`deleted_at IS NULL`).
+    ///
+    /// The single holder-liveness seam every core gate asks instead of
+    /// reading `is_active` alone. The trash normally requires
+    /// deactivation first (`soft_delete_user` refuses an active
+    /// account), so a trashed-but-active row arrives only via a crafted
+    /// write or a sync-applied tombstone — but `get_user` deliberately
+    /// does not filter `deleted_at` (the trash renders through it), so
+    /// without this check such a row kept passing every `is_active`-only
+    /// gate while login and the roster already treated it as gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails. An unknown,
+    /// inactive or trashed user is `Ok(false)`, not an error.
+    pub fn user_is_live(&self, user_id: &str) -> Result<bool, CoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND is_active = 1 AND deleted_at IS NULL)",
+            params![user_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether this user is a live Owner under the same
     /// assignment-first role resolution every permission gate uses
     /// (`Self::authorize_with`): an assignment naming another role
     /// demotes an owner row, and a corrupt assignment fails closed.
@@ -320,20 +435,21 @@ impl Store<'_> {
     /// # Errors
     ///
     /// [`CoreError::PermissionDenied`] on a corrupt assignment;
-    /// [`CoreError::Db`] on a failed statement. An unknown or
-    /// inactive user is `Ok(false)`, not an error.
+    /// [`CoreError::Db`] on a failed statement. An unknown, inactive
+    /// or trashed user is `Ok(false)`, not an error.
     pub fn is_active_owner(&self, user_id: &str) -> Result<bool, CoreError> {
         let Some(user) = self.get_user(user_id)? else {
             return Ok(false);
         };
-        if !user.is_active {
+        if !self.user_is_live(user_id)? {
             return Ok(false);
         }
         let assignment = self.assignment_for_authorization(user_id)?;
         let role_id = assignment
             .as_ref()
             .map_or(user.role_id.as_str(), |a| a.role_id.as_str());
-        Ok(role_id == crate::builtin_roles::OWNER)
+        // A trashed role grants nothing, the owner door included.
+        Ok(role_id == crate::builtin_roles::OWNER && self.role_is_live(role_id)?)
     }
 
     /// Enforce the subscription tier's staff-user limit before creating a
@@ -366,20 +482,9 @@ impl Store<'_> {
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
              FROM users WHERE id = ?1",
         )?;
-        let result = stmt.query_row(params![id], |row| {
-            Ok(User {
-                id: row.get("id")?,
-                username: row.get("username")?,
-                pin_hash: row.get("pin_hash")?,
-                display_name: row.get("display_name")?,
-                role_id: row.get("role_id")?,
-                is_active: row.get("is_active")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        let result = stmt.query_row(params![id], user_from_row);
         match result {
-            Ok(u) => Ok(Some(u)),
+            Ok(u) => Ok(Some(exact_stored_user(u)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -443,8 +548,7 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_staff_code(&self, user_id: &str) -> Result<Option<String>, CoreError> {
-        let idx = self.get_user_index_id(user_id)?;
-        Ok(idx.map(format_base62_index))
+        Ok(self.get_user_index_id(user_id)?.map(format_base62_index))
     }
 
     /// Read all staff codes indexed by user_id in a single query.
@@ -484,7 +588,7 @@ impl Store<'_> {
     /// # Errors
     ///
     /// Returns [`CoreError::PermissionDenied`] when the permission is not
-    /// granted (unknown permission key, unknown or inactive user,
+    /// granted (unknown permission key, unknown, inactive or trashed user,
     /// unresolvable role, or an unreadable assignment row), and
     /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission(&self, user_id: &str, required: &str) -> Result<(), CoreError> {
@@ -501,7 +605,7 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::PermissionDenied`] when the permission is not
     /// granted or the requested branch/workspace is out of the assignment's
-    /// scope (also for an unknown permission key, unknown or inactive user,
+    /// scope (also for an unknown permission key, unknown, inactive or trashed user,
     /// unresolvable role, or an unreadable assignment row), and
     /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission_scoped(
@@ -554,7 +658,7 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::PermissionDenied`] when the permission is not
     /// granted or the assignment does not cover the named resource (also
-    /// for an unknown permission key, unknown or inactive user,
+    /// for an unknown permission key, unknown, inactive or trashed user,
     /// unresolvable role, or an unreadable assignment row), and
     /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission_for_resource(
@@ -581,9 +685,10 @@ impl Store<'_> {
         self.authorize_with(user_id, required, assignment.as_ref())
     }
 
-    /// Shared gate body: registry deny-by-default, user resolution + active
-    /// check, role resolution (assignment first, `users.role_id` fallback),
-    /// then `role.authorize`.
+    /// Shared gate body: registry deny-by-default, user resolution +
+    /// liveness check ([`Self::user_is_live`]), role resolution
+    /// (assignment first, `users.role_id` fallback), then
+    /// `role.authorize`.
     fn authorize_with(
         &self,
         user_id: &str,
@@ -601,7 +706,11 @@ impl Store<'_> {
         let user = self
             .get_user(user_id)?
             .ok_or_else(|| CoreError::PermissionDenied("user not found".into()))?;
-        if !user.is_active {
+        // Liveness, not `is_active` alone: a trashed-but-active holder
+        // (crafted write, sync tombstone) denies here exactly as an
+        // inactive one does — same uniform message, so the denial does
+        // not reveal which state the row is in.
+        if !self.user_is_live(user_id)? {
             return Err(CoreError::PermissionDenied("user is inactive".into()));
         }
         // The role resolves through the assignment when one exists; legacy
@@ -609,9 +718,14 @@ impl Store<'_> {
         let role_id = assignment.map_or(user.role_id.as_str(), |a| a.role_id.as_str());
         // Fail closed: an unresolvable role is a denial, never an internal
         // error (a role row deleted out from under a user must not surface
-        // as a crash-adjacent 500 to the frontend).
+        // as a crash-adjacent 500 to the frontend). The read is the LIVE
+        // one: a trashed role grants nothing and denies with the same
+        // not-found message, so the denial does not reveal which state
+        // the row is in — and there is no fallback to the other spelling
+        // (assignment vs row): resolution picked this role, and while it
+        // is trashed it grants nothing.
         let role = self
-            .get_role(role_id)?
+            .get_live_role(role_id)?
             .ok_or_else(|| CoreError::PermissionDenied(format!("role {role_id} not found")))?;
         role.authorize(required)
             .map_err(|e| CoreError::PermissionDenied(e.to_string()))
@@ -632,20 +746,9 @@ impl Store<'_> {
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
              FROM users WHERE username = ?1 AND deleted_at IS NULL",
         )?;
-        let result = stmt.query_row(params![username], |row| {
-            Ok(User {
-                id: row.get("id")?,
-                username: row.get("username")?,
-                pin_hash: row.get("pin_hash")?,
-                display_name: row.get("display_name")?,
-                role_id: row.get("role_id")?,
-                is_active: row.get("is_active")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        let result = stmt.query_row(params![username], user_from_row);
         match result {
-            Ok(u) => Ok(Some(u)),
+            Ok(u) => Ok(Some(exact_stored_user(u)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -680,7 +783,7 @@ impl Store<'_> {
         // AFTER the insert, inside the same transaction, so the verdict and the
         // write commit or roll back together. Post-insert because a pre-insert
         // count under WAL would read only its own snapshot. Same counting
-        // predicate as count_staff_users (active, owner excluded) — the veto
+        // predicate as count_staff_users (live, owner excluded) — the veto
         // must not disagree with the gate that armed it.
         let tier = self.take_armed_quota(QuotaDimension::Staff);
         if let Some(limit) = tier
@@ -688,7 +791,7 @@ impl Store<'_> {
             .and_then(|t| QuotaDimension::Staff.limit_for(t))
         {
             let current: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id != ?1",
+                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id != ?1",
                 params![crate::builtin_roles::OWNER],
                 |r| r.get(0),
             )?;
@@ -904,12 +1007,12 @@ impl Store<'_> {
         // the same WAL reason `create_user` counts after its insert: two
         // concurrent reactivations cannot both pass a pre-tx gate at
         // `current == limit - 1`. Same literal predicate as
-        // `count_staff_users` (active, owner excluded).
+        // `count_staff_users` (live, owner excluded).
         if let Some(tier) = self.take_armed_quota(QuotaDimension::Staff)
             && let Some(limit) = QuotaDimension::Staff.limit_for(&tier)
         {
             let current: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id != ?1",
+                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id != ?1",
                 params![crate::builtin_roles::OWNER],
                 |r| r.get(0),
             )?;
@@ -1113,22 +1216,15 @@ impl Store<'_> {
              FROM users WHERE deleted_at IS NOT NULL AND purged_at IS NULL \
              ORDER BY deleted_at DESC",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([], |row| Ok((user_from_row(row)?, row.get("deleted_at")?)))?;
+        rows.map(|r| {
+            let (user, deleted_at) = r?;
             Ok(TrashedUser {
-                user: User {
-                    id: row.get("id")?,
-                    username: row.get("username")?,
-                    pin_hash: row.get("pin_hash")?,
-                    display_name: row.get("display_name")?,
-                    role_id: row.get("role_id")?,
-                    is_active: row.get("is_active")?,
-                    created_at: row.get("created_at")?,
-                    updated_at: row.get("updated_at")?,
-                },
-                deleted_at: row.get("deleted_at")?,
+                user: exact_stored_user(user)?,
+                deleted_at,
             })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        })
+        .collect()
     }
 
     /// Erase the personal data of every member whose retention window has

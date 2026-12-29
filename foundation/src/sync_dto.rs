@@ -513,7 +513,7 @@ pub fn conflict_list_outcome(status: u16, body: &str) -> ConflictListOutcome {
     if (200..300).contains(&status) {
         return ConflictListOutcome::Proceed;
     }
-    if status == 403 && body.contains("plan_required") {
+    if status == 403 && crate::sync_wire::body_is_plan_required(body) {
         return ConflictListOutcome::PlanRequired;
     }
     ConflictListOutcome::Refused(status)

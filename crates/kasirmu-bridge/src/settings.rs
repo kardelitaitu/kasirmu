@@ -466,13 +466,7 @@ async fn own_prefs<T>(
     f: impl FnOnce(&rusqlite::Connection, &str) -> Result<T, CoreError>,
 ) -> Result<T, BridgeError> {
     let s = ctx.resolve_session(token)?;
-    let sql = "SELECT COUNT(*) FROM users WHERE id=?1 AND deleted_at IS NULL AND is_active=1";
-    let global = ctx.lock_global().await;
-    let live: i64 = global.query_row(sql, [&s.user_id], |r| r.get(0))?;
-    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    if live == 0 {
-        return Err(BridgeError::InvalidSession);
-    }
+    ctx.require_holder_live(&s).await?;
     let open = ctx.db_manager.open_store(&s.store_id);
     let conn = open.map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
     let locked = conn.lock();
