@@ -840,13 +840,19 @@ impl TenantSubscription {
     /// subscription reverts to the Free defaults regardless of the stored
     /// list — the entitlement the server granted no longer applies.
     pub fn allows_workspace_type(&self, type_key: &str) -> bool {
-        if !self.is_within_grace_period() {
+        self.allows_type_within(type_key, self.is_within_grace_period())
+    }
+
+    /// Ledger-time twin: rollback must not re-allow a lapsed bundle type.
+    pub fn allows_workspace_type_for_connection(&self, conn: &Connection, type_key: &str) -> bool {
+        self.allows_type_within(type_key, self.is_within_grace_period_for_connection(conn))
+    }
+
+    fn allows_type_within(&self, type_key: &str, within_grace: bool) -> bool {
+        if !within_grace {
             return SubscriptionTier::Free.allows_workspace_type(type_key);
         }
-        let trimmed = self.allowed_types_json.trim();
-        if trimmed.is_empty() || trimmed == "[]" {
-            return self.tier.allows_workspace_type(type_key);
-        }
+        // Empty/`[]`/unparseable all fall back to tier defaults below.
         match serde_json::from_str::<Vec<std::borrow::Cow<'_, str>>>(&self.allowed_types_json) {
             Ok(types) if !types.is_empty() => types.iter().any(|t| t == type_key),
             _ => self.tier.allows_workspace_type(type_key),
@@ -947,13 +953,9 @@ impl TenantSubscription {
     /// not a trial, or when the date is absent or unparseable).
     #[must_use]
     pub fn trial_ends_at_datetime(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        let (is_trial, ends_at) = self.parsed_trial();
-        if !is_trial {
-            return None;
-        }
-        ends_at
-            .as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        // `trial_ends_at` already gates on the flag and RFC3339 validity.
+        self.trial_ends_at()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
             .map(|dt| dt.with_timezone(&chrono::Utc))
     }
 

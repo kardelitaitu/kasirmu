@@ -893,6 +893,50 @@ fn allows_workspace_type_grace_expired_ignores_stored_list() {
     assert!(sub.allows_workspace_type("store-pos")); // Free default
 }
 
+/// Workspace types are part of the same licence verdict as tier/state:
+/// a rolled-back wall clock inside grace must not re-allow a bundle
+/// workspace type once the ledger proves grace has lapsed. Free types
+/// stay allowed; an unreadable ledger fails closed to Free types.
+#[test]
+fn allows_workspace_type_for_connection_judges_at_ledger_time() {
+    use crate::migrations;
+    let conn = migrations::fresh_db();
+    let wall_now = chrono::Utc::now();
+    // Plus grace is 14 days: expired 7 days ago is Grace on the wall
+    // clock; the ledger, 40 days ahead, proves grace lapsed.
+    let sub = TenantSubscription {
+        tenant_id: "default".into(),
+        tier: SubscriptionTier::Plus,
+        status: "active".into(),
+        expires_at: Some((wall_now - chrono::Duration::days(7)).to_rfc3339()),
+        max_locations: 1,
+        max_pos_instances: 2,
+        allowed_types_json: r#"["store-pos","kds"]"#.into(),
+        signature: "BOOTSTRAP_FREE".into(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
+    };
+    assert!(sub.allows_workspace_type("kds"), "wall clock is in grace");
+    let ledger_now = wall_now + chrono::Duration::days(40);
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at) VALUES ('s1', 'completed', 1000, 'USD', 1, ?1, ?1)",
+        rusqlite::params![ledger_now.to_rfc3339()],
+    )
+    .unwrap();
+    assert!(
+        !sub.allows_workspace_type_for_connection(&conn, "kds"),
+        "ledger-proven grace lapse must revoke the bundle type"
+    );
+    assert!(sub.allows_workspace_type_for_connection(&conn, "store-pos"));
+    let bare = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(
+        !sub.allows_workspace_type_for_connection(&bare, "kds"),
+        "unreadable ledger fails closed to Free types"
+    );
+    assert!(sub.allows_workspace_type_for_connection(&bare, "store-pos"));
+}
+
 #[test]
 fn bootstrap_free_uses_free_defaults() {
     let sub = TenantSubscription::bootstrap_free();

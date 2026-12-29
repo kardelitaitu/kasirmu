@@ -29,11 +29,11 @@ impl Store<'_> {
         type_key: &str,
         store_id: &str,
     ) -> Result<(), CoreError> {
-        let effective = sub.effective_tier();
+        let effective = sub.effective_tier_for_connection(self.conn);
         // 1. Workspace type must be allowed by this subscription's
         //    entitlement (the signed payload's quota block, not just the
         //    static tier defaults).
-        if !sub.allows_workspace_type(type_key) {
+        if !sub.allows_workspace_type_for_connection(self.conn, type_key) {
             return Err(QuotaError::TypeNotAllowed {
                 tier: effective.name().into(),
                 type_key: type_key.into(),
@@ -77,8 +77,8 @@ impl Store<'_> {
             // static 0 would make that paid entitlement meaningless, so a
             // payload-widened kds gets Pro's screen budget (2).
             if let Some(limit) = effective.max_kds_screens() {
-                let payload_widened =
-                    !effective.allows_workspace_type(KDS) && sub.allows_workspace_type(KDS);
+                let payload_widened = !effective.allows_workspace_type(KDS)
+                    && sub.allows_workspace_type_for_connection(self.conn, KDS);
                 let limit = if payload_widened { 2 } else { limit };
                 let current = self.count_active_kds_instances(store_id)?;
                 if current >= limit {
