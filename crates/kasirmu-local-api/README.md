@@ -24,9 +24,9 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `LocalApiRotateResult` | Rotation outcome returned over IPC: status plus the revoked-key count. |
 | `rotate_secret` / `load_or_create_secret` | Manage the per-install signing secret. |
 | `StoreAuditSink` | Writes request auditing into the served store's `audit_log`. |
-| `tls_identity` | LAN TLS identity (ADR-88 D3): generate/seal/store, fail-closed load, fingerprint/PEM pairing, rotation; groundwork, not yet a user-reachable LAN bind. |
-| `lan` / `lan_doors` | Keys-only LAN TLS listener (ADR-88 Slice 4) with per-peer rate limiting, tier gate and peer/surface audit, plus the door service/lifecycle seams (`LanStatusDto`/`LanCertDto`, boot decision, atomic settings persist); backend complete, no app caller yet, default-off. |
-| `webhooks` / `webhook_destination` / `webhook_doors` | Webhook endpoint registry store (ADR-89 D4), registration destination shape validation (D5), and the door service with tier cap and validation-only ping (D9); capture seats landed in core (events accumulate undelivered); delivery not landed, nothing is sent. Key and webhook doors trim padded store ids as creation bound them and refuse blank/control ones. |
+| `tls_identity` | LAN TLS identity (ADR-88 D3): generate/seal/store, fail-closed load, fingerprint/PEM pairing, rotation; served via the desktop LAN doors below. |
+| `lan` / `lan_doors` | Keys-only LAN TLS listener (ADR-88 Slice 4) with per-peer rate limiting, tier gate and peer/surface audit, plus the door service/lifecycle seams (`LanStatusDto`/`LanCertDto`, boot decision, atomic settings persist); wired by the desktop shell through `commands::local_api_lan` plus boot auto-start, default-off, independent of the loopback toggle. |
+| `webhooks` / `webhook_destination` / `webhook_doors` | Webhook endpoint registry store (ADR-89 D4), registration destination shape validation (D5), and the door service with tier cap and validation-only ping (D9); capture seats landed in core and the sender/delivery engine (`webhook_sender`/`webhook_delivery`: per-send SSRF vetting, timestamped HMAC, fan-out/leases/backoff/dead-letter) has landed; desktop daemon/UI wiring is the remaining slice, so a stock install still sends nothing and captured events accumulate. Key and webhook doors trim padded store ids as creation bound them and refuse blank/control ones. |
 | `SETTINGS_*` constants | Keys listed below. |
 
 ## Settings keys (global DB, device-level)
@@ -39,16 +39,18 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `local_api.store_id` | The store to serve. Unset = the primary store. |
 | `local_api.lan_tls_cert` | LAN TLS certificate PEM — public pairing material, non-exportable device key. |
 | `local_api.lan_tls_key` | Sealed LAN TLS private key — deny-listed, never exported. |
-| `local_api.lan_enabled` | `"1"` enables the LAN listener. Default off; no app path starts it yet. |
+| `local_api.lan_enabled` | `"1"` enables the LAN listener. Default off; started by the desktop shell (Settings LAN panel / boot) independent of `local_api.enabled`. |
 | `local_api.lan_bind` | Entered private-IP bind for the LAN listener (exact bind, fail-closed, no fallback). |
 | `local_api.lan_port` | LAN listen port. Default `3100` (range 1024–65535; refuses the loopback port and 9180). |
 
 ## Invariants
 
-- **Loopback only (served listener).** Mirrors the `lan_server` precedent:
-  settings-driven, default-off, bound to `127.0.0.1`. The crate also holds the
-  ADR-88/89 LAN listener/door-service and webhook-registry/capture groundwork, not yet exposed as a
-  user-reachable LAN bind or local event push.
+- **Two listeners, separately declared.** Loopback binds `127.0.0.1` only; LAN
+  (ADR-88) is a second, default-off, keys-only TLS listener on the entered
+  private bind (default port 3100), never a widened loopback. Store switch /
+  secret rotation restart a running LAN listener onto the new served state;
+  failure stops LAN with `last_error` set and surfaces, the switch/rotation
+  standing. Webhook delivery engine landed; daemon/UI wiring pending.
 - **One store at a time.** The store id resolves on the global DB and the file is
   opened as a dedicated WAL connection to `store-{id}.sqlite` — the same file the
   scoped Tauri commands read, so a script sees what the register shows.

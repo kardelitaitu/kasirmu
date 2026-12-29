@@ -74,7 +74,7 @@ by `Capability::parse` (`platform/kernel/src/capability.rs:29`). `CapabilityRegi
 (`platform/kernel/src/capability.rs:164`) `verify_all`
 (`platform/kernel/src/capability.rs:164`) returns `KernelError::MissingCapability` for the
 first module (in id order) with an ungranted requirement, and `Kernel::load_all` calls it
-**before** any `on_load` runs (`platform/kernel/src/kernel/lifecycle.rs:278`), so a
+**before** any `on_load` runs (`platform/kernel/src/kernel/lifecycle.rs:279`), so a
 half-loaded system never exists. The required gate `capability-parity`
 (`scripts/gates.json`) fails when a manifest’s declared capabilities drift from what
 `modules/ownership.json` + its `dependencies` justify.
