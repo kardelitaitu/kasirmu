@@ -3890,6 +3890,7 @@ version = "0.0.44"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "foundation",
  "hex",
  "rand 0.10.1",
  "reqwest 0.12.28",

@@ -11,6 +11,8 @@ description = "Licence verification and activation client for kasir.mu: RSA sign
 workspace = true
 
 [dependencies]
+# foundation::time_verdict seam names the payload expiry/grace boundaries.
+foundation = { workspace = true }
 # HealthState derives specta::Type for the generated IPC bindings (AuthPingResult).
 specta = { workspace = true }
 chrono = { workspace = true }

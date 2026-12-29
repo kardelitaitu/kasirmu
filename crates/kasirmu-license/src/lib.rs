@@ -16,6 +16,7 @@ next: none | perf: N/A
 
 use std::collections::HashMap;
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use serde::{Deserialize, Serialize};
 
 // Tests build signed fixtures through `use super::*`.
@@ -576,9 +577,9 @@ pub fn local_payload_verdict(
     let grace_deadline = expires_at
         .checked_add_signed(chrono::Duration::days(grace_days))
         .unwrap_or(expires_at);
-    if status == "active" && now < expires_at {
+    if status == "active" && deadline_verdict(now, expires_at, Boundary::Exclusive).is_live() {
         (true, LocalPayloadVerdict::Valid, None, false)
-    } else if now < grace_deadline {
+    } else if deadline_verdict(now, grace_deadline, Boundary::Exclusive).is_live() {
         (
             true,
             LocalPayloadVerdict::GracePeriod,

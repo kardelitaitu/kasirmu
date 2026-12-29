@@ -16,6 +16,8 @@ next: none | perf: N/A
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
+
 use crate::error::CoreError;
 // The workspace-type consts are used by `subscription::tier` alone; the row type
 // and the lifecycle/quota code below need none of them.
@@ -807,8 +809,11 @@ impl TenantSubscription {
         };
 
         // Saturating: a max-adjacent expiry must not panic the verdict
-        // (LICENCE-GRACE-ADD-OVERFLOW-01).
-        now <= foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days())
+        // (LICENCE-GRACE-ADD-OVERFLOW-01). Inclusive: grace runs
+        // through the grace deadline instant itself.
+        let grace_deadline =
+            foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days());
+        deadline_verdict(now, grace_deadline, Boundary::Inclusive).is_live()
     }
 
     /// A defensive default for tenants without a subscription row — Free
@@ -1165,7 +1170,7 @@ impl TenantSubscription {
             return SubscriptionLifecycleState::Expired;
         };
         let expiry = expiry.with_timezone(&chrono::Utc);
-        if now <= expiry {
+        if deadline_verdict(now, expiry, Boundary::Inclusive).is_live() {
             // The server's `grace_period` verdict stands even before the
             // date lapses (payment retry), bounded by the same deadline
             // below — it is a state, not an indefinite grant.
@@ -1175,8 +1180,9 @@ impl TenantSubscription {
                 SubscriptionLifecycleState::Active
             };
         }
-        if now <= foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days())
-        {
+        let grace_deadline =
+            foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days());
+        if deadline_verdict(now, grace_deadline, Boundary::Inclusive).is_live() {
             return SubscriptionLifecycleState::Grace;
         }
         SubscriptionLifecycleState::Expired

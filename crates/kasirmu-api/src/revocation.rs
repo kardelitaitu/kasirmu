@@ -83,6 +83,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
+
 use crate::AppState;
 use crate::auth::{ApiTokenClaims, MAX_TERMINAL_TOKEN_HOURS, signing_secret};
 
@@ -178,12 +180,17 @@ impl RevocationTable {
     /// Why (if at all) this token is revoked by this record.
     pub fn reason(&self, claims: &ApiTokenClaims) -> Option<RevocationCause> {
         let issued = claims.iat as i64;
-        if self.global_cutoff > 0 && issued <= self.global_cutoff {
+        // Inclusive: a token issued AT the cutoff second is revoked.
+        // The armed check is not a verdict (0 = never armed), so it
+        // stays a range pattern rather than a seam comparison.
+        if matches!(self.global_cutoff, 1..)
+            && deadline_verdict(issued, self.global_cutoff, Boundary::Inclusive).is_live()
+        {
             return Some(RevocationCause::Global);
         }
         if let Some(terminal_id) = claims.terminal_id.as_deref()
             && let Some(&cutoff) = self.terminals.get(terminal_id)
-            && issued <= cutoff
+            && deadline_verdict(issued, cutoff, Boundary::Inclusive).is_live()
         {
             return Some(RevocationCause::Terminal);
         }
@@ -199,7 +206,9 @@ impl RevocationTable {
     /// this twice can only leave more revoked, never less.
     pub fn revoke_all_at(&mut self, now: i64) -> i64 {
         self.prune(now);
-        if now > self.global_cutoff {
+        // Monotonicity: only a strictly later instant moves the
+        // cutoff (inclusive deadline not yet passed = no move).
+        if deadline_verdict(now, self.global_cutoff, Boundary::Inclusive).is_expired() {
             self.global_cutoff = now;
         }
         self.global_cutoff
@@ -209,7 +218,7 @@ impl RevocationTable {
     pub fn revoke_terminal_at(&mut self, terminal_id: &str, now: i64) -> i64 {
         self.prune(now);
         let cutoff = self.terminals.entry(terminal_id.to_owned()).or_insert(now);
-        if now > *cutoff {
+        if deadline_verdict(now, *cutoff, Boundary::Inclusive).is_expired() {
             *cutoff = now;
         }
         *cutoff

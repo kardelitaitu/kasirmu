@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use foundation::time_verdict::{Boundary::Inclusive, window_verdict};
 use foundation::validate_identity_exact;
 use kasirmu_core::Settings;
 use kasirmu_core::auth::LoginSession;
@@ -1464,9 +1465,9 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
                 }
             }
         };
-        let in_window = effective_now.is_some_and(|effective_now| {
-            let window_start = expiry - chrono::Duration::days(3);
-            effective_now >= window_start && effective_now <= expiry
+        // Inclusive at expiry: the window runs through the expiry instant.
+        let in_window = effective_now.is_some_and(|now| {
+            window_verdict(now, expiry - chrono::Duration::days(3), expiry, Inclusive).is_inside()
         });
         if in_window {
             tracing::info!(
