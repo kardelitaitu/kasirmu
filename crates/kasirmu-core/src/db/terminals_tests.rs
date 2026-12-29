@@ -48,7 +48,7 @@ fn seed_terminals(conn: &Connection) {
 fn list_terminals_empty_db() {
     let conn = fresh();
     let terminals = store(&conn).list_terminals().unwrap();
-    assert!(terminals.is_empty());
+    assert_eq!(terminals, []);
 }
 
 #[test]

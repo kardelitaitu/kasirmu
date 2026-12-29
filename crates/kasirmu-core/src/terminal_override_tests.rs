@@ -112,8 +112,8 @@ fn terminal_feature_override_empty_timestamps() {
         created_at: String::new(),
         updated_at: String::new(),
     };
-    assert!(tfo.created_at.is_empty());
-    assert!(tfo.updated_at.is_empty());
+    assert_eq!(tfo.created_at, "");
+    assert_eq!(tfo.updated_at, "");
 }
 
 #[test]

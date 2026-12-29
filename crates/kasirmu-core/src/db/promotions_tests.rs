@@ -45,7 +45,7 @@ fn list_promotions_empty() {
     let store_db = migrations::fresh_db();
     let store = setup(&store_db);
     let list = store.list_promotions().unwrap();
-    assert!(list.is_empty());
+    assert_eq!(list, []);
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn get_active_promotions_no_active_promos() {
     store.create_promotion(&p2).unwrap();
 
     let active = store.get_active_promotions().unwrap();
-    assert!(active.is_empty());
+    assert_eq!(active, []);
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn get_promotion_applications_empty_for_sale() {
     let apps = store
         .get_promotion_applications_for_sale("no-apps-sale")
         .unwrap();
-    assert!(apps.is_empty());
+    assert_eq!(apps, []);
 }
 
 // ── Validation tests ────────────────────────────────────────
@@ -698,11 +698,9 @@ fn apply_rejects_completed_sale() {
 
     let updated = store.get_sale(&sale.id).unwrap().unwrap();
     assert_eq!(updated.total.minor_units, 1150);
-    assert!(
-        store
-            .get_promotion_applications_for_sale(&sale.id)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.get_promotion_applications_for_sale(&sale.id).unwrap(),
+        []
     );
 }
 
@@ -957,7 +955,7 @@ fn money_ceiling_promotion_application_discount_above_ceiling_refused() {
     );
 }
 
-/// Stored non-boolean `active` (no CHECK) must refuse, not project a
+/// Stored non-boolean `active` must refuse, not project a
 /// discount as active on list/get while `get_active_promotions`
 /// (`active = 1`) excludes it.
 #[test]
@@ -966,11 +964,19 @@ fn non_boolean_stored_active_refused_on_promotion_reads() {
     let store = setup(&store_db);
     store.create_promotion(&test_promo("p-bool")).unwrap();
     for bad in [2, -1] {
+        // Boolean B CHECK now refuses planting a corrupt row; bypass it
+        // to prove the exact gate still refuses a tampered/restored one.
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
         store_db
             .execute(
                 "UPDATE promotions SET active = ?1 WHERE id = 'p-bool'",
                 [bad],
             )
+            .unwrap();
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = OFF;")
             .unwrap();
         for err in [
             store.list_promotions().unwrap_err(),
@@ -981,6 +987,6 @@ fn non_boolean_stored_active_refused_on_promotion_reads() {
                 "stored active={bad} must be a field-named Validation, got {err:?}"
             );
         }
-        assert!(store.get_active_promotions().unwrap().is_empty());
+        assert_eq!(store.get_active_promotions().unwrap().len(), 0);
     }
 }

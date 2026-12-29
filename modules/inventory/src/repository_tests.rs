@@ -332,9 +332,12 @@ fn get_product_refuses_unreadable_stored_values_instead_of_defaulting() {
     let conn = fresh();
     seed_product(&conn, "p-corrupt", "CORRUPT-1", "Widget", 1500, "USD");
     // Forging corruption is the point: FK enforcement would refuse
-    // the BLOB supplier id at write time, which is not the read
-    // path under test.
+    // the BLOB supplier id at write time, and the Boolean B CHECK
+    // would refuse the text track_serial, neither of which is the
+    // read path under test.
     conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     let repo = InventoryRepository::new(&conn);
     assert!(repo.get_product("p-corrupt").unwrap().is_some());
 

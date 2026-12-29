@@ -16,7 +16,10 @@ use kasirmu_core::sync_client::SyncConfig;
 #[test]
 fn build_batches_empty() {
     let batches = build_batches(&[], MAX_BATCH_BYTES);
-    assert!(batches.is_empty());
+    assert_eq!(
+        batches,
+        [] as [std::vec::Vec<kasirmu_core::OfflineQueueItem>; 0]
+    );
 }
 
 #[test]
@@ -443,7 +446,7 @@ fn sync_error_server_migrated_debug() {
 #[test]
 fn sync_error_debug() {
     let err = SyncError::Transport("e".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

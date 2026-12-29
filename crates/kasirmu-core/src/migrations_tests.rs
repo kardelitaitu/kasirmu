@@ -1569,14 +1569,16 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
     // from 20261003, plus midtrans_transactions from 20261004, plus
     // kds_routing_rules from 20261005, plus entity_index_cursors,
     // entity_index_tombstones and receipt_number_counters from
-    // 20261006, plus provisioning from 20261007 — each recorded once,
+    // 20261006, plus provisioning from 20261007, plus receivables and
+    // receivable_payments from 20261021, plus boolean_repair_log from
+    // 20261229_boolean_check_constraints — each recorded once,
     // idempotently).
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        129,
+        130,
         "table surface must be unchanged after upgrade"
     );
 }
@@ -2752,9 +2754,29 @@ fn pg_init_declares_same_table_surface_as_sqlite() {
     /// `DEFAULT '--'` would truncate *before* a declaration and hide it,
     /// turning a real drift into a pass.
     fn table_count(sql: &str) -> usize {
-        strip_sql_comments(sql)
-            .matches("CREATE TABLE IF NOT EXISTS")
-            .count()
+        // Distinct declared table names, not declaration spellings:
+        // boolean_repair_log is created WITHOUT IF NOT EXISTS (one-shot,
+        // DB-03) in SQLite but WITH it in the PG twin, and the boolean
+        // rebuilds stage 21 `<table>_new` tables that are renamed over
+        // their originals. Counting the IF NOT EXISTS substring read
+        // that as PG 130 vs SQLite 129; counting every CREATE TABLE
+        // would count the staging tables. Names, deduplicated, with
+        // staging excluded, is the surface both sides must agree on.
+        let stripped = strip_sql_comments(sql);
+        let mut names = std::collections::BTreeSet::new();
+        for (at, _) in stripped.match_indices("CREATE TABLE ") {
+            let rest = &stripped[at + "CREATE TABLE ".len()..];
+            let rest = rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest);
+            let rest = rest.strip_prefix('"').unwrap_or(rest);
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() && !name.ends_with("_new") {
+                names.insert(name);
+            }
+        }
+        names.len()
     }
     let sqlite_surface: String = ALL.iter().map(|m| m.sql).collect::<Vec<_>>().join("\n");
     assert_eq!(

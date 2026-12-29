@@ -1460,6 +1460,60 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 	if !statusOK {
 		return fmt.Errorf("subscription %s has unknown status %q — refusing update", sub.ID, sub.Status)
 	}
+	if err := applyPaddlePriceUpdate(app, sub, subRecord); err != nil {
+		return err
+	}
+
+	// Status follows Paddle: canceled/paused/past_due map to grace_period
+	// (see mapPaddleStatus); only active/trialing reactivate.
+	subRecord.Set("status", status)
+
+	startsAt, expiresAt := paddleUpdateTimes(sub, subRecord)
+	subRecord.Set("starts_at", startsAt)
+	subRecord.Set("expires_at", expiresAt)
+	// Persist the refreshed grace window too — the dashboard reads
+	// grace_until from this record, so a stale value would make the account
+	// page's "Grace until" disagree with the re-signed payload below.
+	graceUntil := calculateGraceUntil(subRecord.GetString("tier_key"), mustParseTime(expiresAt)).Format(time.RFC3339)
+	if status == "grace_period" && sub.Status != "past_due" {
+		graceUntil = expiresAt
+	}
+	subRecord.Set("grace_until", graceUntil)
+	syncPaddleKeyExpiry(app, sub.ID, expiresAt)
+
+	// Re-sign with the current tier/status/expiry.
+	payload := SubscriptionPayload{
+		TenantID:        subRecord.GetString("tenant_id"),
+		TierKey:         subRecord.GetString("tier_key"),
+		Status:          subRecord.GetString("status"),
+		MaxLocations:    subRecord.GetInt("max_stores"),
+		MaxPOSInstances: subRecord.GetInt("max_pos_instances"),
+		AllowedTypes:    parseAllowedTypes(subRecord.GetString("allowed_types")),
+		StartsAt:        startsAt,
+		ExpiresAt:       expiresAt,
+		GraceUntil:      graceUntil,
+		IssuedAt:        time.Now().UTC().Format(time.RFC3339),
+	}
+	// D2: carry any admin-authored per-feature grants into the signed payload.
+	payload.Features = featureGrantsForTenant(app, subRecord.GetString("tenant_id"))
+	payloadStr, signature, err := signSubscription(payload)
+	if err != nil {
+		return fmt.Errorf("failed to sign updated subscription: %w", err)
+	}
+	subRecord.Set("signed_payload", payloadStr)
+	subRecord.Set("signature", signature)
+	if err := app.Save(subRecord); err != nil {
+		return fmt.Errorf("failed to save updated subscription %s: %w", sub.ID, err)
+	}
+	log.Printf("paddle webhook: updated subscription %s (status=%s, expires=%s)", sub.ID, payload.Status, expiresAt)
+	return nil
+}
+
+// applyPaddlePriceUpdate applies a plan-change price (tier, bundle,
+// quotas) to the subscription and its license key. An unmapped price
+// or a billing interval disagreeing with the price-mapped period
+// refuses before any mutation.
+func applyPaddlePriceUpdate(app core.App, sub *paddleSubscription, subRecord *core.Record) error {
 	priceID := ""
 	if len(sub.Items) > 0 {
 		priceID = sub.Items[0].Price.ID
@@ -1506,12 +1560,13 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 			}
 		}
 	}
+	return nil
+}
 
-	// Status follows Paddle: canceled/paused/past_due map to grace_period
-	// (see mapPaddleStatus); only active/trialing reactivate.
-	subRecord.Set("status", status)
-
-	startsAt, expiresAt := subscriptionTimes(sub, subRecord.GetString("tier_key"))
+// paddleUpdateTimes resolves the period to persist: the snapshot's
+// billing period, or the persisted one when the snapshot has none.
+func paddleUpdateTimes(sub *paddleSubscription, subRecord *core.Record) (startsAt, expiresAt string) {
+	startsAt, expiresAt = subscriptionTimes(sub, subRecord.GetString("tier_key"))
 	if sub.CurrentBillingPeriod == nil {
 		// No period in the snapshot: subscriptionTimes invented an
 		// expiry from now, so every period-less update would extend
@@ -1523,49 +1578,18 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 			startsAt = existing.Format(time.RFC3339)
 		}
 	}
-	subRecord.Set("starts_at", startsAt)
-	subRecord.Set("expires_at", expiresAt)
-	// Persist the refreshed grace window too — the dashboard reads
-	// grace_until from this record, so a stale value would make the account
-	// page's "Grace until" disagree with the re-signed payload below.
-	graceUntil := calculateGraceUntil(subRecord.GetString("tier_key"), mustParseTime(expiresAt)).Format(time.RFC3339)
-	if status == "grace_period" && sub.Status != "past_due" {
-		graceUntil = expiresAt
-	}
-	subRecord.Set("grace_until", graceUntil)
-	if keyRecord, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", sub.ID); err == nil {
+	return startsAt, expiresAt
+}
+
+// syncPaddleKeyExpiry mirrors the subscription expiry onto the
+// license key, logging (not failing) a sync error.
+func syncPaddleKeyExpiry(app core.App, subID, expiresAt string) {
+	if keyRecord, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", subID); err == nil {
 		keyRecord.Set("expires_at", expiresAt)
 		if saveErr := app.Save(keyRecord); saveErr != nil {
-			log.Printf("paddle webhook: failed to sync key expiry for %s: %v", sub.ID, saveErr)
+			log.Printf("paddle webhook: failed to sync key expiry for %s: %v", subID, saveErr)
 		}
 	}
-
-	// Re-sign with the current tier/status/expiry.
-	payload := SubscriptionPayload{
-		TenantID:        subRecord.GetString("tenant_id"),
-		TierKey:         subRecord.GetString("tier_key"),
-		Status:          subRecord.GetString("status"),
-		MaxLocations:    subRecord.GetInt("max_stores"),
-		MaxPOSInstances: subRecord.GetInt("max_pos_instances"),
-		AllowedTypes:    parseAllowedTypes(subRecord.GetString("allowed_types")),
-		StartsAt:        startsAt,
-		ExpiresAt:       expiresAt,
-		GraceUntil:      graceUntil,
-		IssuedAt:        time.Now().UTC().Format(time.RFC3339),
-	}
-	// D2: carry any admin-authored per-feature grants into the signed payload.
-	payload.Features = featureGrantsForTenant(app, subRecord.GetString("tenant_id"))
-	payloadStr, signature, err := signSubscription(payload)
-	if err != nil {
-		return fmt.Errorf("failed to sign updated subscription: %w", err)
-	}
-	subRecord.Set("signed_payload", payloadStr)
-	subRecord.Set("signature", signature)
-	if err := app.Save(subRecord); err != nil {
-		return fmt.Errorf("failed to save updated subscription %s: %w", sub.ID, err)
-	}
-	log.Printf("paddle webhook: updated subscription %s (status=%s, expires=%s)", sub.ID, payload.Status, expiresAt)
-	return nil
 }
 
 // paddleSetGrace handles subscription.canceled / paused / past_due: the

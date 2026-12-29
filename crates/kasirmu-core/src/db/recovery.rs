@@ -263,7 +263,8 @@ fn trigger_body_is_raise_guard(sql: &str) -> bool {
     let normalized = upper.split_whitespace().collect::<Vec<_>>().join(" ");
     normalized.split_once(" BEGIN ").is_some_and(|(_, rest)| {
         rest.trim().strip_suffix("END").is_some_and(|body| {
-            let body: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+            let mut body = body.to_owned();
+            body.retain(|c| !c.is_whitespace());
             body.strip_prefix("SELECTRAISE(ABORT,'")
                 .and_then(|message| message.strip_suffix("');"))
                 // One string literal only: an unescaped quote ends it early

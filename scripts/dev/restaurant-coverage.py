@@ -216,7 +216,7 @@ def main():
                      'missing': [i for i in ids if i not in hit and i not in VIEW_GATED],
                      'unit_asserted': [i for i in ids
                                        if i in unit_ids and i not in hit and i not in VIEW_GATED],
-                     'view_gated': [i for i in ids if i in VIEW_GATED]});
+                     'view_gated': [i for i in ids if i in VIEW_GATED]})
 
     total_unit = len(unit_asserted_ids())
     if total_unit < UNIT_FLOOR:

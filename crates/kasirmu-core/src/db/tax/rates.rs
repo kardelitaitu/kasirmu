@@ -223,7 +223,7 @@ impl Store<'_> {
             rate_bps,
             is_default,
             is_inclusive,
-            created_at: String::new(),
+            created_at: String::default(),
             updated_at: now,
         })
     }

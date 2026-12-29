@@ -409,6 +409,11 @@ pub async fn local_api_set_enabled_scoped(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate in the wrapper as well as the door: the registration sweep
+    // reads command bodies, and a gate only in the delegated helper
+    // reads as ungated debt. The door re-checks (defense in depth).
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     set_enabled_door(&state, &session_token, enabled, || image_dir_for(&app)).await
 }
 
@@ -447,6 +452,11 @@ pub async fn local_api_set_port_scoped(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate in the wrapper as well as the door: the registration sweep
+    // reads command bodies, and a gate only in the delegated helper
+    // reads as ungated debt. The door re-checks (defense in depth).
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     set_port_door(&state, &session_token, port, || image_dir_for(&app)).await
 }
 
@@ -510,6 +520,11 @@ pub async fn local_api_set_store_scoped(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate in the wrapper as well as the door: the registration sweep
+    // reads command bodies, and a gate only in the delegated helper
+    // reads as ungated debt. The door re-checks (defense in depth).
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     set_store_door(&state, &session_token, &store_id, || image_dir_for(&app)).await
 }
 
@@ -549,6 +564,11 @@ pub async fn local_api_rotate_secret_scoped(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate in the wrapper as well as the door: the registration sweep
+    // reads command bodies, and a gate only in the delegated helper
+    // reads as ungated debt. The door re-checks (defense in depth).
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     rotate_secret_door(&state, &session_token, || image_dir_for(&app)).await
 }
 

@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 389,
+   "lines": 390,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2773,7 +2773,7 @@
     "Drift guard reports findings on day 1",
     "Where to go next"
    ],
-   "keywords": "agents any app below cli clippy command crates every feature features file files fmt gate grep hook job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
+   "keywords": "advisory agents any app cli clippy command crates every feature features file files fmt gate grep hook job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
    "audited": "2026-12-09"
   },
   {
@@ -4175,7 +4175,7 @@
    "path": "docs/operations/pilot-merchant-onboarding.md",
    "class": "claims",
    "title": "Pilot Merchant Onboarding & Verification Playbook",
-   "lines": 132,
+   "lines": 133,
    "headings": [
     "Pilot Merchant Onboarding & Verification Playbook",
     "1. Executive Summary & Goals",
@@ -4222,7 +4222,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 2001,
+   "lines": 1999,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -17902,7 +17902,7 @@
    "path": "docs/records/journal/JOURNAL-part-13.md",
    "class": "records",
    "title": "Engineering Journal - part 13",
-   "lines": 1862,
+   "lines": 1885,
    "headings": [
     "Engineering Journal - part 13",
     "2026-12-26 — Journal rotation: part 12 frozen, part 13 opened",
@@ -18105,7 +18105,10 @@
     "2026-12-28 — Coverage rotation 14:05 WIB (desktop/mobile/UI, 3 parallel slices)",
     "2026-12-28 — Doc stewardship sweep (scheduled, 14:16 WIB)",
     "2026-12-28 — Coverage rotation 14:20 WIB: desktop/mobile/Kotlin cache-dir and QRIS amount refusals",
-    "2026-12-28 — Coverage rotation 14:30 WIB (desktop/mobile/Go, 3 parallel slices)"
+    "2026-12-28 — Coverage rotation 14:30 WIB (desktop/mobile/Go, 3 parallel slices)",
+    "2026-12-27 — PR #160 shard-2 RLS red was a stale test fixture, not the CI schema",
+    "2026-12-27 — PR #161 round 3: bridge size ceiling cleared by extracting the WebP pipeline to kasirmu-media",
+    "2026-12-27 — PR #161 shell-size repair: memo/offline wire DTOs extracted to foundation"
    ],
    "keywords": "amplop bindings check counts dmg envelope graded green karyawan kuota lanjutkan licence lines lisensi lokasi opname pembayaran penjualan plan produk refund resume retur sinkronisasi specta still stok suite v0 v1 v2 v258 v3 v6 v7"
   },
@@ -18113,13 +18116,14 @@
    "path": "docs/records/journal/JOURNAL-part-14.md",
    "class": "records",
    "title": "Engineering Journal - part 14",
-   "lines": 18,
+   "lines": 26,
    "headings": [
     "Engineering Journal - part 14",
     "2026-12-28 — Journal rotation: part 13 frozen, part 14 opened",
-    "2026-12-28 — Doc stewardship sweep (scheduled, 14:46 WIB)"
+    "2026-12-28 — Doc stewardship sweep (scheduled, 14:46 WIB)",
+    "2026-12-28 — Merge reconciliation: origin/main into 0.0.44 (next PR)"
    ],
-   "keywords": "adr append bindings budget cap commit graded index lines specta"
+   "keywords": "append bindings both budget commit counts entries gate lines specta"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
@@ -19371,7 +19375,7 @@
     "Smoke Test",
     "Release"
    ],
-   "keywords": "cargo cashier dmg gate json pos run scripts tag version yml",
+   "keywords": "cargo cashier check dmg json pos run scripts tag version yml",
    "audited": "2026-12-18"
   },
   {

@@ -49,7 +49,7 @@ fn temp_conn_is_fully_migrated() {
 /// the RULE moving, and it no longer pretends to: the profile-dependent
 /// question moved to [`seeded_row_reaches_a_paid_tier`], whose oracle is
 /// `cfg!(debug_assertions)` — the same predicate the product forks on
-/// (`license_verification.rs:402`, `license.rs:687`/`:698`). That is the test
+/// (`crates/kasirmu-license/src/crl.rs:194-197`, `crates/kasirmu-bridge/src/license.rs:967`/`:1012`). That is the test
 /// that goes red if someone widens the honouring rule past
 /// `tier_key() == "free"`. The smallest change that would do it SILENTLY IN
 /// BOTH profiles is one line in the root manifest:
@@ -258,7 +258,7 @@ async fn s23a_builders_reach_the_ctx_and_default_matches_new() {
     assert_eq!(ctx.media_cache_dir, None);
     assert!(ctx.emitter.is_none());
     assert_eq!(ctx.terminal_id().await, None);
-    assert!(ctx.picker_ticket_secret.is_empty());
+    assert_eq!(ctx.picker_ticket_secret, [] as [u8; 0]);
     assert!(matches!(
         ctx.resolve_session("no-such-token"),
         Err(BridgeError::InvalidSession)

@@ -271,7 +271,7 @@ fn remove_count_line() {
     s.remove_count_line(&line.id).unwrap();
 
     let lines = s.get_count_lines(&count_id).unwrap();
-    assert!(lines.is_empty());
+    assert_eq!(lines, [] as [kasirmu_core::StockCountLine; 0]);
 }
 
 // ── Complete with adjustments ────────────────────────────────────────
@@ -332,7 +332,7 @@ fn complete_count_no_differences_creates_no_adjustments() {
     s.add_count_line(&line).unwrap();
 
     let adjustments = s.complete_stock_count(&count_id, Some("user-1")).unwrap();
-    assert!(adjustments.is_empty());
+    assert_eq!(adjustments, [] as [kasirmu_core::StockAdjustment; 0]);
 }
 
 #[test]
@@ -453,5 +453,5 @@ fn next_count_number_generates_unique_sequential() {
 fn empty_adjustments_list() {
     let conn = setup();
     let adjustments = store(&conn).list_stock_adjustments().unwrap();
-    assert!(adjustments.is_empty());
+    assert_eq!(adjustments, [] as [kasirmu_core::StockAdjustment; 0]);
 }
