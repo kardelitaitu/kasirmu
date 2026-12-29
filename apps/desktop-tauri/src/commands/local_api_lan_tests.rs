@@ -426,3 +426,116 @@ async fn boot_start_lan_applies_decision_without_blocking() {
         stop_lan(&state, false).await;
     }
 }
+
+#[tokio::test]
+async fn registered_wrappers_refuse_before_the_door_on_every_token_class() {
+    // The four registered doors carry a VISIBLE gate in the wrapper
+    // (the registration sweep reads it) and then re-gate inside the
+    // door. The suite above drives the doors only, so before this case
+    // nothing proved the wrapper's own gate exists — a wrapper with the
+    // gate deleted would still pass every door test.
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let ghost = "ghost-token";
+
+    for result in [
+        local_api_lan_status_scoped(ghost.into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_lan_update_config_scoped(ghost.into(), false, None, 3100, state.clone())
+            .await
+            .map(|_| ()),
+        local_api_lan_rotate_identity_scoped(ghost.into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_lan_export_cert_scoped(ghost.into(), state.clone())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::InvalidSession)),
+            "{result:?}"
+        );
+    }
+
+    // A session with no grants: refused on all four, including the read.
+    for result in [
+        local_api_lan_status_scoped("noperm-token".into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_lan_update_config_scoped("noperm-token".into(), false, None, 3100, state.clone())
+            .await
+            .map(|_| ()),
+        local_api_lan_rotate_identity_scoped("noperm-token".into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_lan_export_cert_scoped("noperm-token".into(), state.clone())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn registered_wrappers_read_with_settings_read_and_mutate_with_settings_edit() {
+    // The split between the two grants is the wrapper's whole contract:
+    // settings:read answers status, and the three mutating doors must
+    // refuse that same session rather than reach the door.
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let status = local_api_lan_status_scoped("reader-token".into(), state.clone())
+        .await
+        .unwrap();
+    let door = status_door(&state, "reader-token").await.unwrap();
+    assert_eq!(
+        status, door,
+        "the wrapper must answer exactly the door's DTO"
+    );
+
+    for result in [
+        local_api_lan_update_config_scoped("reader-token".into(), false, None, 3100, state.clone())
+            .await
+            .map(|_| ()),
+        local_api_lan_rotate_identity_scoped("reader-token".into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_lan_export_cert_scoped("reader-token".into(), state.clone())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "settings:read must not reach a mutating door: {result:?}"
+        );
+    }
+
+    // The editor holds settings:edit: the wrapper delegates, so the
+    // answer is whatever the door answers — here the Free-tier refusal
+    // for enabling LAN, identical through both paths.
+    let via_wrapper = local_api_lan_update_config_scoped(
+        "editor-token".into(),
+        true,
+        Some("0.0.0.0".into()),
+        3100,
+        state.clone(),
+    )
+    .await;
+    let via_door = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some("0.0.0.0".into()),
+        3100,
+        None,
+    )
+    .await;
+    match (via_wrapper, via_door) {
+        (Err(wrapper), Err(door)) => assert_eq!(wrapper.to_string(), door.to_string()),
+        other => panic!("both paths must refuse identically, got {other:?}"),
+    }
+}
