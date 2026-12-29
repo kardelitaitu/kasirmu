@@ -62,14 +62,19 @@ export const CACHE_FUTURE_SKEW_MS = 5 * 60 * 1000; // 5m
  * OFF-07: whether a cached snapshot's last-sync stamp proves it fresh.
  * Expired when older than `CACHE_TTL_MS`, when stamped further than
  * `CACHE_FUTURE_SKEW_MS` in the future, or when the stamp is present
- * but unparseable (freshness unprovable). A missing stamp is legacy
- * state and is not treated as expired here. Exported for testing.
+ * but blank, non-string, or unparseable (freshness unprovable — a
+ * numeric stamp must not slip through `new Date(number)` coercion as
+ * a fresh-looking epoch instant). Only a genuinely missing stamp is
+ * legacy state and is not treated as expired here. The parameter is
+ * `unknown` because the value comes from localStorage JSON, whose
+ * runtime shape the static type cannot guarantee. Exported for testing.
  */
 export function cacheSnapshotExpired(
-  lastSync: string | null,
+  lastSync: unknown,
   nowMs: number = Date.now(),
 ): boolean {
-  if (!lastSync) return false;
+  if (lastSync === null || lastSync === undefined) return false;
+  if (typeof lastSync !== 'string' || lastSync.trim() === '') return true;
   const ageMs = nowMs - new Date(lastSync).getTime();
   return Number.isNaN(ageMs) || ageMs > CACHE_TTL_MS || ageMs < -CACHE_FUTURE_SKEW_MS;
 }

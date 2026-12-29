@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useKdsOffline, MAX_RETRY_ATTEMPTS, scopedActions, rearmDeadLetters, applyProjections } from '@/hooks/useKdsOffline';
+import { useKdsOffline, MAX_RETRY_ATTEMPTS, scopedActions, rearmDeadLetters, applyProjections, cacheSnapshotExpired, CACHE_TTL_MS, CACHE_FUTURE_SKEW_MS } from '@/hooks/useKdsOffline';
 import type { KdsOrder } from '@/api/kds';
 import type { DeadLetterKdsAction, PendingKdsAction } from '@/hooks/useKdsOffline';
 
@@ -660,6 +660,43 @@ describe('useKdsOffline', () => {
       seedLocalStorage(LS_LAST_SYNC, 'not-a-timestamp');
       const { result } = renderHook(() => useKdsOffline());
       expect(result.current.cachedOrders).toBeNull();
+    });
+
+    it('treats a blank last-sync stamp as expired, unlike a missing legacy stamp', () => {
+      // A present-but-blank stamp proves nothing about freshness; only a
+      // genuinely absent stamp is legacy state. The falsy check used to
+      // conflate the two, restoring the snapshot as fresh indefinitely.
+      seedLocalStorage(LS_CACHED_ORDERS, [makeOrder({ id: 'o-1' })]);
+      seedLocalStorage(LS_LAST_SYNC, '');
+      const { result } = renderHook(() => useKdsOffline());
+      expect(result.current.cachedOrders).toBeNull();
+    });
+
+    it('treats a non-string last-sync stamp as expired (no Date coercion)', () => {
+      // A corrupted/other-version writer storing epoch milliseconds used
+      // to pass: new Date(number) coerces it to a fresh-looking instant
+      // even though the stamp is not the ISO string the hook writes.
+      seedLocalStorage(LS_CACHED_ORDERS, [makeOrder({ id: 'o-1' })]);
+      seedLocalStorage(LS_LAST_SYNC, Date.now());
+      const { result } = renderHook(() => useKdsOffline());
+      expect(result.current.cachedOrders).toBeNull();
+    });
+
+    it('still restores a cached snapshot with no last-sync stamp (legacy)', () => {
+      const order = makeOrder({ id: 'o-1' });
+      seedLocalStorage(LS_CACHED_ORDERS, [order]);
+      const { result } = renderHook(() => useKdsOffline());
+      expect(result.current.cachedOrders).toEqual([order]);
+    });
+
+    it('pins the exact expiry boundaries (at the limit is still fresh)', () => {
+      const now = Date.parse('2026-12-29T08:00:00.000Z');
+      const at = (offsetMs: number) => new Date(now + offsetMs).toISOString();
+      expect(cacheSnapshotExpired(null, now)).toBe(false);
+      expect(cacheSnapshotExpired(at(-CACHE_TTL_MS), now)).toBe(false);
+      expect(cacheSnapshotExpired(at(-CACHE_TTL_MS - 1), now)).toBe(true);
+      expect(cacheSnapshotExpired(at(CACHE_FUTURE_SKEW_MS), now)).toBe(false);
+      expect(cacheSnapshotExpired(at(CACHE_FUTURE_SKEW_MS + 1), now)).toBe(true);
     });
 
     it('isolates cache and queue per store scope', async () => {
