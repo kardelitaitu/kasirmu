@@ -591,9 +591,60 @@ fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
     }
     kasirmu_core::kasirpkg::check_package_size(metadata.len())?;
 
-    let file = std::fs::File::open(path)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    let file = open_package_file(path)?;
     read_opened_package_file(path, file)
+}
+
+/// Open the package path read-only without ever blocking in `open`.
+/// Split out of [`read_package_file`] so the open itself is
+/// reachable in a test: the caller stats the path first, but the
+/// path may be swapped between that stat and this open, and the
+/// handle is what will actually be read — so the regular-file
+/// verdict is taken from the opened handle by
+/// [`read_opened_package_file`], not the earlier stat. The open is
+/// `O_NONBLOCK` on unix (mirroring the CLI kasirpkg import door and
+/// the plugin archive door): a plain `File::open` of a FIFO swapped
+/// in after the caller's stat blocks forever waiting for a writer,
+/// before the handle re-stat could refuse it. With `O_NONBLOCK`
+/// that open returns immediately and the re-stat refuses it by
+/// name; a directory or device swapped in refuses the same way, and
+/// regular files ignore the flag, so the normal read is unchanged.
+/// The flag value is spelled per-OS because this crate carries no
+/// `libc` dependency; unlisted Unixes fall back to a plain open and
+/// rely on the handle re-stat.
+fn open_package_file(path: &str) -> Result<std::fs::File, BridgeError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NONBLOCK: i32 = 0x0004;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "linux",
+            target_os = "android"
+        )))]
+        const O_NONBLOCK: i32 = 0;
+        options.custom_flags(O_NONBLOCK);
+    }
+    options
+        .open(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
 }
 
 /// The opened-handle half of [`read_package_file`]: re-stat the handle

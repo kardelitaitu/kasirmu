@@ -4606,6 +4606,58 @@ fn read_package_file_refuses_a_directory_as_not_a_regular_file() {
     );
 }
 
+/// BRIDGE-KASIRPKG-IMPORT-FIFO-TOCTOU-01: the pre-open stat in
+/// `read_package_file` refuses a FIFO that is already there, but a
+/// FIFO swapped in between that stat and the open must refuse too,
+/// not block in `File::open` waiting for a writer — both import
+/// doors (preview and import) would hang. The swap is a race no
+/// fixture can schedule, so this drives the open door plus the
+/// opened-handle re-stat directly on a FIFO (and a symlink to one)
+/// on a thread with a receive timeout: the Red state fails bounded
+/// instead of hanging the suite. A regular file must still read
+/// through the same doors.
+#[cfg(unix)]
+#[test]
+fn open_package_file_refuses_fifo_swapped_in_after_stat() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-package-fifo-swap");
+    let fifo = dir.path().join("pipe.kasirpkg");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo failed: {status}");
+    let link = dir.path().join("link.kasirpkg");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+
+    for input in [fifo, link] {
+        let input_str = input.to_str().unwrap().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = open_package_file(&input_str)
+                .and_then(|file| read_opened_package_file(&input_str, file))
+                .map_err(|err| err.to_string());
+            let _ = tx.send(result);
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| {
+                panic!("opening {input:?} did not return within 10s — it is blocked on the FIFO")
+            });
+        let rendered = result.expect_err("a FIFO swapped in after the stat is not a package");
+        assert!(
+            rendered.contains("not a regular file"),
+            "{input:?}: refusal must say the input is not a regular file, got: {rendered}"
+        );
+    }
+
+    let regular = dir.path().join("real.kasirpkg");
+    std::fs::write(&regular, b"package-bytes").unwrap();
+    let regular_str = regular.to_str().unwrap();
+    let bytes =
+        read_opened_package_file(regular_str, open_package_file(regular_str).unwrap()).unwrap();
+    assert_eq!(bytes, b"package-bytes", "a regular file still reads");
+}
+
 #[test]
 fn read_package_file_refuses_sparse_oversize() {
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-package-sparse");
