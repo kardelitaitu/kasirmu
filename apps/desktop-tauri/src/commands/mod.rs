@@ -35,6 +35,9 @@ pub mod desktop_link;
 pub mod edc;
 /// Email report commands.
 pub mod email;
+#[cfg(test)]
+#[path = "email_tests.rs"]
+mod email_tests;
 /// Exchange-rate commands.
 pub mod exchange_rates;
 /// Feature-flag commands.
