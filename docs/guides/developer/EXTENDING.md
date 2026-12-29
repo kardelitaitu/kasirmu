@@ -18,14 +18,14 @@ status of each (what is live today vs. wired-but-not-started).
 | Read/write products, stock, sales, rates from an **external process** (KDS, scanner, dashboard, sync job) | REST API (`crates/kasirmu-api`) | Live on **cloud-server**; on the **desktop app** it runs loopback-only behind Settings → Local API (off by default, §2.1); tablet: not started |
 | Batch maintenance against the local SQLite DB (migrations, backup, import/export, CRUD) | `kasir` CLI (`crates/kasirmu-cli`) | Internal-only for beta (ADR-79 G7.4) — see [kasirmu-cli README](../../../crates/kasirmu-cli/README.md) |
 | Drive custom hardware (printer, scanner, drawer, display) | Rust HAL traits (`crates/kasirmu-hal`) | Stable — plugin-guide §HAL |
-| Call the app's internals (Tauri IPC commands — the current surface is **505 distinct commands: 497 registered in the desktop shell, 428 in the tablet**, re-measured 2026-12-28 (was 527/510/437 on 2026-12-08)). This sentence used to carry two different totals from two dates ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held. Only the latest tuple is kept. **It moves with every command**: re-run `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, which prints `registered   desktop=497 tablet=428 distinct=505`, or `python scripts/verify/verify-ipc-parity.py` for the per-shell gate — and note the "in both" intersection is neither tool's output; it comes from intersecting the two `generate_handler!` lists (`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`) and is **420** (re-derived 2026-12-28 from the checker's own first line: 497 + 428 − 505) | **Not an extension surface** — internal front-end↔backend contract, no stability guarantee for third parties | — |
+| Call the app's internals (Tauri IPC commands — the current surface is **509 distinct commands: 501 registered in the desktop shell, 428 in the tablet**, re-measured 2026-12-29 (was 505/497/428 on 2026-12-28)). This sentence used to carry two different totals from two dates ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held. Only the latest tuple is kept. **It moves with every command**: re-run `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, which prints `registered   desktop=501 tablet=428 distinct=509`, or `python scripts/verify/verify-ipc-parity.py` for the per-shell gate — and note the "in both" intersection is neither tool's output; it comes from intersecting the two `generate_handler!` lists (`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`) and is **420** (re-derived 2026-12-29 from the checker's own first line: 501 + 428 − 509) | **Not an extension surface** — internal front-end↔backend contract, no stability guarantee for third parties | — |
 
 ## 2. REST API at a glance
 
 - **Format:** JSON over HTTP. OpenAPI 3.1 document served live (§2.3).
 - **Base path:** `/api/v1/` — breaking changes ship under a new prefix; the
   old version stays ≥ 6 months (policy stated in the OpenAPI `info.description`).
-- **Auth:** JWT bearer (`Authorization: Bearer <token>`), HS256 (§4). On the desktop local mount only, a named API key (`Authorization: Bearer kasir_…`, ADR-87 D4) is also accepted, branched before JWT validation: permissions always `Some(list)` (never legacy full access, never a terminal identity), bound to one store and refused `invalid_token` on any other served store; revoked keys answer `token_revoked`, expired `token_expired`, unknown/malformed/wrong-store `invalid_token` (no store oracle). There is no HTTP mint door and, as of 2026-12-29, no IPC/UI mint door yet, so keys cannot be minted from the app. Rotating the install secret revokes every live key; keys never travel in backups/restores (copies are stripped), and key-authenticated writes audit the `key_id`. Cloud/standalone mounts refuse `kasir_…` bearers `invalid_token`.
+- **Auth:** JWT bearer (`Authorization: Bearer <token>`), HS256 (§4). On the desktop local mount only, a named API key (`Authorization: Bearer kasir_…`, ADR-87 D4) is also accepted, branched before JWT validation: permissions always `Some(list)` (never legacy full access, never a terminal identity), bound to one store and refused `invalid_token` on any other served store; revoked keys answer `token_revoked`, expired `token_expired`, unknown/malformed/wrong-store `invalid_token` (no store oracle). There is no HTTP mint door: keys are created, listed, and revoked only from the desktop app (Settings → Local API keys panel, backed by IPC doors gated `settings:edit` for create/revoke and `settings:read` for list, store-scoped and audited; the plaintext is shown once). Rotating the install secret revokes every live key; keys never travel in backups/restores (copies are stripped), and key-authenticated writes audit the `key_id`. Cloud/standalone mounts refuse `kasir_…` bearers `invalid_token`.
 
 ### 2.1 Where it runs today
 
@@ -46,7 +46,7 @@ the URL configured in the terminal's Settings → Cloud Sync.
 **Built-in (recommended for "script against the register on my desk"):**
 open the desktop app → Settings → System → **Local API** → enable. The
 panel shows the base URL (`http://127.0.0.1:3099/api/v1` by default) and
-mints 30-day read tokens for your scripts. Differences from the cloud
+mints scoped tokens (dashboard preset by default, §4.1C) and named API keys for your scripts. Differences from the cloud
 deployment, by design:
 
 - **loopback-only** bind — nothing on your LAN can reach it;
@@ -136,18 +136,18 @@ subset when it is wired):
 | Method | Path | Read key (GET) | Write tier |
 |---|---|---|---|
 | GET | `/api/v1/products` | `products:read` | — |
-| POST | `/api/v1/products` | — | **operator** (§5.2) |
+| POST | `/api/v1/products` | — | scoped: `products:create` (+ `inventory:adjust` when `initial_stock > 0`) (§5.2) |
 | GET | `/api/v1/products/{sku}` | `products:read` | — (returns JSON `null` body when unknown) |
-| PATCH | `/api/v1/products/{sku}/stock` | — | **operator** (`{"delta": <i64>}`) |
+| PATCH | `/api/v1/products/{sku}/stock` | — | scoped: `inventory:adjust` (`{"delta": <i64>}`) (§5.2) |
 | GET | `/api/v1/categories` | `categories:read` | — |
-| POST | `/api/v1/tax-rates` | — | **operator** |
+| POST | `/api/v1/tax-rates` | — | scoped: `reference:write` (§5.2) |
 | GET | `/api/v1/exchange-rates` | `reference:read` | — |
-| POST | `/api/v1/exchange-rates` | — | **operator** |
+| POST | `/api/v1/exchange-rates` | — | scoped: `reference:write` (§5.2) |
 | GET | `/api/v1/exchange-rates/latest` | `reference:read` | — |
 | GET | `/api/v1/exchange-rates/latest/{from}/{to}` | `reference:read` | — |
-| DELETE | `/api/v1/exchange-rates/{id}` | — | **operator** |
+| DELETE | `/api/v1/exchange-rates/{id}` | — | scoped: `reference:write` (§5.2) |
 | GET | `/api/v1/tenants/me/plan` | `plan:read` | — |
-| POST | `/api/v1/users` | — | **operator** |
+| POST | `/api/v1/users` | — | **operator** (admin-only for scoped tokens, §5.2) |
 | POST | `/api/v1/sales` | — | scoped: `sales:process` + `sales:override_price` (§5.2) |
 | GET | `/api/v1/sales` | `sales:view` (PII-marked) | — keyset list, §6 |
 | GET | `/api/v1/sales/{id}` | `sales:view` (PII-marked) | — |
@@ -157,6 +157,7 @@ subset when it is wired):
 | GET | `/api/v1/reports/daily?from=&to=` | `reports:view` | — **local mount only** (`SCOPE_LOCAL`; cloud answers 404) — daily summary, §6 |
 | PUT | `/api/v1/images` | — | scoped: `products:upload_images` (raw WebP ≤ 32 KB) |
 | POST | `/api/v1/images` | — | scoped: `products:upload_images` (batch: ≤ 16 files / 512 KB, length-prefixed frames) |
+| POST | `/api/v1/images:batch` | — | scoped: `products:upload_images` — alias of `POST /api/v1/images` (same handler and limits); the path paired terminals post to |
 | GET | `/api/v1/images:pack?hashes=…` | `products:read` | ≤ 64 files / 2 MB, binary frames |
 | GET | `/api/v1/images:missing?hashes=…` | `products:read` | set-difference helper |
 | GET | `/api/v1/images/{hash16}` | `products:read` | immutable WebP, `Cache-Control: max-age=31536000, immutable` |
@@ -261,19 +262,24 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 curl -X POST https://<server>/api/v1/tokens \
   -H "Content-Type: application/json" \
   -H "X-Admin-Key: <OZ_ADMIN_KEY>" \
-  -d '{"label": "my-script", "expiry_hours": 12, "read_preset": "dashboard"}'
+  -d '{"label": "my-script", "expiry_hours": 12, "preset": "dashboard"}'
 ```
 
 - `OZ_ADMIN_KEY` unset ⇒ endpoint is open (dev mode only).
-- Optional `read_preset` (`terminal` | `dashboard` | `audit`) or explicit
-  `read_permissions` (wins over preset). The explicit list is an allowlist
-  (ADR-87 D8): only read-map keys (except `topology:write`), grantable or
-  read-class write keys (§5.2), and the pending-read exceptions
-  `reports:view` / `analytics:view` / `audit:view` mint — 17 distinct keys
-  today. Wildcards and other registered in-app keys are refused. Unknown
-  values → 422 `unknown_preset` / `unknown_permission`, the latter naming
-  the refused keys in a `rejected` array.
-- Omit both ⇒ legacy **full-read** token (grandfathered, §5.1).
+- Scope fields (ADR-87 D9): `preset` (one of the seven in §5.1) **xor**
+  explicit `permissions` **xor** `full_access: true`. `read_preset` /
+  `read_permissions` are deprecated aliases that must agree exactly with
+  their primary field. Conflicting combinations (preset + list,
+  `full_access: true` + any scope field, disagreeing aliases) → 422
+  `conflicting_scope_fields` and nothing mints; an empty list → 422
+  `empty_permissions`. The explicit list is an allowlist (ADR-87 D8):
+  only read-map keys (except `topology:write`), grantable or read-class
+  write keys (§5.2), and the pending-read exceptions `analytics:view` /
+  `audit:view` mint. Wildcards and other registered in-app keys are
+  refused. Unknown values → 422 `unknown_preset` / `unknown_permission`,
+  the latter naming the refused keys in a `rejected` array.
+- Omit every scope field ⇒ the **`dashboard` preset**, not legacy.
+  Legacy full access is explicit opt-in only: `full_access: true`.
 - Optional `tenant_id` must be 1–64 bytes of `[A-Za-z0-9_-]`; invalid values return HTTP 400 `invalid_tenant`.
 
 **B. Terminal client-credentials mint** (device tokens, no admin key at
@@ -298,10 +304,14 @@ read preset server-side and **cannot self-elevate**.
 
 **C. Desktop built-in mint** (scripts against your own register): the
 Settings → Local API panel mints tokens in-process (same HS256 shape,
-30-day default, full-read) — no admin key needed in the UI because the
-Tauri command itself is permission-gated (`settings:edit`). Over HTTP on
-that server, path A works with `X-Admin-Key` set to the per-install
-secret (§2.2).
+30-day default) with a preset picker defaulting to `dashboard`; full
+access sits behind an explicit acknowledgement. The same panel creates,
+lists, and revokes named API keys by preset choice (plaintext shown
+once), and rotating the secret reports how many keys it revoked. No
+admin key is needed in the UI because the Tauri commands themselves are
+permission-gated (`settings:edit` / `settings:read`). Over HTTP on that
+server, path A works with `X-Admin-Key` set to the per-install secret
+(§2.2).
 
 ### 4.2 Token shape and lifecycle
 
@@ -355,27 +365,40 @@ claim keeps full read (legacy).
 | `reports:view` | `GET /api/v1/reports/daily?from=&to=` — **local mount only** (cloud 404, `SCOPE_LOCAL`); both store-local dates required, at most 366 days inclusive, else 400 with no clamping. The response carries `from`, `to`, `utc_offset`, activity-days only in `days[]` (a refund-only day nets negative), and `payment_methods[]` with split tenders decomposed per rail |
 | `analytics:view`, `audit:view` | registered keys used by the `dashboard`/`audit` presets — **no REST routes consume them yet** |
 
-Presets: `terminal` = products+categories+reference+plan reads plus
+Presets (seven): `terminal` = products+categories+reference+plan reads plus
 `products:upload_images` · `dashboard` = products+inventory+reports+analytics ·
-`audit` = audit+reports. A scoped refusal is 403 `insufficient_scope` with a
+`audit` = audit+reports · `accounting` = `sales:view` + `inventory:view` +
+`reports:view` (**PII-bearing** — it reads sale history) · `inventory-sync` =
+`products:read` + `inventory:view` + `inventory:adjust` · `catalog-sync` =
+`products:read` + `products:create` + `categories:read` + `reference:read` +
+`products:upload_images` · `ecommerce-sync` = `products:read` +
+`inventory:view` + `inventory:adjust` + `products:create` +
+`sales:status_update` (deliberately no `sales:view`). `reference:write` is in
+no preset — grant it explicitly. A scoped refusal is 403 `insufficient_scope` with a
 `required` array naming the missing keys.
 Escape hatch `OZ_TERMINAL_READ_TIER=full` restores legacy terminal reads —
 deprecated, removal after one release cycle.
 
 ### 5.2 Write tiers (D1 residual campaign)
 
-Master-data writes require **both** a valid JWT **and** the `X-Admin-Key`
-header (when configured), and reject terminal-scoped tokens outright
-(`require_admin_write` in `routes/tokens.rs`):
+On the grantable master-data writes, scope replaces the admin factor
+(ADR-87 slice 5, `authorize_grantable_write` in `routes/write_auth.rs`):
+a scoped token or named key needs only its exact scope keys — the
+`X-Admin-Key` is neither required nor able to rescue a missing key —
+while a legacy unscoped token still needs the `X-Admin-Key` factor
+(when configured), and a terminal-scoped token is refused outright:
 
 - `POST /api/v1/products` · `PATCH /api/v1/products/{sku}/stock`
 - `POST /api/v1/tax-rates` · `POST|DELETE /api/v1/exchange-rates…`
-- `POST /api/v1/users`
 
-Denials: 401 `invalid_admin_key` · 403 `insufficient_scope`.
+`POST /api/v1/users` stays operator-tier: admin key **and** a
+non-terminal token, and scoped tokens are refused there whatever they
+claim.
 
-Scoped tokens are additionally gated by `WRITE_KEY_MAP` (ADR-87 D6/D7),
-which classifies all 21 mutating operations: 9 grantable, 1 read-class
+Denials: 401 `invalid_admin_key` (legacy factor) · 403 `insufficient_scope`.
+
+Scoped tokens are gated by `WRITE_KEY_MAP` (ADR-87 D6/D7),
+which classifies all 22 mutating operations: 10 grantable, 1 read-class
 (`POST /api/v1/topology/plan`, `topology:read`), 1 terminal channel
 (`POST /api/v1/memos/{memo_id}/ack`), and 10 admin-only (tokens, terminals,
 revoke, tenant plan, settings, users, topology publish, memo sync — a
@@ -385,13 +408,11 @@ and refusal is 403 `insufficient_scope` with `required` naming the missing
 keys (empty for admin-only or unmapped routes, fail-closed): products
 create `products:create`, stock adjust `inventory:adjust`, tax/exchange
 rates `reference:write`, sale create `sales:process` + `sales:override_price`,
-sale status `sales:status_update`, images `products:upload_images`. The
-three new keys are in no staff preset. Interim: scope does not yet replace
-the admin factor — the master-data grantable routes above still also
-require `X-Admin-Key` and refuse terminal-scoped tokens, and
-`initial_stock > 0` does not yet additionally require `inventory:adjust`;
-that replacement is a later ADR-87 slice. Legacy unscoped tokens keep
-their existing behaviour.
+sale status `sales:status_update`, images `products:upload_images`
+(both `POST /api/v1/images` and its `images:batch` alias). Product
+create with `initial_stock > 0` additionally requires
+`inventory:adjust`. The three newest keys are in no staff preset, and
+`reference:write` is in no integration preset (§5.1).
 
 ## 6. Wire conventions
 
@@ -400,7 +421,10 @@ their existing behaviour.
   have exponent 0 (minor unit *is* the rupiah/yen). Source:
   `foundation/src/money.rs`.
 - **Rates:** tax in basis points (`rate_bps`, 1000 = 10 %). Exchange rates
-  in 6-decimal fixed point (`rate_millionths`, 16000000 = 16.0).
+  in 6-decimal fixed point (`rate_millionths`, 16000000 = 16.0). Exchange-rate
+  `effective_date` values are canonicalized to zero-padded `YYYY-MM-DD` on
+  write: a non-padded spelling (`2026-8-1`) is accepted, stored as
+  `2026-08-01`, and collides with its padded twin as a 409 duplicate.
 - **Timestamps** ISO-8601 / RFC-3339. **IDs** UUID v7 strings.
 - **Errors are currently flat:** `{"error": "machine_readable_or_message"}`,
   with `required` on scope refusals and `rejected` on mint refusals (§4.1/§5).
@@ -470,7 +494,11 @@ ADMIN_KEY = "..."                      # dev playground: omit header;
 
 tok = requests.post(f"{BASE}/tokens",
     headers={"X-Admin-Key": ADMIN_KEY},
-    json={"label": "python-script", "expiry_hours": 4}
+    # explicit scope: a scopeless mint now defaults to the dashboard
+    # preset, which cannot write sales
+    json={"label": "python-script", "expiry_hours": 4,
+          "permissions": ["products:read", "sales:process",
+                          "sales:override_price", "sales:status_update"]}
     ).json()["token"]["token"]   # response nests TokenResponse under "token"
 H = {"Authorization": f"Bearer {tok}"}
 
@@ -490,7 +518,7 @@ requests.patch(f"{BASE}/sales/{sale['id']}/status", headers=H,
                json={"status": "completed"})
 ```
 
-### 7.2 Node — stock watch (operator write needs the admin key too)
+### 7.2 Node — stock watch (scoped write, no admin key)
 
 ```js
 const BASE = "http://127.0.0.1:3099/api/v1";
@@ -500,10 +528,12 @@ const low = (await (await fetch(`${BASE}/products`, { headers: H })).json()).pro
   .filter(p => p.stock_qty !== undefined && p.stock_qty <= 5);
 console.table(low.map(p => [p.sku, p.stock_qty]));
 
-// restock: operator-tier write — JWT + X-Admin-Key, terminal tokens rejected
+// restock: grantable write — a scoped token/key carrying
+// inventory:adjust (e.g. the inventory-sync preset) needs no admin
+// key; only a legacy unscoped token still sends X-Admin-Key
 await fetch(`${BASE}/products/${low[0].sku}/stock`, {
   method: "PATCH",
-  headers: { ...H, "Content-Type": "application/json", "X-Admin-Key": process.env.OZ_ADMIN_KEY },
+  headers: { ...H, "Content-Type": "application/json" },
   body: JSON.stringify({ delta: 50 }),
 });
 ```

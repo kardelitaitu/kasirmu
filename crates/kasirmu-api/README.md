@@ -25,7 +25,7 @@ Listens on `OZ_API_PORT` (default `3099`), bound to `127.0.0.1` unless `OZ_API_B
 
 ## API routes
 
-On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key with scoped permissions (ADR-87 D4; revoked `token_revoked`, expired `token_expired`, unknown/wrong-store `invalid_token`); cloud accepts JWT only. No mint IPC/UI door exists yet.
+On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key with scoped permissions (ADR-87 D4; revoked `token_revoked`, expired `token_expired`, unknown/wrong-store `invalid_token`); cloud accepts JWT only. Keys are minted only from the desktop app (Settings → Local API keys panel over IPC doors); there is no HTTP mint door. Scopeless token mints default to the `dashboard` preset — legacy full access needs explicit `full_access: true` (EXTENDING §4.1).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -37,23 +37,28 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | GET | `/api/v1/settings` | Admin¹ | Read tenant effective settings (SMTP / report schedule) |
 | PUT | `/api/v1/settings` | Admin¹ | Update tenant scoped settings |
 | GET | `/api/v1/products` | JWT | List products |
-| POST | `/api/v1/products` | JWT + Admin² | Create product |
+| POST | `/api/v1/products` | scoped⁵ | Create product (`products:create`, + `inventory:adjust` when `initial_stock > 0`) |
 | GET | `/api/v1/products/{sku}` | JWT | Get product by SKU |
-| PATCH | `/api/v1/products/{sku}/stock` | JWT + Admin² | Adjust stock (signed delta) |
+| PATCH | `/api/v1/products/{sku}/stock` | scoped⁵ | Adjust stock (signed delta, `inventory:adjust`) |
 | GET | `/api/v1/categories` | JWT | List categories |
-| POST | `/api/v1/tax-rates` | JWT + Admin² | Create tax rate |
+| POST | `/api/v1/tax-rates` | scoped⁵ | Create tax rate (`reference:write`) |
 | GET | `/api/v1/exchange-rates` | JWT | Full rate history |
-| POST | `/api/v1/exchange-rates` | JWT + Admin² | Create rate (6-decimal fixed point) |
+| POST | `/api/v1/exchange-rates` | scoped⁵ | Create rate (6-decimal fixed point, `reference:write`; `effective_date` canonicalized to zero-padded `YYYY-MM-DD`) |
 | GET | `/api/v1/exchange-rates/latest` | JWT | Newest rate per pair |
 | GET | `/api/v1/exchange-rates/latest/{from}/{to}` | JWT | Newest rate for one pair |
-| DELETE | `/api/v1/exchange-rates/{id}` | JWT + Admin² | Delete rate |
+| DELETE | `/api/v1/exchange-rates/{id}` | scoped⁵ | Delete rate (`reference:write`) |
 | GET | `/api/v1/tenants/me/plan` | JWT | Get my plan |
 | POST | `/api/v1/users` | JWT + Admin² | Create user |
-| POST | `/api/v1/sales` | JWT | Create sale |
+| POST | `/api/v1/sales` | JWT | Create sale (scoped: `sales:process` + `sales:override_price`) |
+| GET | `/api/v1/sales` | JWT | Keyset sale list (`sales:view`, PII-marked) |
 | GET | `/api/v1/sales/{id}` | JWT | Get sale |
-| PATCH | `/api/v1/sales/{id}/status` | JWT | Update sale status |
+| GET | `/api/v1/refunds` | JWT | Keyset refund list (`sales:view`, PII-marked) |
+| GET | `/api/v1/inventory/stock` | JWT | Stock snapshot (`inventory:view`) |
+| GET | `/api/v1/reports/daily` | JWT | Daily summary (`reports:view`, local mount only; cloud 404) |
+| PATCH | `/api/v1/sales/{id}/status` | JWT | Update sale status (scoped: `sales:status_update`) |
 | PUT | `/api/v1/images` | JWT | Store one WebP (≤ 32 KB, content-addressed) |
 | POST | `/api/v1/images` | JWT | Batch store (≤ 16 files / 512 KB, length-prefixed frames) |
+| POST | `/api/v1/images:batch` | JWT | Alias of `POST /api/v1/images` (same handler; paired-terminal push path) |
 | GET | `/api/v1/images:pack` | JWT | Fetch ≤ 64 files as binary frames |
 | GET | `/api/v1/images:missing` | JWT | Missing-hash set difference |
 | GET | `/api/v1/images/{hash16}` | JWT | Immutable WebP bytes |
@@ -67,7 +72,8 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 ¹ `X-Admin-Key` header required when the server has an admin key configured (`OZ_ADMIN_KEY` on the cloud server; the per-install secret on the desktop local API); open in dev mode.
   Docker deploys: `ops/docker/docker-compose.yml` hard-requires `OZ_ADMIN_KEY` (`:?` fail-fast at parse time, matching `OZ_API_SECRET`) — unset now means no stack, not an open mint.
 ² Operator write tier (D1): admin key **and** a non-terminal token — device credentials
-must never mutate master data. Sales writes are exempt (terminals sell).
+must never mutate master data. Now only `POST /api/v1/users` sits here; the grantable
+master-data writes moved to ⁵. Sales writes are exempt (terminals sell).
 ³ `require_tenant_write`: tenant-scoped sibling of ² — a non-terminal caller needs the
 admin key when one is configured, but the desktop path is not excluded outright.
 ⁴ ADR-66: the tenant must be Pro or above — below that the handler answers 403
@@ -78,6 +84,9 @@ the route answers 500 `rollout_control_check_failed` instead of falling back to
 "off" — the brake is not treated as released on an unreadable `settings` table.
 `pull` also answers 500 `database_error` when a revision row cannot be decoded;
 a partial list would leave the terminal unable to fetch the skipped revision.
+⁵ Grantable write (ADR-87 slice 5): a scoped token or named key needs only its exact
+scope keys — the admin key neither is required nor rescues a missing key; a legacy
+unscoped token still needs the `X-Admin-Key` factor; terminal-scoped tokens are refused.
 GETs on JWT routes are additionally gated by read-tier permissions (spec 0047).
 The three `memos` routes were added by the 2026-09-07 cloud-read ruling and were absent
 from this table until 08-09-26 — the same four-day gap that hit docs/guides/developer/EXTENDING.md
@@ -94,7 +103,7 @@ Full contract, auth model, and recipes: [docs/guides/developer/EXTENDING.md](../
 # Generate token
 curl -X POST http://localhost:3099/api/v1/tokens \
   -H "Content-Type: application/json" \
-  -d '{"label": "my-script"}'
+  -d '{"label": "my-script", "preset": "dashboard"}'
 
 # Use token
 curl http://localhost:3099/api/v1/products \

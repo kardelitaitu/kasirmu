@@ -2715,7 +2715,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 674,
+   "lines": 704,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2736,7 +2736,7 @@
     "6. Wire conventions",
     "7. Recipes",
     "7.1 Python — read catalog, write a sale",
-    "7.2 Node — stock watch (operator write needs the admin key too)",
+    "7.2 Node — stock watch (scoped write, no admin key)",
     "7.3 curl — terminal lifecycle",
     "7.4 Outbound webhooks (cloud surface)",
     "7.5 Polling fallback",
@@ -2744,7 +2744,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "adr against amplop answers app audit auth both cannot cashier crates created day default delivery desktop dispute envelope events every exchange full http images invalid inventory json kasirmu legacy list live memos missing never openapi opname payment pembayaran penjualan plan pos post products produk push rates reference refund register reports retur returns revision router row sales scope scoped scripts secret served settings signed sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 view",
+   "keywords": "adr against amplop answers any app audit auth both cannot cashier crates create created dashboard default delivery desktop dispute envelope events every exchange full images invalid inventory json kasirmu legacy list live memos missing never openapi opname payment pembayaran penjualan permissions plan pos post preset products produk push rates reference refund register reports retur returns revision router row sales scope scripts secret served settings sinkronisasi src status stok store sync tauri tenant toko topology v1 v7 view",
    "audited": "2026-12-09"
   },
   {
