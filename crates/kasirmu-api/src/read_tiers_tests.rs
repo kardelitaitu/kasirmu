@@ -589,7 +589,8 @@ fn every_read_key_map_entry_names_a_registered_permission() {
     );
 }
 
-/// Every key a preset grants must gate at least one route in [`READ_KEY_MAP`].
+/// Every key a preset grants must gate at least one route in
+/// [`READ_KEY_MAP`] or [`WRITE_KEY_MAP`].
 ///
 /// A preset key with no map entry is a DEAD GRANT: the token is minted carrying a
 /// permission that opens nothing, so an operator who mints an `audit` token gets
@@ -612,6 +613,11 @@ fn preset_keys_that_gate_no_route_are_pinned_explicitly() {
     for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
         for key in preset {
             if READ_KEY_MAP.iter().any(|e| e.key == *key) {
+                continue;
+            }
+            // A grantable/read-class write key gates a route too
+            // (terminal's `products:upload_images`, ADR-87 D8).
+            if WRITE_KEY_MAP.iter().any(|e| e.keys.contains(key)) {
                 continue;
             }
             if !dead.contains(key) {
@@ -673,14 +679,16 @@ async fn a_read_tier_token_cannot_write_master_data() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
-/// The ONE write a terminal token still needs: its own memo channel. Denying it
-/// would break message delivery to tablets, so the allowlist is explicit.
+/// The ONE write a terminal token still needs: its own memo ack channel.
+/// Denying it would break message delivery to tablets, so the terminal-channel
+/// classification is explicit (ADR-87 D7). Memo SYNC is a different door —
+/// desktop-to-cloud replication, admin-only — and is refused below.
 #[tokio::test]
 async fn a_terminal_token_can_still_ack_its_memos() {
     let app = gate_app();
     let mut req = Request::builder()
         .method("POST")
-        .uri("/api/v1/memos/sync")
+        .uri("/api/v1/memos/memo-1/ack")
         .body(Body::empty())
         .unwrap();
     req.extensions_mut()
@@ -766,8 +774,9 @@ async fn adr75_legacy_read_passes_on_multi_tenant_mount() {
 }
 
 /// D3: scoped tokens are unchanged on the multi-tenant mount — mapped
-/// reads still gate on their key, unmapped writes still refuse, and
-/// the terminal memo channel still passes.
+/// reads still gate on their key and unmapped writes still refuse. The
+/// memo ACK channel still passes; memo SYNC is admin-only since ADR-87
+/// D7 (it was the broader half of the old terminal-write exception).
 #[tokio::test]
 async fn adr75_scoped_token_unchanged_on_multi_tenant_mount() {
     let app = gate_app_mount(true);
@@ -787,9 +796,649 @@ async fn adr75_scoped_token_unchanged_on_multi_tenant_mount() {
         .unwrap();
     assert_eq!(write.status(), StatusCode::FORBIDDEN);
 
-    let memo = app
+    let sync = app
+        .clone()
         .oneshot(method_req("POST", "/api/v1/memos/sync", scoped()))
         .await
         .unwrap();
-    assert_eq!(memo.status(), StatusCode::OK);
+    assert_eq!(
+        sync.status(),
+        StatusCode::FORBIDDEN,
+        "memo sync is admin-only (ADR-87 D7), even for a scoped token"
+    );
+
+    let ack = app
+        .oneshot(method_req("POST", "/api/v1/memos/memo-1/ack", scoped()))
+        .await
+        .unwrap();
+    assert_eq!(ack.status(), StatusCode::OK);
+}
+
+// ── ADR-87 D6/D7: write-scope gate (WRITE_KEY_MAP) ──────────────────
+//
+// Behaviour tests against the existing gate entry point. The probe router
+// registers every mutating route template from lib.rs with an `any` handler,
+// so the gate's verdict is the only thing under test (handler gates such as
+// `require_admin_write` are a later slice and are not modelled here).
+
+/// Probe router carrying all 21 mutating templates plus one unmapped write.
+fn write_gate_app(multi_tenant: bool) -> Router {
+    async fn ok_handler() -> StatusCode {
+        StatusCode::OK
+    }
+    let any = axum::routing::any(ok_handler);
+    let mut router = Router::new();
+    for path in [
+        "/api/v1/products",
+        "/api/v1/products/{sku}/stock",
+        "/api/v1/tax-rates",
+        "/api/v1/exchange-rates",
+        "/api/v1/exchange-rates/{id}",
+        "/api/v1/sales",
+        "/api/v1/sales/{id}/status",
+        "/api/v1/images",
+        "/api/v1/topology/plan",
+        "/api/v1/memos/{memo_id}/ack",
+        "/api/v1/tokens",
+        "/api/v1/terminals",
+        "/api/v1/terminals/{terminal_id}/revoke",
+        "/api/v1/tokens/revoke",
+        "/api/v1/tokens/revoke-all",
+        "/api/v1/tenants/{tenant_id}/plan",
+        "/api/v1/settings",
+        "/api/v1/users",
+        "/api/v1/topology/publish",
+        "/api/v1/memos/sync",
+        "/api/v1/unmapped-write",
+    ] {
+        router = router.route(path, any.clone());
+    }
+    router.layer(middleware::from_fn_with_state(
+        multi_tenant,
+        read_gate_middleware,
+    ))
+}
+
+fn scoped(keys: &[&str]) -> ApiTokenClaims {
+    claims(Some(keys.iter().map(|k| k.to_string()).collect()))
+}
+
+/// Drive one request through the gate; returns (status, JSON body or Null).
+async fn gate_verdict(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    claims: ApiTokenClaims,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(method_req(method, uri, claims))
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+    let json = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+fn required_of(json: &serde_json::Value) -> Vec<String> {
+    json["required"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| v.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every grantable write passes with exactly its listed key(s) — no more.
+#[tokio::test]
+async fn grantable_writes_pass_with_exact_keys() {
+    let app = write_gate_app(false);
+    for (method, uri, keys) in [
+        ("POST", "/api/v1/products", &["products:create"][..]),
+        (
+            "PATCH",
+            "/api/v1/products/SKU-1/stock",
+            &["inventory:adjust"][..],
+        ),
+        ("POST", "/api/v1/tax-rates", &["reference:write"][..]),
+        ("POST", "/api/v1/exchange-rates", &["reference:write"][..]),
+        (
+            "DELETE",
+            "/api/v1/exchange-rates/rate-1",
+            &["reference:write"][..],
+        ),
+        (
+            "POST",
+            "/api/v1/sales",
+            &["sales:process", "sales:override_price"][..],
+        ),
+        (
+            "PATCH",
+            "/api/v1/sales/sale-1/status",
+            &["sales:status_update"][..],
+        ),
+        ("PUT", "/api/v1/images", &["products:upload_images"][..]),
+        ("POST", "/api/v1/images", &["products:upload_images"][..]),
+    ] {
+        let (status, _) = gate_verdict(&app, method, uri, scoped(keys)).await;
+        assert_eq!(status, StatusCode::OK, "{method} {uri} with {keys:?}");
+    }
+}
+
+/// A missing grantable key is a 403 naming exactly the missing key(s).
+#[tokio::test]
+async fn grantable_write_missing_key_names_required() {
+    let app = write_gate_app(false);
+    for keys in [&["products:read"][..], &[][..]] {
+        let (status, json) = gate_verdict(&app, "POST", "/api/v1/products", scoped(keys)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "claim {keys:?}");
+        assert_eq!(json["error"], "insufficient_scope");
+        assert_eq!(required_of(&json), vec!["products:create".to_string()]);
+    }
+}
+
+/// Sale create needs BOTH keys (price is client-supplied); holding one
+/// names the other, holding neither names both in map order.
+#[tokio::test]
+async fn sales_create_needs_both_keys() {
+    let app = write_gate_app(false);
+    for (keys, missing) in [
+        (&["sales:process"][..], vec!["sales:override_price"]),
+        (&["sales:override_price"][..], vec!["sales:process"]),
+        (&[][..], vec!["sales:process", "sales:override_price"]),
+    ] {
+        let (status, json) = gate_verdict(&app, "POST", "/api/v1/sales", scoped(keys)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "claim {keys:?}");
+        assert_eq!(json["error"], "insufficient_scope");
+        assert_eq!(
+            required_of(&json),
+            missing.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
+            "claim {keys:?}"
+        );
+    }
+}
+
+/// Write scopes match by EXACT claim membership: a wildcard claim that
+/// would satisfy `has_permission` must not satisfy a write.
+#[tokio::test]
+async fn wildcard_claim_does_not_satisfy_a_write() {
+    let app = write_gate_app(false);
+    for (method, uri, keys, missing) in [
+        (
+            "POST",
+            "/api/v1/sales",
+            &["sales:*"][..],
+            vec!["sales:process", "sales:override_price"],
+        ),
+        (
+            "POST",
+            "/api/v1/products",
+            &["products:*"][..],
+            vec!["products:create"],
+        ),
+        (
+            "POST",
+            "/api/v1/products",
+            &["*"][..],
+            vec!["products:create"],
+        ),
+    ] {
+        let (status, json) = gate_verdict(&app, method, uri, scoped(keys)).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{method} {uri} claim {keys:?}"
+        );
+        assert_eq!(
+            required_of(&json),
+            missing.iter().map(|k| k.to_string()).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// Topology plan is read-class despite POST: `topology:read` exactly.
+#[tokio::test]
+async fn topology_plan_is_read_class() {
+    let app = write_gate_app(false);
+    let (status, _) = gate_verdict(
+        &app,
+        "POST",
+        "/api/v1/topology/plan",
+        scoped(&["topology:read"]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for keys in [&["topology:write"][..], &["topology:*"][..], &[][..]] {
+        let (status, json) =
+            gate_verdict(&app, "POST", "/api/v1/topology/plan", scoped(keys)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "claim {keys:?}");
+        assert_eq!(required_of(&json), vec!["topology:read".to_string()]);
+    }
+}
+
+/// Memo ack is the terminal channel: the gate passes any scoped claim,
+/// including an empty one — the handler's terminal-identity check is
+/// the real gate there.
+#[tokio::test]
+async fn memo_ack_passes_gate_for_any_scoped_claim() {
+    let app = write_gate_app(false);
+    for keys in [&[][..], &["products:read"][..]] {
+        let (status, _) =
+            gate_verdict(&app, "POST", "/api/v1/memos/memo-1/ack", scoped(keys)).await;
+        assert_eq!(status, StatusCode::OK, "claim {keys:?}");
+    }
+}
+
+/// Memo sync is admin-only: the old broader terminal-write exception
+/// for sync is closed for scoped tokens.
+#[tokio::test]
+async fn memo_sync_refused_for_scoped_token() {
+    let app = write_gate_app(false);
+    let (status, json) =
+        gate_verdict(&app, "POST", "/api/v1/memos/sync", scoped(TERMINAL_PRESET)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["error"], "insufficient_scope");
+    assert_eq!(required_of(&json), Vec::<String>::new());
+}
+
+/// Admin-only writes refuse every scoped claim, even one smuggling the
+/// in-app registry keys for those doors (they are not API scopes).
+#[tokio::test]
+async fn admin_only_writes_refused_even_with_smuggled_keys() {
+    let app = write_gate_app(false);
+    let smuggled = scoped(&[
+        "settings:edit",
+        "topology:write",
+        "staff:create",
+        "terminals:register",
+        "terminals:delete",
+        "memo:write",
+        "operator:impersonate",
+        "sales:void",
+        // …plus every grantable write key, for good measure.
+        "products:create",
+        "inventory:adjust",
+        "reference:write",
+        "sales:process",
+        "sales:override_price",
+        "sales:status_update",
+        "products:upload_images",
+        "topology:read",
+    ]);
+    for (method, uri) in [
+        ("POST", "/api/v1/tokens"),
+        ("POST", "/api/v1/terminals"),
+        ("POST", "/api/v1/terminals/term-1/revoke"),
+        ("POST", "/api/v1/tokens/revoke"),
+        ("POST", "/api/v1/tokens/revoke-all"),
+        ("PUT", "/api/v1/tenants/tenant-1/plan"),
+        ("PUT", "/api/v1/settings"),
+        ("POST", "/api/v1/users"),
+        ("POST", "/api/v1/topology/publish"),
+        ("POST", "/api/v1/memos/sync"),
+    ] {
+        let (status, json) = gate_verdict(&app, method, uri, smuggled.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(json["error"], "insufficient_scope", "{method} {uri}");
+        assert_eq!(
+            required_of(&json),
+            Vec::<String>::new(),
+            "{method} {uri} is never grantable, so no key is named"
+        );
+    }
+}
+
+/// An unmapped non-GET fails closed for scoped tokens.
+#[tokio::test]
+async fn unmapped_write_refused_fail_closed() {
+    let app = write_gate_app(false);
+    let (status, json) = gate_verdict(
+        &app,
+        "POST",
+        "/api/v1/unmapped-write",
+        scoped(&["products:create", "sales:process", "sales:override_price"]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["error"], "insufficient_scope");
+    assert_eq!(required_of(&json), Vec::<String>::new());
+}
+
+/// Scoped write gating is mount-independent: the ADR-75 multi-tenant
+/// refusal is about legacy tokens, not scoped ones.
+#[tokio::test]
+async fn scoped_write_gate_same_on_multi_tenant_mount() {
+    let app = write_gate_app(true);
+    let (status, _) = gate_verdict(
+        &app,
+        "POST",
+        "/api/v1/products",
+        scoped(&["products:create"]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, json) = gate_verdict(&app, "POST", "/api/v1/products", scoped(&[])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(required_of(&json), vec!["products:create".to_string()]);
+
+    let (status, _) = gate_verdict(&app, "POST", "/api/v1/memos/memo-1/ack", scoped(&[])).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Legacy (`permissions: None`) behaviour is unchanged this slice:
+/// full write on loopback (admin-only doors included — the handler
+/// admin-key gate is their check), refused on multi-tenant.
+#[tokio::test]
+async fn legacy_write_behaviour_unchanged() {
+    let loopback = write_gate_app(false);
+    for (method, uri) in [
+        ("POST", "/api/v1/sales"),
+        ("PUT", "/api/v1/settings"),
+        ("POST", "/api/v1/memos/sync"),
+        ("POST", "/api/v1/users"),
+    ] {
+        let (status, _) = gate_verdict(&loopback, method, uri, claims(None)).await;
+        assert_eq!(status, StatusCode::OK, "legacy loopback {method} {uri}");
+    }
+
+    let multi = write_gate_app(true);
+    for (method, uri) in [
+        ("POST", "/api/v1/sales"),
+        ("PUT", "/api/v1/settings"),
+        ("POST", "/api/v1/memos/sync"),
+    ] {
+        let (status, json) = gate_verdict(&multi, method, uri, claims(None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "legacy multi {method} {uri}");
+        assert_eq!(json["error"], "insufficient_scope");
+        assert!(
+            json["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("scoped token"),
+            "legacy refusal keeps naming the remedy: {json}"
+        );
+    }
+}
+
+/// ADR-87 D8: the terminal preset gains `products:upload_images` so a
+/// paired terminal can push images through the gate; dashboard/audit
+/// carry no grantable write key.
+#[tokio::test]
+async fn terminal_preset_carries_upload_images() {
+    assert!(
+        TERMINAL_PRESET.contains(&"products:upload_images"),
+        "terminal preset must carry products:upload_images (ADR-87 D8)"
+    );
+    let app = write_gate_app(false);
+    for method in ["PUT", "POST"] {
+        let (status, _) =
+            gate_verdict(&app, method, "/api/v1/images", scoped(TERMINAL_PRESET)).await;
+        assert_eq!(status, StatusCode::OK, "terminal preset {method} images");
+    }
+    for preset in [DASHBOARD_PRESET, AUDIT_PRESET] {
+        for write_key in [
+            "products:create",
+            "inventory:adjust",
+            "reference:write",
+            "sales:process",
+            "sales:override_price",
+            "sales:status_update",
+            "products:upload_images",
+        ] {
+            assert!(
+                !preset.contains(&write_key),
+                "read preset {preset:?} must not carry grantable write key {write_key}"
+            );
+        }
+    }
+}
+
+/// Read-gate 403s name the missing key too, same `required` shape as
+/// write refusals (error value stays `insufficient_scope`).
+#[tokio::test]
+async fn read_gate_403_names_required_key() {
+    let app = gate_app();
+    let resp = app
+        .oneshot(req_with_claims(
+            "/api/v1/sales/00000000-0000-0000-0000-000000000000",
+            scoped(&["products:read"]),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["error"], "insufficient_scope");
+    assert_eq!(required_of(&json), vec!["sales:view".to_string()]);
+}
+
+// ── ADR-87 D6 census: every mutating route is classified ────────────
+
+/// Extract every non-GET `(method, path)` the router registers, by
+/// parsing `lib.rs` source (axum does not expose its route table; the
+/// invariant is about the SOURCE that gets edited — same reasoning as
+/// `every_get_route_is_gated_or_explicitly_public`).
+///
+/// Per `.route(` call: the path is the first quoted literal, and the
+/// call body runs to the matching close paren (string-aware), so
+/// chained `.post(...)` / `.put(...)` and `axum::routing::delete(...)`
+/// forms are seen, and later code in the function is not.
+fn mutating_routes_in_router_source() -> Vec<(String, String)> {
+    let src = include_str!("lib.rs");
+    let mut routes: Vec<(String, String)> = Vec::new();
+    for part in src.split(".route(").skip(1) {
+        // Path: first quoted literal in the call.
+        let Some(open) = part.find('"') else { continue };
+        let rest = &part[open + 1..];
+        let Some(close) = rest.find('"') else {
+            continue;
+        };
+        let path = rest[..close].to_string();
+
+        // Call body: from just after `.route(` (depth 1) to the paren
+        // that closes it, skipping string literals.
+        let bytes = part.as_bytes();
+        let mut depth = 1usize;
+        let mut i = 0usize;
+        let mut in_str = false;
+        while i < bytes.len() && depth > 0 {
+            match bytes[i] {
+                b'"' if i == 0 || bytes[i - 1] != b'\\' => in_str = !in_str,
+                b'(' if !in_str => depth += 1,
+                b')' if !in_str => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        let body = &part[..i];
+
+        for (token, method) in [
+            ("post(", "POST"),
+            ("put(", "PUT"),
+            ("patch(", "PATCH"),
+            ("delete(", "DELETE"),
+        ] {
+            // Every occurrence whose preceding byte is not an identifier
+            // char, so `target_post(` does not count but `post(`,
+            // `.post(` and `axum::routing::delete(` all do.
+            let mut from = 0usize;
+            while let Some(at) = body[from..].find(token) {
+                let at = from + at;
+                let prev_ok = at == 0
+                    || !(body.as_bytes()[at - 1].is_ascii_alphanumeric()
+                        || body.as_bytes()[at - 1] == b'_');
+                if prev_ok {
+                    routes.push((method.to_string(), path.clone()));
+                }
+                from = at + token.len();
+            }
+        }
+    }
+    routes
+}
+
+#[test]
+fn every_mutating_route_is_classified() {
+    use std::collections::BTreeSet;
+
+    let routed: BTreeSet<(String, String)> =
+        mutating_routes_in_router_source().into_iter().collect();
+    let mapped: BTreeSet<(String, String)> = WRITE_KEY_MAP
+        .iter()
+        .map(|e| (e.method.to_string(), e.path.to_string()))
+        .collect();
+
+    // Exact set equality: no unclassified route, no stale entry.
+    assert_eq!(
+        routed,
+        mapped,
+        "WRITE_KEY_MAP must classify every mutating route exactly once \
+         (ADR-87 D6): routed-only = {:?}, mapped-only = {:?}",
+        routed.difference(&mapped).collect::<Vec<_>>(),
+        mapped.difference(&routed).collect::<Vec<_>>()
+    );
+    // No duplicates hiding inside the set equality, and the D7 census
+    // counts hold: 21 = 9 grantable + 1 read-class + 1 terminal + 10 admin.
+    assert_eq!(WRITE_KEY_MAP.len(), 21, "D7 census total");
+    assert_eq!(mapped.len(), WRITE_KEY_MAP.len(), "duplicate map entries");
+    for (class, expected) in [
+        (WriteClass::Grantable, 9),
+        (WriteClass::ReadClass, 1),
+        (WriteClass::TerminalChannel, 1),
+        (WriteClass::AdminOnly, 10),
+    ] {
+        assert_eq!(
+            WRITE_KEY_MAP.iter().filter(|e| e.class == class).count(),
+            expected,
+            "{class:?} count"
+        );
+    }
+
+    // Every entry is reasoned; grantable/read-class keys are registered
+    // (an unregistered key would 403 every token, silently); the other
+    // classes carry no keys, so nothing can be minted against them.
+    for entry in WRITE_KEY_MAP {
+        assert!(
+            !entry.reason.trim().is_empty(),
+            "{} {} has no classification reason",
+            entry.method,
+            entry.path
+        );
+        match entry.class {
+            WriteClass::Grantable | WriteClass::ReadClass => {
+                assert!(
+                    !entry.keys.is_empty(),
+                    "{} {} is grantable but names no key",
+                    entry.method,
+                    entry.path
+                );
+                for key in entry.keys {
+                    assert!(
+                        kasirmu_core::permission_registry::is_registered(key),
+                        "{} {} gates on unregistered key {key}",
+                        entry.method,
+                        entry.path
+                    );
+                }
+            }
+            WriteClass::TerminalChannel | WriteClass::AdminOnly => {
+                assert!(
+                    entry.keys.is_empty(),
+                    "{} {} must carry no grantable key",
+                    entry.method,
+                    entry.path
+                );
+            }
+        }
+    }
+
+    let grantable_keys: BTreeSet<&str> = WRITE_KEY_MAP
+        .iter()
+        .filter(|e| matches!(e.class, WriteClass::Grantable | WriteClass::ReadClass))
+        .flat_map(|e| e.keys.iter().copied())
+        .collect();
+
+    // Dashboard/audit are read presets: zero grantable write keys.
+    for preset in [DASHBOARD_PRESET, AUDIT_PRESET] {
+        for key in preset {
+            assert!(
+                !grantable_keys.contains(key),
+                "read preset {preset:?} carries grantable write key {key}"
+            );
+        }
+    }
+
+    // No preset may carry a never-grantable-associated in-app key.
+    // These exist for in-app roles and are explicitly not API scopes
+    // (ADR-87 D7); each is asserted registered so the list cannot rot
+    // into naming keys that no longer exist.
+    const NEVER_GRANTABLE_KEYS: &[&str] = &[
+        "sales:void",
+        "staff:create",
+        "settings:edit",
+        "topology:write",
+        "terminals:register",
+        "terminals:delete",
+        "memo:write",
+        "operator:impersonate",
+    ];
+    for key in NEVER_GRANTABLE_KEYS {
+        assert!(
+            kasirmu_core::permission_registry::is_registered(key),
+            "never-grantable list names unregistered key {key} — update the list"
+        );
+        for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+            assert!(
+                !preset.contains(key),
+                "preset {preset:?} carries never-grantable key {key}"
+            );
+        }
+    }
+
+    // Mint-allowlist shape (ADR-87 D8, enforced at mint in the next
+    // sub-slice): every preset key is in READ_KEY_MAP keys union
+    // grantable write keys, OR on the explicit pending-read exception
+    // list. Dashboard/audit carry reports/analytics/audit reads whose
+    // routes Phase 1 has not landed yet; the exception is named and
+    // reasoned, and each exception must still be unrouted and still
+    // carried by a preset, so the list shrinks deliberately when the
+    // routes land instead of rotting.
+    const PENDING_READ_EXCEPTIONS: &[(&str, &str)] = &[
+        ("reports:view", "reports read route lands in ADR-87 Phase 1"),
+        (
+            "analytics:view",
+            "analytics read route lands in ADR-87 Phase 1",
+        ),
+        ("audit:view", "audit read route lands in ADR-87 Phase 1"),
+    ];
+    let read_keys: BTreeSet<&str> = READ_KEY_MAP.iter().map(|e| e.key).collect();
+    for (key, reason) in PENDING_READ_EXCEPTIONS {
+        assert!(!reason.trim().is_empty(), "exception {key} needs a reason");
+        assert!(
+            !read_keys.contains(key) && !grantable_keys.contains(key),
+            "pending-read exception {key} is routed now — remove the exception"
+        );
+        assert!(
+            [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET]
+                .iter()
+                .any(|preset| preset.contains(key)),
+            "pending-read exception {key} is carried by no preset — remove it"
+        );
+    }
+    for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+        for key in preset {
+            assert!(
+                read_keys.contains(key)
+                    || grantable_keys.contains(key)
+                    || PENDING_READ_EXCEPTIONS.iter().any(|(k, _)| k == key),
+                "preset {preset:?} key {key} is outside the mint allowlist \
+                 (read map + grantable writes + named pending-read exceptions)"
+            );
+        }
+    }
 }

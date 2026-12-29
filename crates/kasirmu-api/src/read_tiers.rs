@@ -1,11 +1,13 @@
-//! Read-tier presets, READ_KEY_MAP, and read-gate middleware for JWT
-//! tokens (spec 0047 Part B F2–F3).
+//! Scope presets, READ_KEY_MAP / WRITE_KEY_MAP, and scope-gate middleware
+//! for JWT tokens (spec 0047 Part B F2–F3; write scopes ADR-87 D6/D7).
 //!
 //! A token may carry an optional `permissions` claim — a list of registry
 //! keys. Reads are gated through [`kasirmu_core::has_permission`] against a
-//! static route-to-key map. A token without the claim = legacy: full-read
-//! on every mount, and full-write only on a loopback (single-tenant)
-//! mount — on a multi-tenant mount its non-GETs are refused (ADR-75).
+//! static route-to-key map; writes are gated against [`WRITE_KEY_MAP`] by
+//! EXACT claim membership (a wildcard claim never satisfies a write). A
+//! token without the claim = legacy: full-read on every mount, and
+//! full-write only on a loopback (single-tenant) mount — on a
+//! multi-tenant mount its non-GETs are refused (ADR-75).
 //!
 //! Presets are named key lists used at mint time: terminal client-credential
 //! tokens bind the `terminal` preset unconditionally; admin-key mints
@@ -143,14 +145,224 @@ pub const READ_KEY_MAP: &[ReadKeyEntry] = &[
     },
 ];
 
+// ── Write-key map (ADR-87 D6/D7) ────────────────────────────────────
+
+/// Classification of one mutating operation for scoped credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteClass {
+    /// An integration credential may be granted this write; the claim
+    /// must carry ALL of the entry's keys, by exact membership.
+    Grantable,
+    /// A read wearing a POST: gated exactly like a grantable write on
+    /// its (read) key, and grantable at mint like one.
+    ReadClass,
+    /// The terminal memo ack channel: passes the scope gate for any
+    /// scoped claim; the handler's terminal-identity check is the gate.
+    TerminalChannel,
+    /// Never grantable to an integration credential, regardless of
+    /// claim contents. The in-app registry keys for some of these
+    /// doors (`staff:create`, `settings:edit`, `topology:write`,
+    /// `terminals:register`) are explicitly not API scopes.
+    AdminOnly,
+}
+
+/// One entry in the static write-key map.
+pub struct WriteKeyEntry {
+    /// HTTP method (e.g. "POST").
+    pub method: &'static str,
+    /// Axum-style path template with `{param}` placeholders, verbatim
+    /// as registered in `lib.rs`.
+    pub path: &'static str,
+    /// ADR-87 D7 classification.
+    pub class: WriteClass,
+    /// Registry keys the claim must carry (all of them, exact match).
+    /// Empty for `TerminalChannel` / `AdminOnly`.
+    pub keys: &'static [&'static str],
+    /// Why the route carries this classification. Census-enforced
+    /// non-empty so a new route cannot be classified silently.
+    pub reason: &'static str,
+}
+
+/// Write-key map classifying every mutating operation exactly once
+/// (ADR-87 D6). `read_tiers_tests::every_mutating_route_is_classified`
+/// parses the router source and fails the build on any mutating route
+/// missing here, any entry with no route, and any duplicate.
+///
+/// Interim state: passing this gate does not yet replace the handlers'
+/// `require_admin_write` install-secret factor on grantable routes —
+/// that replacement is ADR-87 slice 5. Until then a scoped master-data
+/// write passes here and is still refused by the handler without the
+/// admin key: safe, not yet useful.
+pub const WRITE_KEY_MAP: &[WriteKeyEntry] = &[
+    // ── Grantable (9) ────────────────────────────────────────────
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/products",
+        class: WriteClass::Grantable,
+        keys: &["products:create"],
+        // `initial_stock > 0` additionally requires `inventory:adjust`;
+        // that is body-dependent, so it is handler work (later slice),
+        // not gate work — the gate cannot see the body.
+        reason: "catalogue sync creates products; initial_stock>0 extra \
+                 inventory:adjust is body-dependent handler work",
+    },
+    WriteKeyEntry {
+        method: "PATCH",
+        path: "/api/v1/products/{sku}/stock",
+        class: WriteClass::Grantable,
+        keys: &["inventory:adjust"],
+        reason: "inventory sync adjusts stock levels",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/tax-rates",
+        class: WriteClass::Grantable,
+        keys: &["reference:write"],
+        reason: "reference-data sync writes tax rates",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/exchange-rates",
+        class: WriteClass::Grantable,
+        keys: &["reference:write"],
+        reason: "reference-data sync writes exchange rates",
+    },
+    WriteKeyEntry {
+        method: "DELETE",
+        path: "/api/v1/exchange-rates/{id}",
+        class: WriteClass::Grantable,
+        keys: &["reference:write"],
+        reason: "reference-data sync deletes exchange rates",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/sales",
+        class: WriteClass::Grantable,
+        keys: &["sales:process", "sales:override_price"],
+        reason: "order push books sales at client-supplied prices, so \
+                 both keys are required",
+    },
+    WriteKeyEntry {
+        method: "PATCH",
+        path: "/api/v1/sales/{id}/status",
+        class: WriteClass::Grantable,
+        keys: &["sales:status_update"],
+        reason: "integration flips sale status without void authority",
+    },
+    WriteKeyEntry {
+        method: "PUT",
+        path: "/api/v1/images",
+        class: WriteClass::Grantable,
+        keys: &["products:upload_images"],
+        reason: "paired terminals and catalogue sync push product images",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/images",
+        class: WriteClass::Grantable,
+        keys: &["products:upload_images"],
+        reason: "batch image push, same authority as the single PUT",
+    },
+    // ── Read-class (1) ───────────────────────────────────────────
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/topology/plan",
+        class: WriteClass::ReadClass,
+        keys: &["topology:read"],
+        reason: "planning is a read despite POST; publish stays admin-only",
+    },
+    // ── Terminal channel (1) ─────────────────────────────────────
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/memos/{memo_id}/ack",
+        class: WriteClass::TerminalChannel,
+        keys: &[],
+        reason: "terminal ack channel; handler terminal-identity check stands",
+    },
+    // ── Admin-only / never grantable (10) ────────────────────────
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/tokens",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "minting credentials is operator authority",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/terminals",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "terminal registration is operator authority",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/terminals/{terminal_id}/revoke",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "terminal revocation is operator authority",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/tokens/revoke",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "token revocation is operator authority",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/tokens/revoke-all",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "revoking every token is operator authority",
+    },
+    WriteKeyEntry {
+        method: "PUT",
+        path: "/api/v1/tenants/{tenant_id}/plan",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "tenant plan is billing authority",
+    },
+    WriteKeyEntry {
+        method: "PUT",
+        path: "/api/v1/settings",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "settings writes are operator authority",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/users",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "body carries a caller-chosen role, including owner",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/topology/publish",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "publish signs immutable topology revisions",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/memos/sync",
+        class: WriteClass::AdminOnly,
+        keys: &[],
+        reason: "desktop-to-cloud replication with delete-by-omission semantics",
+    },
+];
+
 // ── Presets ──────────────────────────────────────────────────────────
 
-/// `terminal` preset — POS terminal reads (minimal, non-PII).
+/// `terminal` preset — POS terminal reads (minimal, non-PII) plus
+/// `products:upload_images` (ADR-87 D8), so a paired terminal can push
+/// product images through the write gate.
 pub const TERMINAL_PRESET: &[&str] = &[
     "products:read",
     "categories:read",
     "reference:read",
     "plan:read",
+    "products:upload_images",
 ];
 
 /// `dashboard` preset — third-party dashboard reads, derived by
@@ -214,11 +426,16 @@ fn path_matches(template: &str, actual: &str) -> bool {
 
 // ── Read-gate middleware ────────────────────────────────────────────
 
-/// 403 response body: `insufficient_scope`.
-fn insufficient_scope() -> Response {
+/// 403 response body: `insufficient_scope`, naming the missing keys in
+/// `required` (map order; empty when no key could grant the route —
+/// admin-only or unmapped). The error value stays stable (ADR-87 D6).
+fn insufficient_scope(required: &[&str]) -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(serde_json::json!({"error": "insufficient_scope"})),
+        Json(serde_json::json!({
+            "error": "insufficient_scope",
+            "required": required,
+        })),
     )
         .into_response()
 }
@@ -231,29 +448,15 @@ fn legacy_write_refused() -> Response {
         StatusCode::FORBIDDEN,
         Json(serde_json::json!({
             "error": "insufficient_scope",
+            "required": [],
             "message": "this mount needs a scoped token: a legacy token without a permissions claim is read-only here",
         })),
     )
         .into_response()
 }
 
-/// The one WRITE a read-tier token may still call: the terminal memo channel.
-///
-/// Terminals are minted with the `terminal` read preset and their memo sync/ack
-/// endpoints are writes by design (`memos.rs` requires the terminal credential for
-/// them). Denying those here would silently stop operator messages reaching
-/// tablets. Every other write needs an unscoped (legacy) token on a loopback
-/// mount (ADR-75: legacy is read-only on a multi-tenant mount) or the operator
-/// admin key — that is what `require_admin_write` already demands of master-data
-/// routes.
-fn terminal_write_allowed(method: &str, path: &str) -> bool {
-    method == "POST"
-        && (path == "/api/v1/memos/sync"
-            || (path.starts_with("/api/v1/memos/") && path.ends_with("/ack")))
-}
-
-/// Axum middleware that gates GET requests against the token's
-/// read-tier permissions.
+/// Axum middleware that gates requests against the token's scope claim
+/// (reads via [`READ_KEY_MAP`], writes via [`WRITE_KEY_MAP`]).
 ///
 /// Must run AFTER [`crate::auth::auth_middleware`] so that
 /// `ApiTokenClaims` are available in request extensions.
@@ -262,19 +465,22 @@ fn terminal_write_allowed(method: &str, path: &str) -> bool {
 ///   mount (full read, ADR-75 D1); non-GET passes only when the mount
 ///   declared itself single-tenant/loopback (`multi_tenant: false`,
 ///   D2) and is refused `403 insufficient_scope` on a multi-tenant
-///   mount, naming the scoped-token remedy. The terminal memo channel
-///   exception does not extend to legacy tokens — it belongs to scoped
-///   terminal tokens (D3).
-/// - Claims with `permissions: Some(list)` → check the current
-///   (method, path) against [`READ_KEY_MAP`]; if found, assert
-///   `has_permission(key)`; if denied → 403 `insufficient_scope`.
-/// - Routes not in the map and GET → pass through (the map carries every gated
-///   read; `read_tiers_tests::every_get_route_is_gated_or_explicitly_public`
-///   parses the router and fails when a GET is neither mapped nor on its reasoned
-///   public allowlist).
-/// - Routes not in the map and NOT GET → **403**, unless they are the terminal
-///   memo channel (`API-WRITE-READ-TIER-01`). A read-tier token is sold as least
-///   privilege; before this arm it could POST a sale and PATCH it to `completed`.
+///   mount, naming the scoped-token remedy. Unchanged by ADR-87: the
+///   legacy sunset is staged separately (D9).
+/// - Claims with `permissions: Some(list)`, GET → check the path
+///   against [`READ_KEY_MAP`]; if found, assert
+///   `has_permission(key)` (wildcards honoured, as before); if denied
+///   → 403 `insufficient_scope` naming the key in `required`. Unmapped
+///   GETs pass through (the census test keeps every GET mapped or on
+///   its reasoned public allowlist).
+/// - Claims with `permissions: Some(list)`, non-GET → check
+///   (method, path) against [`WRITE_KEY_MAP`] (ADR-87 D6/D7):
+///   grantable/read-class entries require ALL listed keys by EXACT
+///   claim membership — `sales:*` or `*` never satisfies a write —
+///   and a refusal names the missing keys in `required`; the terminal
+///   memo ack channel passes (handler identity check stands);
+///   admin-only entries and unmapped non-GETs refuse fail-closed with
+///   `required: []`, whatever the claim carries.
 #[allow(clippy::result_large_err)]
 pub async fn read_gate_middleware(
     State(multi_tenant): State<bool>,
@@ -305,32 +511,57 @@ pub async fn read_gate_middleware(
         return Ok(next.run(req).await);
     };
 
-    // Look up the current (method, path) in the read-key map.
     let method = req.method().as_str();
     let path = req.uri().path();
 
-    let Some(entry) = READ_KEY_MAP
+    if method == "GET" {
+        // Read arm, unchanged from spec 0047 except the refusal now
+        // names the missing key.
+        let Some(entry) = READ_KEY_MAP
+            .iter()
+            .find(|e| e.method == method && path_matches(e.path, path))
+        else {
+            return Ok(next.run(req).await);
+        };
+        if !kasirmu_core::has_permission(permissions, entry.key) {
+            return Err(insufficient_scope(&[entry.key]));
+        }
+        return Ok(next.run(req).await);
+    }
+
+    // Write arm (ADR-87 D6/D7). Before this, every non-GET from a
+    // scoped token refused except the terminal memo channel — which
+    // also let memo SYNC through, the broader half of that exception.
+    // Now each mutating route is classified exactly once in
+    // WRITE_KEY_MAP and the census test keeps the map total.
+    let Some(entry) = WRITE_KEY_MAP
         .iter()
         .find(|e| e.method == method && path_matches(e.path, path))
     else {
-        // Route not in the map. A READ-TIER TOKEN must not write here:
-        // `API-WRITE-READ-TIER-01` — the map covered only GETs, so a token minted
-        // with `read_preset: "terminal" | "dashboard" | "audit"` reached
-        // `POST /api/v1/sales` and `PATCH /api/v1/sales/{id}/status`, the strongest
-        // write in the system, while the read tiers are sold as least privilege.
-        // The terminal memo channel is the one allowed exception (see
-        // `terminal_write_allowed`).
-        if method != "GET" && !terminal_write_allowed(method, path) {
-            return Err(insufficient_scope());
-        }
-        return Ok(next.run(req).await);
+        // Unmapped non-GET: fail closed.
+        return Err(insufficient_scope(&[]));
     };
 
-    if !kasirmu_core::has_permission(permissions, entry.key) {
-        return Err(insufficient_scope());
+    match entry.class {
+        WriteClass::TerminalChannel => Ok(next.run(req).await),
+        WriteClass::AdminOnly => Err(insufficient_scope(&[])),
+        WriteClass::Grantable | WriteClass::ReadClass => {
+            // Exact membership only: has_permission's wildcard
+            // semantics are for in-app roles, and a claim carrying
+            // `sales:*` must not book sales.
+            let missing: Vec<&str> = entry
+                .keys
+                .iter()
+                .filter(|key| !permissions.iter().any(|held| held == *key))
+                .copied()
+                .collect();
+            if missing.is_empty() {
+                Ok(next.run(req).await)
+            } else {
+                Err(insufficient_scope(&missing))
+            }
+        }
     }
-
-    Ok(next.run(req).await)
 }
 
 #[cfg(test)]
