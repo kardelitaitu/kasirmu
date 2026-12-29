@@ -41,12 +41,29 @@ fn security_app() -> tauri::App<tauri::test::MockRuntime> {
     conn.execute_batch(
         "INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
             ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
-            ('user-auditor', 'auditor', 'hash', 'Auditor', 'role-auditor', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+            ('user-auditor', 'auditor', 'hash', 'Auditor', 'role-auditor', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('user-trashed-owner', 'trashed-owner', 'hash', 'Trashed Owner', 'role-owner', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
     )
     .expect("seed the users");
+    // Trashed after login: deleted_at set, is_active still 1, and the
+    // role-owner grant would pass security:manage. The session below
+    // stays in the map exactly as a live login's would; the gate must
+    // refuse on liveness before any keyring access.
+    conn.execute(
+        "UPDATE users SET deleted_at = '2026-08-02T00:00:00.000Z' \
+         WHERE id = 'user-trashed-owner'",
+        [],
+    )
+    .expect("trash the owner holder");
     let state = AppState::for_test_with_conn(conn);
     session_into(&state, "owner-token", "user-owner", "role-owner");
     session_into(&state, "auditor-token", "user-auditor", "role-auditor");
+    session_into(
+        &state,
+        "trashed-owner-token",
+        "user-trashed-owner",
+        "role-owner",
+    );
     tauri::test::mock_builder()
         .manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -115,4 +132,122 @@ async fn the_scoped_doors_enforce_security_manage() {
 
     let ghost = get_key_rotation_info_scoped("ghost-token".into(), state.clone()).await;
     assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
+
+    let ghost_rotation = rotate_encryption_key_scoped("ghost-token".into(), state.clone()).await;
+    assert!(
+        matches!(ghost_rotation, Err(AppError::InvalidSession)),
+        "{ghost_rotation:?}"
+    );
+
+    // The trashed holder's role grants security:manage, so these
+    // refusals can only come from the liveness half of the gate --
+    // and they must land before the keyring door is polled, or the
+    // rotate call would reach the real OS keychain.
+    let trashed_status =
+        get_key_rotation_info_scoped("trashed-owner-token".into(), state.clone()).await;
+    assert!(
+        matches!(trashed_status, Err(AppError::PermissionDenied(_))),
+        "{trashed_status:?}"
+    );
+
+    let trashed_rotation =
+        rotate_encryption_key_scoped("trashed-owner-token".into(), state.clone()).await;
+    assert!(
+        matches!(trashed_rotation, Err(AppError::PermissionDenied(_))),
+        "{trashed_rotation:?}"
+    );
+}
+
+/// A keyring whose store is locked: every operation fails the way a
+/// platform store does when the OS keychain is unavailable.
+struct LockedKeyring;
+
+impl Keyring for LockedKeyring {
+    fn get_secret(&self, _name: &str) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "store locked".into(),
+        ))
+    }
+
+    fn set_secret(&self, _name: &str, _value: &str) -> Result<(), kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "store locked".into(),
+        ))
+    }
+
+    fn delete_secret(&self, _name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "store locked".into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_locked_keyring_maps_to_internal_with_the_store_reason() {
+    // The status adapter must not collapse a keyring failure into a
+    // permission or session error: the wire shape is Internal carrying
+    // the store's reason, on both the synchronous adapter and the
+    // thread-isolated pipeline.
+    let direct = key_rotation_status(&LockedKeyring).expect_err("a locked store cannot answer");
+    assert!(
+        matches!(&direct, AppError::Internal(text) if text.contains("key unavailable: store locked")),
+        "{direct:?}"
+    );
+
+    let pipelined = key_rotation_info_with(|| Ok(Box::new(LockedKeyring)))
+        .await
+        .expect_err("the pipeline surfaces the same failure");
+    assert!(
+        matches!(&pipelined, AppError::Internal(text) if text.contains("key unavailable: store locked")),
+        "{pipelined:?}"
+    );
+}
+
+#[tokio::test]
+async fn with_keyring_isolates_the_operation_and_keeps_its_error_variant() {
+    // Thread isolation is the adapter's contract: the operation must
+    // not run on the caller's thread, where a platform backend's
+    // private runtime would nest inside Tauri's.
+    let caller = std::thread::current().id();
+    let worker = with_keyring(
+        || Ok(Box::new(InMemoryKeyring::new())),
+        |_keyring| Ok(std::thread::current().id()),
+    )
+    .await
+    .expect("the worker answers");
+    assert_ne!(worker, caller, "the operation ran on the caller's thread");
+
+    // An operation failure keeps its own variant across the thread
+    // hop instead of collapsing into Internal.
+    let refused = with_keyring(
+        || Ok(Box::new(InMemoryKeyring::new())),
+        |_keyring| Err::<(), AppError>(AppError::PermissionDenied("not today".into())),
+    )
+    .await
+    .expect_err("the operation failure propagates");
+    assert!(
+        matches!(&refused, AppError::PermissionDenied(text) if text == "not today"),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn key_rotation_status_tolerates_an_unparseable_creation_stamp() {
+    // A legacy or hand-planted timestamp must not fail the status
+    // read or fabricate an age: the key exists, its age is unknown.
+    let keyring = InMemoryKeyring::new();
+    keyring
+        .set_secret(ENCRYPTION_KEY_NAME, "key-material")
+        .expect("store the key");
+    keyring
+        .set_secret(
+            &format!("{ENCRYPTION_KEY_NAME}-created-at"),
+            "not-a-timestamp",
+        )
+        .expect("store the stamp");
+
+    let status = key_rotation_status(&keyring).expect("status still reads back");
+    assert!(status.has_key);
+    assert_eq!(status.created_at.as_deref(), Some("not-a-timestamp"));
+    assert!(status.age_days.is_none(), "an unparseable stamp has no age");
 }
