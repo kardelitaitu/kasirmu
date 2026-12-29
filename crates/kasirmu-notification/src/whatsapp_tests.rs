@@ -78,8 +78,10 @@ fn from_env_missing_vars_returns_config_error() {
 #[test]
 fn new_client_has_correct_base_url() {
     let client = WhatsAppClient::new("123456", "token");
-    assert!(client.messages_url().contains("123456"));
-    assert!(client.messages_url().contains("v21.0"));
+    assert_eq!(
+        client.messages_url(),
+        "https://graph.facebook.com/v21.0/123456/messages"
+    );
 }
 
 #[test]
@@ -522,10 +524,10 @@ async fn template_not_found_only_for_the_template_error_code() {
         .send_template("+6281234567890", "order_confirmed", &[], None)
         .await
         .unwrap_err();
-    assert!(
-        matches!(err, NotificationError::TemplateNotFound(_)),
-        "{err:?}"
-    );
+    match err {
+        NotificationError::TemplateNotFound(name) => assert_eq!(name, "order_confirmed"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -873,7 +875,7 @@ fn parse_response_unusable_message_ids_are_errors() {
 #[tokio::test]
 async fn rate_limit_defaults_when_header_or_message_missing() {
     // (extra headers, body, expected retry seconds, expected message)
-    let cases: [(&str, &str, u64, &str); 5] = [
+    let cases: [(&str, &str, u64, &str); 6] = [
         // No header, no error object: both defaults.
         ("", "{}", 60, "rate limited"),
         // Malformed header falls back to 60, message still surfaces.
@@ -894,6 +896,13 @@ async fn rate_limit_defaults_when_header_or_message_missing() {
         ("retry-after: 3\r\n", "{}", 3, "rate limited"),
         // Non-JSON body: defaults, still RateLimited (not Api).
         ("", "<html>too many</html>", 60, "rate limited"),
+        // Whitespace-only message is no message, same as empty.
+        (
+            "retry-after: 3\r\n",
+            r#"{"error":{"message":"   "}}"#,
+            3,
+            "rate limited",
+        ),
     ];
     for (headers, body, retry, message) in cases {
         let (base, _rx) = stub_meta("429 Too Many Requests", headers, body).await;
@@ -1039,7 +1048,8 @@ async fn validate_config_refuses_bad_routing_before_network() {
         ("123a456", "token"), // non-numeric id would mangle the URL path
         ("123 456", "token"),
         ("+123456", "token"),
-        ("123456", ""), // blank token with a good id
+        ("\u{661}\u{662}\u{663}\u{664}\u{665}\u{666}", "token"), // Arabic-Indic digits
+        ("123456", ""),                                          // blank token with a good id
         ("123456", "   "),
     ] {
         let client =
@@ -1287,6 +1297,11 @@ fn debug_without_app_secret_and_custom_http_client() {
     let client = WhatsAppClient::new("123456", "token").with_http_client(reqwest::Client::new());
     let rendered = format!("{client:?}");
     assert!(rendered.contains("app_secret: None"), "{rendered}");
+    assert!(
+        rendered.contains("https://graph.facebook.com/v21.0"),
+        "{rendered}"
+    );
+    assert!(rendered.contains(".."), "{rendered}");
     assert!(!rendered.contains("\"token\""), "{rendered}");
     // with_app_secret keeps a non-blank secret verbatim (only from_env
     // trims); a padded secret is a different key, pinned so a future
@@ -1314,6 +1329,14 @@ fn whatsapp_client_builder_is_hardened() {
         src.matches("reqwest::Client::builder()").count(),
         1,
         "whatsapp.rs must build clients only through the hardened http_client()"
+    );
+    assert!(
+        src.contains(".connect_timeout(std::time::Duration::from_secs(10))"),
+        "the WhatsApp client must bound connect time (COR-31)"
+    );
+    assert!(
+        src.contains(".timeout(std::time::Duration::from_secs(30))"),
+        "the WhatsApp client must bound total send time (COR-31)"
     );
     assert!(
         !src.contains("reqwest::Client::new()"),
@@ -1353,4 +1376,90 @@ async fn whatsapp_send_does_not_follow_redirect_to_second_origin() {
             .is_err(),
         "the second origin must receive neither token nor body"
     );
+}
+
+// ── Mutation-audit pins (2026-12-30) ─────────────────────────────────
+// Each test below kills a manual mutant of whatsapp.rs that the suite
+// previously let survive; see the run report for the full table.
+
+#[test]
+fn parse_retry_after_century_leap_rule() {
+    // Gregorian century rule: 2100 is divisible by 4 and 100 but not
+    // 400, so it has no Feb 29 (malformed -> caller default); 2000
+    // and 2400 are divisible by 400, so Feb 29 exists.
+    assert_eq!(parse_retry_after("Mon, 29 Feb 2100 00:00:00 GMT", 0), None);
+    assert_eq!(
+        parse_retry_after("Tue, 29 Feb 2000 00:00:00 GMT", 0),
+        Some(951_782_400)
+    );
+    assert_eq!(
+        parse_retry_after("Tue, 29 Feb 2400 00:00:00 GMT", 0),
+        Some(13_574_563_200)
+    );
+}
+
+#[test]
+fn parse_retry_after_every_weekday_name_parses() {
+    // All seven weekday tokens are accepted (and, per the pinned
+    // decision above, not cross-checked against the date).
+    for weekday in ["Mon,", "Tue,", "Wed,", "Thu,", "Fri,", "Sat,", "Sun,"] {
+        let value = format!("{weekday} 01 Jan 2098 00:00:00 GMT");
+        assert_eq!(
+            parse_retry_after(&value, 0),
+            Some(4_039_372_800),
+            "Retry-After: {value:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_phone_refuses_before_network_on_both_send_paths() {
+    // validate_phone is wired into send_text and send_template, not
+    // just callable directly: a non-E.164 recipient must never reach
+    // Meta on either path.
+    let (base, mut rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+    let err = stub_client(base)
+        .send_text("081234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidPhoneNumber(_)),
+        "{err:?}"
+    );
+    assert!(rx.try_recv().is_err(), "invalid phone reached the network");
+
+    let (base, mut rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+    let err = stub_client(base)
+        .send_template("081234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidPhoneNumber(_)),
+        "{err:?}"
+    );
+    assert!(rx.try_recv().is_err(), "invalid phone reached the network");
+}
+
+#[tokio::test]
+async fn created_201_success_body_is_accepted() {
+    // Acceptance is any 2xx carrying a message id, not literally 200.
+    let (base, _rx) = stub_meta("201 Created", "", ACCEPTED_BODY).await;
+    let status = stub_client(base)
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap();
+    assert!(status.accepted);
+    assert_eq!(status.message_id.as_deref(), Some("wamid.1"));
+    assert_eq!(status.status, "accepted");
+}
+
+#[tokio::test]
+async fn custom_http_client_is_actually_used_for_sends() {
+    // with_http_client must install the given client; a send through
+    // it succeeds instead of refusing as unbuildable.
+    let (base, rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+    let client = stub_client(base).with_http_client(reqwest::Client::new());
+    let status = client.send_text("+6281234567890", "hello").await.unwrap();
+    assert!(status.accepted);
+    assert!(rx.await.unwrap().contains("/123456/messages"));
 }
