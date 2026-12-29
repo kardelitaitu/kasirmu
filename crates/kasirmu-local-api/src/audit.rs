@@ -378,7 +378,7 @@ impl kasirmu_api::api_audit::AuditSink for StoreAuditSink {
             .resource_id
             .clone()
             .or_else(|| segs.next().filter(|s| !s.is_empty()).map(str::to_string));
-        let details = serde_json::json!({
+        let mut details = serde_json::json!({
             "method": event.method,
             "path": event.path,
             "status": event.status,
@@ -386,8 +386,15 @@ impl kasirmu_api::api_audit::AuditSink for StoreAuditSink {
             // payloads (correctly so, for every other writer).
             "token_label": event.token_label,
             "store_id": self.store_id,
-        })
-        .to_string();
+        });
+        // ADR-87 D5: a key-authenticated write names the key id, not
+        // only the label. Present only when set, so JWT write rows
+        // keep their exact previous shape. "key_id" is not an AUD-06
+        // redacted name (it identifies a key, it is not one).
+        if let Some(key_id) = &event.key_id {
+            details["key_id"] = serde_json::json!(key_id);
+        }
+        let details = details.to_string();
         let entry = kasirmu_core::AuditEntry {
             id: kasirmu_core::new_id(),
             user_id: event

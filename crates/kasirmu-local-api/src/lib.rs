@@ -558,17 +558,62 @@ pub fn load_or_create_secret(conn: &Connection) -> Result<String, String> {
     Ok(secret)
 }
 
-/// Replace the persisted per-install secret with a fresh one and return
-/// it. Every token minted under the old key stops validating
+/// The outcome of [`rotate_secret`]: the fresh secret (backend-only,
+/// never crosses IPC) and how many named API keys the rotation
+/// revoked — the count ADR-87 D5's confirm copy names, surfaced to
+/// the IPC layer for logging until the key UI (4C) carries it.
+pub struct RotatedSecret {
+    /// The fresh per-install secret.
+    pub secret: String,
+    /// Live API keys this rotation transitioned to revoked.
+    pub revoked_api_keys: usize,
+}
+
+impl std::fmt::Debug for RotatedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the secret itself: a stray `{:?}` in a log line must
+        // not leak the credential rotation just minted.
+        f.debug_struct("RotatedSecret")
+            .field("secret", &"<redacted>")
+            .field("revoked_api_keys", &self.revoked_api_keys)
+            .finish()
+    }
+}
+
+/// Replace the persisted per-install secret with a fresh one and
+/// revoke every live named API key (ADR-87 D5), returning both.
+/// Every token minted under the old key stops validating
 /// immediately, and the operator `X-Admin-Key` changes with it — the
 /// UI must warn before calling this (review MED-2: rotation is also
 /// the recovery path when a backup carrying the old secret leaked).
-pub fn rotate_secret(conn: &Connection) -> Result<String, String> {
+///
+/// The secret write and the key revoke-all are ONE transaction on
+/// the global DB (`conn` is the global connection, where `api_keys`
+/// is authoritative): a failed rotation changes neither, and a
+/// landed one never leaves keys alive under a secret the operator
+/// believes they killed. This is deliberately separate from the
+/// JWT revoke-all (`kasirmu_api::revocation`), which records a
+/// token cutoff and does not touch `api_keys`; rotation does both
+/// halves that apply to it — new secret plus key revoke-all.
+pub fn rotate_secret(conn: &Connection) -> Result<RotatedSecret, String> {
     let secret = new_secret();
-    kasirmu_core::Settings::set_local_api_secret(conn, &secret)
+    let tx = conn
+        .unchecked_transaction()
         .map_err(|e| format!("persisting {SETTINGS_SECRET}: {e}"))?;
-    tracing::info!("local API: signing secret rotated — previously minted tokens are invalid");
-    Ok(secret)
+    kasirmu_core::Settings::set_local_api_secret(&tx, &secret)
+        .map_err(|e| format!("persisting {SETTINGS_SECRET}: {e}"))?;
+    let revoked_api_keys = api_keys::revoke_all_on(&tx, chrono::Utc::now())
+        .map_err(|e| format!("revoking API keys on secret rotation: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("persisting {SETTINGS_SECRET}: {e}"))?;
+    tracing::info!(
+        revoked_api_keys,
+        "local API: signing secret rotated — previously minted tokens are invalid and live API keys are revoked"
+    );
+    Ok(RotatedSecret {
+        secret,
+        revoked_api_keys,
+    })
 }
 
 /// Mint an API token signed with the local secret.

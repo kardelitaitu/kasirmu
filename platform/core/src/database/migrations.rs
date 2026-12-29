@@ -236,6 +236,16 @@ fn snapshot_before_migration(conn: &Connection) -> Result<(), PlatformError> {
             "pre-migration snapshot to {temp:?}: {e}"
         )));
     }
+    // ADR-87 D5: the snapshot is a database copy that can outlive
+    // the migration beside the live file; it carries no named API
+    // keys. A strip failure fails the snapshot (and so the run),
+    // like every other snapshot failure above.
+    if let Err(e) = crate::database::wipe_api_keys_in_file(&temp) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(PlatformError::Internal(format!(
+            "stripping API keys from pre-migration snapshot {temp:?}: {e}"
+        )));
+    }
     if let Err(e) = std::fs::rename(&temp, &destination) {
         let _ = std::fs::remove_file(&temp);
         return Err(PlatformError::Internal(format!(

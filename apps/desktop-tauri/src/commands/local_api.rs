@@ -303,17 +303,27 @@ async fn run_rotate_secret(
         prepare(state).await?;
     }
 
-    let old_secret = {
+    let (old_secret, revoked_api_keys) = {
         let db = state.db.lock().await;
         let old = local_api::load_or_create_secret(&db).map_err(AppError::Internal)?;
-        local_api::rotate_secret(&db).map_err(AppError::Internal)?;
-        old
+        let revoked = local_api::rotate_secret(&db).map_err(AppError::Internal)?;
+        (old, revoked.revoked_api_keys)
     };
+    // ADR-87 D5: the count the confirm copy names. The IPC return
+    // shape stays `LocalApiStatus` until the key UI slice (4C)
+    // carries it; until then the log is where the count surfaces.
+    tracing::info!(revoked_api_keys, "secret rotated; keys revoked");
 
     // Running server still holds the OLD secret in its AppState —
     // restart it so the new key takes effect immediately; a restart
     // failure restores the old secret + old server.
     restart_or_roll_back(state, image_dir, None, async {
+        // The secret rolls back; the key revocations do not. Rotation
+        // is the compromise-recovery act — resurrecting keys the
+        // operator just killed because a bind raced would undo the
+        // point of rotating. Re-minting is the remedy, and the count
+        // is logged so the operator can tell what died.
+        tracing::warn!(revoked_api_keys, "rolled back; keys stay revoked");
         let db = state.db.lock().await;
         kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
             .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))
@@ -557,10 +567,14 @@ async fn set_store_door(
 
 /// Rotate the per-install signing secret.
 ///
-/// Every previously minted token stops validating immediately and the
+/// Every previously minted token stops validating immediately, every
+/// live named API key is revoked (ADR-87 D5; the count is logged
+/// until the key UI carries it in the return shape), and the
 /// operator `X-Admin-Key` changes with it — the UI confirms this with
-/// the merchant before calling. When the server is running it restarts
-/// on the same port with the new secret (the secret lives in the serve
+/// the merchant before calling. A restart failure restores the old
+/// secret and server, but the key revocations stand. When the
+/// server is running it restarts on the same port with the new
+/// secret (the secret lives in the serve
 /// state, not the socket); minted tokens must be regenerated from the
 /// panel afterwards. When the restart inputs no longer resolve (e.g.
 /// the served store became unopenable), rotation is refused before the

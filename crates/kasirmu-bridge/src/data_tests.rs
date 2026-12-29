@@ -9267,3 +9267,54 @@ fn s34c_opened_package_len_faults_refuse_and_regular_files_report() {
         13
     );
 }
+
+/// ADR-87 D5: a full-arm `.kasirpkg` export carries no named API
+/// keys — no arm, no rows, no hash — even when the global DB holds
+/// a live key. The package arms are the fixed six; this pins that
+/// the key table never becomes a seventh by accident.
+#[tokio::test]
+async fn export_carries_no_api_keys() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT INTO api_keys (id, name, store_id, key_hash, key_prefix, \
+             permissions, created_at, created_by) \
+             VALUES ('key-1', 'accounting', 'default', 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef', \
+             'kasir_abcdef', '[\"sales:view\"]', '2026-12-29T00:00:00.000Z', \
+             'user-owner')",
+            [],
+        )
+        .unwrap();
+    }
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-api-keys");
+    let out = dir.path().join("full.kasirpkg");
+    let result = export_data(
+        &ctx,
+        &token,
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["all".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect("a full export must succeed");
+    assert!(
+        !result.types.iter().any(|t| t == "api_keys"),
+        "api_keys is not an export arm: {:?}",
+        result.types
+    );
+    let bytes = std::fs::read(&out).unwrap();
+    let (_header, payload) = kasirmu_core::kasirpkg::import_kasirpkg(&bytes, "pw").unwrap();
+    let payload_json = serde_json::to_string(&payload).unwrap();
+    assert!(
+        !payload_json.contains("api_keys") && !payload_json.contains("deadbeefdeadbeef"),
+        "no key row or hash may ride in the package"
+    );
+}

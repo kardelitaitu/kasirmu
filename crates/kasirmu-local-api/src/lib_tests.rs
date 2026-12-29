@@ -136,7 +136,7 @@ fn secret_is_encrypted_at_rest_and_a_legacy_plaintext_row_migrates() {
     );
 
     // 3. Rotation writes ciphertext too, and still reads back.
-    let rotated = rotate_secret(&conn).unwrap();
+    let rotated = rotate_secret(&conn).unwrap().secret;
     assert_ne!(rotated, legacy);
     assert_eq!(load_or_create_secret(&conn).unwrap(), rotated);
     assert_ne!(
@@ -151,7 +151,7 @@ fn secret_is_encrypted_at_rest_and_a_legacy_plaintext_row_migrates() {
 async fn rotate_secret_replaces_persisted_value_and_invalidates_old_tokens() {
     let conn = kasirmu_core::migrations::fresh_db();
     let original = load_or_create_secret(&conn).unwrap();
-    let rotated = rotate_secret(&conn).unwrap();
+    let rotated = rotate_secret(&conn).unwrap().secret;
     assert_ne!(original, rotated);
     assert_eq!(rotated.len(), 64);
     // Later loads see the rotated value — rotation does not re-fire.
@@ -675,6 +675,7 @@ fn audit_event(path: &str, status: u16) -> kasirmu_api::api_audit::ApiWriteEvent
         status,
         token_label: Some("concurrency-script".to_string()),
         terminal_id: None,
+        key_id: None,
         resource_id: None,
     }
 }
@@ -1804,4 +1805,52 @@ async fn a_failed_start_releases_the_bound_port() {
     .expect("the failed start must have released the port");
     assert_eq!(handle.port, port);
     handle.stop_async().await;
+}
+
+/// ADR-87 D5: rotating the install secret revokes every live API key
+/// (survival is never an accident of the hash-lookup design), while an
+/// already-revoked key keeps its first revocation.
+#[test]
+fn rotate_secret_revokes_all_api_keys() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-rotate-keys");
+    let path = scratch.path().join("global.sqlite");
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+    }
+    let store = api_keys::ApiKeyStore::open(&path).unwrap();
+    let now = chrono::Utc::now();
+    let mk = |name: &str| api_keys::CreateApiKey {
+        name: name.to_string(),
+        store_id: "store-1".to_string(),
+        permissions: vec!["sales:view".to_string()],
+        expires_at: None,
+        created_by: "user-owner".to_string(),
+        now,
+    };
+    let live_a = store.create(mk("a")).unwrap();
+    let live_b = store.create(mk("b")).unwrap();
+    let already = store.create(mk("already")).unwrap();
+    assert!(store.revoke(&already.metadata.id, now).unwrap());
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let rotated = rotate_secret(&conn).unwrap();
+    assert_eq!(
+        rotated.revoked_api_keys, 2,
+        "the count names the live keys transitioned, not the already-revoked one"
+    );
+
+    for created in [&live_a, &live_b, &already] {
+        assert!(
+            matches!(
+                store
+                    .verify(&created.plaintext, chrono::Utc::now())
+                    .unwrap(),
+                api_keys::VerifyOutcome::Revoked(_)
+            ),
+            "key {} must be revoked by rotation",
+            created.metadata.name
+        );
+    }
+    assert_eq!(store.active_count(chrono::Utc::now()).unwrap(), 0);
 }

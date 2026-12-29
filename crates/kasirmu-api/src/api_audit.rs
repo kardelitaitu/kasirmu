@@ -38,6 +38,13 @@ pub struct ApiWriteEvent {
     pub token_label: Option<String>,
     /// Registered terminal id for device-minted tokens, if any.
     pub terminal_id: Option<String>,
+    /// Named API key id (ADR-87 D5) when the write was authenticated
+    /// by an API key, so the audit row names the key itself and not
+    /// only its display label. `None` for JWT writes. Population
+    /// from claims lands with the key verifier (sub-slice 4B); the
+    /// field and the sink's details writing land first (4D) so the
+    /// shape is pinned before anything fills it.
+    pub key_id: Option<String>,
     /// The id of the row the write CREATED, when the response carried one.
     ///
     /// AUDIT-CREATED-TARGET-01: a creation names its row in the RESPONSE, not the
@@ -96,6 +103,8 @@ pub async fn audit_middleware(
             status,
             token_label: claims.as_ref().map(|c| c.sub.clone()),
             terminal_id: claims.as_ref().and_then(|c| c.terminal_id.clone()),
+            // 4B populates this from the synthesized key claims.
+            key_id: None,
             resource_id,
         });
         return response;

@@ -572,3 +572,131 @@ fn error_display_names_the_refusal_without_secrets() {
             .contains("sales:void")
     );
 }
+
+// ── ADR-87 D5: keys never travel in exports or restores (4D) ──────
+
+/// A migrated file-backed database at `path`.
+fn migrated_file_db(path: &std::path::Path) {
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+}
+
+fn api_key_count(path: &std::path::Path) -> i64 {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM api_keys", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn backup_snapshot_carries_no_api_key_rows_or_hash() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-keys-backup");
+    let live = scratch.path().join("global.sqlite");
+    let backup = scratch.path().join("global.backup.db");
+    migrated_file_db(&live);
+    let store = ApiKeyStore::open(&live).unwrap();
+    let created = store.create(req()).unwrap();
+    let hash = hash_api_key(&created.plaintext);
+
+    {
+        let conn = rusqlite::Connection::open(&live).unwrap();
+        kasirmu_core::db::Store::new(&conn)
+            .backup(backup.to_str().unwrap())
+            .unwrap();
+    }
+
+    assert_eq!(
+        api_key_count(&backup),
+        0,
+        "a backup snapshot is an export arm: no api_keys rows may travel in it"
+    );
+    let bytes = std::fs::read(&backup).unwrap();
+    assert!(
+        !bytes.windows(hash.len()).any(|w| w == hash.as_bytes()),
+        "the key hash must not be recoverable from the backup file bytes"
+    );
+    assert!(
+        !bytes
+            .windows(created.plaintext.len())
+            .any(|w| w == created.plaintext.as_bytes()),
+        "the plaintext must not be in the backup file bytes"
+    );
+    // The live key is untouched: stripping the snapshot is not revocation.
+    assert!(matches!(
+        store.verify(&created.plaintext, now()).unwrap(),
+        VerifyOutcome::Valid(_)
+    ));
+}
+
+#[test]
+fn restore_wipes_transplanted_api_keys() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-keys-restore");
+    let candidate = scratch.path().join("candidate.db");
+    let live = scratch.path().join("live.db");
+    migrated_file_db(&candidate);
+    migrated_file_db(&live);
+    let created = ApiKeyStore::open(&candidate)
+        .unwrap()
+        .create(req())
+        .unwrap();
+
+    kasirmu_core::db::restore_from(&candidate, &live).unwrap();
+
+    assert_eq!(
+        api_key_count(&live),
+        0,
+        "restore wipes api_keys: a restored hash is a credential transplant"
+    );
+    let restored = ApiKeyStore::open(&live).unwrap();
+    assert!(
+        matches!(
+            restored.verify(&created.plaintext, now()).unwrap(),
+            VerifyOutcome::Unknown
+        ),
+        "a transplanted key must not authenticate after restore"
+    );
+}
+
+#[test]
+fn restore_of_pre_api_keys_backup_still_works() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-keys-old-restore");
+    let candidate = scratch.path().join("old.db");
+    let live = scratch.path().join("live.db");
+    // A backup from before the api_keys migration: no table at all.
+    let all = kasirmu_core::migrations::ALL;
+    let pos = all
+        .iter()
+        .position(|m| m.id == "20261229_api_keys.sql")
+        .expect("api_keys migration registered");
+    {
+        let mut conn = rusqlite::Connection::open(&candidate).unwrap();
+        platform_core::database::run(&mut conn, &all[..pos]).unwrap();
+        kasirmu_core::db::Store::new(&conn)
+            .set_setting("restore.marker", "old-backup")
+            .unwrap();
+    }
+    migrated_file_db(&live);
+
+    kasirmu_core::db::restore_from(&candidate, &live).unwrap();
+
+    // Boot migrates the restored file; the table arrives empty.
+    {
+        let mut conn = rusqlite::Connection::open(&live).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+        let marker: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'restore.marker'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marker, "old-backup", "the old backup really restored");
+    }
+    assert_eq!(api_key_count(&live), 0);
+    let restored = ApiKeyStore::open(&live).unwrap();
+    assert!(matches!(
+        restored
+            .verify(&format!("kasir_{}", "0".repeat(64)), now())
+            .unwrap(),
+        VerifyOutcome::Unknown
+    ));
+}

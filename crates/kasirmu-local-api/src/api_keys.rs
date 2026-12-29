@@ -23,9 +23,10 @@
 //! writers instead of failing `SQLITE_BUSY`, and never queue behind
 //! the request handlers' connection. The file must already be
 //! migrated by the caller. Keys never travel in exports or
-//! restores (ADR-87 D5; the export/restore arms land with the IPC
-//! doors in sub-slice 4C), and rotating the install secret revokes
-//! every live key via [`ApiKeyStore::revoke_all`].
+//! restores (ADR-87 D5, sub-slice 4D: backup snapshots are
+//! stripped, restore staging wipes the candidate, the kasirpkg
+//! package has no api_keys arm), and rotating the install secret
+//! revokes every live key via [`ApiKeyStore::revoke_all`].
 //!
 //! # What this module is not
 //!
@@ -473,13 +474,17 @@ impl ApiKeyStore {
     /// is the ADR-87 D5 install-secret-rotation arm: survival of a
     /// key across rotation is never an accident of the hash-lookup
     /// design.
+    ///
+    /// This is NOT the JWT revoke-all (`kasirmu_api::revocation`):
+    /// that records a token cutoff and does not touch `api_keys`,
+    /// and this does not touch tokens. Rotation
+    /// (`crate::rotate_secret`) does both halves that apply to it —
+    /// a new signing secret (old JWTs stop validating) plus this
+    /// key revoke-all — in one transaction.
     pub fn revoke_all(&self, now: DateTime<Utc>) -> Result<usize, ApiKeyError> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let changed = tx.execute(
-            "UPDATE api_keys SET revoked_at = ?1 WHERE revoked_at IS NULL",
-            rusqlite::params![fmt_ts(now)],
-        )?;
+        let changed = revoke_all_on(&tx, now)?;
         tx.commit()?;
         Ok(changed)
     }
@@ -588,6 +593,29 @@ impl ApiKeyStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Revoke every live key on a caller-owned connection or
+/// transaction, returning how many transitioned. The rotation path
+/// calls this inside the same transaction that persists the new
+/// install secret, so the secret and the revocations land or fail
+/// together. A database without the table (pre-api_keys install
+/// rotating before its migration ran) revokes zero, not an error.
+pub(crate) fn revoke_all_on(conn: &Connection, now: DateTime<Utc>) -> Result<usize, ApiKeyError> {
+    let table_exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+         WHERE type = 'table' AND name = 'api_keys')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !table_exists {
+        return Ok(0);
+    }
+    let changed = conn.execute(
+        "UPDATE api_keys SET revoked_at = ?1 WHERE revoked_at IS NULL",
+        rusqlite::params![fmt_ts(now)],
+    )?;
+    Ok(changed)
 }
 
 /// 32 CSPRNG bytes as 64 lowercase hex behind the `kasir_` prefix —

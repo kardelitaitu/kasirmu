@@ -161,6 +161,7 @@ fn a_creation_audits_the_row_it_created() {
         status: 201,
         token_label: Some("script".to_string()),
         terminal_id: None,
+        key_id: Some("key-id-42".to_string()),
         resource_id: Some("sale-created-9".to_string()),
     };
     sink.record(&event);
@@ -176,6 +177,15 @@ fn a_creation_audits_the_row_it_created() {
             assert!(
                 entry.details.contains("/api/v1/sales"),
                 "the details must keep the request path, got: {}",
+                entry.details
+            );
+            // ADR-87 D5: the details carry the API key id when the
+            // event has one.
+            let details: serde_json::Value =
+                serde_json::from_str(&entry.details).expect("details are JSON");
+            assert_eq!(
+                details["key_id"], "key-id-42",
+                "the audit details must name the key id, got: {}",
                 entry.details
             );
         }
@@ -202,6 +212,7 @@ fn write_event(
         status,
         token_label: label.map(str::to_string),
         terminal_id: None,
+        key_id: None,
         resource_id: None,
     }
 }
@@ -853,4 +864,26 @@ async fn writer_waiting_on_an_empty_queue_exits_when_the_sender_drops() {
         shutdown.load(Ordering::Acquire),
         "the exit is a drained exit, flagged as such"
     );
+}
+
+/// ADR-87 D5, the other half: a JWT write (no key id on the event)
+/// keeps the previous details shape — no `key_id` entry at all,
+/// rather than a null a reader must interpret.
+#[test]
+fn a_jwt_write_carries_no_key_id_in_details() {
+    let (sink, mut rx) = sink_with_held_receiver("store-1");
+    sink.record(&write_event("/api/v1/sales", 201, Some("script")));
+    let msg = rx.try_recv().expect("the event must be queued");
+    match msg {
+        AuditMsg::Row(AuditRow(entry)) => {
+            let details: serde_json::Value =
+                serde_json::from_str(&entry.details).expect("details are JSON");
+            assert!(
+                details.get("key_id").is_none(),
+                "no key_id entry for a JWT write, got: {}",
+                entry.details
+            );
+        }
+        AuditMsg::Flush(_) => panic!("expected a row, got a flush"),
+    }
 }

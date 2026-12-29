@@ -1565,3 +1565,67 @@ async fn mutating_doors_refuse_deactivated_holder() {
         "refusals must not mutate"
     );
 }
+
+/// ADR-87 D5 at the IPC layer: rotation revokes live named API keys
+/// in the global DB, and a restart failure that rolls the secret
+/// back does NOT resurrect them.
+#[tokio::test]
+async fn rotate_secret_revokes_api_keys_and_rollback_keeps_them_revoked() {
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let insert_key = |id: &str| {
+        let id = id.to_string();
+        let state = &state;
+        async move {
+            let db = state.db.lock().await;
+            db.execute(
+                "INSERT INTO api_keys (id, name, store_id, key_hash, key_prefix, \
+                 permissions, created_at, created_by) \
+                 VALUES (?1, ?1, 'default', ?2, 'kasir_abcdef', '[\"sales:view\"]', \
+                 '2026-12-29T00:00:00.000Z', 'user-owner')",
+                rusqlite::params![id, format!("{id:0<64}")],
+            )
+            .unwrap();
+        }
+    };
+    let revoked_at = |id: &str| {
+        let id = id.to_string();
+        let state = &state;
+        async move {
+            let db = state.db.lock().await;
+            db.query_row(
+                "SELECT revoked_at FROM api_keys WHERE id = ?1",
+                [&id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        }
+    };
+
+    // Restart failure: secret rolls back, the key stays revoked.
+    insert_key("key-rollback").await;
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    arm_fail_next_start(port);
+    assert!(run_rotate_secret(&state, image_dir.clone()).await.is_err());
+    {
+        let db = state.db.lock().await;
+        assert_eq!(local_api::load_or_create_secret(&db).unwrap(), old_secret);
+    }
+    assert!(
+        revoked_at("key-rollback").await.is_some(),
+        "a rolled-back rotation must not resurrect revoked API keys"
+    );
+
+    // Successful rotation revokes the next live key too.
+    insert_key("key-live").await;
+    run_rotate_secret(&state, image_dir.clone()).await.unwrap();
+    assert!(
+        revoked_at("key-live").await.is_some(),
+        "rotation revokes live named API keys"
+    );
+}

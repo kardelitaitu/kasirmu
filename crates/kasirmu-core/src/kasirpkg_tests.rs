@@ -1100,3 +1100,26 @@ fn created_at_is_valid_iso8601() {
         header.created_at
     );
 }
+
+/// ADR-87 D5: the package payload has no `api_keys` arm. A crafted
+/// package that names one (a transplant attempt) deserializes with
+/// the arm dropped — neither import lane can ingest what the type
+/// cannot carry — and re-serializing never re-emits it.
+#[test]
+fn payload_has_no_api_keys_arm() {
+    let crafted = serde_json::json!({
+        "products": [],
+        "categories": [],
+        "api_keys": [{
+            "id": "key-1",
+            "key_hash": "deadbeefcafe",
+            "permissions": ["sales:view"]
+        }]
+    });
+    let payload: KasirpkgPayload = serde_json::from_value(crafted).unwrap();
+    let reserialized = serde_json::to_string(&payload).unwrap();
+    assert!(
+        !reserialized.contains("api_keys") && !reserialized.contains("deadbeefcafe"),
+        "the api_keys arm must be dropped, got: {reserialized}"
+    );
+}

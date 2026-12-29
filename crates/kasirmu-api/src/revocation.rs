@@ -39,6 +39,13 @@
 //!   `POST /api/v1/tokens/revoke-all`. Every outstanding token dies; clients
 //!   re-mint. Terminal tokens are NOT spared — re-mint after the call.
 //!
+//! Named API keys (`kasir_...`, ADR-87 D4/D5) are NOT tokens and this
+//! module does not touch them: JWT revoke-all leaves `api_keys`
+//! alone, and key revoke-all leaves tokens alone. Rotating the
+//! install secret is the operation that does both halves — a new
+//! signing secret plus revoking every live key — in the local-api
+//! crate, which owns the global-DB key table.
+//!
 //! # Effect and limits
 //!
 //! The revoking process applies the change to its in-memory snapshot and to the

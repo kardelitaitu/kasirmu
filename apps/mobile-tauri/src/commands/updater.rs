@@ -1167,21 +1167,35 @@ fn backup_path_for_attempt(
     backup_target: &Path,
     backup_error: Option<&str>,
 ) -> Result<Option<String>, AppError> {
-    if let Some(path) = written {
-        return Ok(Some(path));
-    }
-    if existing_snapshot_is_reusable(backup_target) {
+    let path = if let Some(path) = written {
+        Some(path)
+    } else if existing_snapshot_is_reusable(backup_target) {
         tracing::info!(
             path = %backup_target.display(),
             "reusing the existing pre-update snapshot for this attempt"
         );
-        return Ok(Some(backup_target.to_string_lossy().to_string()));
+        Some(backup_target.to_string_lossy().to_string())
+    } else {
+        if let Some(error) = backup_error {
+            tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
+        }
+        require_pre_update_backup(backup_error)?;
+        None
+    };
+    // ADR-87 D5: this snapshot is a database copy in the cache
+    // directory; it carries no named API keys, whether this attempt
+    // wrote it or reuses one an older build left behind. A strip
+    // failure removes the snapshot and fails the preparation closed,
+    // like a failed VACUUM INTO.
+    if let Some(path) = &path {
+        platform_core::database::wipe_api_keys_in_file(Path::new(path)).map_err(|e| {
+            let _ = std::fs::remove_file(path);
+            AppError::Internal(format!(
+                "stripping API keys from the pre-update snapshot failed: {e}"
+            ))
+        })?;
     }
-    if let Some(error) = backup_error {
-        tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
-    }
-    require_pre_update_backup(backup_error)?;
-    Ok(None)
+    Ok(path)
 }
 
 /// Delete all but the newest `keep` pre-update backups in `backup_dir`.

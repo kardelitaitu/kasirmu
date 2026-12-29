@@ -1,6 +1,7 @@
 //! Database infrastructure — migration runner, connection pool,
 //! and store-scoped database manager (ADR #4 Phase 2).
 
+pub mod credential_strip;
 pub mod identity_sync;
 pub mod manager;
 pub mod migrations;
@@ -20,6 +21,7 @@ mod statements;
 /// tree: the runner is its only consumer.
 mod proofs;
 
+pub use credential_strip::{backup_stripped, copy_stripped, wipe_api_keys, wipe_api_keys_in_file};
 pub use manager::StoreDatabaseManager;
 pub use migrations::{Migration, rollback, run};
 pub use pool::Pool;
