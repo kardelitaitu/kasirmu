@@ -1700,3 +1700,67 @@ fn archive_manifest_trailing_garbage_bom_deep_nesting_and_escaped_duplicate_refu
         );
     }
 }
+
+/// Parser bound: entry names carrying characters Windows cannot create
+/// (`< > " | ? *`), control characters (C0/DEL/C1 — newline and ESC in a
+/// name are log/terminal injection when the name is printed), or bidi
+/// formatting overrides (which make the displayed name differ from the
+/// stored identity) refuse at parse time, like the trailing-dot/colon/
+/// reserved-name set above. Otherwise the archive validates on one
+/// platform and `extract_to` fails part-way on Windows, leaving a
+/// run-dependent half-extracted plugin, or a script's displayed name
+/// spoofs another file.
+#[test]
+fn sanitise_entry_name_rejects_windows_illegal_control_and_bidi_characters() {
+    for name in [
+        "scripts/a<b.lua",
+        "scripts/a>b.lua",
+        "scripts/a\"b.lua",
+        "scripts/a|b.lua",
+        "scripts/a?b.lua",
+        "scripts/a*b.lua",
+        "scripts/a\u{0}b.lua",
+        "scripts/a\u{1b}[31mb.lua",
+        "scripts/a\nb.lua",
+        "scripts/a\rb.lua",
+        "scripts/a\tb.lua",
+        "scripts/a\u{7f}b.lua",
+        "scripts/a\u{85}b.lua",
+        "scripts/a\u{202e}aul.lua",
+        "scripts/\u{2066}a.lua",
+        "dir\u{202a}/a.lua",
+    ] {
+        assert!(
+            sanitise_entry_name(name).is_err(),
+            "{name:?} must be rejected"
+        );
+    }
+    // Ordinary punctuation and composed unicode stay legal.
+    for name in [
+        "scripts/a b.lua",
+        "scripts/a+b.lua",
+        "scripts/a(b).lua",
+        "scripts/caf\u{e9}.lua",
+        "scripts/\u{ac00}.lua",
+    ] {
+        assert!(sanitise_entry_name(name).is_ok(), "{name:?} must pass");
+    }
+}
+
+/// Archive-level door for the same bound: a crafted archive whose
+/// script entry carries a Windows-illegal or control character must
+/// refuse as a whole, never open with the entry listed.
+#[test]
+fn archive_with_windows_illegal_or_control_entry_name_is_rejected() {
+    let manifest = br#"{"id": "evil", "name": "Evil", "version": "1.0.0"}"#;
+    for entry in ["scripts/a|b.lua", "scripts/a\u{1b}b.lua", "a?b.sql"] {
+        let bytes = build_kasirpkg(&[("manifest.json", manifest), (entry, b"-- x")]);
+        let err = KasirpkArchive::from_bytes(&bytes, "evil.kasirpkg")
+            .expect_err("archive with illegal entry name must refuse")
+            .to_string();
+        assert!(
+            err.contains("rejected"),
+            "{entry:?}: refusal must say rejected, got: {err}"
+        );
+    }
+}
