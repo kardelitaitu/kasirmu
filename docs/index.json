@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "accepted apps asserted batch bound boundary broadcast cannot desktop device handshake holder identity key lease loopback never noise passphrase peer pencabutan plain psk refused revocation settings shop src still table tablet terminal uplink v1 v2"
+   "keywords": "announce announces applied apps batch boundary broadcast cannot crdt delta desktop device handshake holder identity lease noise passphrase peer plain psk refused shop snapshot src status store table tablet tauri terminal toko uplink v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
