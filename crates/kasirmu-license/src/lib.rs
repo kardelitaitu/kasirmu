@@ -533,10 +533,16 @@ pub enum LocalPayloadVerdict {
 /// payload's own `status` is a server verdict (`paused`/`canceled`/
 /// `revoked`/`expired` inactive whatever the dates say, unknown
 /// statuses inactive), a malformed `expires_at`/`grace_until` is
-/// inactive (substituting `now` reported perpetual grace), and
-/// `grace_period` is bounded by expiry plus `grace_days`. The fourth
-/// element is true only for a plain date lapse of a grant-carrying
-/// status — the one case a debug build may forgive.
+/// inactive (substituting `now` reported perpetual grace),
+/// `grace_period` is bounded by expiry plus `grace_days`, and a
+/// parseable `starts_at` still in the future (beyond the same
+/// five-minute clock-skew tolerance the CRL freshness door allows)
+/// is not yet valid — a scheduled or pre-issued period grants
+/// nothing before it begins. An empty or unparseable `starts_at`
+/// carries no start bound: producers sign an empty string for an
+/// unset record field, so the status verdict governs there. The
+/// fourth element is true only for a plain date lapse of a
+/// grant-carrying status — the one case a debug build may forgive.
 pub fn local_payload_verdict(
     payload: &SignedSubscriptionPayload,
     now: chrono::DateTime<chrono::Utc>,
@@ -573,6 +579,27 @@ pub fn local_payload_verdict(
             false,
         );
     };
+    if let Ok(starts_at) = chrono::DateTime::parse_from_rfc3339(&payload.starts_at) {
+        let starts_at = starts_at.with_timezone(&chrono::Utc);
+        // Live exactly when the skew-tolerated present is still
+        // before the period begins: starts_at beyond now + tolerance.
+        let tolerated_now = now
+            .checked_add_signed(chrono::Duration::seconds(
+                crate::crl::CRL_FUTURE_SKEW_TOLERANCE_SECS,
+            ))
+            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
+        if deadline_verdict(tolerated_now, starts_at, Boundary::Exclusive).is_live() {
+            return (
+                false,
+                LocalPayloadVerdict::Expired,
+                Some(format!(
+                    "License is not yet valid. It starts on {}.",
+                    starts_at.format("%Y-%m-%d")
+                )),
+                false,
+            );
+        }
+    }
     let expires_at = expires_at.with_timezone(&chrono::Utc);
     let grace_deadline = expires_at
         .checked_add_signed(chrono::Duration::days(grace_days))

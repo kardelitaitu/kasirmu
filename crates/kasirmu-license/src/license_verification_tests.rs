@@ -1091,3 +1091,78 @@ async fn activate_does_not_follow_redirect_to_second_origin() {
         "the second origin must receive neither api key nor body"
     );
 }
+
+/// Not-yet-valid refusal: `starts_at` is "when the subscription
+/// becomes active", but the verdict never parsed it, so a signed
+/// payload whose period starts tomorrow (scheduled upgrade,
+/// pre-issued renewal) already reported Valid today, and a clock
+/// rolled back to before the period began still granted. The start
+/// bound is judged as an instant (offset spellings of the same
+/// moment answer alike) with the same five-minute clock-skew
+/// tolerance the CRL freshness door allows, so a client clock a
+/// little behind the server is not refused at activation. An empty
+/// or unparseable `starts_at` carries no start bound — producers
+/// sign an empty string for an unset record field — and the status
+/// verdict governs, exactly as before.
+#[test]
+fn local_payload_verdict_refuses_not_yet_valid_starts_at() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-30T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let mk = |status: &str, starts_at: &str| SignedSubscriptionPayload {
+        tenant_id: "default".into(),
+        tier_key: "pro".into(),
+        status: status.into(),
+        max_locations: None,
+        max_stores: None,
+        max_pos_instances: 1,
+        allowed_types: vec![],
+        addons: vec![],
+        starts_at: starts_at.into(),
+        expires_at: "2027-01-30T00:00:00Z".into(),
+        grace_until: "2027-02-13T00:00:00Z".into(),
+        issued_at: "2026-12-29T00:00:00Z".into(),
+        is_trial: false,
+        trial_ends_at: None,
+        features: Default::default(),
+    };
+    // A period starting tomorrow grants nothing today, under either
+    // grant-carrying status, and is not a debug-forgivable lapse.
+    for status in ["active", "grace_period"] {
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk(status, "2026-12-31T00:00:00Z"), now, 14);
+        assert!(
+            !active,
+            "status {status} starting tomorrow must be inactive"
+        );
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{status}");
+        assert!(!forgivable, "{status}");
+    }
+    // The skew tolerance is a boundary, not a mood: exactly 300
+    // seconds ahead still activates, 301 refuses — in Z spelling
+    // and in an offset spelling of the same instants alike.
+    for starts_at in ["2026-12-30T00:05:00Z", "2026-12-30T07:05:00+07:00"] {
+        let (active, verdict, _, _) = local_payload_verdict(&mk("active", starts_at), now, 14);
+        assert!(active, "starts_at {starts_at} is within skew tolerance");
+        assert_eq!(verdict, LocalPayloadVerdict::Valid, "{starts_at}");
+    }
+    for starts_at in ["2026-12-30T00:05:01Z", "2026-12-30T07:05:01+07:00"] {
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk("active", starts_at), now, 14);
+        assert!(!active, "starts_at {starts_at} is past skew tolerance");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{starts_at}");
+        assert!(!forgivable, "{starts_at}");
+    }
+    // Controls: a period already begun, and the empty/unparseable
+    // producer shapes carrying no start bound, stay Valid.
+    for starts_at in [
+        "2026-12-01T00:00:00Z",
+        "2026-12-30T00:00:00Z",
+        "",
+        "not-a-date",
+    ] {
+        let (active, verdict, _, _) = local_payload_verdict(&mk("active", starts_at), now, 14);
+        assert!(active, "starts_at {starts_at:?} must not refuse");
+        assert_eq!(verdict, LocalPayloadVerdict::Valid, "{starts_at:?}");
+    }
+}
