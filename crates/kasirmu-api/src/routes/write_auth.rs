@@ -22,10 +22,14 @@
 //!   keys in `required`. Presenting the admin key does not rescue a
 //!   scoped credential that lacks the key: scope is the authority
 //!   for this credential class, not a hint.
-//! - **Legacy** (`permissions: None`) — unchanged operator tier: the
-//!   `X-Admin-Key` factor decides (`401 invalid_admin_key` when a key
-//!   is configured and missing/mismatched; dev-open when none is
-//!   configured, the existing `admin_key_authorised` semantics).
+//! - **Legacy** (`permissions: None`) — unchanged operator tier on
+//!   loopback/cloud: the `X-Admin-Key` factor decides (`401
+//!   invalid_admin_key` when a key is configured and
+//!   missing/mismatched; dev-open when none is configured). On
+//!   LAN legacy claims cannot exist (keys-only auth, ADR-88 D1)
+//!   and the admin factor authorises nothing there (D5), so this
+//!   arm refuses — the dev-open trap is unreachable, not
+//!   backstopped.
 //!
 //! Only the five routed grantable master-data handlers call this
 //! (product create, stock patch, tax-rate create, exchange-rate
@@ -42,7 +46,7 @@ use axum::{
 };
 
 use crate::auth::ApiTokenClaims;
-use crate::routes::tokens::admin_key_authorised;
+use crate::routes::tokens::admin_key_authorised_on;
 
 /// Authorise one grantable master-data write; see the module docs for
 /// the three credential shapes. `required_keys` are the route's
@@ -53,6 +57,7 @@ use crate::routes::tokens::admin_key_authorised;
 /// short-circuit.
 #[allow(clippy::result_large_err)]
 pub fn authorize_grantable_write(
+    surface: crate::mount::MountSurface,
     headers: &HeaderMap,
     claims: &ApiTokenClaims,
     configured_admin_key: Option<&str>,
@@ -102,7 +107,7 @@ pub fn authorize_grantable_write(
         None => {
             // Legacy operator tier, byte-compatible with the old
             // handler factor, dev-open included.
-            if admin_key_authorised(headers, configured_admin_key) {
+            if admin_key_authorised_on(surface, headers, configured_admin_key) {
                 Ok(())
             } else {
                 Err((

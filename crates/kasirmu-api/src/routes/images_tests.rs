@@ -53,7 +53,7 @@ fn temp_image_dir() -> (
         admin_key: None,
         api_secret: "test-secret".into(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),

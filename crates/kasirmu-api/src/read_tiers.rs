@@ -5,9 +5,12 @@
 //! keys. Reads are gated through [`kasirmu_core::has_permission`] against a
 //! static route-to-key map; writes are gated against [`WRITE_KEY_MAP`] by
 //! EXACT claim membership (a wildcard claim never satisfies a write). A
-//! token without the claim = legacy: full-read on every mount, and
-//! full-write only on a loopback (single-tenant) mount — on a
-//! multi-tenant mount its non-GETs are refused (ADR-75).
+//! token without the claim = legacy: full-read on the loopback
+//! and cloud mounts, full-write only on loopback — on the cloud
+//! mount its non-GETs are refused (ADR-75), and on the LAN mount
+//! the credential class never reaches this gate at all (keys
+//! only, ADR-88 D1; the gate still refuses it as defence in
+//! depth).
 //!
 //! Presets are named key lists used at mint time: terminal client-credential
 //! tokens bind the `terminal` preset unconditionally; admin-key mints and
@@ -67,7 +70,8 @@ pub const READ_KEY_MAP: &[ReadKeyEntry] = &[
         pii: false,
     },
     // ── Reports (ADR-87 D3, SCOPE_LOCAL) ────────────────────────
-    // Daily summary, registered only on the single-tenant mount;
+    // Daily summary, registered only on single-tenant surfaces
+    // (loopback and LAN, ADR-88 D4);
     // aggregates only, non-PII, dashboard/audit-carried. The map
     // entry is mount-independent: on the cloud mount the route is
     // absent, so the gate never sees the path.
@@ -614,11 +618,13 @@ fn legacy_write_refused() -> Response {
 /// Must run AFTER [`crate::auth::auth_middleware`] so that
 /// `ApiTokenClaims` are available in request extensions.
 ///
-/// - Claims with `permissions: None` (legacy) → GET passes on every
-///   mount (full read, ADR-75 D1); non-GET passes only when the mount
-///   declared itself single-tenant/loopback (`multi_tenant: false`,
-///   D2) and is refused `403 insufficient_scope` on a multi-tenant
-///   mount, naming the scoped-token remedy. Unchanged by ADR-87: the
+/// - Claims with `permissions: None` (legacy) → GET passes on the
+///   loopback and cloud surfaces (full read, ADR-75 D1); non-GET
+///   passes only on loopback and is refused `403
+///   insufficient_scope` on cloud, naming the scoped-token remedy.
+///   On LAN legacy claims cannot exist (keys-only auth, ADR-88
+///   D1); if they somehow arrive, every method refuses — defence
+///   in depth, not a second authority. Unchanged by ADR-87: the
 ///   legacy sunset is staged separately (D9).
 /// - Claims with `permissions: Some(list)`, GET → check the path
 ///   against [`READ_KEY_MAP`]; if found, assert
@@ -636,10 +642,16 @@ fn legacy_write_refused() -> Response {
 ///   `required: []`, whatever the claim carries.
 #[allow(clippy::result_large_err)]
 pub async fn read_gate_middleware(
-    State(multi_tenant): State<bool>,
+    State(surface): State<crate::mount::MountSurface>,
     req: Request,
     next: Next,
 ) -> Result<Response, Response> {
+    // Subtracted from this surface: plain 404 downstream, never a
+    // gate refusal confirming the route exists elsewhere (ADR-88
+    // D5 — admin/mint/health on LAN).
+    if crate::mount::operation_subtracted(surface, req.method().as_str(), req.uri().path()) {
+        return Ok(next.run(req).await);
+    }
     // Claims inserted by auth_middleware — must be ordered after it.
     let Some(claims) = req.extensions().get::<ApiTokenClaims>() else {
         // No claims means PUBLIC BY CONSTRUCTION, not a missing check: this
@@ -654,14 +666,22 @@ pub async fn read_gate_middleware(
     };
 
     let Some(permissions) = &claims.permissions else {
-        // Legacy token. ADR-75: full read everywhere; full write only
-        // where the loopback premise holds (the operator is the
-        // tenant). The mount declares that fact via `multi_tenant` —
-        // no route-by-route check, no second authority.
-        if multi_tenant && req.method().as_str() != "GET" {
-            return Err(legacy_write_refused());
+        // Legacy token. ADR-75: full read on loopback/cloud; full
+        // write only where the loopback premise holds (the
+        // operator is the tenant). The surface declaration decides
+        // — no route-by-route check, no second authority. LAN
+        // refuses the class at authentication (ADR-88 D1), so a
+        // legacy claim reaching this gate is a wiring bug; refuse
+        // every method rather than honour it.
+        match surface {
+            crate::mount::MountSurface::Loopback => return Ok(next.run(req).await),
+            crate::mount::MountSurface::Cloud if req.method().as_str() == "GET" => {
+                return Ok(next.run(req).await);
+            }
+            crate::mount::MountSurface::Cloud | crate::mount::MountSurface::Lan => {
+                return Err(legacy_write_refused());
+            }
         }
-        return Ok(next.run(req).await);
     };
 
     let method = req.method().as_str();

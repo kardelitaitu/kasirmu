@@ -11,7 +11,12 @@
 //! A mount with no verifier configured (cloud server, standalone
 //! door) refuses `kasir_` bearers as `invalid_token`: keys are a
 //! local-mount credential and must never become a cloud one by
-//! accident of a shared router.
+//! accident of a shared router. The surface declaration
+//! ([`crate::mount::MountSurface`], ADR-88 D1/D4) is the authority:
+//! the cloud surface refuses keys even if a verifier was passed,
+//! and the LAN surface refuses every non-key bearer — legacy,
+//! scoped and terminal JWTs alike — before any JWT validation, so
+//! the network surface is never an oracle for token validity.
 //!
 //! Verified keys synthesize the same [`ApiTokenClaims`] the scope
 //! gates already consume — permissions always `Some(list)`, never
@@ -112,10 +117,15 @@ pub struct ApiKeyMarker {
     pub key_id: String,
 }
 
-/// Combined middleware state: the JWT door's state plus optional
-/// key auth. `None` keys = JWT-only mount (cloud, standalone).
+/// Combined middleware state: the surface declaration, the JWT
+/// door's state, plus optional key auth. The surface decides
+/// which credential classes exist here at all (ADR-88 D4);
+/// `keys: None` on a key-accepting surface refuses key bearers
+/// as `invalid_token` (fail closed, never a JWT fallback).
 #[derive(Clone)]
 pub struct CombinedAuthState {
+    /// Which surface this mount serves.
+    pub surface: crate::mount::MountSurface,
     /// JWT signing-secret state, delegated to unchanged.
     pub jwt: AuthState,
     /// Key auth when this mount accepts named API keys.
@@ -157,32 +167,60 @@ fn unauthorized(error_code: &'static str) -> Response {
 /// The combined auth middleware replacing the JWT-only layer
 /// registration in the router.
 ///
-/// Branch rule: an `Authorization: Bearer kasir_…` header is a key
-/// presentation — verified here, or refused `invalid_token` when the
-/// mount has no verifier or the shape is malformed. Everything else
-/// (JWTs, missing/malformed headers) delegates to
-/// [`crate::auth::auth_middleware_with_state`] unchanged, so the
-/// `missing_token` / `token_expired` / `token_revoked` taxonomy and
-/// the revocation check stay owned by the JWT door.
+/// Branch rule, by surface (ADR-88 D1/D4):
+///
+/// - LAN (keys only): anything that is not a key-shaped bearer —
+///   a legacy, scoped or terminal JWT, garbage, a missing or
+///   malformed header — is refused `401 invalid_token` BEFORE any
+///   JWT parsing, so the network surface never becomes an oracle
+///   for token validity.
+/// - Cloud (JWT only): key-shaped bearers refuse `invalid_token`
+///   even if a verifier was configured; everything else delegates
+///   to the JWT door.
+/// - Loopback (both): key-shaped bearers verify here (or refuse
+///   when no verifier is configured); everything else delegates
+///   to [`crate::auth::auth_middleware_with_state`] unchanged, so
+///   the `missing_token` / `token_expired` / `token_revoked`
+///   taxonomy and the revocation check stay owned by the JWT door.
 #[allow(clippy::result_large_err)]
 pub async fn combined_auth_middleware(
     State(state): State<CombinedAuthState>,
     mut req: Request,
     next: Next,
 ) -> Result<Response, Response> {
-    let presented = req
+    // An operation this surface subtracts is a plain 404: no
+    // credential is examined, so absent routes (admin, mint,
+    // health on LAN) do not confirm they exist elsewhere.
+    if crate::mount::operation_subtracted(state.surface, req.method().as_str(), req.uri().path()) {
+        return Ok(next.run(req).await);
+    }
+    let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string);
+    let presented = bearer
+        .as_deref()
         .filter(|token| token.starts_with(KEY_PREFIX))
         .map(str::to_string);
     let Some(presented) = presented else {
+        if !state.surface.accepts_jwt() {
+            // LAN: every JWT class — and no credential at all —
+            // is the same refusal, before any JWT validation.
+            return Err(unauthorized("invalid_token"));
+        }
         return crate::auth::auth_middleware_with_state(State(state.jwt), req, next).await;
     };
 
+    if !state.surface.accepts_api_keys() {
+        // Cloud surface: a key is not a credential here, verifier
+        // or no verifier.
+        return Err(unauthorized("invalid_token"));
+    }
     let Some(keys) = state.keys else {
-        // JWT-only mount: a key is not a credential here.
+        // Key-accepting surface with no verifier configured: fail
+        // closed, never fall back to treating the key as a JWT.
         return Err(unauthorized("invalid_token"));
     };
     if !looks_like_api_key(&presented) {

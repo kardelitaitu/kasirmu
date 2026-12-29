@@ -188,11 +188,18 @@ pub async fn concurrency_shed_middleware(
 /// (`admin_key_authorised`: no configured key = open, which the boot
 /// gates make unreachable on a public mount).
 pub async fn require_admin_middleware(
-    State(admin_key): State<Option<String>>,
+    State((surface, admin_key)): State<(crate::mount::MountSurface, Option<String>)>,
     request: Request,
     next: Next,
 ) -> Response {
-    if crate::routes::tokens::admin_key_authorised(request.headers(), admin_key.as_deref()) {
+    // Surface-aware (ADR-88 D5): on LAN this middleware is not
+    // even registered, and if a future embedder wires it there
+    // the admin factor still authorises nothing.
+    if crate::routes::tokens::admin_key_authorised_on(
+        surface,
+        request.headers(),
+        admin_key.as_deref(),
+    ) {
         next.run(request).await
     } else {
         (

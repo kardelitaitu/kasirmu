@@ -4,7 +4,7 @@
 //! (`api_key_doors`, the layer the desktop commands call; no Tauri
 //! runtime), and every assertion made over HTTP with its status and
 //! error code. The cloud-mount contrast at the end serves the shared
-//! router with `multi_tenant: true` and no key verifier, also over
+//! router on the cloud surface with no key verifier, also over
 //! real TCP.
 //!
 //! Seeded store (tenant `default`, the tenant a tenant-less key claim
@@ -545,14 +545,14 @@ async fn adr87_phase1_phase2_end_to_end_on_the_real_local_mount() {
     assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED, "{body}");
     assert_error(&body, "invalid_token");
 
-    // ── Cloud mount: multi_tenant, no verifier ──────────────────────
+    // ── Cloud surface: no key verifier ─────────────────────────────
     let cloud_state = kasirmu_api::AppState {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: None,
         admin_key: Some(secret.clone()),
         api_secret: secret.clone(),
         allow_terminal_credentials: true,
-        multi_tenant: true,
+        surface: kasirmu_api::mount::MountSurface::Cloud,
         db_path: dir.join("cloud.sqlite").display().to_string(),
         port: 0,
         cors_origins: Vec::new(),

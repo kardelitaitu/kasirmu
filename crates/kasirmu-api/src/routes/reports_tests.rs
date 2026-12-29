@@ -27,7 +27,7 @@ struct Ctx {
     db: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
 }
 
-/// Local mount: `AppState::test` declares `multi_tenant: false`, the
+/// Local mount: `AppState::test` declares `MountSurface::Loopback`, the
 /// same declaration the desktop local API makes.
 fn ctx() -> Ctx {
     let state = AppState::test(kasirmu_core::migrations::fresh_db());
@@ -38,10 +38,10 @@ fn ctx() -> Ctx {
     }
 }
 
-/// Cloud mount: same router, `multi_tenant: true`.
+/// Cloud surface: same router, `MountSurface::Cloud`.
 fn cloud_ctx() -> Ctx {
     let mut state = AppState::test(kasirmu_core::migrations::fresh_db());
-    state.multi_tenant = true;
+    state.surface = crate::mount::MountSurface::Cloud;
     let db = state.db.clone();
     Ctx {
         app: router(state),
@@ -244,18 +244,14 @@ async fn daily_summary_is_absent_on_the_cloud_mount() {
         seed_store(&db);
     }
     // Authenticated (legacy and correctly-scoped alike): 404, never
-    // 503 — the route is not registered on a multi-tenant mount.
+    // 503 — the route is not registered on the cloud surface.
     for token in [legacy_token(), scoped_token(&["reports:view"])] {
         let (status, body) = get(&ctx.app, Some(&token), DAILY).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     }
-    // Unauthenticated: behaves exactly like any unknown path — the
-    // auth layer wraps the merged router fallback, so both answer
-    // the same status and neither leaks the route's existence.
+    // Unauthenticated: also 404 (ADR-88 D5) — an operation the
+    // surface subtracts answers like a route that does not exist,
+    // credential or not, so nothing leaks its existence elsewhere.
     let (status, _) = get(&ctx.app, None, DAILY).await;
-    let (unknown, _) = get(&ctx.app, None, "/api/v1/no-such-route").await;
-    assert_eq!(
-        status, unknown,
-        "cloud daily must look like an unknown path"
-    );
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

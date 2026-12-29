@@ -66,6 +66,7 @@ fn scoped_with_required_key_passes_without_admin_key() {
     let scoped = claims(None, Some(&["inventory:adjust"]));
     assert!(
         authorize_grantable_write(
+            crate::mount::MountSurface::Loopback,
             &headers(None),
             &scoped,
             Some("operator-key"),
@@ -75,6 +76,7 @@ fn scoped_with_required_key_passes_without_admin_key() {
     );
     assert!(
         authorize_grantable_write(
+            crate::mount::MountSurface::Loopback,
             &headers(Some("wrong-key")),
             &scoped,
             Some("operator-key"),
@@ -92,6 +94,7 @@ async fn scoped_missing_key_403_names_missing_and_admin_key_does_not_rescue() {
     let scoped = claims(None, Some(&["products:create"]));
     for admin in [None, Some("operator-key")] {
         let resp = authorize_grantable_write(
+            crate::mount::MountSurface::Loopback,
             &headers(admin),
             &scoped,
             Some("operator-key"),
@@ -107,6 +110,7 @@ async fn scoped_missing_key_403_names_missing_and_admin_key_does_not_rescue() {
     // Empty scope names every required key, in required order.
     let empty = claims(None, Some(&[]));
     let resp = authorize_grantable_write(
+        crate::mount::MountSurface::Loopback,
         &headers(None),
         &empty,
         Some("operator-key"),
@@ -130,6 +134,7 @@ async fn scoped_wildcard_does_not_satisfy() {
     for held in [&["inventory:*"][..], &["*"][..]] {
         let scoped = claims(None, Some(held));
         let resp = authorize_grantable_write(
+            crate::mount::MountSurface::Loopback,
             &headers(None),
             &scoped,
             Some("operator-key"),
@@ -178,6 +183,7 @@ async fn terminal_identity_always_403() {
     ];
     for (claims, admin_header, configured) in cases {
         let resp = authorize_grantable_write(
+            crate::mount::MountSurface::Loopback,
             &headers(admin_header),
             &claims,
             configured,
@@ -205,6 +211,7 @@ async fn legacy_keeps_admin_factor_and_dev_open() {
     let legacy = claims(None, None);
     for admin in [None, Some("wrong-key")] {
         let resp = authorize_grantable_write(
+            crate::mount::MountSurface::Loopback,
             &headers(admin),
             &legacy,
             Some("operator-key"),
@@ -216,6 +223,7 @@ async fn legacy_keeps_admin_factor_and_dev_open() {
     }
     assert!(
         authorize_grantable_write(
+            crate::mount::MountSurface::Loopback,
             &headers(Some("operator-key")),
             &legacy,
             Some("operator-key"),
@@ -224,8 +232,49 @@ async fn legacy_keeps_admin_factor_and_dev_open() {
         .is_ok()
     );
     assert!(
-        authorize_grantable_write(&headers(None), &legacy, None, &["inventory:adjust"]).is_ok(),
+        authorize_grantable_write(
+            crate::mount::MountSurface::Loopback,
+            &headers(None),
+            &legacy,
+            None,
+            &["inventory:adjust"]
+        )
+        .is_ok(),
         "dev-open (no configured admin key) is preserved for legacy"
+    );
+}
+
+/// ADR-88 D5: on LAN the admin factor authorises nothing — a
+/// legacy claim (which cannot exist there; keys-only auth) is
+/// refused even with the correct admin key presented, and even
+/// in the dev-open configuration (`None`) that authorises it on
+/// loopback. A scoped key with the route's permission still
+/// passes: scope is the only factor on LAN.
+#[tokio::test]
+async fn lan_admin_factor_never_authorises_a_legacy_write() {
+    let legacy = claims(None, None);
+    for configured in [Some("operator-key"), None] {
+        let resp = authorize_grantable_write(
+            crate::mount::MountSurface::Lan,
+            &headers(Some("operator-key")),
+            &legacy,
+            configured,
+            &["inventory:adjust"],
+        )
+        .expect_err("legacy write on LAN must refuse whatever the admin factor says");
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let scoped = claims(None, Some(&["inventory:adjust"]));
+    assert!(
+        authorize_grantable_write(
+            crate::mount::MountSurface::Lan,
+            &headers(None),
+            &scoped,
+            None,
+            &["inventory:adjust"],
+        )
+        .is_ok(),
+        "scoped key writes on LAN with no admin factor at all"
     );
 }
 
@@ -736,12 +785,13 @@ fn census_grantable_handlers_and_admin_factor_allowlist() {
         }
     }
 
-    // users create stays admin-only: direct admin-key gate, no
+    // users create stays admin-only: direct surface-aware
+    // admin-key gate (ADR-88 D5: never true on LAN), no
     // grantable-scope arm a scoped credential could satisfy.
     let users = &sources.iter().find(|(n, _)| n == "users.rs").unwrap().1;
     let segment = function_segment(users, "create_user");
     assert!(
-        segment.contains("admin_key_authorised("),
+        segment.contains("admin_key_authorised_on("),
         "create_user must keep its direct admin-key gate (ADR-87 D7: never grantable)"
     );
     assert!(

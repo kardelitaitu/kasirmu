@@ -255,6 +255,7 @@ pub async fn create_tax_rate(
     // factor; legacy keeps it, terminal identity is denied
     // (see `routes::write_auth`).
     if let Err(resp) = authorize_grantable_write(
+        state.surface,
         &headers,
         &claims,
         state.admin_key.as_deref(),
@@ -391,7 +392,9 @@ pub async fn update_tax_rate(
     // This handler is NOT routed (only POST /api/v1/tax-rates is), so it
     // is not a grantable operation and keeps the admin factor; the
     // write_auth census allowlists exactly this call site.
-    if let Err(resp) = require_admin_write(&headers, &claims, state.admin_key.as_deref()) {
+    if let Err(resp) =
+        require_admin_write(state.surface, &headers, &claims, state.admin_key.as_deref())
+    {
         return resp;
     }
 

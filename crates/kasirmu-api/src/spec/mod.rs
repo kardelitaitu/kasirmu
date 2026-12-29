@@ -24,16 +24,17 @@
 //! (`x-auth-class`, `x-required-permissions`, `x-admin-key`,
 //! `x-legacy-full-access`, ADR-87 D6), generated from the gate maps
 //! in [`auth`] — see that module for the semantics. The base document
-//! stamps the cloud (multi-tenant) mount's behaviour; [`local_spec`]
-//! re-stamps for the loopback mount, where legacy writes and `kasir_`
-//! API keys exist.
+//! stamps the cloud surface's behaviour; [`local_spec`] re-stamps
+//! for loopback, where legacy writes and `kasir_` API keys exist;
+//! [`lan_spec`] subtracts everything a key cannot reach and
+//! re-stamps keys-only (ADR-88 D4/D5).
 
 use serde_json::{Value, json};
 
 mod auth;
 mod paths;
 mod schemas;
-pub use auth::{AuthMount, annotate_auth};
+pub use auth::{MountSurface, annotate_auth};
 use paths::{build_base_paths, build_local_paths};
 use schemas::{build_base_parameters, build_base_schemas, build_local_schemas};
 
@@ -115,7 +116,7 @@ pub fn base_spec() -> Value {
     annotate_scope(&mut spec["paths"], SCOPE_BOTH);
     // The base document is the cloud mount's contract: legacy writes
     // refused, no kasir_ key auth (ADR-87 D6).
-    annotate_auth(&mut spec["paths"], AuthMount::Cloud);
+    annotate_auth(&mut spec["paths"], MountSurface::Cloud);
     spec
 }
 
@@ -144,7 +145,7 @@ pub fn local_spec(port: u16) -> Value {
     }
     // Re-stamp auth for the loopback mount: legacy writes accepted,
     // kasir_ API keys accepted where a scoped credential can succeed.
-    annotate_auth(&mut spec["paths"], AuthMount::Local);
+    annotate_auth(&mut spec["paths"], MountSurface::Loopback);
     spec["components"]["securitySchemes"]["apiKeyAuth"] = json!({
         "type": "http",
         "scheme": "bearer",
@@ -186,6 +187,52 @@ pub fn local_spec(port: u16) -> Value {
     // descriptions mention does not exist on this surface (review
     // LOW-10: false affordance).
     strip_dev_mode_clauses(&mut spec);
+    spec
+}
+
+/// The document the LAN surface serves (ADR-88 D5): the
+/// [`local_spec`] operation set minus everything a `kasir_` key
+/// cannot reach — admin router, public mint, health,
+/// never-grantable writes, the terminal ack channel, the
+/// topology replication pull — re-stamped keys-only
+/// (`x-legacy-full-access` and `x-admin-key` false everywhere,
+/// `apiKeyAuth` the only scheme), with the LAN bind as server.
+/// Served only to a valid key; the subtraction is graded against
+/// [`crate::mount::expected_operations`] so this document and
+/// the router census cannot drift apart.
+pub fn lan_spec(bind: std::net::IpAddr, port: u16) -> Value {
+    let mut spec = local_spec(port);
+    let retained = crate::mount::expected_operations(MountSurface::Lan);
+    if let Some(paths) = spec["paths"].as_object_mut() {
+        paths.retain(|path, item| {
+            let Some(op_map) = item.as_object_mut() else {
+                return false;
+            };
+            op_map.retain(|verb, _| {
+                !is_operation_key(verb) || retained.contains(&(verb.to_uppercase(), path.clone()))
+            });
+            op_map.keys().any(|verb| is_operation_key(verb))
+        });
+    }
+    annotate_auth(&mut spec["paths"], MountSurface::Lan);
+    if let Some(schemes) = spec["components"]["securitySchemes"].as_object_mut() {
+        schemes.retain(|name, _| name == "apiKeyAuth");
+    }
+    spec["components"]["securitySchemes"]["apiKeyAuth"]["description"] = json!(
+        "Named API key (`kasir_…`) minted in Settings → Local API (desktop IPC only — no HTTP endpoint creates a key). The ONLY credential on this LAN surface: JWTs of every class are refused before validation. A key is always scoped: it carries exactly its granted permissions and never legacy full access."
+    );
+    spec["info"]["title"] = json!("kasir.mu LAN API");
+    spec["info"]["description"] = json!(
+        "REST API served by the kasir.mu desktop app on the shop LAN over TLS.          Authentication is a named API key only (`kasir_…`, minted in Settings → Local API via desktop IPC; no HTTP endpoint creates a key, and JWTs are refused).          Every operation states its auth machine-readably: `x-required-permissions` (keys the API key must ALL hold), `x-admin-key` (always false here — scope is the only factor), `x-legacy-full-access` (always false), `x-auth-class`.          Admin, settings, terminal and token-management operations do not exist on this surface. Verify the TLS certificate against the fingerprint or exported PEM shown in Settings; never disable verification."
+    );
+    let bind_host = match bind {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    spec["servers"] = json!([
+        { "url": format!("https://{bind_host}:{port}"), "description": "This terminal (shop LAN, TLS)" },
+        { "url": format!("https://kasirmu.local:{port}"), "description": "This terminal by mDNS name (shop LAN, TLS)" }
+    ]);
     spec
 }
 

@@ -20,7 +20,8 @@
 //!   `public`, `public-mint`, `admin-key`, `scoped-read`,
 //!   `grantable-write`, `grantable-master-data-write`,
 //!   `read-class-write`, `terminal-channel`, `admin-only-write`,
-//!   `operator-write`.
+//!   `operator-write`, and on LAN `key-gated-spec` (the OpenAPI
+//!   document itself, any valid key).
 //! - `x-required-permissions` — permission-registry keys a SCOPED
 //!   credential (JWT `permissions` claim or `kasir_` API key) must ALL
 //!   hold; `[]` where no scoped credential is the authority (public,
@@ -50,26 +51,11 @@ use serde_json::{Value, json};
 
 use crate::read_tiers::{READ_KEY_MAP, WRITE_KEY_MAP, WriteClass};
 
-/// Which mount's gate behaviour the annotations describe. The base
-/// document is the cloud (multi-tenant) mount's contract; the local
-/// document re-annotates for the single-tenant loopback mount, where
-/// legacy writes and `kasir_` API keys exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthMount {
-    /// Multi-tenant (cloud) mount: legacy writes refused, no
-    /// `kasir_` key auth.
-    Cloud,
-    /// Single-tenant loopback (desktop local API) mount: legacy
-    /// writes accepted, `kasir_` keys accepted where a scoped
-    /// credential can succeed.
-    Local,
-}
-
-impl AuthMount {
-    fn is_local(self) -> bool {
-        matches!(self, AuthMount::Local)
-    }
-}
+/// The surface whose gate behaviour the annotations describe
+/// (ADR-88 D4): the base document stamps Cloud, `local_spec`
+/// re-stamps Loopback, `lan_spec` re-stamps Lan and subtracts
+/// every operation a key cannot reach.
+pub use crate::mount::MountSurface;
 
 /// The five grantable master-data writes whose handler keeps the
 /// admin factor for legacy tokens (`routes/write_auth.rs`, whose own
@@ -113,20 +99,22 @@ struct AuthAnnotation {
     security: Value,
 }
 
-/// Bearer security for a scoped-credential operation: JWT everywhere,
-/// plus the `kasir_` API-key alternative on the local mount only.
-fn scoped_security(mount: AuthMount) -> Value {
-    if mount.is_local() {
-        json!([{ "bearerAuth": [] }, { "apiKeyAuth": [] }])
-    } else {
-        json!([{ "bearerAuth": [] }])
+/// Security requirement for a scoped-credential operation, by
+/// surface: JWT on cloud, JWT or key on loopback, key only on
+/// LAN (ADR-88 D1).
+fn scoped_security(mount: MountSurface) -> Value {
+    match mount {
+        MountSurface::Cloud => json!([{ "bearerAuth": [] }]),
+        MountSurface::Loopback => json!([{ "bearerAuth": [] }, { "apiKeyAuth": [] }]),
+        MountSurface::Lan => json!([{ "apiKeyAuth": [] }]),
     }
 }
 
 /// Classify one operation, or `None` when neither map nor census
 /// covers it (the caller panics: undocumented auth is drift).
-fn classify(method: &str, path: &str, mount: AuthMount) -> Option<AuthAnnotation> {
-    let local = mount.is_local();
+fn classify(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotation> {
+    let local = mount == MountSurface::Loopback;
+    let lan = mount == MountSurface::Lan;
     // Scoped reads, straight from the read gate's map.
     if let Some(entry) = READ_KEY_MAP
         .iter()
@@ -136,6 +124,11 @@ fn classify(method: &str, path: &str, mount: AuthMount) -> Option<AuthAnnotation
         // mint allowlist deliberately excludes: no `kasir_` key can
         // hold it, so the local document must not advertise key auth
         // there even though the route is a scoped read.
+        if lan && path == "/api/v1/topology/revisions/pull" {
+            // Gated on `topology:write`, which no key may hold:
+            // unreachable on LAN, subtracted from lan_spec.
+            return None;
+        }
         let security = if path == "/api/v1/topology/revisions/pull" {
             json!([{ "bearerAuth": [] }])
         } else {
@@ -145,7 +138,7 @@ fn classify(method: &str, path: &str, mount: AuthMount) -> Option<AuthAnnotation
             class: "scoped-read",
             permissions: vec![entry.key],
             admin_key: false,
-            legacy: true,
+            legacy: !lan,
             security,
         });
     }
@@ -157,9 +150,15 @@ fn classify(method: &str, path: &str, mount: AuthMount) -> Option<AuthAnnotation
         let annotation = match entry.class {
             WriteClass::Grantable if MASTER_DATA_WRITES.contains(&(method, path)) => {
                 AuthAnnotation {
-                    class: "grantable-master-data-write",
+                    // On LAN scope is the only factor (ADR-88 D5):
+                    // no admin key exists there to stamp.
+                    class: if lan {
+                        "grantable-write"
+                    } else {
+                        "grantable-master-data-write"
+                    },
                     permissions: entry.keys.to_vec(),
-                    admin_key: true,
+                    admin_key: !lan,
                     legacy: local,
                     security: scoped_security(mount),
                 }
@@ -181,6 +180,9 @@ fn classify(method: &str, path: &str, mount: AuthMount) -> Option<AuthAnnotation
             // Gate passes any scoped claim; the handler requires a
             // terminal identity, which neither a legacy token nor a
             // `kasir_` key carries.
+            // A key carries no terminal identity and terminal
+            // JWTs are refused at LAN auth: unreachable there.
+            WriteClass::TerminalChannel if lan => return None,
             WriteClass::TerminalChannel => AuthAnnotation {
                 class: "terminal-channel",
                 permissions: Vec::new(),
@@ -188,6 +190,11 @@ fn classify(method: &str, path: &str, mount: AuthMount) -> Option<AuthAnnotation
                 legacy: false,
                 security: json!([{ "bearerAuth": [] }]),
             },
+            // Never-grantable writes are subtracted from the LAN
+            // contract entirely (admin router and mint absent by
+            // construction; the protected remainder refuses every
+            // key at the gate).
+            WriteClass::AdminOnly if lan => return None,
             WriteClass::AdminOnly if (method, path) == ("POST", "/api/v1/tokens") => {
                 AuthAnnotation {
                     class: "public-mint",
@@ -244,6 +251,17 @@ fn classify(method: &str, path: &str, mount: AuthMount) -> Option<AuthAnnotation
     }
     // Non-map census: the public surface and the admin-router read.
     match (method, path) {
+        ("GET", "/api/openapi.json") if lan => Some(AuthAnnotation {
+            // Key-gated spec (ADR-88 D5): any valid key, no
+            // specific scope, no other credential class.
+            class: "key-gated-spec",
+            permissions: Vec::new(),
+            admin_key: false,
+            legacy: false,
+            security: json!([{ "apiKeyAuth": [] }]),
+        }),
+        ("GET", "/api/v1/health") if lan => None,
+        ("GET", "/api/v1/settings") if lan => None,
         ("GET", "/api/v1/health") | ("GET", "/api/openapi.json") => Some(AuthAnnotation {
             class: "public",
             permissions: Vec::new(),
@@ -273,7 +291,7 @@ fn classify(method: &str, path: &str, mount: AuthMount) -> Option<AuthAnnotation
 /// route without stating its auth is exactly the drift ADR-87 D6
 /// forbids. Cloud-only operations are not covered by these maps and
 /// must extend the census before this is called over them.
-pub fn annotate_auth(paths: &mut Value, mount: AuthMount) {
+pub fn annotate_auth(paths: &mut Value, mount: MountSurface) {
     let Some(items) = paths.as_object_mut() else {
         return;
     };

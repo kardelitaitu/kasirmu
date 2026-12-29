@@ -359,57 +359,18 @@ async fn mark_single_tenant(
 /// 127.0.0.1 unconditionally, so a non-loopback dev bind would need its own
 /// listener anyway, and an env flag here could only weaken a check the product
 /// never needs to relax.
-const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 
-/// Split an HTTP `Host` value into its name and optional port.
-///
-/// Returns `None` for a value that is not a well-formed host (a bare
-/// unbracketed IPv6 literal, an unterminated bracket, or trailing garbage after
-/// the closing bracket), so the caller's allow-list decision stays fail-closed.
-fn split_host_port(value: &str) -> Option<(&str, Option<&str>)> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    if value.starts_with('[') {
-        let close = value.find(']')?;
-        let name = &value[..=close];
-        return match &value[close + 1..] {
-            "" => Some((name, None)),
-            rest => Some((name, Some(rest.strip_prefix(':')?))),
-        };
-    }
-    match value.matches(':').count() {
-        0 => Some((value, None)),
-        1 => {
-            let (name, port) = value.split_once(':')?;
-            Some((name, Some(port)))
-        }
-        // RFC 3986 requires brackets around an IPv6 literal in a Host header.
-        _ => None,
-    }
-}
-
-/// True when `value` names this service: a loopback host, optionally with a
-/// port, compared case-insensitively.
-///
-/// A single trailing dot (`localhost.`) is the absolute-DNS spelling of the
-/// same name and is accepted; matching stays exact, so
-/// `localhost.evil.example` does not.
+/// True when `value` names this service: a loopback host,
+/// optionally with a port. Delegates to the shared allowlist
+/// logic ([`kasirmu_api::mount::host_allowed`]) so loopback and
+/// LAN guards cannot drift in what a well-formed Host is.
 fn is_loopback_host(value: &str) -> bool {
-    let Some((name, port)) = split_host_port(value) else {
-        return false;
-    };
-    if port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
-        return false;
-    }
-    let lowered = name.to_ascii_lowercase();
-    let name = lowered.strip_suffix('.').unwrap_or(&lowered);
-    LOOPBACK_HOSTS.contains(&name)
+    kasirmu_api::mount::host_allowed(&kasirmu_api::mount::loopback_host_allowlist(), value)
 }
 
 /// Refuse any request whose Host (or HTTP/2 `:authority`) is not one of
-/// [`LOOPBACK_HOSTS`].
+/// the loopback allowlist
+/// ([`kasirmu_api::mount::loopback_host_allowlist`]).
 ///
 /// Layered OUTSIDE the router, so it runs before routing: an unrouteable path is
 /// refused by the same rule, and nothing downstream (auth, CORS, handlers) ever
@@ -904,9 +865,10 @@ async fn start_inner(
         // terminal secret must not become a local-API credential the
         // operator never minted (review MED-5).
         allow_terminal_credentials: false,
-        // ADR-75: loopback-only bind — the operator is the tenant, so a
-        // legacy (unscoped) local token keeps full write on this mount.
-        multi_tenant: false,
+        // ADR-75/ADR-88 D4: loopback-only bind — the operator is the
+        // tenant, so a legacy (unscoped) local token keeps full write
+        // on this surface.
+        surface: kasirmu_api::mount::MountSurface::Loopback,
         // Fail-closed: no browser origin may call the local API. Local
         // scripts (curl/Python/Node) do not send CORS preflights.
         cors_origins: Vec::new(),
@@ -929,6 +891,10 @@ async fn start_inner(
             openapi_json: Some(kasirmu_api::spec::local_spec(bound_port)),
             audit,
             api_keys,
+            // This embedder layers its own loopback Host guard
+            // outside the router (below); the parameterised guard
+            // is the LAN embedder's (ADR-88 D5).
+            host_allowlist: None,
         },
     )
     // C34: the embedded surface must not let a request write a tenant value

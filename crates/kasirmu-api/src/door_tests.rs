@@ -85,7 +85,10 @@ async fn admin_middleware_runs_before_body_extraction() {
             post(|_body: axum::Json<serde_json::Value>| async { "ok" }),
         )
         .layer(axum::middleware::from_fn_with_state(
-            Some("operator-key".to_string()),
+            (
+                crate::mount::MountSurface::Cloud,
+                Some("operator-key".to_string()),
+            ),
             require_admin_middleware,
         ));
     let resp = app

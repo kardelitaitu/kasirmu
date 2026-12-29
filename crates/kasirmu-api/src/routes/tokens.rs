@@ -130,6 +130,24 @@ const OZ_TERMINAL_READ_TIER_ENV: &str = "OZ_TERMINAL_READ_TIER";
 /// short-circuits on the first differing byte. The fixed HMAC key is fine
 /// here: the admin key is not attacker-chosen secret input to the MAC, the
 /// hashing exists only to make the equality check data-independent.
+/// [`admin_key_authorised`] on a declared surface (ADR-88 D5):
+/// on LAN the admin factor authorises nothing — scope is the
+/// only authority, the install secret must never be a
+/// LAN-presentable credential, and a `None` configured key must
+/// never read as dev-open there. Other surfaces keep the
+/// existing semantics exactly.
+pub fn admin_key_authorised_on(
+    surface: crate::mount::MountSurface,
+    headers: &HeaderMap,
+    configured: Option<&str>,
+) -> bool {
+    surface.admin_factor_allowed() && admin_key_authorised(headers, configured)
+}
+
+/// The admin-key comparison itself; see the doc block above
+/// [`admin_key_authorised_on`] for the dev-mode semantics and
+/// the constant-time construction. Prefer the surface-aware
+/// wrapper at handler call sites.
 pub fn admin_key_authorised(headers: &HeaderMap, configured: Option<&str>) -> bool {
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
@@ -183,11 +201,12 @@ pub fn admin_key_authorised(headers: &HeaderMap, configured: Option<&str>) -> bo
 /// Returns `Ok(())` to proceed, or the error response to short-circuit.
 #[allow(clippy::result_large_err)]
 pub fn require_admin_write(
+    surface: crate::mount::MountSurface,
     headers: &HeaderMap,
     claims: &ApiTokenClaims,
     configured: Option<&str>,
 ) -> Result<(), Response> {
-    if !admin_key_authorised(headers, configured) {
+    if !admin_key_authorised_on(surface, headers, configured) {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_admin_key"})),

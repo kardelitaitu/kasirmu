@@ -306,9 +306,13 @@ pub async fn create_product(
     } else {
         &["products:create"]
     };
-    if let Err(resp) =
-        authorize_grantable_write(&headers, &claims, state.admin_key.as_deref(), required_keys)
-    {
+    if let Err(resp) = authorize_grantable_write(
+        state.surface,
+        &headers,
+        &claims,
+        state.admin_key.as_deref(),
+        required_keys,
+    ) {
         return resp;
     }
     let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
@@ -429,6 +433,7 @@ pub async fn patch_stock(
     // factor; legacy keeps it, terminal identity is denied
     // (see `routes::write_auth`).
     if let Err(resp) = authorize_grantable_write(
+        state.surface,
         &headers,
         &claims,
         state.admin_key.as_deref(),

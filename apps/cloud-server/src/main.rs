@@ -1114,10 +1114,11 @@ pub fn build_router_with_plan_cache(
         // in dev it is the intended no-JWT-signing mode.
         api_secret: config.api_secret.clone().unwrap_or_default(),
         allow_terminal_credentials: true,
-        // ADR-75: the cloud mount is multi-tenant, so a legacy token
-        // (no `permissions` claim, e.g. minted by a local door) is
-        // read-only here; writes need a scoped token.
-        multi_tenant: true,
+        // ADR-75/ADR-88 D4: the cloud surface is multi-tenant, so a
+        // legacy token (no `permissions` claim, e.g. minted by a
+        // local door) is read-only here; writes need a scoped token
+        // and `kasir_` keys are refused.
+        surface: kasirmu_api::mount::MountSurface::Cloud,
         db_path: config.db_path.clone(),
         port: config.port,
         cors_origins: cors_origins.clone(),
@@ -1198,7 +1199,10 @@ pub fn build_router_with_plan_cache(
             kasirmu_api::door::concurrency_shed_middleware,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            config.admin_key.clone(),
+            (
+                kasirmu_api::mount::MountSurface::Cloud,
+                config.admin_key.clone(),
+            ),
             kasirmu_api::door::require_admin_middleware,
         ));
 

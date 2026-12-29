@@ -24,7 +24,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::ApiTokenClaims;
 use crate::pg::{ActiveMemoPg, MemoSyncRow, PgError};
-use crate::routes::tokens::admin_key_authorised;
+use crate::routes::tokens::admin_key_authorised_on;
 
 /// Body of `POST /api/v1/memos/sync`: the tenant's complete memo state.
 #[derive(Debug, Deserialize)]
@@ -55,6 +55,7 @@ pub struct MemoSyncRequest {
 /// claimed the exemption was conditional on the flag. See MSL-35.
 #[allow(clippy::result_large_err)]
 fn require_tenant_write(
+    surface: crate::mount::MountSurface,
     headers: &HeaderMap,
     claims: &ApiTokenClaims,
     admin_key: Option<&str>,
@@ -72,7 +73,7 @@ fn require_tenant_write(
         )
             .into_response());
     }
-    if !admin_key_authorised(headers, admin_key) {
+    if !admin_key_authorised_on(surface, headers, admin_key) {
         return Err((
             axum::http::StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_admin_key"})),
@@ -90,6 +91,7 @@ pub async fn sync_memos_handler(
     Json(body): Json<MemoSyncRequest>,
 ) -> Response {
     let tenant_id = match require_tenant_write(
+        state.surface,
         &headers,
         &claims,
         state.admin_key.as_deref(),

@@ -117,6 +117,7 @@ fn app(
                 verifier,
                 served_store_id: Some("store-a".to_string()),
             }),
+            host_allowlist: None,
         },
     )
     .layer(axum::middleware::from_fn(

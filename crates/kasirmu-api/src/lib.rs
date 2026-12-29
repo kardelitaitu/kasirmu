@@ -53,6 +53,8 @@ pub mod auth;
 /// Network-door limits (body/timeout/concurrency/header/connection
 /// ceilings, admin-before-body gate) shared by every mount.
 pub mod door;
+/// Mount surface declaration (ADR-88 D4).
+pub mod mount;
 /// Postgres data layer for the REST handlers (Phase 1.2).
 pub mod pg;
 /// Read-tier presets, READ_KEY_MAP, and read-gate middleware (0047 F2–F3).
@@ -123,16 +125,13 @@ pub struct AppState {
     /// the operator never minted (review MED-5).
     pub allow_terminal_credentials: bool,
 
-    /// Whether this mount serves many tenants (ADR-75, option A).
-    ///
-    /// The mount declares its tenancy: the cloud server sets this true,
-    /// the desktop local API (loopback-only bind, "the operator is the
-    /// tenant") sets it false. A legacy token — no `permissions` claim —
-    /// is full-write only when this is false; on a multi-tenant mount it
-    /// keeps full read but every non-GET is refused
-    /// `403 insufficient_scope` (see `read_tiers::read_gate_middleware`).
-    /// Scoped tokens are unaffected either way.
-    pub multi_tenant: bool,
+    /// Which surface this mount serves (ADR-88 D4): the embedder
+    /// declares it once, here, and every mount-dependent behaviour
+    /// — tenancy, credential set, legacy write rights,
+    /// `SCOPE_LOCAL` registration, admin-router presence — matches
+    /// on it exhaustively. Replaces the `multi_tenant` boolean,
+    /// whose conflated meanings had no honest value for LAN.
+    pub surface: mount::MountSurface,
 
     /// Database path (default: `kasir.db`).
     pub db_path: String,
@@ -309,7 +308,7 @@ impl AppState {
             allow_terminal_credentials: true,
             // Loopback-equivalent fixture: legacy tokens keep full write,
             // matching the local API mount the existing tests exercise.
-            multi_tenant: false,
+            surface: mount::MountSurface::Loopback,
             db_path: ":memory:".into(),
             port: 3099,
             cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -355,6 +354,13 @@ pub struct RouterOptions {
     pub audit: Option<std::sync::Arc<dyn api_audit::AuditSink>>,
     /// Named API key auth for this mount, when it accepts keys.
     pub api_keys: Option<api_key_auth::ApiKeyAuth>,
+    /// Host allowlist for this mount (ADR-88 D5). `None` keeps the
+    /// embedder's own guard (loopback, cloud); on the LAN surface
+    /// `None` means an EMPTY allowlist — every Host refused —
+    /// because a network mount must never guess which names it
+    /// answers to. The LAN embedder passes
+    /// [`mount::lan_host_allowlist`].
+    pub host_allowlist: Option<Vec<String>>,
 }
 
 /// [`router`] with an optional pre-built OpenAPI document served
@@ -378,6 +384,7 @@ pub fn router_with_openapi(
             openapi_json,
             audit,
             api_keys: None,
+            host_allowlist: None,
         },
     )
 }
@@ -393,9 +400,10 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
         openapi_json,
         audit,
         api_keys,
+        host_allowlist,
     } = options;
     let cors = build_cors(&state.cors_origins);
-    let multi_tenant = state.multi_tenant;
+    let surface = state.surface;
     // Slim middleware state: one Arc clone per protected request instead
     // of a full AppState clone (the original moves into `.with_state`
     // at the end).
@@ -410,52 +418,72 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     // Truly public: health, and the mint (which authenticates from its
     // body — admin key OR terminal client-credentials — so it cannot be
     // gated before extraction; the cloud mount rate-limits it per IP).
-    let public = Router::new()
-        .route("/api/v1/health", get(routes::health::health))
-        .route("/api/v1/tokens", post(routes::tokens::create_token_handler));
+    // On LAN neither exists (ADR-88 D5): no public health route, no
+    // mint surface, and the spec moves behind key auth below.
+    let public = if surface.registers_public_surface() {
+        Router::new()
+            .route("/api/v1/health", get(routes::health::health))
+            .route("/api/v1/tokens", post(routes::tokens::create_token_handler))
+    } else {
+        Router::new()
+    };
     // Admin-only routes sit behind the admin middleware so the credential
     // is checked BEFORE any body extractor runs. The handlers keep their
     // own check as defence in depth; before this split that in-handler
     // check was the only one, and axum extracted (buffered + parsed) the
     // JSON body of an unauthenticated request first.
-    let admin = Router::new()
-        .route(
-            "/api/v1/terminals",
-            post(routes::terminals::register_terminal_handler),
-        )
-        .route(
-            "/api/v1/terminals/{terminal_id}/revoke",
-            post(routes::terminals::revoke_terminal_handler),
-        )
-        .route(
-            "/api/v1/tokens/revoke",
-            post(routes::tokens::revoke_token_handler),
-        )
-        .route(
-            "/api/v1/tokens/revoke-all",
-            post(routes::tokens::revoke_all_tokens_handler),
-        )
-        .route(
-            "/api/v1/tenants/{tenant_id}/plan",
-            put(routes::plans::set_tenant_plan_handler),
-        )
-        .route(
-            "/api/v1/settings",
-            get(routes::settings::get_settings_handler).put(routes::settings::put_settings_handler),
-        )
-        .layer(middleware::from_fn_with_state(
-            state.admin_key.clone(),
-            door::require_admin_middleware,
-        ));
-    let public = match openapi_json {
-        Some(spec) => public.route(
-            "/api/openapi.json",
-            get(move || {
-                let spec = spec.clone();
-                async move { Json(spec) }
-            }),
+    // Admin sub-router: absent by construction on LAN (ADR-88 D5),
+    // so the admin-key dev-open trap is unreachable there.
+    let admin = if surface.registers_admin_router() {
+        Router::new()
+            .route(
+                "/api/v1/terminals",
+                post(routes::terminals::register_terminal_handler),
+            )
+            .route(
+                "/api/v1/terminals/{terminal_id}/revoke",
+                post(routes::terminals::revoke_terminal_handler),
+            )
+            .route(
+                "/api/v1/tokens/revoke",
+                post(routes::tokens::revoke_token_handler),
+            )
+            .route(
+                "/api/v1/tokens/revoke-all",
+                post(routes::tokens::revoke_all_tokens_handler),
+            )
+            .route(
+                "/api/v1/tenants/{tenant_id}/plan",
+                put(routes::plans::set_tenant_plan_handler),
+            )
+            .route(
+                "/api/v1/settings",
+                get(routes::settings::get_settings_handler)
+                    .put(routes::settings::put_settings_handler),
+            )
+            .layer(middleware::from_fn_with_state(
+                (surface, state.admin_key.clone()),
+                door::require_admin_middleware,
+            ))
+    } else {
+        Router::new()
+    };
+    // The OpenAPI document is public only where the public surface
+    // exists; on LAN it is registered on the protected surface
+    // (key-gated, ADR-88 D5) further down.
+    let (public, lan_openapi) = match (surface.registers_public_surface(), openapi_json) {
+        (true, Some(spec)) => (
+            public.route(
+                "/api/openapi.json",
+                get(move || {
+                    let spec = spec.clone();
+                    async move { Json(spec) }
+                }),
+            ),
+            None,
         ),
-        None => public,
+        (false, spec) => (public, spec),
+        (true, None) => (public, None),
     };
 
     let protected = Router::new()
@@ -552,23 +580,34 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
             get(routes::topology::topology_pull_handler),
         );
     // SCOPE_LOCAL (ADR-87 D3): local-only operations register ONLY
-    // on the single-tenant mount. The discriminator is the mount's
-    // own declaration, read once here at router construction —
-    // `multi_tenant` is set by the embedder (desktop local API:
-    // false; cloud server and the standalone door: true) and no
-    // request input (header, claim, extension) can reach this
-    // branch, so a cloud request cannot spoof its way onto the
-    // route: on a multi-tenant mount the route does not exist and
-    // answers 404 like any unknown path. The per-request
-    // `SingleTenantSurface` extension was rejected for this: it
-    // would keep the route registered everywhere and gate in the
-    // handler, which is exactly the both-scope-with-refusal shape
-    // D3 forbids. The daily summary needs this because its report
-    // queries carry no tenant predicate (see routes::reports).
-    let protected = if multi_tenant {
-        protected
-    } else {
+    // on a single-tenant surface (loopback and LAN, ADR-88 D4).
+    // The discriminator is the mount's own declaration, read once
+    // here at router construction — `surface` is set by the
+    // embedder and no request input (header, claim, extension)
+    // can reach this branch, so a cloud request cannot spoof its
+    // way onto the route: on the cloud surface the route does not
+    // exist and answers 404 like any unknown path. The daily
+    // summary needs this because its report queries carry no
+    // tenant predicate (see routes::reports).
+    let protected = if surface.registers_scope_local() {
         protected.route("/api/v1/reports/daily", get(routes::reports::daily_summary))
+    } else {
+        protected
+    };
+    // LAN spec, key-gated (ADR-88 D5): the route inventory is
+    // reconnaissance material on a network surface, so the
+    // document sits on the protected surface where the keys-only
+    // auth door and the scope gate (unmapped GET: any valid key)
+    // decide. Absent entirely when the embedder supplied none.
+    let protected = match lan_openapi {
+        Some(spec) => protected.route(
+            "/api/openapi.json",
+            get(move || {
+                let spec = spec.clone();
+                async move { Json(spec) }
+            }),
+        ),
+        None => protected,
     };
     let protected = protected
         // Read-tier gate runs INSIDE auth (auth inserts claims first, then
@@ -578,7 +617,7 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
         // (CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01). Inside auth, like the read gate.
         .layer(middleware::from_fn(auth::require_tenant_claim_middleware))
         .layer(middleware::from_fn_with_state(
-            multi_tenant,
+            surface,
             read_tiers::read_gate_middleware,
         ));
 
@@ -595,17 +634,48 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
 
     let protected = protected.layer(middleware::from_fn_with_state(
         api_key_auth::CombinedAuthState {
+            surface,
             jwt: auth_state,
             keys: api_keys,
         },
         api_key_auth::combined_auth_middleware,
     ));
 
-    Router::new()
-        .merge(public)
-        .merge(admin)
-        .merge(protected)
-        .with_state(state)
+    let app = Router::new().merge(public).merge(admin).merge(protected);
+    // Tenancy posture from the surface declaration (ADR-88 D4): a
+    // single-tenant surface marks every request, so the tenant
+    // guard and the mint's caller-supplied-tenant refusal read the
+    // same fact the embedder declared in `AppState::surface`
+    // instead of depending on the embedder remembering a layer.
+    // (The desktop local API also layers the marker; inserting
+    // twice is idempotent.)
+    let app = if surface.is_single_tenant() {
+        app.layer(middleware::from_fn(
+            |mut req: axum::extract::Request, next: middleware::Next| async move {
+                req.extensions_mut()
+                    .insert(routes::tokens::SingleTenantSurface);
+                next.run(req).await
+            },
+        ))
+    } else {
+        app
+    };
+    // Host allowlist (ADR-88 D5): parameterised by the embedder;
+    // LAN without one refuses every Host (fail closed), other
+    // surfaces keep their embedder's guard when none is passed.
+    let host_allowlist = match (surface, host_allowlist) {
+        (_, Some(allowlist)) => Some(allowlist),
+        (mount::MountSurface::Lan, None) => Some(Vec::new()),
+        _ => None,
+    };
+    let app = match host_allowlist {
+        Some(allowlist) => app.layer(middleware::from_fn_with_state(
+            std::sync::Arc::new(allowlist),
+            mount::host_allowlist_middleware,
+        )),
+        None => app,
+    };
+    app.with_state(state)
         // Door limits (see `door`): shed past the in-flight ceiling,
         // cut requests past the deadline, pin the body cap explicitly.
         // Inside CORS/security-headers/trace so a 408/503/413 still
@@ -803,9 +873,10 @@ fn build_serve_state(
         api_secret: api_secret_env.unwrap_or_default(),
         allow_terminal_credentials: true,
         // The standalone door may bind past loopback (OZ_API_BIND), so
-        // the loopback premise does not hold: legacy tokens are
-        // read-only here (ADR-75), even on the loopback default.
-        multi_tenant: true,
+        // the loopback premise does not hold: it declares the cloud
+        // surface — legacy tokens read-only (ADR-75), no SCOPE_LOCAL
+        // routes — even on the loopback default bind.
+        surface: mount::MountSurface::Cloud,
         db_path,
         port,
         cors_origins,

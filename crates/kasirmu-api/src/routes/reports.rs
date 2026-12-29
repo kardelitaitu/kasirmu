@@ -14,7 +14,7 @@
 //! database, so an unscoped aggregate can only ever sum that store.
 //! On a multi-tenant mount the same query would leak across
 //! tenants, so the route is registered only when the mount declares
-//! itself single-tenant (`multi_tenant: false`, decided at router
+//! itself single-tenant (`MountSurface::Loopback`/`Lan`, decided at router
 //! construction in `lib.rs` — no request input can reach that
 //! decision) and is absent from the cloud router and cloud spec
 //! entirely: a cloud request answers 404 like any unknown path,

@@ -172,6 +172,7 @@ pub async fn create_rate(
     // factor; legacy keeps it, terminal identity is denied
     // (see `routes::write_auth`).
     if let Err(resp) = authorize_grantable_write(
+        state.surface,
         &headers,
         &claims,
         state.admin_key.as_deref(),
@@ -278,6 +279,7 @@ pub async fn delete_rate(
     // factor; legacy keeps it, terminal identity is denied
     // (see `routes::write_auth`).
     if let Err(resp) = authorize_grantable_write(
+        state.surface,
         &headers,
         &claims,
         state.admin_key.as_deref(),

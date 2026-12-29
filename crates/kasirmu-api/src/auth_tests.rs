@@ -231,7 +231,7 @@ async fn stateful_middleware_uses_state_secret() {
     let state = AppState {
         api_secret: secret.to_string(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         ..AppState::test(rusqlite::Connection::open_in_memory().unwrap())
     };
     async fn protected() -> &'static str {

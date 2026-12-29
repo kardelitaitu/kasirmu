@@ -16,7 +16,7 @@ fn state(admin_key: Option<&str>, allow_terminal_credentials: bool) -> AppState 
         admin_key: admin_key.map(str::to_owned),
         api_secret: "test-secret".into(),
         allow_terminal_credentials,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),

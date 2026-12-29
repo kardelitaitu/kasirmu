@@ -40,7 +40,7 @@ fn state_with(secret: &str) -> AppState {
     AppState {
         api_secret: secret.to_string(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         ..AppState::test(kasirmu_core::migrations::fresh_db())
     }
 }

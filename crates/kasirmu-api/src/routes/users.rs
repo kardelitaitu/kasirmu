@@ -22,7 +22,7 @@ use kasirmu_core::User;
 
 use crate::AppState;
 use crate::auth::ApiTokenClaims;
-use crate::routes::tokens::admin_key_authorised;
+use crate::routes::tokens::admin_key_authorised_on;
 
 /// Request body for creating a user.
 #[derive(Deserialize)]
@@ -162,7 +162,7 @@ pub async fn create_user(
     // role-owner user with it turns a tampered till into an owner session
     // over the whole tenant. Both gates run before anything touches the
     // store.
-    if !admin_key_authorised(&headers, state.admin_key.as_deref()) {
+    if !admin_key_authorised_on(state.surface, &headers, state.admin_key.as_deref()) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_admin_key"})),
