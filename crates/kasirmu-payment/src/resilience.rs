@@ -31,7 +31,9 @@ next: none | perf: Async in-memory atomics / Mutex
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use async_trait::async_trait;
 use rand::RngExt;
@@ -154,6 +156,11 @@ impl Default for ResilientProcessorConfig {
 struct BreakerInternal {
     state: CircuitState,
     consecutive_failures: u32,
+    /// On the tokio clock, not `std::time::Instant`: every breaker
+    /// entry point is async and the retry loop already sleeps on
+    /// tokio time, so a runtime is always present, and tests can
+    /// pause/advance the clock to pin the cooldown boundary exactly
+    /// instead of sleeping past it in real time.
     opened_at: Option<Instant>,
     /// Whether a `HalfOpen` trial is currently in flight (design doc §5).
     ///
