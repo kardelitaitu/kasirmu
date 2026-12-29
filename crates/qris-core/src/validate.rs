@@ -43,6 +43,47 @@ pub(crate) fn is_valid_postal_code(s: &str) -> bool {
     !s.is_empty() && s.chars().count() <= POSTAL_CODE_MAX_CHARS
 }
 
+/// The serializer's emittability rule for one (tag, value) pair,
+/// shared by validation and the builder so the three surfaces cannot
+/// drift: the tag and the value's BYTE length must each fit the
+/// two-digit wire fields. `None` means emittable.
+pub(crate) fn unemittable_error(tag: u8, value: &str) -> Option<QrisError> {
+    if tag > 99 {
+        Some(QrisError::InvalidTagValue {
+            tag,
+            value: value.to_owned(),
+            reason: "tag must fit the two-digit wire format (00-99)",
+        })
+    } else if value.len() > 99 {
+        Some(QrisError::FieldTooLong {
+            tag,
+            len: value.len(),
+        })
+    } else {
+        None
+    }
+}
+
+/// Aggregate twin of [`unemittable_error`] for a nested container
+/// (merchant slot, additional data): every sub-tag can fit alone
+/// while their encoded sum overflows the outer tag's two-digit
+/// length, so the container cannot be emitted at all. Suppressed
+/// when a sub-tag is itself unemittable, mirroring the serializer,
+/// which encodes (and refuses) the inner fields first.
+pub(crate) fn nested_overflow_error(outer_tag: u8, fields: &[(u8, &str)]) -> Option<QrisError> {
+    if fields
+        .iter()
+        .any(|(tag, value)| unemittable_error(*tag, value).is_some())
+    {
+        return None;
+    }
+    let len: usize = fields.iter().map(|(_, value)| value.len() + 4).sum();
+    (len > 99).then_some(QrisError::FieldTooLong {
+        tag: outer_tag,
+        len,
+    })
+}
+
 /// Validate that `payload` satisfies all QRIS structural requirements.
 ///
 /// Returns the first error found. To collect *all* errors at once, use [`validate_all`].
@@ -158,13 +199,28 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             if matches!(*sub, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
                 errors.push(QrisError::DuplicateTag(*sub));
             }
-            if *sub > 99 {
-                errors.push(QrisError::InvalidTagValue {
-                    tag: *sub,
-                    value: value.clone(),
-                    reason: "tag must fit the two-digit wire format (00-99)",
-                });
+            if let Some(e) = unemittable_error(*sub, value) {
+                errors.push(e);
             }
+        }
+        // The slot as a whole must fit its outer two-digit length:
+        // GUID/PAN/NMID/criteria plus extras can overflow it while
+        // each sub-tag fits alone.
+        let mut slot_fields: Vec<(u8, &str)> = vec![(SUB_TAG_GUID, &slot.guid)];
+        if let Some(pan) = &slot.merchant_pan {
+            slot_fields.push((0x01, pan));
+        }
+        slot_fields.push((SUB_TAG_NMID, &slot.nmid));
+        if let Some(criteria) = &slot.criteria {
+            slot_fields.push((0x03, criteria));
+        }
+        slot_fields.extend(
+            slot.extra_sub_tags
+                .iter()
+                .map(|(t, value)| (*t, value.as_str())),
+        );
+        if let Some(e) = nested_overflow_error(slot.tag, &slot_fields) {
+            errors.push(e);
         }
     }
 
@@ -208,13 +264,29 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(sub) {
                 errors.push(QrisError::DuplicateTag(*sub));
             }
-            if *sub > 99 {
-                errors.push(QrisError::InvalidTagValue {
-                    tag: *sub,
-                    value: value.clone(),
-                    reason: "tag must fit the two-digit wire format (00-99)",
-                });
+            if let Some(e) = unemittable_error(*sub, value) {
+                errors.push(e);
             }
+        }
+        // Same aggregate rule for tag 62 as a whole.
+        let mut ad_fields: Vec<(u8, &str)> = Vec::new();
+        for (sub, field) in [
+            (SUB_TAG_BILL_NUMBER, &ad.bill_number),
+            (SUB_TAG_MOBILE_NUMBER, &ad.mobile_number),
+            (SUB_TAG_STORE_LABEL, &ad.store_label),
+            (SUB_TAG_LOYALTY_NUMBER, &ad.loyalty_number),
+            (SUB_TAG_REFERENCE_LABEL, &ad.reference_label),
+            (SUB_TAG_CUSTOMER_LABEL, &ad.customer_label),
+            (SUB_TAG_TERMINAL_LABEL, &ad.terminal_label),
+            (SUB_TAG_PURPOSE, &ad.purpose),
+        ] {
+            if let Some(value) = field {
+                ad_fields.push((sub, value));
+            }
+        }
+        ad_fields.extend(ad.extra.iter().map(|(t, value)| (*t, value.as_str())));
+        if let Some(e) = nested_overflow_error(TAG_ADDITIONAL_DATA, &ad_fields) {
+            errors.push(e);
         }
     }
 
@@ -234,15 +306,12 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         if known || seen_extra_tags.contains(tag) {
             errors.push(QrisError::DuplicateTag(*tag));
         }
-        // Past 99 the tag cannot be emitted in the two-digit wire
-        // format at all: the serialiser refuses it, so validation
-        // must not bless a payload that cannot be serialised.
-        if *tag > 99 {
-            errors.push(QrisError::InvalidTagValue {
-                tag: *tag,
-                value: value.clone(),
-                reason: "tag must fit the two-digit wire format (00-99)",
-            });
+        // Past 99 the tag -- or a value past 99 bytes -- cannot be
+        // emitted in the two-digit wire format at all: the
+        // serialiser refuses it, so validation must not bless a
+        // payload that cannot be serialised.
+        if let Some(e) = unemittable_error(*tag, value) {
+            errors.push(e);
         }
         seen_extra_tags.push(*tag);
     }

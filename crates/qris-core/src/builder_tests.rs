@@ -626,3 +626,96 @@ fn from_payload_preserves_primary_slot_extra_sub_tags() {
         "second NMID in slot 0 extra_sub_tags must refuse at build"
     );
 }
+
+#[test]
+fn builder_refuses_overlong_extra_values_and_nested_overflow() {
+    // build() refused known/duplicate/unemittable extra TAGS, but an
+    // extra VALUE past 99 bytes (two-digit length field) still built
+    // a payload the serializer then refused -- and nested extras
+    // could overflow the outer tag 62 / merchant slot aggregate
+    // while each sub-tag fit alone.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+            .reference_label("INV-1")
+            .build()
+            .unwrap()
+    };
+
+    let mut p = base();
+    p.extra.push((64, "A".repeat(100)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong { tag: 64, len: 100 })
+        ),
+        "overlong top-level extra value must refuse at build"
+    );
+
+    let mut p = base();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "A".repeat(100)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong { tag: 4, len: 100 })
+        ),
+        "overlong slot-0 extra sub-tag value must refuse at build"
+    );
+
+    let mut p = base();
+    p.additional_data
+        .as_mut()
+        .unwrap()
+        .extra
+        .push((9, "A".repeat(100)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong { tag: 9, len: 100 })
+        ),
+        "overlong additional-data extra value must refuse at build"
+    );
+
+    // Aggregate: reference label INV-1 (5+4) plus a 60-byte extra
+    // plus another 60-byte extra overflows tag 62.
+    let mut p = base();
+    let ad = p.additional_data.as_mut().unwrap();
+    ad.extra.push((9, "A".repeat(60)));
+    ad.extra.push((10, "B".repeat(60)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong {
+                tag: TAG_ADDITIONAL_DATA,
+                ..
+            })
+        ),
+        "additional-data aggregate past 99 bytes must refuse at build"
+    );
+
+    // Aggregate in slot 0: GUID+NMID use 37 bytes, a 60-byte extra
+    // sub-tag overflows the slot even though it fits alone.
+    let mut p = base();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "A".repeat(60)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong { tag: 26, len: 101 })
+        ),
+        "merchant slot aggregate past 99 bytes must refuse at build"
+    );
+
+    // Boundary: exactly 99 bytes top-level builds and round-trips.
+    let mut p = base();
+    p.extra.push((64, "A".repeat(99)));
+    let built = QrisBuilder::from_payload(p).build().unwrap();
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.extra, built.extra);
+}

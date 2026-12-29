@@ -353,14 +353,19 @@ impl QrisBuilder {
             }
         }
         fn refuse_unemittable(tag: u8, value: &str) -> Result<(), QrisError> {
-            if tag > 99 {
-                return Err(QrisError::InvalidTagValue {
-                    tag,
-                    value: value.to_owned(),
-                    reason: "tag must fit the two-digit wire format (00-99)",
-                });
+            // Shared with validate(): tag and value byte length must
+            // each fit the two-digit wire fields, or the built
+            // payload cannot be serialised at all.
+            match crate::validate::unemittable_error(tag, value) {
+                Some(e) => Err(e),
+                None => Ok(()),
             }
-            Ok(())
+        }
+        fn refuse_nested_overflow(outer_tag: u8, fields: &[(u8, &str)]) -> Result<(), QrisError> {
+            match crate::validate::nested_overflow_error(outer_tag, fields) {
+                Some(e) => Err(e),
+                None => Ok(()),
+            }
         }
         refuse_empty(&self.merchant_pan, TAG_MERCHANT_INFO_START)?;
         refuse_empty(&self.criteria, TAG_MERCHANT_INFO_START)?;
@@ -422,6 +427,21 @@ impl QrisBuilder {
             for (t, v) in &account.extra_sub_tags {
                 refuse_unemittable(*t, v)?;
             }
+            let mut slot_fields: Vec<(u8, &str)> = vec![(SUB_TAG_GUID, &account.guid)];
+            if let Some(pan) = &account.merchant_pan {
+                slot_fields.push((0x01, pan));
+            }
+            slot_fields.push((SUB_TAG_NMID, &account.nmid));
+            if let Some(criteria) = &account.criteria {
+                slot_fields.push((0x03, criteria));
+            }
+            slot_fields.extend(
+                account
+                    .extra_sub_tags
+                    .iter()
+                    .map(|(t, value)| (*t, value.as_str())),
+            );
+            refuse_nested_overflow(account.tag, &slot_fields)?;
         }
 
         // The extra vecs carried through from_payload were emitted
@@ -444,6 +464,54 @@ impl QrisBuilder {
                 return Err(QrisError::DuplicateTag(*t));
             }
             refuse_unemittable(*t, v)?;
+        }
+        // Nested aggregates: slot 0 and tag 62 must each fit their
+        // outer two-digit length as a whole, not just per sub-tag.
+        {
+            let mut slot_fields: Vec<(u8, &str)> = vec![(
+                SUB_TAG_GUID,
+                self.guid.as_deref().unwrap_or("ID.CO.QRIS.WWW"),
+            )];
+            if let Some(pan) = &self.merchant_pan {
+                slot_fields.push((0x01, pan));
+            }
+            slot_fields.push((SUB_TAG_NMID, &nmid));
+            if let Some(criteria) = &self.criteria {
+                slot_fields.push((0x03, criteria));
+            }
+            slot_fields.extend(
+                self.extra_sub_tags
+                    .iter()
+                    .map(|(t, value)| (*t, value.as_str())),
+            );
+            refuse_nested_overflow(TAG_MERCHANT_INFO_START, &slot_fields)?;
+        }
+        {
+            let mut ad_fields: Vec<(u8, &str)> = Vec::new();
+            for (sub, field) in [
+                (SUB_TAG_BILL_NUMBER, &self.additional_data.bill_number),
+                (SUB_TAG_MOBILE_NUMBER, &self.additional_data.mobile_number),
+                (SUB_TAG_STORE_LABEL, &self.additional_data.store_label),
+                (SUB_TAG_LOYALTY_NUMBER, &self.additional_data.loyalty_number),
+                (
+                    SUB_TAG_REFERENCE_LABEL,
+                    &self.additional_data.reference_label,
+                ),
+                (SUB_TAG_CUSTOMER_LABEL, &self.additional_data.customer_label),
+                (SUB_TAG_TERMINAL_LABEL, &self.additional_data.terminal_label),
+                (SUB_TAG_PURPOSE, &self.additional_data.purpose),
+            ] {
+                if let Some(value) = field {
+                    ad_fields.push((sub, value));
+                }
+            }
+            ad_fields.extend(
+                self.additional_data
+                    .extra
+                    .iter()
+                    .map(|(t, value)| (*t, value.as_str())),
+            );
+            refuse_nested_overflow(TAG_ADDITIONAL_DATA, &ad_fields)?;
         }
         let mut seen_extra_tags: Vec<u8> = Vec::new();
         for (t, v) in &self.extra {

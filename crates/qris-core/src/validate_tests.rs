@@ -460,3 +460,133 @@ fn unemittable_extra_tags_fail_validation_like_the_serializer() {
     let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
     assert_eq!(reparsed.extra, p.extra);
 }
+
+#[test]
+fn overlong_extra_values_fail_validation_like_the_serializer() {
+    // Lengths are two decimal digits on the wire: the serializer
+    // refuses a value past 99 BYTES, but validate() blessed one in
+    // every `extra` vec (the tag-past-99 twin was fixed earlier), so
+    // a payload could pass validation and then fail to serialise.
+    let mut p = valid();
+    p.extra.push((64, "A".repeat(100)));
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::FieldTooLong { tag: 64, len: 100 })
+        ),
+        "overlong top-level extra value must fail validation"
+    );
+    assert!(
+        matches!(
+            p.to_qris_string(),
+            Err(QrisError::FieldTooLong { tag: 64, len: 100 })
+        ),
+        "serializer parity for overlong extra value"
+    );
+
+    // Byte length, not character count: 50 two-byte chars are 100
+    // bytes on the wire.
+    let mut p = valid();
+    p.extra.push((64, "\u{e9}".repeat(50)));
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::FieldTooLong { tag: 64, len: 100 })
+        ),
+        "extra value length is measured in bytes"
+    );
+
+    let mut p = valid();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "A".repeat(100)));
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::FieldTooLong { tag: 4, len: 100 })
+        ),
+        "overlong merchant extra sub-tag value must fail validation"
+    );
+
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        extra: vec![(9, "A".repeat(100))],
+        ..Default::default()
+    });
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::FieldTooLong { tag: 9, len: 100 })
+        ),
+        "overlong additional-data extra value must fail validation"
+    );
+
+    // Exactly 99 bytes is the last emittable top-level value and
+    // stays legitimate, round-tripping verbatim.
+    let mut p = valid();
+    p.extra.push((64, "A".repeat(99)));
+    assert!(validate(&p).is_ok(), "99-byte extra value is fine");
+    let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.extra, p.extra);
+}
+
+#[test]
+fn nested_aggregate_past_99_bytes_fails_validation_like_the_serializer() {
+    // Each nested sub-tag can fit alone while their encoded sum
+    // overflows the outer tag's two-digit length: tag 62 (or a
+    // merchant slot 26-51) then cannot be emitted at all, which the
+    // serializer refuses but validate() blessed.
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        extra: vec![(9, "A".repeat(60)), (10, "B".repeat(60))],
+        ..Default::default()
+    });
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::FieldTooLong {
+                tag: TAG_ADDITIONAL_DATA,
+                len: 128
+            })
+        ),
+        "additional-data aggregate past 99 bytes must fail validation"
+    );
+    assert!(
+        matches!(
+            p.to_qris_string(),
+            Err(QrisError::FieldTooLong {
+                tag: TAG_ADDITIONAL_DATA,
+                len: 128
+            })
+        ),
+        "serializer parity for additional-data aggregate"
+    );
+
+    // Merchant slot: GUID (14+4) + NMID (15+4) already use 37 of the
+    // 99 bytes, so a 60-byte extra sub-tag overflows the slot.
+    let mut p = valid();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "A".repeat(60)));
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::FieldTooLong { tag: 26, len: 101 })
+        ),
+        "merchant slot aggregate past 99 bytes must fail validation"
+    );
+
+    // Boundary: a lone 95-byte additional-data extra encodes to
+    // exactly 99 nested bytes and stays legitimate.
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        extra: vec![(9, "A".repeat(95))],
+        ..Default::default()
+    });
+    assert!(validate(&p).is_ok(), "99-byte nested aggregate is fine");
+    let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
+    assert_eq!(
+        reparsed.additional_data.unwrap().extra,
+        p.additional_data.unwrap().extra
+    );
+}
