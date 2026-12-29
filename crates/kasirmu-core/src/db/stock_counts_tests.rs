@@ -1772,7 +1772,7 @@ fn complete_stock_count_refuses_duplicate_counted_sku_lines() {
         )
         .unwrap();
     assert_eq!(qty, 10, "refused completion must not adjust stock");
-    assert!(s.list_stock_adjustments().unwrap().is_empty());
+    assert_eq!(s.list_stock_adjustments().unwrap(), Vec::new());
     assert_eq!(
         s.get_stock_count("c-dup").unwrap().unwrap().status,
         StockCountStatus::InProgress,

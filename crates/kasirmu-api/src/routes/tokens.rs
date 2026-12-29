@@ -396,9 +396,12 @@ pub async fn create_token_handler(
 /// Returns `Ok(None)` when the caller should mint a full-read token, or
 /// `Err((StatusCode, error_code, rejected_keys))` to short-circuit the
 /// response (`rejected_keys` empty when the refusal names no key).
+/// Refusal from [`resolve_read_permissions`]: status, error code, rejected keys.
+type ReadPermissionRefusal = (StatusCode, &'static str, Vec<String>);
+
 fn resolve_read_permissions(
     body: &CreateTokenRequest,
-) -> Result<Option<Vec<String>>, (StatusCode, &'static str, Vec<String>)> {
+) -> Result<Option<Vec<String>>, ReadPermissionRefusal> {
     match (&body.read_permissions, &body.read_preset) {
         (Some(keys), _) => {
             let owned: Vec<String> = keys.clone();

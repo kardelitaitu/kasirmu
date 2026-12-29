@@ -9782,7 +9782,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
     let create = |name: &str, price_minor: i64| {
         OfflineQueueItem::new(
             "product.created",
-            &serde_json::json!({
+            serde_json::json!({
                 "sku": "COFFEE",
                 "name": name,
                 "price_minor": price_minor,
@@ -9846,7 +9846,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
         serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
             "currency": "USD", "product_type": "service", "initial_stock": 5}),
     ] {
-        let item = OfflineQueueItem::new("product.created", &variant.to_string());
+        let item = OfflineQueueItem::new("product.created", variant.to_string());
         let error = queue
             .apply_remote_atomic(&store, &item)
             .expect_err("a single-field divergence must not be receipt-suppressed");
@@ -9860,7 +9860,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
     // redelivery in lowercase is the same product, absorbed benignly.
     let lower = OfflineQueueItem::new(
         "product.created",
-        &serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
+        serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
             "currency": "usd", "initial_stock": 5})
         .to_string(),
     );

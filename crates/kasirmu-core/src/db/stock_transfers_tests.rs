@@ -2089,7 +2089,7 @@ fn cancel_after_send_conserves_stock_across_locations_and_refuses_replays() {
     fn assert_status_refusal(err: CoreError, ctx: &str) {
         match err {
             CoreError::Validation { field, .. } => {
-                assert_eq!(field, "status", "{ctx}: refusal must name the status")
+                assert_eq!(field, "status", "{ctx}: refusal must name the status");
             }
             other => panic!("{ctx}: expected Validation{{field: status}}, got {other:?}"),
         }

@@ -5522,13 +5522,23 @@ fn boolean_check_migration_fresh_install_constrains_all_29_columns() {
 #[test]
 fn boolean_check_migration_repairs_planted_corrupt_rows_fail_closed() {
     use rusqlite::types::Value;
+    // Prefix proof: apply everything BEFORE the boolean CHECK migration
+    // (wherever it now sits -- later migrations may follow it), plant the
+    // corrupt rows, then run the full registry so the repair is the
+    // upgrade under test.
+    let boolean_at = ALL
+        .iter()
+        .position(|m| m.id == "20261229_boolean_check_constraints.sql")
+        .expect("the boolean CHECK migration must be registered");
     assert_eq!(
-        ALL.last().map(|m| m.id),
-        Some("20261229_boolean_check_constraints.sql"),
-        "the boolean CHECK migration must stay at the registry tail for this prefix proof"
+        ALL.iter()
+            .filter(|m| m.id == "20261229_boolean_check_constraints.sql")
+            .count(),
+        1,
+        "the boolean CHECK migration must be registered exactly once"
     );
     let mut conn = fresh();
-    platform_core::database::run(&mut conn, &ALL[..ALL.len() - 1]).unwrap();
+    platform_core::database::run(&mut conn, &ALL[..boolean_at]).unwrap();
 
     // One corrupt row per (table, column), alternating 2 / -1. Tables
     // with several pending columns get one row per column so each
