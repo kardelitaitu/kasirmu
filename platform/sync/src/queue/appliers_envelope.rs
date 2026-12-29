@@ -63,7 +63,9 @@ use serde_json::Value;
 ///
 /// A plain (non-envelope) payload yields itself. A `crdt_delta` envelope
 /// yields `local`, `remote`, then each entry of its `extra` array (the
-/// surplus a flattened re-merge carries). Exact duplicates are collapsed,
+/// surplus a flattened re-merge carries), then any legacy
+/// `local_extra` / `remote_extra` sides, then any residual top-level
+/// fields as one side (see below). Exact duplicates are collapsed,
 /// keeping first occurrence: a re-merge of a row with itself repeats every
 /// delta, and the appliers are not all idempotent — `adjust_stock` appends a
 /// fresh mutation, so applying the repeats would double-count. Two
@@ -118,6 +120,41 @@ pub(super) fn envelope_deltas(payload: &Value) -> Result<Vec<Value>, CoreError> 
         };
         for extra in extras {
             push(extra, &mut out);
+        }
+    }
+    // Legacy keys, kept for rows written before `extra` existed. The
+    // conflict walk preserves them on re-merge; reading only the known
+    // slots here dropped them on a direct pull and receipted the
+    // delivery, losing the movement (measured 2026-12-29).
+    for key in ["local_extra", "remote_extra"] {
+        if let Some(side) = payload.get(key) {
+            push(side, &mut out);
+        }
+    }
+    // Any other top-level field is preserved as one residual side
+    // rather than dropped, mirroring the conflict walk: a hybrid
+    // envelope carrying its own `{sku, delta}` is carrying a further
+    // stock fact, and an unknown key from a newer client may carry
+    // facts this build cannot read. Dropping either lost a movement
+    // silently while the delivery receipted as applied (measured
+    // 2026-12-29). As a side, the hybrid delta applies as the plain
+    // delta it is, and an unreadable residual reaches the arm's
+    // deserialiser, which refuses the whole envelope visibly before
+    // the receipt. The residual never carries `merge_type` (a known
+    // key), so it cannot re-nest.
+    if let Some(object) = payload.as_object() {
+        let residual: serde_json::Map<String, Value> = object
+            .iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    "merge_type" | "local" | "remote" | "extra" | "local_extra" | "remote_extra"
+                )
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !residual.is_empty() {
+            push(&Value::Object(residual), &mut out);
         }
     }
     Ok(out)

@@ -5183,6 +5183,97 @@ fn a_crdt_envelope_with_a_non_array_extra_refuses_instead_of_dropping_it() {
     );
 }
 
+/// Twin of the conflict-side residual rule (3d082ec13) on the direct
+/// pull path: a hybrid envelope carrying its own `{sku, delta}` beside
+/// `local`/`remote` is carrying a further stock fact. The applier walk
+/// read only the known slots, so that delta was dropped and the
+/// delivery receipted as applied — silent stock loss with no merge
+/// ever involved. The residual fields must reach the arm as one side,
+/// exactly as the merge preserves them.
+#[test]
+fn a_crdt_envelope_hybrid_own_delta_applies_on_pull() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let hybrid = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":4},"remote":null,"sku":"COFFEE","delta":3}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &hybrid).unwrap());
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        57,
+        "50 + local 4 + the envelope's own hybrid delta 3"
+    );
+}
+
+/// Legacy `local_extra`/`remote_extra` slots (rows written before the
+/// `extra` array existed) are preserved by the conflict walk, but the
+/// applier walk never read them: pulled directly, those deltas were
+/// dropped and receipted. They are stock facts and must apply.
+#[test]
+fn a_crdt_envelope_legacy_extra_deltas_apply_on_pull() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let legacy = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":1},"remote":null,"local_extra":{"sku":"COFFEE","delta":2},"remote_extra":{"sku":"COFFEE","delta":3}}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &legacy).unwrap());
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        56,
+        "50 + local 1 + local_extra 2 + remote_extra 3"
+    );
+}
+
+/// An unknown top-level field from a newer client may carry facts this
+/// build cannot read. Dropping it applied the known sides and
+/// receipted the delivery, losing whatever it carried. Preserved as a
+/// residual side it reaches the arm's deserialiser, which refuses the
+/// whole envelope as permanent Validation: no side lands, nothing is
+/// receipted, and the item quarantines visibly instead.
+#[test]
+fn a_crdt_envelope_unknown_fields_refuse_on_pull_instead_of_dropping() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let mut unknown = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":10},"remote":null,"future_deltas":[{"sku":"COFFEE","delta":3}]}"#,
+    );
+    unknown.id = "envelope-unknown-fields".into();
+    let result = queue.apply_remote_atomic(&store, &unknown);
+    assert!(
+        matches!(
+            result,
+            Err(CoreError::Validation {
+                field: "payload",
+                ..
+            })
+        ),
+        "unknown envelope fields must refuse as malformed, got {result:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "no side of a refused envelope may land"
+    );
+    assert!(
+        !store
+            .is_remote_item_applied("envelope-unknown-fields")
+            .unwrap(),
+        "a refused envelope must not be receipted as applied"
+    );
+}
+
 /// Negative refund LINE money (`unit_minor` / `line_minor`) had the same
 /// classification hole the negative total had. Sale-present, the schema
 /// CHECKs (`unit_minor >= 0`, `line_minor >= 0`) stop the row only as a
