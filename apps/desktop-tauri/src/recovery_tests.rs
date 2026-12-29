@@ -626,3 +626,33 @@ fn an_unarchivable_request_is_removed_and_the_restore_still_counts() {
         "the directory that blocked the rename is untouched"
     );
 }
+
+/// A store name may legitimately carry surrounding whitespace: setting one
+/// rejects only an all-whitespace name and stores the rest verbatim, and the
+/// pre-update queue writer copies the candidate name into
+/// `confirmed_store_name` exactly as stored. The boot path must therefore
+/// compare the confirmed name exactly as written; trimming only the
+/// confirmed side makes it disagree with the name the candidate carries, so
+/// a valid queued restore refuses at every boot and never promotes.
+#[test]
+fn restores_a_candidate_whose_store_name_has_surrounding_whitespace() {
+    let dir = scratch("padded_store_name");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, " Backup Store ");
+    write_request(&db, &candidate);
+
+    match consume_pending_restore(&db) {
+        Outcome::Restored {
+            candidate: restored,
+            ..
+        } => assert_eq!(restored, candidate),
+        other => panic!("expected Restored, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some(" Backup Store "),
+        "the promoted database keeps its store name exactly as stored"
+    );
+}
