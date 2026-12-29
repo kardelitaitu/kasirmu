@@ -7795,6 +7795,82 @@ fn payment_same_id_or_key_different_amount_is_a_conflict() {
     );
 }
 
+/// Same payment id and amount, divergent gateway state: the probe
+/// compared only sale/method/amount/currency/key, so a redelivery
+/// claiming the tender FAILED (or naming a different gateway
+/// transaction) under the minted id was receipt-suppressed while
+/// this terminal kept reading the first row as settled money.
+/// Gateway fields compare only when both sides carry them: the
+/// producer sends the split's raw status (possibly absent) while a
+/// locally minted row stores the derived effective status, and
+/// legacy payloads omit the gateway fields entirely -- absent on
+/// either side is not divergence, present-and-different is.
+#[test]
+fn payment_same_id_divergent_gateway_state_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-pay-gateway", "completed");
+    let tender = |gateway: &str| {
+        OfflineQueueItem::new(
+            "payment.recorded",
+            format!(
+                r#"{{"id":"pay-gateway-1","sale_id":"sale-pay-gateway","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"{gateway}}}"#
+            ),
+        )
+    };
+    let settled = tender(r#","gateway_reference":"gw-ref-1","gateway_status":"settled""#);
+    assert!(queue.apply_remote_atomic(&store, &settled).unwrap());
+
+    // Identical redelivery (status case variant: the arm stores it
+    // lowercased): benign skip.
+    let replay = tender(r#","gateway_reference":"gw-ref-1","gateway_status":"SETTLED""#);
+    assert!(!queue.apply_remote_atomic(&store, &replay).unwrap());
+
+    // Legacy shape with no gateway fields: absent is not divergence.
+    assert!(!queue.apply_remote_atomic(&store, &tender("")).unwrap());
+    assert_eq!(payments_row_count(&store), 1);
+
+    // Same id, tender now claimed failed: divergence, not a replay.
+    let failed = tender(r#","gateway_reference":"gw-ref-1","gateway_status":"failed""#);
+    let err = queue
+        .apply_remote_atomic(&store, &failed)
+        .expect_err("same payment id with a divergent gateway status must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(store.is_remote_failure_dead_lettered(&failed.id).unwrap());
+
+    // Legacy parity: same id and status, different gateway reference.
+    let err = queue
+        .apply_remote(
+            &store,
+            &tender(r#","gateway_reference":"gw-ref-2","gateway_status":"settled""#),
+        )
+        .expect_err("legacy same-id different gateway reference must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+
+    let (reference, status): (Option<String>, Option<String>) = store
+        .conn()
+        .query_row(
+            "SELECT gateway_reference, gateway_status FROM payments \
+             WHERE id = 'pay-gateway-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        reference.as_deref(),
+        Some("gw-ref-1"),
+        "first tender stands"
+    );
+    assert_eq!(status.as_deref(), Some("settled"), "first tender stands");
+}
+
 /// HAZARD PIN (payload-hash follow-up): an absent-sale refund writes
 /// no `refunds` row (FK), so a same-id redelivery with a different
 /// total has no domain row to compare against — the effect receipt

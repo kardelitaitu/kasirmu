@@ -33,12 +33,29 @@ use super::{optional_payload_str, product_created_sku};
 /// carrying a different sale, amount, currency or method — or a
 /// different idempotency key under the same id — is divergence and
 /// returns Conflict instead of silently keeping the first tender.
+/// The gateway reference/status compare the same way when BOTH
+/// sides carry them: a redelivery claiming the tender failed (or
+/// naming another gateway transaction) under the minted id must not
+/// be receipt-suppressed while the first row reads as settled
+/// money. Absent on either side is not divergence — the producer
+/// sends the split's raw status, possibly absent, while a locally
+/// minted row stores the derived effective status, and legacy
+/// payloads omit the gateway fields entirely.
 pub(super) fn payment_already_applied(
     conn: &rusqlite::Connection,
     payload: &PaymentPayload,
 ) -> Result<bool, CoreError> {
-    type PaymentRow = (String, String, i64, String, Option<String>);
-    let select = "SELECT sale_id, method, amount_minor, currency, idempotency_key \
+    type PaymentRow = (
+        String,
+        String,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let select = "SELECT sale_id, method, amount_minor, currency, idempotency_key, \
+                         gateway_reference, gateway_status \
                   FROM payments WHERE ";
     let by_key: Option<PaymentRow> = match payload.idempotency_key.as_deref() {
         Some(key) => conn
@@ -52,6 +69,8 @@ pub(super) fn payment_already_applied(
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
                     ))
                 },
             )
@@ -71,6 +90,8 @@ pub(super) fn payment_already_applied(
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
                     ))
                 },
             )
@@ -78,15 +99,30 @@ pub(super) fn payment_already_applied(
     };
     match row {
         None => Ok(false),
-        Some((sale_id, method, amount_minor, currency, idempotency_key))
-            if sale_id == payload.sale_id
-                && amount_minor == payload.amount_minor
-                && normalised_currency(&currency) == normalised_currency(&payload.currency)
-                && method.trim().eq_ignore_ascii_case(payload.method.trim())
-                && match (&idempotency_key, &payload.idempotency_key) {
-                    (Some(stored), Some(sent)) => stored == sent,
-                    _ => true,
-                } =>
+        Some((
+            sale_id,
+            method,
+            amount_minor,
+            currency,
+            idempotency_key,
+            gateway_reference,
+            gateway_status,
+        )) if sale_id == payload.sale_id
+            && amount_minor == payload.amount_minor
+            && normalised_currency(&currency) == normalised_currency(&payload.currency)
+            && method.trim().eq_ignore_ascii_case(payload.method.trim())
+            && match (&idempotency_key, &payload.idempotency_key) {
+                (Some(stored), Some(sent)) => stored == sent,
+                _ => true,
+            }
+            && match (&gateway_reference, &payload.gateway_reference) {
+                (Some(stored), Some(sent)) => stored == sent,
+                _ => true,
+            }
+            && match (&gateway_status, &payload.gateway_status) {
+                (Some(stored), Some(sent)) => stored.trim().eq_ignore_ascii_case(sent.trim()),
+                _ => true,
+            } =>
         {
             Ok(true)
         }
