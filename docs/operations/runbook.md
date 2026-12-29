@@ -897,7 +897,7 @@ Both Tauri apps initialise logging near the top of their `setup` closure
 resolves `app.path().app_log_dir()`, runs the LOG-2 writability pre-flight and
 starts an hourly rolling file sink with 30-day retention; if the directory
 cannot be prepared it reports on stderr and falls back to stdout rather than
-going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1295`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
+going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1363`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
 
 | Client | Log directory |
 |---|---|
@@ -1461,7 +1461,7 @@ what actually shipped.
 
 The desktop and tablet stores are one SQLite file each, and **every app start runs the
 migration runner before anything else** — `migrations::run` is called from `AppState::new`
-before a UI exists (desktop `apps/desktop-tauri/src/state.rs:329`, tablet
+before a UI exists (desktop `apps/desktop-tauri/src/state.rs:419`, tablet
 `apps/mobile-tauri/src/state.rs:177`, the `Tickets` doc comment). "Upgrading" this product therefore means "opening the
 database with a newer build", and the runner is the only component that touches live data
 before the app can refuse anything.
@@ -1540,7 +1540,7 @@ first one.
 1. **Quit the app completely** — not just close the window. The snapshot is taken by the app's
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
-   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1075`, tablet
+   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1107`, tablet
    `resolve_db_path` at `apps/mobile-tauri/src/state.rs:638`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
@@ -1580,7 +1580,7 @@ through a normal business day **and** a fresh `<db>.backup.db` exists from the n
 archive it off-machine rather than deleting it.
 
 **If it failed**, the app refuses to boot — a migration error propagates out of
-`AppState::new` (`apps/desktop-tauri/src/state.rs:323`). Do **not** re-run the upgrade and
+`AppState::new` (impl at `apps/desktop-tauri/src/state.rs:372`). Do **not** re-run the upgrade and
 do not keep re-opening the app. Quit it, then restore:
 
 ```bash

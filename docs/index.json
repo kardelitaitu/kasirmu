@@ -4824,7 +4824,7 @@
    "path": "docs/plans/_active/todo-coverage-seams-kasirmu-app.md",
    "class": "in-flight",
    "title": "todo-coverage-seams-kasirmu-app",
-   "lines": 46,
+   "lines": 50,
    "headings": [
     "todo-coverage-seams-kasirmu-app",
     "Why this file exists",
@@ -4832,7 +4832,7 @@
     "Acceptance",
     "What I will NOT do without the owner saying so"
    ],
-   "keywords": "apphandle appstate behind below blast bodies configure dir every lan lines product produk setup tauri tests wall",
+   "keywords": "apphandle appstate awaits browser configure diagnostics dir door fields landed logo picker setup tauri test wall",
    "token": "todo"
   },
   {

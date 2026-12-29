@@ -582,7 +582,7 @@ All 6 restructuring phases have been completed.
   sentence. The 44 → 59 → 67 → 69 → 74 → 76 → 84 series is that history in one line.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
-  `apps/desktop-tauri/src/state.rs:391` (`migrations::run`), `apps/mobile-tauri/src/state.rs:502` (`migrations::run`, inside `open_store_db`, called from `AppState::new`),
+  `apps/desktop-tauri/src/state.rs:419` (`migrations::run`), `apps/mobile-tauri/src/state.rs:502` (`migrations::run`, inside `open_store_db`, called from `AppState::new`),
   `migrations::run` at `apps/cloud-server/src/db.rs:147` and `:156` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:788`
   (inside `build_serve_state`, called by `serve()`) and `crates/kasirmu-cli`. The `:212`/`:117`/`:134`/`:457` citations this line carried were
   correct when written and have drifted with the files they name — re-derive with
@@ -611,7 +611,7 @@ All 6 restructuring phases have been completed.
 - **Responsibilities**: Standalone REST API server for third-party integrations and headless operation.
 - **Stack**: axum 0.8 + jsonwebtoken + tower-http.
 - **Server**: Listens on port 3099 (`OZ_API_PORT` env var). `AppState` wraps `Arc<Mutex<Connection>>`. In the packaged register this same router is also mounted on loopback by `crates/kasirmu-local-api` (`127.0.0.1`).
-- **Auth**: JWT HS256 tokens. `POST /api/v1/tokens` creates them; when `OZ_ADMIN_KEY` is configured the mint requires the matching `X-Admin-Key` header (dev mode stays open when unset). `auth_middleware` guards protected routes.
+- **Auth**: JWT HS256 tokens. `POST /api/v1/tokens` creates them; when `OZ_ADMIN_KEY` is configured the mint requires the matching `X-Admin-Key` header (dev mode stays open when unset). `auth_middleware` guards protected routes. Scoped tokens and named `kasir_` API keys (local mount, ADR-87) write grantable routes by permission key with no admin factor; see EXTENDING §5.
 - **Sync plan gating** (ADR sync-plan-gating): with `OZ_ENFORCE_PLANS=1`, tenants on the `free` plan (or with no plan row) are refused with `403 {"error":"plan_required"}` on plan-gated routes; plans live in the `tenant_plans` table, are set via `PUT /api/v1/tenants/{tenant_id}/plan`, and are upgraded automatically by paid Stripe subscriptions via the webhook.
   > ⚠️ **The sync router this paragraph used to describe is not registered in this router.** `push`/`pull`/`status`/`snapshot`/`conflicts` are served by `apps/cloud-server` (`apps/cloud-server/src/routes/sync*.rs`); a `git grep -n plan_middleware -- crates/kasirmu-api/src` returns exactly one hit and it is a **doc comment** in `routes/plans.rs:36`. The middleware this line named does not exist under that spelling in the crate. Read the 403 behaviour against the cloud server, not this router. (Corrected 2026-10-19.)
 - **Routes** (registered in `crates/kasirmu-api/src/lib.rs:340-474`; this is a sample, not the full list — the registration band runs from `let public = Router::new()` at :340 to the `Router::new().merge(public).merge(protected)` at :472-474, and the old `:302-393` / `:301-420` / `:301-428` citations stopped covering it as routes grew): <!-- dead-ref: ok: verified 2026-12-26; :340-474 is the route registration band (public router at :340, merge at :472-474) -->
@@ -723,7 +723,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
 
 ## Extensibility
 - New device drivers can be added under `crates/kasirmu-hal/src/drivers/` by implementing the relevant trait.
-- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:518`).
+- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:559`).
 - Payment gateway integrations can be introduced as separate crates linked to `kasirmu-core`.
 - New REST endpoints go in `crates/kasirmu-api/src/routes/` and are registered in `lib.rs`.
 - See [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed execution roadmaps covering dynamic module lifecycle hot-reloading (`platform/kernel`), LAN peer-to-peer KDS sync, and Docker containerized cloud server deployments (`apps/cloud-server`).
