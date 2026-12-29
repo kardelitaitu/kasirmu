@@ -363,9 +363,30 @@ pub const CRL_FUTURE_SKEW_TOLERANCE_SECS: i64 = 300;
 /// Revocation is monotone within a freshness instant: merging can only
 /// add names, never drop one a verified list already named.
 pub fn merge_crl_payloads(base: &CrlPayload, other: &CrlPayload) -> CrlPayload {
+    // An entry revokes by one digest: the carried
+    // `key_hash`, or — for a legacy cleartext entry, whose `key_hash`
+    // is empty — the digest derived from `key`, exactly as
+    // `ParsedCrlSets` derives it. Deduping on the raw `key_hash`
+    // field collapsed every legacy entry onto the empty string, so
+    // the union silently dropped distinct cleartext revocations.
+    fn entry_revocation_digest(entry: &CrlEntry) -> String {
+        if !entry.key_hash.is_empty() {
+            entry.key_hash.clone()
+        } else if !entry.key.is_empty() {
+            use sha2::Digest;
+            hex::encode(Sha256::digest(entry.key.as_bytes()))
+        } else {
+            String::new()
+        }
+    }
     let mut merged = base.clone();
     for entry in &other.entries {
-        if !merged.entries.iter().any(|e| e.key_hash == entry.key_hash) {
+        let digest = entry_revocation_digest(entry);
+        if !merged
+            .entries
+            .iter()
+            .any(|e| entry_revocation_digest(e) == digest)
+        {
             merged.entries.push(entry.clone());
         }
     }

@@ -329,3 +329,74 @@ fn crl_cache_decision_future_same_second_and_unparseable() {
     assert!(store);
     assert_eq!(effective.revoked_tenants, vec!["tenant-b"]);
 }
+
+/// Merging is the monotone union behind the same-instant and
+/// future-dated cache decisions: it must keep every revocation either
+/// list named (hash entries and legacy cleartext entries alike),
+/// dedupe only true repeats, and keep the base issuer/issued_at.
+/// Legacy entries carry an empty `key_hash`, so deduping on that field
+/// alone collapses distinct cleartext revocations into one.
+#[test]
+fn merge_crl_payloads_keeps_every_revocation_and_dedupes_repeats() {
+    let hash_a = hex::encode(<Sha256 as sha2::Digest>::digest(b"KEY-HASH-A"));
+    let hash_b = hex::encode(<Sha256 as sha2::Digest>::digest(b"KEY-HASH-B"));
+    let entry = |key: &str, key_hash: &str| CrlEntry {
+        key: key.into(),
+        key_hash: key_hash.into(),
+        tenant_id: None,
+        revoked_at: "2026-01-01T00:00:00Z".into(),
+        reason: None,
+    };
+    let base = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-01-01T00:00:00Z".into(),
+        entries: vec![entry("", &hash_a), entry("KEY-LEGACY-A", "")],
+        revoked_tenants: vec!["tenant-a".into(), "tenant-shared".into()],
+        revoked_devices: vec!["device-a".into()],
+    };
+    let other = CrlPayload {
+        issuer: "other".into(),
+        issued_at: "2026-01-02T00:00:00Z".into(),
+        entries: vec![
+            // True repeats: same hash, same legacy key, and the legacy
+            // cleartext form of a hash the base already names.
+            entry("", &hash_a),
+            entry("KEY-LEGACY-A", ""),
+            entry("KEY-HASH-A", ""),
+            // Distinct revocations that must survive the union.
+            entry("", &hash_b),
+            entry("KEY-LEGACY-B", ""),
+        ],
+        revoked_tenants: vec!["tenant-shared".into(), "tenant-b".into()],
+        revoked_devices: vec!["device-b".into(), "device-a".into()],
+    };
+
+    let merged = merge_crl_payloads(&base, &other);
+
+    assert_eq!(merged.issuer, "kasir.mu");
+    assert_eq!(merged.issued_at, "2026-01-01T00:00:00Z");
+    assert_eq!(
+        merged
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.key_hash.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("", hash_a.as_str()),
+            ("KEY-LEGACY-A", ""),
+            ("", hash_b.as_str()),
+            ("KEY-LEGACY-B", ""),
+        ]
+    );
+    for key in ["KEY-HASH-A", "KEY-HASH-B", "KEY-LEGACY-A", "KEY-LEGACY-B"] {
+        assert!(
+            is_revoked_in_crl_payload(&merged, Some(key), None, None),
+            "{key} lost in merge"
+        );
+    }
+    assert_eq!(
+        merged.revoked_tenants,
+        vec!["tenant-a", "tenant-shared", "tenant-b"]
+    );
+    assert_eq!(merged.revoked_devices, vec!["device-a", "device-b"]);
+}
