@@ -355,119 +355,20 @@ impl ApiKeyStore {
     /// generates 32 CSPRNG bytes, stores only the SHA-256 hex, and
     /// returns the plaintext exactly once.
     pub fn create(&self, req: CreateApiKey) -> Result<CreatedApiKey, ApiKeyError> {
-        let name = validate_name(&req.name)?;
-        let store_id = validate_identity_field(&req.store_id, ApiKeyError::InvalidStoreId)?;
-        let created_by = validate_identity_field(&req.created_by, ApiKeyError::InvalidCreatedBy)?;
-        if let Some(expires_at) = req.expires_at
-            && deadline_verdict(req.now, expires_at, Boundary::Exclusive).is_expired()
-        {
-            return Err(ApiKeyError::InvalidExpiry);
-        }
-        let permissions = validate_permissions(&req.permissions)?;
-
-        let plaintext = generate_plaintext();
-        let id = uuid::Uuid::new_v4().to_string();
-        let key_prefix = plaintext[..KEY_PREFIX_LEN].to_string();
-        let hash = hash_api_key(&plaintext);
-
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        insert_row(
-            &tx,
-            &id,
-            &name,
-            &store_id,
-            &hash,
-            &key_prefix,
-            &permissions,
-            req.now,
-            req.expires_at,
-            &created_by,
-        )?;
-        tx.commit()?;
-
-        Ok(CreatedApiKey {
-            metadata: ApiKeyMetadata {
-                id,
-                name,
-                store_id,
-                key_prefix,
-                permissions,
-                created_at: fmt_ts(req.now),
-                expires_at: req.expires_at.map(fmt_ts),
-                revoked_at: None,
-                last_used_at: None,
-                created_by,
-            },
-            plaintext,
-        })
+        create_on(&self.lock(), req)
     }
 
     /// Every key's metadata, oldest first. Never the hash, never
     /// the plaintext — [`ApiKeyMetadata`] has no field for either.
     pub fn list(&self) -> Result<Vec<ApiKeyMetadata>, ApiKeyError> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, name, store_id, key_prefix, permissions, created_at, \
-                    expires_at, revoked_at, last_used_at, created_by \
-             FROM api_keys ORDER BY created_at ASC, id ASC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, String>(9)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (
-                id,
-                name,
-                store_id,
-                key_prefix,
-                permissions,
-                created_at,
-                expires_at,
-                revoked_at,
-                last_used_at,
-                created_by,
-            ) = row?;
-            out.push(ApiKeyMetadata {
-                id,
-                name,
-                store_id,
-                key_prefix,
-                permissions: parse_permissions(&permissions)?,
-                created_at,
-                expires_at,
-                revoked_at,
-                last_used_at,
-                created_by,
-            });
-        }
-        Ok(out)
+        list_on(&self.lock())
     }
 
     /// Revoke one key. Returns `true` when this call transitioned a
     /// live key, `false` for an unknown id or an already-revoked
     /// key (revocation is idempotent; the first timestamp stands).
     pub fn revoke(&self, id: &str, now: DateTime<Utc>) -> Result<bool, ApiKeyError> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        let changed = tx.execute(
-            "UPDATE api_keys SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
-            rusqlite::params![fmt_ts(now), id],
-        )?;
-        tx.commit()?;
-        Ok(changed > 0)
+        revoke_on(&self.lock(), id, now)
     }
 
     /// Revoke every live key; returns how many transitioned. This
@@ -593,6 +494,141 @@ impl ApiKeyStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Mint a key on a caller-owned global-DB connection (the IPC door
+/// layer holds that connection already; opening a second one would
+/// only add lock contention). Same validation and one-transaction
+/// insert as [`ApiKeyStore::create`], which delegates here.
+pub(crate) fn create_on(
+    conn: &Connection,
+    req: CreateApiKey,
+) -> Result<CreatedApiKey, ApiKeyError> {
+    let name = validate_name(&req.name)?;
+    let store_id = validate_identity_field(&req.store_id, ApiKeyError::InvalidStoreId)?;
+    let created_by = validate_identity_field(&req.created_by, ApiKeyError::InvalidCreatedBy)?;
+    if let Some(expires_at) = req.expires_at
+        && deadline_verdict(req.now, expires_at, Boundary::Exclusive).is_expired()
+    {
+        return Err(ApiKeyError::InvalidExpiry);
+    }
+    let permissions = validate_permissions(&req.permissions)?;
+    let plaintext = generate_plaintext();
+    let id = uuid::Uuid::new_v4().to_string();
+    let key_prefix = plaintext[..KEY_PREFIX_LEN].to_string();
+    let hash = hash_api_key(&plaintext);
+    let tx = conn.unchecked_transaction()?;
+    insert_row(
+        &tx,
+        &id,
+        &name,
+        &store_id,
+        &hash,
+        &key_prefix,
+        &permissions,
+        req.now,
+        req.expires_at,
+        &created_by,
+    )?;
+    tx.commit()?;
+    Ok(CreatedApiKey {
+        metadata: ApiKeyMetadata {
+            id,
+            name,
+            store_id,
+            key_prefix,
+            permissions,
+            created_at: fmt_ts(req.now),
+            expires_at: req.expires_at.map(fmt_ts),
+            revoked_at: None,
+            last_used_at: None,
+            created_by,
+        },
+        plaintext,
+    })
+}
+
+const METADATA_COLUMNS: &str = "id, name, store_id, key_prefix, permissions, created_at, \
+                                expires_at, revoked_at, last_used_at, created_by";
+
+fn metadata_from_row(row: &rusqlite::Row<'_>) -> Result<ApiKeyMetadata, ApiKeyError> {
+    let permissions: String = row.get(4)?;
+    Ok(ApiKeyMetadata {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        store_id: row.get(2)?,
+        key_prefix: row.get(3)?,
+        permissions: parse_permissions(&permissions)?,
+        created_at: row.get(5)?,
+        expires_at: row.get(6)?,
+        revoked_at: row.get(7)?,
+        last_used_at: row.get(8)?,
+        created_by: row.get(9)?,
+    })
+}
+
+/// Every key metadata row, oldest first, on a caller-owned
+/// connection. See [`ApiKeyStore::list`].
+pub(crate) fn list_on(conn: &Connection) -> Result<Vec<ApiKeyMetadata>, ApiKeyError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {METADATA_COLUMNS} FROM api_keys ORDER BY created_at ASC, id ASC"
+    ))?;
+    let rows = stmt.query_map([], |row| Ok(metadata_from_row(row)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row??);
+    }
+    Ok(out)
+}
+
+/// One key metadata row by id on a caller-owned connection, or
+/// `None` for an unknown id. The revoke door reads this first so it
+/// can authorize against the key's bound store before mutating.
+pub(crate) fn get_on(conn: &Connection, id: &str) -> Result<Option<ApiKeyMetadata>, ApiKeyError> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {METADATA_COLUMNS} FROM api_keys WHERE id = ?1"),
+            rusqlite::params![id],
+            |row| Ok(metadata_from_row(row)),
+        )
+        .optional()?;
+    row.transpose()
+}
+
+/// Revoke one key on a caller-owned connection. See
+/// [`ApiKeyStore::revoke`].
+pub(crate) fn revoke_on(
+    conn: &Connection,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, ApiKeyError> {
+    let tx = conn.unchecked_transaction()?;
+    let changed = tx.execute(
+        "UPDATE api_keys SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
+        rusqlite::params![fmt_ts(now), id],
+    )?;
+    tx.commit()?;
+    Ok(changed > 0)
+}
+
+/// Revoke every live key bound to one store on a caller-owned
+/// connection, returning how many transitioned. The store-scoped
+/// twin of [`ApiKeyStore::revoke_all`] (which is global, for secret
+/// rotation): a branch-scoped operator must not kill another
+/// branch's keys from the IPC door.
+pub(crate) fn revoke_all_for_store_on(
+    conn: &Connection,
+    store_id: &str,
+    now: DateTime<Utc>,
+) -> Result<usize, ApiKeyError> {
+    let tx = conn.unchecked_transaction()?;
+    let changed = tx.execute(
+        "UPDATE api_keys SET revoked_at = ?1 \
+         WHERE store_id = ?2 AND revoked_at IS NULL",
+        rusqlite::params![fmt_ts(now), store_id],
+    )?;
+    tx.commit()?;
+    Ok(changed)
 }
 
 /// Revoke every live key on a caller-owned connection or

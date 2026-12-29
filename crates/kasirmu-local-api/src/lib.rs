@@ -51,6 +51,7 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+pub mod api_key_doors;
 pub mod api_keys;
 mod audit;
 
@@ -962,6 +963,19 @@ pub struct LocalApiStatus {
     pub base_url: Option<String>,
     /// The store currently served (resolved: configured or primary).
     pub store_id: String,
+}
+
+/// Wire result of secret rotation: the resulting status plus how
+/// many live named API keys the rotation revoked (ADR-87 D5 — the
+/// count the confirm copy names, carried in the return since 4C
+/// instead of only the log).
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalApiRotateResult {
+    /// Status after rotation (restarted when it was running).
+    pub status: LocalApiStatus,
+    /// Live API keys this rotation transitioned to revoked.
+    pub revoked_api_keys: u32,
 }
 
 #[cfg(test)]

@@ -423,7 +423,10 @@ async fn rotate_secret_swaps_key_and_keeps_server_up() {
         local_api::load_or_create_secret(&db).unwrap()
     };
 
-    let s = run_rotate_secret(&state, image_dir.clone()).await.unwrap();
+    let s = run_rotate_secret(&state, image_dir.clone())
+        .await
+        .unwrap()
+        .status;
     assert!(
         s.running,
         "rotation must keep the server up on the same port"
@@ -1472,7 +1475,9 @@ async fn mutating_doors_refuse_reader_and_ghost_without_mutating() {
         set_enabled_door(&state, "reader-token", true, no_dir).await,
         set_port_door(&state, "reader-token", 80, no_dir).await,
         set_store_door(&state, "reader-token", "ghost-store", no_dir).await,
-        rotate_secret_door(&state, "reader-token", no_dir).await,
+        rotate_secret_door(&state, "reader-token", no_dir)
+            .await
+            .map(|r| r.status),
     ] {
         assert!(
             matches!(result, Err(AppError::PermissionDenied(_))),
@@ -1483,7 +1488,9 @@ async fn mutating_doors_refuse_reader_and_ghost_without_mutating() {
         set_enabled_door(&state, "ghost", true, no_dir).await,
         set_port_door(&state, "ghost", 4021, no_dir).await,
         set_store_door(&state, "ghost", "", no_dir).await,
-        rotate_secret_door(&state, "ghost", no_dir).await,
+        rotate_secret_door(&state, "ghost", no_dir)
+            .await
+            .map(|r| r.status),
     ] {
         assert!(
             matches!(result, Err(AppError::InvalidSession)),
@@ -1552,7 +1559,9 @@ async fn mutating_doors_refuse_deactivated_holder() {
         || -> Result<PathBuf, AppError> { panic!("image dir resolved before auth succeeded") };
     for result in [
         set_port_door(&state, "local-api-token", 4021, no_dir).await,
-        rotate_secret_door(&state, "local-api-token", no_dir).await,
+        rotate_secret_door(&state, "local-api-token", no_dir)
+            .await
+            .map(|r| r.status),
     ] {
         assert!(
             matches!(result, Err(AppError::PermissionDenied(_))),
@@ -1628,4 +1637,335 @@ async fn rotate_secret_revokes_api_keys_and_rollback_keeps_them_revoked() {
         revoked_at("key-live").await.is_some(),
         "rotation revokes live named API keys"
     );
+}
+
+// ── Named API key doors (ADR-87 D4/D5, 4C) ─────────────────────────
+
+/// `local_api_app` plus registered stores, a no-permission user,
+/// and a branch-scoped editor assigned to store-1 only.
+async fn key_app() -> tauri::App<tauri::test::MockRuntime> {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+    let app = local_api_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "INSERT OR REPLACE INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+                ('store-1', 'One', '', '', 'USD', 'UTC', 1, 'x', 'x'),
+                ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x');
+             INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-noperm', 'None', 'No grants', '[]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('role-branch', 'Branch', 'Branch settings', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');
+             INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-noperm', 'noperm', 'hash', 'No Perm', 'role-noperm', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('user-branch', 'branch', 'hash', 'Branch', 'role-branch', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+        )
+        .unwrap();
+        kasirmu_core::db::Store::new(&db)
+            .set_assignment(
+                "user-branch",
+                "role-branch",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-1".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+    let mut guard = state.session_store.write().unwrap();
+    for (token, user, role) in [
+        ("noperm-token", "user-noperm", "role-noperm"),
+        ("branch-token", "user-branch", "role-branch"),
+    ] {
+        guard.insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user.into(),
+                role.into(),
+                "term-1".into(),
+                "store-1".into(),
+                "inst-1".into(),
+                "admin".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    drop(guard);
+    app
+}
+
+async fn audit_actions(state: &AppState, store_id: &str) -> Vec<(String, String, String)> {
+    let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+    let conn = conn.lock().await;
+    let mut stmt = conn
+        .prepare("SELECT user_id, action, details FROM audit_log ORDER BY rowid")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn key_doors_permission_matrix() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    // Reader (settings:read) may list, never mutate.
+    assert!(
+        list_keys_door(&state, "reader-token", "store-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for result in [
+        create_key_door(
+            &state,
+            "reader-token",
+            "k",
+            "store-1",
+            Some("audit".into()),
+            None,
+            false,
+        )
+        .await
+        .map(|_| ()),
+        revoke_key_door(&state, "reader-token", "any")
+            .await
+            .map(|_| ()),
+        revoke_all_keys_door(&state, "reader-token", "store-1")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+    // No settings:read cannot even list.
+    assert!(matches!(
+        list_keys_door(&state, "noperm-token", "store-1").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Ghost session refuses everywhere.
+    assert!(matches!(
+        list_keys_door(&state, "ghost", "store-1").await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_key_door(
+            &state,
+            "ghost",
+            "k",
+            "store-1",
+            Some("audit".into()),
+            None,
+            false
+        )
+        .await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn key_create_list_revoke_roundtrip_with_audit() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let created = create_key_door(
+        &state,
+        "local-api-token",
+        "accounting",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(created.plaintext.starts_with("kasir_"));
+    assert_eq!(created.key.created_by, "user-local-api");
+    assert!(created.key.expires_at.is_some(), "365-day default");
+
+    let listed = list_keys_door(&state, "reader-token", "store-1")
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, created.key.id);
+    let json = serde_json::to_string(&listed).unwrap();
+    assert!(!json.contains(&created.plaintext), "list leaked plaintext");
+
+    assert!(
+        revoke_key_door(&state, "local-api-token", &created.key.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !revoke_key_door(&state, "local-api-token", &created.key.id)
+            .await
+            .unwrap()
+    );
+    let listed = list_keys_door(&state, "local-api-token", "store-1")
+        .await
+        .unwrap();
+    assert!(listed[0].revoked_at.is_some());
+
+    let rows = audit_actions(&state, "store-1").await;
+    let actions: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+    assert_eq!(actions, ["local_api.key.create", "local_api.key.revoke"]);
+    assert!(rows.iter().all(|r| r.0 == "user-local-api"));
+    assert!(rows.iter().all(|r| !r.2.contains(&created.plaintext)));
+    assert!(rows[0].2.contains(&created.key.id));
+}
+
+#[tokio::test]
+async fn key_create_refusals_create_nothing() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    for (store, preset, perms) in [
+        ("store-1", None, Some(vec!["sales:void".to_string()])),
+        ("ghost-store", Some("audit".to_string()), None),
+        ("store-1", Some("accounting".to_string()), None),
+        ("store-1", None, None),
+    ] {
+        let result =
+            create_key_door(&state, "local-api-token", "k", store, preset, perms, false).await;
+        assert!(matches!(result, Err(AppError::Invalid(_))), "{result:?}");
+    }
+    assert!(
+        list_keys_door(&state, "local-api-token", "store-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn key_doors_refuse_store_outside_assignment_branches() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // Editor mints a store-b key; the branch editor must not touch it.
+    let foreign = create_key_door(
+        &state,
+        "local-api-token",
+        "foreign",
+        "store-b",
+        Some("audit".into()),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        create_key_door(
+            &state,
+            "branch-token",
+            "k",
+            "store-b",
+            Some("audit".into()),
+            None,
+            false
+        )
+        .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_keys_door(&state, "branch-token", "store-b").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        revoke_key_door(&state, "branch-token", &foreign.key.id).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        revoke_all_keys_door(&state, "branch-token", "store-b").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Own branch works.
+    create_key_door(
+        &state,
+        "branch-token",
+        "own",
+        "store-1",
+        Some("audit".into()),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    // Foreign key survived the refused revoke.
+    let listed = list_keys_door(&state, "local-api-token", "store-b")
+        .await
+        .unwrap();
+    assert!(listed[0].revoked_at.is_none());
+}
+
+#[tokio::test]
+async fn revoke_all_keys_door_counts_and_audits() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    for name in ["a", "b"] {
+        create_key_door(
+            &state,
+            "local-api-token",
+            name,
+            "store-1",
+            Some("audit".into()),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        revoke_all_keys_door(&state, "local-api-token", "store-1")
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        revoke_all_keys_door(&state, "local-api-token", "store-1")
+            .await
+            .unwrap(),
+        0
+    );
+    let rows = audit_actions(&state, "store-1").await;
+    assert_eq!(rows.last().unwrap().1, "local_api.key.revoke_all");
+}
+
+#[tokio::test]
+async fn rotate_secret_door_returns_revoked_key_count() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-rotate-count");
+    let dir = scratch.path().join("images");
+    for name in ["a", "b"] {
+        create_key_door(
+            &state,
+            "local-api-token",
+            name,
+            "store-1",
+            Some("audit".into()),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    let result = rotate_secret_door(&state, "local-api-token", || Ok(dir.clone()))
+        .await
+        .unwrap();
+    assert_eq!(result.revoked_api_keys, 2);
+    assert!(!result.status.running);
+    let listed = list_keys_door(&state, "local-api-token", "store-1")
+        .await
+        .unwrap();
+    assert!(listed.iter().all(|k| k.revoked_at.is_some()));
 }

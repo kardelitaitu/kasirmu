@@ -256,7 +256,7 @@ export default function LocalApiSection() {
     if (!sessionToken) return;
     setRotating(true);
     try {
-      setStatus(await rotateLocalApiSecretScoped(sessionToken));
+      setStatus((await rotateLocalApiSecretScoped(sessionToken)).status);
       // Every old token is dead the moment the key changes.
       setToken(null);
       setConfirmRotate(false);

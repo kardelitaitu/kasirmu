@@ -177,7 +177,23 @@
       "shell": "desktop",
       "reason": "Topology authoring is a desktop-only management surface; the tablet renders a notice instead of the editor (TopologyScreen.tsx returns before mounting it)."
     },
+    "local_api_create_key_scoped": {
+      "shell": "desktop",
+      "reason": "The local HTTP API is a desktop integration surface; a tablet is not a server."
+    },
+    "local_api_list_keys_scoped": {
+      "shell": "desktop",
+      "reason": "The local HTTP API is a desktop integration surface; a tablet is not a server."
+    },
     "local_api_mint_token_scoped": {
+      "shell": "desktop",
+      "reason": "The local HTTP API is a desktop integration surface; a tablet is not a server."
+    },
+    "local_api_revoke_all_keys_scoped": {
+      "shell": "desktop",
+      "reason": "The local HTTP API is a desktop integration surface; a tablet is not a server."
+    },
+    "local_api_revoke_key_scoped": {
       "shell": "desktop",
       "reason": "The local HTTP API is a desktop integration surface; a tablet is not a server."
     },

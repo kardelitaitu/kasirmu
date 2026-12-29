@@ -496,6 +496,30 @@ function stopLocalApi(): void {
   localApiState.baseUrl = null;
 }
 
+interface MockKeyInput {
+  name?: string;
+  storeId?: string;
+  preset?: string | null;
+  permissions?: string[] | null;
+  neverExpires?: boolean;
+  keyId?: string;
+}
+
+interface MockApiKey {
+  id: string;
+  name: string;
+  storeId: string;
+  keyPrefix: string;
+  permissions: string[];
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+  createdBy: string;
+}
+
+const localApiKeys: MockApiKey[] = [];
+
 const localApiHandlers: Record<string, MockHandler> = {
   'local_api_status_scoped': () => snapshotLocalApi(),
   'local_api_set_enabled_scoped': (payload) => {
@@ -536,7 +560,69 @@ const localApiHandlers: Record<string, MockHandler> = {
     }
     return snapshotLocalApi();
   },
-  'local_api_rotate_secret_scoped': () => snapshotLocalApi(),
+  'local_api_rotate_secret_scoped': () => {
+    const revokedApiKeys = localApiKeys.filter((k) => k.revokedAt === null).length;
+    for (const k of localApiKeys) k.revokedAt ??= new Date().toISOString();
+    return { status: snapshotLocalApi(), revokedApiKeys };
+  },
+  'local_api_create_key_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
+    const input: MockKeyInput = raw.args ?? raw;
+    const presets: Record<string, string[]> = {
+      terminal: ['products:read'],
+      dashboard: ['sales:view', 'reports:view'],
+      audit: ['audit:view', 'reports:view'],
+    };
+    const preset = typeof input.preset === 'string' ? input.preset : null;
+    const permissions = Array.isArray(input.permissions)
+      ? (input.permissions as string[])
+      : preset !== null
+        ? presets[preset]
+        : undefined;
+    if (!permissions) throw new Error('choose a preset or an explicit permission list');
+    const id = `mock-key-${localApiKeys.length + 1}`;
+    const key = {
+      id,
+      name: String(input.name ?? ''),
+      storeId: String(input.storeId ?? localApiState.storeId),
+      keyPrefix: 'kasir_mock00',
+      permissions,
+      createdAt: new Date().toISOString(),
+      expiresAt: input.neverExpires
+        ? null
+        : new Date(Date.now() + 365 * 24 * 3600_000).toISOString(),
+      revokedAt: null as string | null,
+      lastUsedAt: null,
+      createdBy: 'mock-user',
+    };
+    localApiKeys.push(key);
+    return { key, plaintext: `kasir_${'0'.repeat(64)}` };
+  },
+  'local_api_list_keys_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
+    const input: MockKeyInput = raw.args ?? raw;
+    return localApiKeys.filter((k) => k.storeId === String(input.storeId ?? ''));
+  },
+  'local_api_revoke_key_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
+    const input: MockKeyInput = raw.args ?? raw;
+    const key = localApiKeys.find((k) => k.id === String(input.keyId ?? ''));
+    if (!key || key.revokedAt !== null) return false;
+    key.revokedAt = new Date().toISOString();
+    return true;
+  },
+  'local_api_revoke_all_keys_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
+    const input: MockKeyInput = raw.args ?? raw;
+    let count = 0;
+    for (const k of localApiKeys) {
+      if (k.storeId === String(input.storeId ?? '') && k.revokedAt === null) {
+        k.revokedAt = new Date().toISOString();
+        count += 1;
+      }
+    }
+    return count;
+  },
   'local_api_mint_token_scoped': (payload) => {
     const raw = (payload ?? {}) as { label?: string; expiryHours?: number; args?: { label?: string; expiryHours?: number } };
     const input = raw.args ?? raw;

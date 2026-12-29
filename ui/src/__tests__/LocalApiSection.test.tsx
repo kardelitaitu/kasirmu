@@ -167,7 +167,7 @@ beforeEach(() => {
   localApiMocks.setLocalApiEnabledScoped.mockResolvedValue(RUNNING);
   localApiMocks.setLocalApiPortScoped.mockResolvedValue({ ...RUNNING, port: 4010 });
   localApiMocks.setLocalApiStoreScoped.mockResolvedValue({ ...RUNNING, storeId: 'store-b' });
-  localApiMocks.rotateLocalApiSecretScoped.mockResolvedValue(RUNNING);
+  localApiMocks.rotateLocalApiSecretScoped.mockResolvedValue({ status: RUNNING, revokedApiKeys: 0 });
   localApiMocks.mintLocalApiTokenScoped.mockResolvedValue({
     token: 'jwt.abc.def',
     expires_at: '2026-10-01T00:00:00Z',

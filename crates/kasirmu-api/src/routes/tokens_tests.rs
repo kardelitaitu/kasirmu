@@ -993,3 +993,37 @@ async fn half_a_terminal_credential_pair_does_not_open_the_terminal_path() {
         assert!(json.get("token").is_none(), "no token may be minted");
     }
 }
+
+/// ADR-87 D4 pin: `POST /api/v1/tokens` mints JWTs only. There is
+/// no HTTP door that creates a named API key — a script holding
+/// the admin key must not be able to create a persistent
+/// credential; key mint/list/revoke are IPC-only. Even an
+/// admin-key mint with a preset writes no `api_keys` row and the
+/// returned credential is never `kasir_`-shaped.
+#[tokio::test]
+async fn token_mint_never_creates_an_api_key() {
+    let state = state_with_admin_key(Some("sekret"));
+    let mut body = request_body();
+    body.read_preset = Some("dashboard".into());
+    let response = create_token_handler(
+        State(state.clone()),
+        request_with_header(Some("sekret")),
+        None,
+        Json(body),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let minted = json["token"]["token"].as_str().unwrap();
+    assert!(
+        !minted.starts_with("kasir_"),
+        "HTTP mint must never return a named API key"
+    );
+    let db = state.db.lock().await;
+    let keys: i64 = db
+        .query_row("SELECT COUNT(*) FROM api_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(keys, 0, "HTTP mint must not write api_keys rows");
+}

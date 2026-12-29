@@ -1855,10 +1855,14 @@ export const commands = {
 	/**
 	 *  Rotate the per-install signing secret.
 	 * 
-	 *  Every previously minted token stops validating immediately and the
+	 *  Every previously minted token stops validating immediately, every
+	 *  live named API key is revoked (ADR-87 D5; the revoked count is
+	 *  returned with the status), and the
 	 *  operator `X-Admin-Key` changes with it — the UI confirms this with
-	 *  the merchant before calling. When the server is running it restarts
-	 *  on the same port with the new secret (the secret lives in the serve
+	 *  the merchant before calling. A restart failure restores the old
+	 *  secret and server, but the key revocations stand. When the
+	 *  server is running it restarts on the same port with the new
+	 *  secret (the secret lives in the serve
 	 *  state, not the socket); minted tokens must be regenerated from the
 	 *  panel afterwards. When the restart inputs no longer resolve (e.g.
 	 *  the served store became unopenable), rotation is refused before the
@@ -1868,7 +1872,7 @@ export const commands = {
 	 *  old secret also fails, the rotated secret stands persisted and
 	 *  the server is restarted serving it, still reporting the failure.
 	 */
-	localApiRotateSecretScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_rotate_secret_scoped", { sessionToken }, options),
+	localApiRotateSecretScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiRotateResult_Serialize>("local_api_rotate_secret_scoped", { sessionToken }, options),
 	/**
 	 *  Mint a long-lived API token signed with the per-install secret.
 	 * 
@@ -1879,6 +1883,26 @@ export const commands = {
 	 *  `get_setting`).
 	 */
 	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours }, options),
+	/**
+	 *  Mint a named API key bound to one store (ADR-87 D4). Exactly
+	 *  one of `preset` (`terminal`/`dashboard`/`audit`) or an explicit
+	 *  `permissions` list from the mint allowlist; expiry defaults to
+	 *  365 days unless `never_expires`. The plaintext is returned
+	 *  exactly once — lists never carry it or the hash.
+	 */
+	localApiCreateKeyScoped: (sessionToken: string, name: string, storeId: string, preset: string | null, permissions: string[] | null, neverExpires: boolean, options?: InvokeOptions) => __TAURI_INVOKE<CreatedApiKeyDto_Serialize>("local_api_create_key_scoped", { sessionToken, name, storeId, preset, permissions, neverExpires }, options),
+	/**  List named API keys bound to one store (metadata/prefix only). */
+	localApiListKeysScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiKeyDto_Serialize[]>("local_api_list_keys_scoped", { sessionToken, storeId }, options),
+	/**
+	 *  Revoke one named API key by id; returns whether this call
+	 *  transitioned a live key (unknown/already-revoked is `false`).
+	 */
+	localApiRevokeKeyScoped: (sessionToken: string, keyId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("local_api_revoke_key_scoped", { sessionToken, keyId }, options),
+	/**
+	 *  Revoke every live named API key bound to one store; returns
+	 *  how many transitioned.
+	 */
+	localApiRevokeAllKeysScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("local_api_revoke_all_keys_scoped", { sessionToken, storeId }, options),
 	/**
 	 *  List payables, newest first. `status` optionally filters to one lifecycle
 	 *  state. Requires `payables:view`.
@@ -2397,6 +2421,66 @@ export type AdjustStockArgs = {
 	delta: number,
 	/**  Reason for the adjustment (e.g. "stock-take", "damaged", "return"). */
 	reason: string,
+};
+
+/**
+ *  A key's metadata on the IPC wire (camelCase). By construction
+ *  it cannot carry the plaintext or the hash.
+ */
+export type ApiKeyDto = ApiKeyDto_Serialize | ApiKeyDto_Deserialize;
+
+/**
+ *  A key's metadata on the IPC wire (camelCase). By construction
+ *  it cannot carry the plaintext or the hash.
+ */
+export type ApiKeyDto_Deserialize = {
+	/**  Key id (UUID v4); the audit handle. */
+	id: string,
+	/**  Display label. */
+	name: string,
+	/**  The store the key is bound to. */
+	storeId: string,
+	/**  First characters of the plaintext, for telling keys apart. */
+	keyPrefix: string,
+	/**  Granted permission keys. */
+	permissions: string[],
+	/**  Creation timestamp. */
+	createdAt: string,
+	/**  Expiry timestamp, or `None` for never-expire. */
+	expiresAt?: string | null,
+	/**  Revocation timestamp, or `None` while live. */
+	revokedAt?: string | null,
+	/**  Last throttled use touch, or `None` if never used. */
+	lastUsedAt?: string | null,
+	/**  Who minted the key. */
+	createdBy: string,
+};
+
+/**
+ *  A key's metadata on the IPC wire (camelCase). By construction
+ *  it cannot carry the plaintext or the hash.
+ */
+export type ApiKeyDto_Serialize = {
+	/**  Key id (UUID v4); the audit handle. */
+	id: string,
+	/**  Display label. */
+	name: string,
+	/**  The store the key is bound to. */
+	storeId: string,
+	/**  First characters of the plaintext, for telling keys apart. */
+	keyPrefix: string,
+	/**  Granted permission keys. */
+	permissions: string[],
+	/**  Creation timestamp. */
+	createdAt: string,
+	/**  Expiry timestamp, or `None` for never-expire. */
+	expiresAt: string | null,
+	/**  Revocation timestamp, or `None` while live. */
+	revokedAt: string | null,
+	/**  Last throttled use touch, or `None` if never used. */
+	lastUsedAt: string | null,
+	/**  Who minted the key. */
+	createdBy: string,
 };
 
 /**
@@ -4869,6 +4953,40 @@ export type CreateTaxRateArgs_Serialize = {
 	 *  expires.
 	 */
 	effectiveTo: string | null,
+};
+
+/**
+ *  The create response: metadata plus the plaintext, shown exactly
+ *  once. `Debug` is manual so a stray log line cannot leak it.
+ */
+export type CreatedApiKeyDto = CreatedApiKeyDto_Serialize | CreatedApiKeyDto_Deserialize;
+
+/**
+ *  The create response: metadata plus the plaintext, shown exactly
+ *  once. `Debug` is manual so a stray log line cannot leak it.
+ */
+export type CreatedApiKeyDto_Deserialize = {
+	/**  The new key's metadata. */
+	key: ApiKeyDto_Deserialize,
+	/**
+	 *  The full `kasir_...` plaintext. The only copy that will
+	 *  ever exist outside the caller's hands.
+	 */
+	plaintext: string,
+};
+
+/**
+ *  The create response: metadata plus the plaintext, shown exactly
+ *  once. `Debug` is manual so a stray log line cannot leak it.
+ */
+export type CreatedApiKeyDto_Serialize = {
+	/**  The new key's metadata. */
+	key: ApiKeyDto_Serialize,
+	/**
+	 *  The full `kasir_...` plaintext. The only copy that will
+	 *  ever exist outside the caller's hands.
+	 */
+	plaintext: string,
 };
 
 /**
@@ -7871,6 +7989,40 @@ export type ListSyncConflictsArgs_Serialize = {
 	status: string | null,
 	/**  `high` | `medium` | `low`; omitted means every severity. */
 	severity: string | null,
+};
+
+/**
+ *  Wire result of secret rotation: the resulting status plus how
+ *  many live named API keys the rotation revoked (ADR-87 D5 — the
+ *  count the confirm copy names, carried in the return since 4C
+ *  instead of only the log).
+ */
+export type LocalApiRotateResult = LocalApiRotateResult_Serialize | LocalApiRotateResult_Deserialize;
+
+/**
+ *  Wire result of secret rotation: the resulting status plus how
+ *  many live named API keys the rotation revoked (ADR-87 D5 — the
+ *  count the confirm copy names, carried in the return since 4C
+ *  instead of only the log).
+ */
+export type LocalApiRotateResult_Deserialize = {
+	/**  Status after rotation (restarted when it was running). */
+	status: LocalApiStatus_Deserialize,
+	/**  Live API keys this rotation transitioned to revoked. */
+	revokedApiKeys: number,
+};
+
+/**
+ *  Wire result of secret rotation: the resulting status plus how
+ *  many live named API keys the rotation revoked (ADR-87 D5 — the
+ *  count the confirm copy names, carried in the return since 4C
+ *  instead of only the log).
+ */
+export type LocalApiRotateResult_Serialize = {
+	/**  Status after rotation (restarted when it was running). */
+	status: LocalApiStatus_Serialize,
+	/**  Live API keys this rotation transitioned to revoked. */
+	revokedApiKeys: number,
 };
 
 /**

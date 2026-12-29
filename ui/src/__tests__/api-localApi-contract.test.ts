@@ -32,6 +32,10 @@ import {
   setLocalApiStoreScoped,
   rotateLocalApiSecretScoped,
   mintLocalApiTokenScoped,
+  createLocalApiKeyScoped,
+  listLocalApiKeysScoped,
+  revokeLocalApiKeyScoped,
+  revokeAllLocalApiKeysScoped,
   type LocalApiStatusDto,
   type LocalApiTokenDto,
 } from '@/api/localApi';
@@ -107,12 +111,14 @@ describe('localApi.ts IPC contract', () => {
   });
 
   it('rotateLocalApiSecretScoped → local_api_rotate_secret_scoped with sessionToken only', async () => {
-    mockInvoke.mockResolvedValue(STATUS);
+    const rotated = { status: STATUS, revokedApiKeys: 3 };
+    mockInvoke.mockResolvedValue(rotated);
     const result = await rotateLocalApiSecretScoped('tok_api');
     expect(mockInvoke).toHaveBeenCalledWith('local_api_rotate_secret_scoped', {
       sessionToken: 'tok_api',
     });
-    expect(result).toEqual(STATUS);
+    expect(result).toEqual(rotated);
+    expect(result.revokedApiKeys).toBe(3);
   });
 
   it('mintLocalApiTokenScoped with expiryHours → local_api_mint_token_scoped with all three fields', async () => {
@@ -149,6 +155,64 @@ describe('localApi.ts IPC contract', () => {
     expect(result).toHaveProperty('expires_at');
     expect(result).toHaveProperty('token_id');
     expect(result).not.toHaveProperty('expiresAt');
+  });
+
+  it('createLocalApiKeyScoped with preset → local_api_create_key_scoped, null permissions', async () => {
+    const created = { key: { id: 'k1' }, plaintext: 'kasir_x' };
+    mockInvoke.mockResolvedValue(created);
+    const result = await createLocalApiKeyScoped('tok_api', {
+      name: 'accounting',
+      storeId: 'store-1',
+      preset: 'dashboard',
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_create_key_scoped', {
+      sessionToken: 'tok_api',
+      name: 'accounting',
+      storeId: 'store-1',
+      preset: 'dashboard',
+      permissions: null,
+      neverExpires: false,
+    });
+    expect(result).toEqual(created);
+  });
+
+  it('createLocalApiKeyScoped explicit permissions + neverExpires pass through', async () => {
+    mockInvoke.mockResolvedValue({ key: { id: 'k2' }, plaintext: 'kasir_y' });
+    await createLocalApiKeyScoped('tok_api', {
+      name: 'sync',
+      storeId: 'store-1',
+      permissions: ['sales:view'],
+      neverExpires: true,
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_create_key_scoped', {
+      sessionToken: 'tok_api',
+      name: 'sync',
+      storeId: 'store-1',
+      preset: null,
+      permissions: ['sales:view'],
+      neverExpires: true,
+    });
+  });
+
+  it('list/revoke/revoke-all key wrappers map to their commands', async () => {
+    mockInvoke.mockResolvedValue([]);
+    await listLocalApiKeysScoped('tok_api', 'store-1');
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_list_keys_scoped', {
+      sessionToken: 'tok_api',
+      storeId: 'store-1',
+    });
+    mockInvoke.mockResolvedValue(true);
+    await expect(revokeLocalApiKeyScoped('tok_api', 'k1')).resolves.toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_revoke_key_scoped', {
+      sessionToken: 'tok_api',
+      keyId: 'k1',
+    });
+    mockInvoke.mockResolvedValue(2);
+    await expect(revokeAllLocalApiKeysScoped('tok_api', 'store-1')).resolves.toBe(2);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_revoke_all_keys_scoped', {
+      sessionToken: 'tok_api',
+      storeId: 'store-1',
+    });
   });
 
   it('propagates backend errors', async () => {

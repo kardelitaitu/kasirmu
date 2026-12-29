@@ -6,13 +6,28 @@
 // (it mirrors the REST contract).
 
 import { commands } from './generated/desktop';
-import type { LocalApiStatus_Serialize, TokenResponse } from './generated/desktop';
+import type {
+  ApiKeyDto_Serialize,
+  CreatedApiKeyDto_Serialize,
+  LocalApiRotateResult_Serialize,
+  LocalApiStatus_Serialize,
+  TokenResponse,
+} from './generated/desktop';
 
 /** Status of the embedded local API server (generated, camelCase wire). */
 export type LocalApiStatusDto = LocalApiStatus_Serialize;
 
 /** A minted long-lived API token (generated, snake_case REST shape). */
 export type LocalApiTokenDto = TokenResponse;
+
+/** Rotation outcome: status plus revoked named-key count (ADR-87 D5). */
+export type LocalApiRotateResultDto = LocalApiRotateResult_Serialize;
+
+/** A named API key's metadata — never the plaintext or hash. */
+export type ApiKeyDto = ApiKeyDto_Serialize;
+
+/** Create response: metadata plus the plaintext, shown exactly once. */
+export type CreatedApiKeyDto = CreatedApiKeyDto_Serialize;
 
 /** Report whether the local API is enabled/running and on which port. */
 export const getLocalApiStatusScoped = (sessionToken: string): Promise<LocalApiStatusDto> =>
@@ -38,8 +53,9 @@ export const setLocalApiStoreScoped = (sessionToken: string, storeId: string): P
  * stops working immediately and the operator X-Admin-Key changes —
  * confirm with the user before calling.
  */
-export const rotateLocalApiSecretScoped = (sessionToken: string): Promise<LocalApiStatusDto> =>
-  commands.localApiRotateSecretScoped(sessionToken);
+export const rotateLocalApiSecretScoped = (
+  sessionToken: string,
+): Promise<LocalApiRotateResultDto> => commands.localApiRotateSecretScoped(sessionToken);
 
 /** Mint a long-lived API token signed with the per-install secret. */
 export const mintLocalApiTokenScoped = (
@@ -48,3 +64,46 @@ export const mintLocalApiTokenScoped = (
   expiryHours?: number,
 ): Promise<LocalApiTokenDto> =>
   commands.localApiMintTokenScoped(sessionToken, label, expiryHours ?? null);
+
+/**
+ * Mint a named API key bound to one store (ADR-87 D4, IPC-only).
+ * Exactly one of `preset` ('terminal' | 'dashboard' | 'audit') or an
+ * explicit `permissions` list; expiry defaults to 365 days unless
+ * `neverExpires`. The plaintext comes back exactly once.
+ */
+export const createLocalApiKeyScoped = (
+  sessionToken: string,
+  input: {
+    name: string;
+    storeId: string;
+    preset?: string;
+    permissions?: string[];
+    neverExpires?: boolean;
+  },
+): Promise<CreatedApiKeyDto> =>
+  commands.localApiCreateKeyScoped(
+    sessionToken,
+    input.name,
+    input.storeId,
+    input.preset ?? null,
+    input.permissions ?? null,
+    input.neverExpires ?? false,
+  );
+
+/** List named API keys bound to one store (metadata/prefix only). */
+export const listLocalApiKeysScoped = (
+  sessionToken: string,
+  storeId: string,
+): Promise<ApiKeyDto[]> => commands.localApiListKeysScoped(sessionToken, storeId);
+
+/** Revoke one named API key; true when this call transitioned it. */
+export const revokeLocalApiKeyScoped = (
+  sessionToken: string,
+  keyId: string,
+): Promise<boolean> => commands.localApiRevokeKeyScoped(sessionToken, keyId);
+
+/** Revoke every live named API key bound to one store; returns count. */
+export const revokeAllLocalApiKeysScoped = (
+  sessionToken: string,
+  storeId: string,
+): Promise<number> => commands.localApiRevokeAllKeysScoped(sessionToken, storeId);

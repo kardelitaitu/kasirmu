@@ -171,6 +171,10 @@ const LOCAL_API_CMDS: Array<[string, Record<string, unknown>]> = [
   ['local_api_set_store_scoped', { storeId: 'store-1' }],
   ['local_api_rotate_secret_scoped', {}],
   ['local_api_mint_token_scoped', { label: 'preview' }],
+  ['local_api_create_key_scoped', { name: 'preview', storeId: 'store-1', preset: 'audit', permissions: null, neverExpires: false }],
+  ['local_api_list_keys_scoped', { storeId: 'store-1' }],
+  ['local_api_revoke_key_scoped', { keyId: 'mock-key-1' }],
+  ['local_api_revoke_all_keys_scoped', { storeId: 'store-1' }],
 ];
 
 // DEV-MOCK-BRAND-SET-SCOPED-NULL-01 (round 15, 2026-12-24). The brand
@@ -656,9 +660,11 @@ describe('dev-mock scoped command aliasing', () => {
     expect(primary.storeId).toBe('store-1');
 
     // Rotating the secret keeps the running server on its port.
-    const rotated = await api<{ running: boolean; port: number }>('local_api_rotate_secret_scoped');
-    expect(rotated.running).toBe(true);
-    expect(rotated.port).toBe(4123);
+    const rotated = await api<{ status: { running: boolean; port: number }; revokedApiKeys: number }>(
+      'local_api_rotate_secret_scoped');
+    expect(rotated.status.running).toBe(true);
+    expect(rotated.status.port).toBe(4123);
+    expect(typeof rotated.revokedApiKeys).toBe('number');
 
     // Minted token has the snake_case shape the panel renders (token.expires_at).
     const token = await api<{ token: string; expires_at: string; token_id: string }>(

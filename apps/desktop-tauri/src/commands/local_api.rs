@@ -28,7 +28,9 @@ use tokio::sync::Mutex;
 
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
-use crate::local_api::{self, ApiKeyMount, LocalApiStatus, StoreAuditSink};
+use crate::local_api::api_key_doors as key_doors;
+use crate::local_api::api_key_doors::{ApiKeyDto, CreatedApiKeyDto, KeyDoorError};
+use crate::local_api::{self, ApiKeyMount, LocalApiRotateResult, LocalApiStatus, StoreAuditSink};
 use crate::state::AppState;
 use kasirmu_core::permissions;
 
@@ -288,7 +290,7 @@ async fn run_set_port(
 async fn run_rotate_secret(
     state: &AppState,
     image_dir: PathBuf,
-) -> Result<LocalApiStatus, AppError> {
+) -> Result<LocalApiRotateResult, AppError> {
     let _op = state.local_api_op.lock().await;
 
     // Validate before mutating (same shape as the store switch): when
@@ -309,15 +311,15 @@ async fn run_rotate_secret(
         let revoked = local_api::rotate_secret(&db).map_err(AppError::Internal)?;
         (old, revoked.revoked_api_keys)
     };
-    // ADR-87 D5: the count the confirm copy names. The IPC return
-    // shape stays `LocalApiStatus` until the key UI slice (4C)
-    // carries it; until then the log is where the count surfaces.
+    // ADR-87 D5: the count the confirm copy names, carried in the
+    // IPC return (4C) and logged for the rollback path, whose Err
+    // cannot carry it.
     tracing::info!(revoked_api_keys, "secret rotated; keys revoked");
 
     // Running server still holds the OLD secret in its AppState —
     // restart it so the new key takes effect immediately; a restart
     // failure restores the old secret + old server.
-    restart_or_roll_back(state, image_dir, None, async {
+    let status = restart_or_roll_back(state, image_dir, None, async {
         // The secret rolls back; the key revocations do not. Rotation
         // is the compromise-recovery act — resurrecting keys the
         // operator just killed because a bind raced would undo the
@@ -328,7 +330,11 @@ async fn run_rotate_secret(
         kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
             .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))
     })
-    .await
+    .await?;
+    Ok(LocalApiRotateResult {
+        status,
+        revoked_api_keys: u32::try_from(revoked_api_keys).unwrap_or(u32::MAX),
+    })
 }
 
 /// Store selection. Logic body of the scoped command. `store_id` empty
@@ -505,6 +511,20 @@ async fn authorize_set_store_target(
     session: &kasirmu_core::session::SessionContext,
     store_id: &str,
 ) -> Result<(), AppError> {
+    authorize_store_target(state, session, store_id, permissions::SETTINGS_EDIT)
+        .await
+        .map(|_| ())
+}
+
+/// Branch-scope gate for a caller-supplied store target under
+/// `permission`; returns the resolved target (empty = primary).
+/// Shared by the served-store switch and the API-key doors.
+async fn authorize_store_target(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+    store_id: &str,
+    permission: &str,
+) -> Result<String, AppError> {
     let db = state.db.lock().await;
     let trimmed = store_id.trim();
     let target = if trimmed.is_empty() {
@@ -516,10 +536,11 @@ async fn authorize_set_store_target(
     require_permission_for_user_scoped(
         &store,
         &session.user_id,
-        permissions::SETTINGS_EDIT,
+        permission,
         Some(&target),
         Some(&session.type_key),
-    )
+    )?;
+    Ok(target)
 }
 
 /// Choose which store the local API serves. Empty string resets to the
@@ -568,8 +589,8 @@ async fn set_store_door(
 /// Rotate the per-install signing secret.
 ///
 /// Every previously minted token stops validating immediately, every
-/// live named API key is revoked (ADR-87 D5; the count is logged
-/// until the key UI carries it in the return shape), and the
+/// live named API key is revoked (ADR-87 D5; the revoked count is
+/// returned with the status), and the
 /// operator `X-Admin-Key` changes with it — the UI confirms this with
 /// the merchant before calling. A restart failure restores the old
 /// secret and server, but the key revocations stand. When the
@@ -589,7 +610,7 @@ pub async fn local_api_rotate_secret_scoped(
     session_token: String,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<LocalApiStatus, AppError> {
+) -> Result<LocalApiRotateResult, AppError> {
     // See local_api_set_enabled_scoped: the wrapper carries the visible gate
     // as well as the door body, because the registration sweep reads the
     // registered function's own body.
@@ -606,7 +627,7 @@ async fn rotate_secret_door(
     state: &AppState,
     token: &str,
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
-) -> Result<LocalApiStatus, AppError> {
+) -> Result<LocalApiRotateResult, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
     run_rotate_secret(state, image_dir()?).await
@@ -634,6 +655,272 @@ pub async fn local_api_mint_token_scoped(
         local_api::load_or_create_secret(&db).map_err(AppError::Internal)?
     };
     local_api::mint_token(&secret, &label, expiry_hours).map_err(AppError::Internal)
+}
+
+// ── Named API keys (ADR-87 D4/D5): IPC-only doors ──────────────────
+//
+// Mint/list/revoke live here and nowhere else — there is no HTTP
+// door, so a script holding the admin key cannot create a
+// persistent credential. Logic (presets, expiry, audit rows) is in
+// `kasirmu_local_api::api_key_doors`; these wrappers only gate:
+// `settings:edit` to create/revoke, `settings:read` to list, plus
+// the branch-scope check against the key's bound store (mirroring
+// `authorize_set_store_target`). Creation fails closed on audit:
+// the bound store is opened before minting, and an audit failure
+// revokes the just-created key rather than leaving an unaudited
+// live credential. Revocation is the opposite asymmetry — it is
+// never blocked by an audit failure (a compromised key must die
+// even if its store DB is broken); the failure is logged.
+
+fn key_err(e: KeyDoorError) -> AppError {
+    match e {
+        KeyDoorError::Invalid(m) => AppError::Invalid(m),
+        KeyDoorError::Internal(m) => AppError::Internal(m),
+    }
+}
+
+/// Authorize `permission` against the resolved target store
+/// (empty = primary) and require it to be a registered store.
+/// Permission refusal precedes the existence answer, so a
+/// branch-scoped caller cannot probe other branches.
+async fn resolve_key_store(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+    store_id: &str,
+    permission: &str,
+) -> Result<String, AppError> {
+    let target = authorize_store_target(state, session, store_id, permission).await?;
+    let db = state.db.lock().await;
+    if local_api::store_exists(&db, &target) {
+        Ok(target)
+    } else {
+        Err(AppError::Invalid(format!("unknown store: {target}")))
+    }
+}
+
+/// Best-effort audit into the bound store (revoke paths; creation
+/// uses the fail-closed inline form in `create_key_door`).
+async fn audit_key_best_effort(
+    state: &AppState,
+    actor: &str,
+    action: &str,
+    key: Option<&ApiKeyDto>,
+    store_id: &str,
+    revoked_count: Option<u32>,
+) {
+    let result = async {
+        let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id)
+            .map_err(|e| e.to_string())?;
+        let conn = conn.lock().await;
+        match (key, revoked_count) {
+            (Some(key), _) => key_doors::write_key_audit(&conn, actor, action, Some(key), None),
+            (None, Some(count)) => key_doors::write_revoke_all_audit(&conn, actor, store_id, count),
+            (None, None) => Ok(()),
+        }
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::error!(error = %e, action, "API key audit row failed; revocation stands");
+    }
+}
+
+/// Door body of `local_api_create_key_scoped`.
+#[allow(clippy::too_many_arguments)]
+async fn create_key_door(
+    state: &AppState,
+    token: &str,
+    name: &str,
+    store_id: &str,
+    preset: Option<String>,
+    permissions: Option<Vec<String>>,
+    never_expires: bool,
+) -> Result<CreatedApiKeyDto, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    // Preflight the audit home before minting (see section doc).
+    let (store_conn, _path) = local_api::open_api_store_connection(&state.db_manager, &target)
+        .map_err(AppError::Internal)?;
+    let created = {
+        let db = state.db.lock().await;
+        key_doors::create_key(
+            &db,
+            name,
+            &target,
+            preset.as_deref(),
+            permissions,
+            never_expires,
+            &session.user_id,
+            chrono::Utc::now(),
+        )
+        .map_err(key_err)?
+    };
+    let audit = {
+        let conn = store_conn.lock().await;
+        key_doors::write_key_audit(
+            &conn,
+            &session.user_id,
+            key_doors::ACTION_KEY_CREATE,
+            Some(&created.key),
+            None,
+        )
+    };
+    if let Err(e) = audit {
+        let db = state.db.lock().await;
+        let _ = key_doors::revoke_key(&db, &created.key.id, chrono::Utc::now());
+        return Err(AppError::Internal(format!(
+            "API key creation audit failed; key revoked: {e}"
+        )));
+    }
+    Ok(created)
+}
+
+/// Door body of `local_api_list_keys_scoped`.
+async fn list_keys_door(
+    state: &AppState,
+    token: &str,
+    store_id: &str,
+) -> Result<Vec<ApiKeyDto>, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
+    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+    let db = state.db.lock().await;
+    key_doors::list_keys(&db, &target).map_err(key_err)
+}
+
+/// Door body of `local_api_revoke_key_scoped`.
+async fn revoke_key_door(state: &AppState, token: &str, key_id: &str) -> Result<bool, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    let key = {
+        let db = state.db.lock().await;
+        key_doors::get_key(&db, key_id).map_err(key_err)?
+    };
+    let Some(key) = key else { return Ok(false) };
+    // Authorize against the bound store before mutating; no
+    // existence requirement — revoking a key whose store profile
+    // was deleted must stay possible.
+    authorize_store_target(state, &session, &key.store_id, permissions::SETTINGS_EDIT).await?;
+    let transitioned = {
+        let db = state.db.lock().await;
+        key_doors::revoke_key(&db, key_id, chrono::Utc::now()).map_err(key_err)?
+    };
+    if transitioned {
+        audit_key_best_effort(
+            state,
+            &session.user_id,
+            key_doors::ACTION_KEY_REVOKE,
+            Some(&key),
+            &key.store_id,
+            None,
+        )
+        .await;
+    }
+    Ok(transitioned)
+}
+
+/// Door body of `local_api_revoke_all_keys_scoped`.
+async fn revoke_all_keys_door(
+    state: &AppState,
+    token: &str,
+    store_id: &str,
+) -> Result<u32, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    let count = {
+        let db = state.db.lock().await;
+        key_doors::revoke_all_keys(&db, &target, chrono::Utc::now()).map_err(key_err)?
+    };
+    audit_key_best_effort(
+        state,
+        &session.user_id,
+        key_doors::ACTION_KEY_REVOKE_ALL,
+        None,
+        &target,
+        Some(count),
+    )
+    .await;
+    Ok(count)
+}
+
+/// Mint a named API key bound to one store (ADR-87 D4). Exactly
+/// one of `preset` (`terminal`/`dashboard`/`audit`) or an explicit
+/// `permissions` list from the mint allowlist; expiry defaults to
+/// 365 days unless `never_expires`. The plaintext is returned
+/// exactly once — lists never carry it or the hash.
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_arguments)]
+pub async fn local_api_create_key_scoped(
+    session_token: String,
+    name: String,
+    store_id: String,
+    preset: Option<String>,
+    permissions: Option<Vec<String>>,
+    never_expires: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<CreatedApiKeyDto, AppError> {
+    // Visible gate in the wrapper (see local_api_set_enabled_scoped).
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    create_key_door(
+        &state,
+        &session_token,
+        &name,
+        &store_id,
+        preset,
+        permissions,
+        never_expires,
+    )
+    .await
+}
+
+/// List named API keys bound to one store (metadata/prefix only).
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_list_keys_scoped(
+    session_token: String,
+    store_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ApiKeyDto>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
+    list_keys_door(&state, &session_token, &store_id).await
+}
+
+/// Revoke one named API key by id; returns whether this call
+/// transitioned a live key (unknown/already-revoked is `false`).
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_revoke_key_scoped(
+    session_token: String,
+    key_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, AppError> {
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    revoke_key_door(&state, &session_token, &key_id).await
+}
+
+/// Revoke every live named API key bound to one store; returns
+/// how many transitioned.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_revoke_all_keys_scoped(
+    session_token: String,
+    store_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<u32, AppError> {
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    revoke_all_keys_door(&state, &session_token, &store_id).await
 }
 
 #[cfg(test)]
