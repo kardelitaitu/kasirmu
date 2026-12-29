@@ -693,3 +693,289 @@ async fn owner_reads_lines_and_advances_one_through_the_tablet_doors() {
         .unwrap();
     assert_eq!(reread[0].item_status, "preparing", "the bump persisted");
 }
+
+// ── update_kds_order_items_scoped gates ─────────────────────────────
+//
+// The door delegates to the bridge (kds:update gate, instance
+// visibility, then core replacement), so these pin the tablet wiring:
+// a swapped view/update gate, a holder-liveness bypass, or an
+// existence oracle for another display's ticket would otherwise pass
+// this file while rewriting what the kitchen prepares.
+
+fn update_items_input(
+    id: &str,
+    items_summary: &str,
+    item_count: i64,
+    line_items: Option<Vec<kasirmu_core::CreateKdsLineItemInput>>,
+) -> kasirmu_core::UpdateKdsOrderItemsInput {
+    kasirmu_core::UpdateKdsOrderItemsInput {
+        id: id.into(),
+        items_summary: items_summary.into(),
+        item_count,
+        line_items,
+    }
+}
+
+fn ticket_summary_count(state: &AppState, order_id: &str) -> (String, i64) {
+    let store_db = state.db_manager.open_store("store-a").unwrap();
+    let db = store_db.lock().unwrap();
+    db.query_row(
+        "SELECT items_summary, item_count FROM kds_orders WHERE id = ?1",
+        [order_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn update_order_items_rejects_bogus_and_blank_tokens() {
+    let (state, _dir) = kds_state();
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let before = ticket_summary_count(&state, &order_id);
+    let app = mock_app(state);
+
+    for token in ["bad-token", "", "   "] {
+        let result = update_kds_order_items_scoped(
+            token.into(),
+            update_items_input(&order_id, "Burger, Fries", 2, None),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::InvalidSession)),
+            "{token:?}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_summary_count(&st, &order_id),
+        before,
+        "a refused update persists nothing"
+    );
+}
+
+#[tokio::test]
+async fn update_order_items_requires_update_not_view() {
+    // kds:view reads the queue but must not rewrite a ticket's items;
+    // that is kds:update work. A gate swap fails the denial below.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "tok", "user-viewer", "role-view");
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let before = ticket_summary_count(&state, &order_id);
+    let app = mock_app(state);
+
+    let listed = list_kds_orders_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1, "the viewer really can read the queue");
+
+    let result = update_kds_order_items_scoped(
+        "tok".into(),
+        update_items_input(&order_id, "Burger, Fries", 2, None),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "{result:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_summary_count(&st, &order_id),
+        before,
+        "a refused update persists nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_update_order_items() {
+    // Both holders carry the owner role, so the denial must come from
+    // holder liveness, not grants. The trashed holder is still
+    // is_active = 1: an is_active-only gate would let a removed holder
+    // keep rewriting kitchen tickets.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let before = ticket_summary_count(&state, &order_id);
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let result = update_kds_order_items_scoped(
+            token.into(),
+            update_items_input(&order_id, "Burger, Fries", 2, None),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{token}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_summary_count(&st, &order_id), before);
+}
+
+#[tokio::test]
+async fn update_order_items_unknown_and_other_instance_are_not_found() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    // A real ticket targeted at a DIFFERENT display: updating it must
+    // answer the same NotFound kind as an id that does not exist at
+    // all (no existence oracle, ADR #7), and its items must not move.
+    let other_order_id = {
+        let store_db = state.db_manager.open_store("store-a").unwrap();
+        let db = store_db.lock().unwrap();
+        let s = Store::new(&db);
+        s.create_kds_order_routed(
+            kasirmu_core::CreateKdsOrderInput {
+                sale_id: "sale-kds-t1".into(),
+                store_id: Some("store-a".into()),
+                items_summary: "Burger".into(),
+                item_count: 1,
+                kitchen_zone: Some("grill".into()),
+                notes: String::new(),
+                table_number: None,
+                priority: false,
+            },
+            Some("kds-other"),
+        )
+        .unwrap()
+        .id
+    };
+    let before = ticket_summary_count(&state, &other_order_id);
+    let app = mock_app(state);
+
+    for order_id in ["order-nope", other_order_id.as_str()] {
+        let result = update_kds_order_items_scoped(
+            "tok".into(),
+            update_items_input(order_id, "Burger, Fries", 2, None),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                    ..
+                })
+            ),
+            "{order_id}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_summary_count(&st, &other_order_id),
+        before,
+        "another display's ticket must not be rewritten"
+    );
+}
+
+#[tokio::test]
+async fn owner_updates_order_items_and_the_replacement_persists() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    // Structured replacement: summary/count are re-derived from the
+    // lines, so the summary/count inputs below are deliberately not
+    // the values that must land.
+    let updated = update_kds_order_items_scoped(
+        "tok".into(),
+        update_items_input(
+            &order_id,
+            "ignored",
+            99,
+            Some(vec![
+                kasirmu_core::CreateKdsLineItemInput {
+                    sku: "BURGER".into(),
+                    display_name: "Burger".into(),
+                    qty: 2,
+                    course: Some("main".into()),
+                    modifiers: vec![],
+                },
+                kasirmu_core::CreateKdsLineItemInput {
+                    sku: "FRIES".into(),
+                    display_name: "Fries".into(),
+                    qty: 1,
+                    course: Some("side".into()),
+                    modifiers: vec![],
+                },
+            ]),
+        ),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.id, order_id);
+    assert_eq!(updated.items_summary, "Burger x2, Fries");
+    assert_eq!(updated.item_count, 3);
+
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_summary_count(&st, &order_id),
+        ("Burger x2, Fries".to_string(), 3),
+        "the derived summary/count persisted, not just returned"
+    );
+    let lines = get_kds_order_lines_scoped("tok".into(), order_id, app.state())
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 2, "the original line was replaced");
+    assert!(lines.iter().all(|line| line.item_status == "pending"));
+}
+
+#[tokio::test]
+async fn update_order_items_rejects_invalid_input_and_persists_nothing() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let (order_id, line_id) = seed_ticket_with_line(&state);
+    let before = ticket_summary_count(&state, &order_id);
+    let app = mock_app(state);
+
+    // Empty structured replacement, blank legacy summary, and a
+    // non-positive legacy count are each refused as Validation —
+    // none may blank or zero the ticket the kitchen is working from.
+    for input in [
+        update_items_input(&order_id, "Burger", 1, Some(vec![])),
+        update_items_input(&order_id, "   ", 1, None),
+        update_items_input(&order_id, "Burger", 0, None),
+        update_items_input(&order_id, "Burger", -2, None),
+    ] {
+        let result = update_kds_order_items_scoped("tok".into(), input, app.state()).await;
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        let st = app.state::<AppState>();
+        assert_eq!(ticket_summary_count(&st, &order_id), before);
+        assert_eq!(
+            line_status(&st, &line_id),
+            "pending",
+            "the existing line survives a refused replacement"
+        );
+    }
+}
