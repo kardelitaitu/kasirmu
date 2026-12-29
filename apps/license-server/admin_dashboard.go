@@ -285,6 +285,20 @@ func handleAdminActivate(app core.App) func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
 			return nil
 		}
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin renew/tier-override
+		// hold, and fetch the tenant row only under it: this
+		// handler saves the whole record, so fetching outside the
+		// lock let a concurrent tenant-row write (contact edit,
+		// region move, grant status flip) land between fetch and
+		// save and be overwritten by the stale snapshot. Unlike
+		// renew/tier-override, which fetch the tenant first but
+		// only use its id, the tenant row itself is the record
+		// saved here, so the lock is taken on the path id first;
+		// the sharded lock allocates nothing for a nonexistent id.
+		unlock := tenantLocks.lock(e.Request.PathValue("id"))
+		defer unlock()
+
 		tenant, err := app.FindRecordById("tenants", e.Request.PathValue("id"))
 		if err != nil {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
@@ -448,6 +462,20 @@ func handleAdminRevoke(app core.App) func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
 			return nil
 		}
+		// Serialize on the per-tenant lock and fetch the tenant
+		// row only under it, as in handleAdminActivate above:
+		// this handler saves the whole record, so an unlocked
+		// fetch let a concurrent tenant-row write be overwritten
+		// by the stale snapshot. The session/exchange-code drops
+		// below stay inside the lock so a concurrent reactivation
+		// (which now takes the same lock) cannot interleave
+		// between the revoked save and the drops and have its
+		// fresh sessions/codes killed — or, read the other way,
+		// slip a session in after the drops but before the
+		// revocation is the settled state.
+		unlock := tenantLocks.lock(e.Request.PathValue("id"))
+		defer unlock()
+
 		tenant, err := app.FindRecordById("tenants", e.Request.PathValue("id"))
 		if err != nil {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
