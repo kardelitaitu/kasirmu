@@ -251,10 +251,15 @@ fn first_seen_observer_invokes_once_per_unseen_key() {
         "the same device reconnecting must not re-invoke"
     );
     assert!(observer.observe(&[2u8; 32], "192.168.1.51:1"));
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // A key whose hex carries a-f letters: the callback hex is the
+    // lowercase form the pending/pin lists store and compare, so an
+    // uppercased report would not match the pinned identity.
+    assert!(observer.observe(&[0xabu8; 32], "192.168.1.52:1"));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     let seen = seen_keys.lock().unwrap();
     assert_eq!(seen[0], (key_hex(1), "192.168.1.50:1".to_string()));
     assert_eq!(seen[1].0, key_hex(2));
+    assert_eq!(seen[2], (key_hex(0xab), "192.168.1.52:1".to_string()));
 }
 
 #[test]
