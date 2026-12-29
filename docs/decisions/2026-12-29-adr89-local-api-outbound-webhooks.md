@@ -2,7 +2,7 @@
 num: 89
 area: api
 title: "ADR-89: Local API outbound webhooks — consented push from the desktop, captured in the mutation transaction"
-status: ACCEPTED (2026-12-29) — the owner queued Phase 3 (LAN exposure and webhooks) after ADR-87 Phase 1+2 landed, and the defaults in this record were presented without objection; partially implemented 2026-12-29/30 — registry schema (`webhook_endpoints_local`, global-DB authoritative), sealed `whsec_` secret family, credential stripping, destination shape validation, door service and the D9 tier cap (Pro 5, Premium/Enterprise 20 active endpoints per store, fail-closed) have landed; capture schema (`webhook_events`/`webhook_deliveries`) and originator capture seats landed 2026-12-30; sender and delivery engine landed 2026-12-30 (per-send destination resolve/classify/pin, `t=,v1=` signing, fan-out/leases/backoff/dead-letter/requeue, real service-layer ping, cloud classifier shared from foundation) and the EXTENDING §7.7 receiver contract is documented — but desktop daemon spawn, Settings UI wiring and IPC ping-door wiring have not landed, so a stock install does not deliver local webhooks yet and captured events accumulate undelivered; the tier default in D9 remains a commercial default the owner may veto
+status: ACCEPTED (2026-12-29) — the owner queued Phase 3 (LAN exposure and webhooks) after ADR-87 Phase 1+2 landed, and the defaults in this record were presented without objection; implemented 2026-12-29/30 — registry schema (`webhook_endpoints_local`, global-DB authoritative), sealed `whsec_` secret family, credential stripping, destination shape validation, door service and the D9 tier cap (Pro 5, Premium/Enterprise 20 active endpoints per store, fail-closed) have landed; capture schema (`webhook_events`/`webhook_deliveries`) and originator capture seats landed 2026-12-30; sender and delivery engine landed 2026-12-30 (per-send destination resolve/classify/pin, `t=,v1=` signing, fan-out/leases/backoff/dead-letter/requeue, real service-layer ping, cloud classifier shared from foundation) and the EXTENDING §7.7 receiver contract is documented; desktop daemon spawn, the real IPC ping door and the delivery-log/requeue doors landed 2026-12-30 (backend `8ec6e4341`/`23453d29b`/`56b1673b5`) — `setup_local_api::configure` spawns the delivery daemon unconditionally, it drains on boot and then polls every 15 s (poll-only latency: capture has no notify seam into the shell), so a stock install delivers captured events; the Settings webhook panel with delivery log landed 2026-12-30 (UI `a585b1f36`/`4382aed02`); the tier default in D9 remains a commercial default the owner may veto
 ---
 
 # ADR-89: Local API outbound webhooks
@@ -10,14 +10,20 @@ status: ACCEPTED (2026-12-29) — the owner queued Phase 3 (LAN exposure and web
 **Status:** ACCEPTED (2026-12-29) — the owner queued Phase 3 on 2026-12-29, after ADR-87
 Phase 1+2 (scoped read/write integration surface) landed and was verified the same day.
 The defaults below were presented as the Phase 3 webhook plan and taken without objection;
-this record is that decision. Implementation is in progress: the registry, sealed-secret
+this record is that decision. Implementation landed 2026-12-29/30: the registry, sealed-secret
 family, destination validation, door service and tier cap landed 2026-12-29/30; capture
 schema and originator seats landed 2026-12-30; sender and delivery engine landed
 2026-12-30 (per-send SSRF vetting, timestamped signing, fan-out with leases,
 backoff, dead-letter and requeue, real service-layer ping) and the receiver
-contract is documented in EXTENDING section 7.7. Desktop daemon spawn, Settings
-UI wiring and IPC ping-door wiring have not landed, so a stock install still
-delivers nothing and captured events accumulate undelivered.
+contract is documented in EXTENDING section 7.7. Desktop daemon spawn, the
+real IPC ping door and the delivery-log/requeue doors landed 2026-12-30
+(backend `8ec6e4341`, `23453d29b`, `56b1673b5`), as did the Settings webhook
+panel with delivery log (UI `a585b1f36`, `4382aed02`).
+`setup_local_api::configure` spawns the delivery daemon unconditionally —
+independent of both local-API listener toggles — it drains on boot, then
+polls every 15 seconds; capture has no notify seam into the shell, so
+delivery latency after a sale is poll-bound, and a stock install delivers
+captured events.
 Capture runs inside the money mutation's transaction, so a capture failure other than
 the exactly-once conflict rolls the sale/void/refund back with it. The one default that is commercial
 rather than technical — tier gating and endpoint caps in D9 — remains flagged as vetoable
