@@ -18232,3 +18232,58 @@ even though the test drives it. The 15 real lines are the settings-read and
 persistence refusals, the poisoned tracker, the non-lease event arm, the Full
 outcome and the invalid-key refusal.
 
+## Round 359 — the two daemon sweeps and their failure arms (2026-12-30)
+
+`setup_daemons.rs` was the largest untouched dark mass in the shell after the
+LAN round: 1,050 lines around `configure(&mut tauri::App)`, with two helpers
+already extracted for testability and never driven. `sweep_expired_sessions`
+(:74-107) prunes the in-memory session store and treats a poisoned lock as a
+skipped cycle; `sweep_kds_health` (:112-136) walks every open store database,
+marks devices silent past 30 s as stale, deactivates devices stale past 24 h,
+and prunes terminal-state KDS orders past 30 days. Six cases appended to
+`apps/desktop-tauri/src/setup_daemons_tests.rs` (10 -> 16 green):
+
+**The session sweep.** `sweep_expired_sessions_prunes_only_the_expired_ones`
+(one timed-out session goes, a live one and a no-TTL "until sign-out" session
+stay, and a second cycle over the clean store reports 0 rather than a phantom
+count); `sweep_expired_sessions_treats_a_poisoned_store_as_a_skipped_cycle` (a
+panicking writer under the write guard poisons the lock, the next cycle must log
+and skip rather than unwrap and kill the task for the life of the process).
+
+**The KDS sweep.** `kds_health_marks_silent_devices_stale_then_deactivates_them`
+drives the whole 24-hour lifecycle in one test: a device silent since 2020 goes
+connected -> stale on the first sweep while a device that just pinged and one
+that never connected are untouched; backdating `updated_at` by a day then makes
+the second sweep set `is_active = 0`.
+`kds_health_prunes_only_terminal_orders_past_the_retention_window` proves the
+retention judgement is status-aware — a three-month-old served ticket goes with
+its line items, while a same-aged pending ticket (still someone's work) and a
+fresh ready ticket stay.
+
+**The two failure arms.** `kds_health_logs_a_store_whose_kds_tables_are_gone_and_sweeps_the_next`
+drops `kds_devices` and `kds_orders` from one store db: mark-stale,
+deactivate and cleanup each log and the loop still transitions the silent
+device in the next store. `kds_health_skips_a_store_whose_connection_lock_is_poisoned`
+poisons one store's cached `Arc<Mutex<Connection>>` the same way and proves the
+sweep reaches the store after it.
+
+**Measured (filtered llvm-cov, same module harness both sides):** before, with
+only the ten pre-existing cases selected, `setup_daemons.rs` was 35/255 = 13.7%;
+after, with all sixteen, **74/255 = 29.0%** (+39 lines closed, zero newly dark).
+The remaining dark under line 140 is the Wry wall (`configure` at :138 onward).
+
+**One dead arm, recorded rather than chased.** The `Err` arm of
+`db_manager.open_store(&store_id)` inside `sweep_kds_health` (:115-116) cannot
+be reached from the daemon: `open_store_ids()` lists only CACHED stores, and the
+cache fast path returns the `Arc` without reopening the file, so a store the
+sweep can see is a store that just opened successfully. Lines :119-120 (poisoned
+store lock) are the arm a test can still produce, and now does.
+
+**Trap banked.** The store database enforces foreign keys: `kds_orders.sale_id`
+references `sales(id)`, so a KDS fixture that inserts orders without the sale
+row dies with `FOREIGN KEY constraint failed` (extended_code 787) — insert
+`sales` first, as the command-level KDS tests do. And the dark-line tally itself
+has a sharp edge: in the llvm-cov JSON segment tuple `[line, col, count,
+has_count, is_region_entry, is_gap_region]`, a line is covered iff some segment
+WITH `has_count` true carries a positive count; filtering on `seg[3]` the wrong
+way round reports every covered line as dark.
