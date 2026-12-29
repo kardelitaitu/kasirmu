@@ -621,7 +621,7 @@ fn the_gate_error_adapter_preserves_the_core_refusal_reason() {
     );
 
     let invalid = map_gate_error(CoreError::Validation {
-        field: "permission".into(),
+        field: "permission",
         message: "unknown permission key".into(),
     });
     // A core validation keeps its typed sub-discriminator; only BridgeError
