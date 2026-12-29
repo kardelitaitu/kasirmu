@@ -167,7 +167,7 @@ pub async fn open_shift_scoped(
     args: &OpenShiftScopedArgs,
 ) -> Result<ShiftDto, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SHIFTS_OPEN)
+    ctx.require_permission_live(&session, permissions::SHIFTS_OPEN)
         .await?;
 
     let db = conn
@@ -202,7 +202,7 @@ pub async fn close_shift_scoped(
     validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SHIFTS_CLOSE)
+    ctx.require_permission_live(&session, permissions::SHIFTS_CLOSE)
         .await?;
 
     let db = conn
@@ -387,7 +387,7 @@ pub async fn list_shifts_scoped(
 ) -> Result<Vec<ShiftDto>, BridgeError> {
     // F-017: cross-shift visibility is manager-tier data.
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::SHIFTS_VIEW_ANY)
+    ctx.require_permission_live(&session, permissions::SHIFTS_VIEW_ANY)
         .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
@@ -421,7 +421,7 @@ pub async fn get_shift_scoped(
 
     // F-017: enforce per-domain permission on this scoped command.
 
-    ctx.require_session_permission(&session, permissions::SHIFTS_VIEW_ANY)
+    ctx.require_permission_live(&session, permissions::SHIFTS_VIEW_ANY)
         .await?;
     let db = conn
         .lock()
@@ -456,7 +456,7 @@ pub async fn create_cash_payout_scoped(
 
     // F-017: enforce per-domain permission on this scoped command.
 
-    ctx.require_session_permission(&session, permissions::PAYMENTS_CASH)
+    ctx.require_permission_live(&session, permissions::PAYMENTS_CASH)
         .await?;
     let db = conn
         .lock()
@@ -488,7 +488,7 @@ pub async fn get_shift_report_scoped(
 
     // F-017: enforce per-domain permission on this scoped command.
 
-    ctx.require_session_permission(&session, permissions::SHIFTS_VIEW_ANY)
+    ctx.require_permission_live(&session, permissions::SHIFTS_VIEW_ANY)
         .await?;
     let db = conn
         .lock()
@@ -564,7 +564,7 @@ pub async fn get_shift_expected_cash_scoped(
     validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SHIFTS_CLOSE)
+    ctx.require_permission_live(&session, permissions::SHIFTS_CLOSE)
         .await?;
 
     let db = conn

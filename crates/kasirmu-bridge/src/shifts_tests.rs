@@ -1042,3 +1042,267 @@ async fn active_shift_read_never_leaks_another_users_open_shift() {
     assert_eq!(own.user_id, opened.user_id);
     assert_eq!(own.opening_balance_minor, 777_001);
 }
+
+// ── live-roster gate: trashed-but-active holders ───────────────────
+
+/// Trashing sets `deleted_at` but leaves `is_active = 1`; the
+/// permission gate checks `is_active` only and `resolve_session`
+/// revalidation skips a token's first resolve. A trashed holder could
+/// therefore open/close shifts, record cash payouts, and read every
+/// shift report on first use. Every gated shift door must refuse
+/// directly, persist nothing, and admit the same holders once
+/// restored live; deactivated holders refuse too.
+#[tokio::test]
+async fn shift_doors_refuse_trashed_but_active_and_deactivated_holders() {
+    let bridge = TestBridge::new();
+    let open_token = bridge.token_granting(permissions::SHIFTS_OPEN).await;
+    let close_token = bridge.token_granting(permissions::SHIFTS_CLOSE).await;
+    let view_token = bridge.token_granting(permissions::SHIFTS_VIEW_ANY).await;
+    let cash_token = bridge.token_granting(permissions::PAYMENTS_CASH).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let guard = conn.lock().unwrap();
+        guard
+            .execute(
+                "INSERT INTO shifts (id, user_id, opening_balance_minor, status, \
+                 opened_at, created_at, updated_at) VALUES ('live-gate-shift', \
+                 'live-gate-opener', 10000, 'open', '2026-12-29T00:00:00.000Z', \
+                 '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+    }
+    let ctx = bridge.ctx();
+
+    async fn every_door(
+        ctx: &BridgeCtx<'_>,
+        open: &str,
+        close: &str,
+        view: &str,
+        cash: &str,
+    ) -> Vec<(&'static str, Result<(), BridgeError>)> {
+        vec![
+            (
+                "open_shift",
+                open_shift_scoped(
+                    ctx,
+                    open,
+                    &OpenShiftScopedArgs {
+                        terminal_id: None,
+                        opening_balance_minor: 5000,
+                    },
+                )
+                .await
+                .map(|_| ()),
+            ),
+            (
+                "create_cash_payout",
+                create_cash_payout_scoped(
+                    ctx,
+                    &CreateCashPayoutArgs {
+                        shift_id: "live-gate-shift".into(),
+                        amount_minor: 2500,
+                        reason: "live gate probe".into(),
+                    },
+                    cash,
+                )
+                .await
+                .map(|_| ()),
+            ),
+            (
+                "get_shift_expected_cash",
+                get_shift_expected_cash_scoped(
+                    ctx,
+                    close,
+                    &GetShiftExpectedCashArgs {
+                        id: "live-gate-shift".into(),
+                    },
+                )
+                .await
+                .map(|_| ()),
+            ),
+            (
+                "list_shifts",
+                list_shifts_scoped(ctx, view).await.map(|_| ()),
+            ),
+            (
+                "get_shift",
+                get_shift_scoped(ctx, "live-gate-shift", view)
+                    .await
+                    .map(|_| ()),
+            ),
+            (
+                "get_shift_report",
+                get_shift_report_scoped(ctx, "live-gate-shift", view)
+                    .await
+                    .map(|_| ()),
+            ),
+            (
+                "close_shift",
+                close_shift_scoped(
+                    ctx,
+                    close,
+                    &CloseShiftScopedArgs {
+                        id: "live-gate-shift".into(),
+                        closing_balance_minor: 10000,
+                        notes: None,
+                    },
+                )
+                .await
+                .map(|_| ()),
+            ),
+        ]
+    }
+
+    let counts = |bridge: &TestBridge| -> (i64, i64, String) {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let guard = conn.lock().unwrap();
+        let shifts: i64 = guard
+            .query_row("SELECT COUNT(*) FROM shifts", [], |r| r.get(0))
+            .unwrap();
+        let payouts: i64 = guard
+            .query_row("SELECT COUNT(*) FROM cash_payouts", [], |r| r.get(0))
+            .unwrap();
+        let status: String = guard
+            .query_row(
+                "SELECT status FROM shifts WHERE id = 'live-gate-shift'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (shifts, payouts, status)
+    };
+
+    // Trash all four holders BEFORE any token is resolved: first
+    // resolve skips revalidation by design, so only a direct live
+    // read refuses.
+    {
+        let global = ctx.lock_global().await;
+        let trashed = global
+            .execute(
+                "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z' \
+                 WHERE (id LIKE 'user-pin-shifts:%' \
+                 OR id = 'user-pin-payments:cash') AND is_active = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(trashed, 4, "all holders trashed, still active");
+    }
+    for (door, result) in
+        every_door(&ctx, &open_token, &close_token, &view_token, &cash_token).await
+    {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door} must refuse a trashed-but-active holder: {result:?}"
+        );
+    }
+    assert_eq!(
+        counts(&bridge),
+        (1, 0, "open".to_string()),
+        "no shift opened, no cash moved, seeded shift untouched"
+    );
+
+    // Deactivated (restored from trash, is_active = 0) also refuses.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET deleted_at = NULL, is_active = 0 \
+                 WHERE id LIKE 'user-pin-shifts:%' \
+                 OR id = 'user-pin-payments:cash'",
+                [],
+            )
+            .unwrap();
+    }
+    for (door, result) in
+        every_door(&ctx, &open_token, &close_token, &view_token, &cash_token).await
+    {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door} must refuse a deactivated holder: {result:?}"
+        );
+    }
+    assert_eq!(counts(&bridge), (1, 0, "open".to_string()));
+
+    // Live control: the same holders, restored, work every door.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET is_active = 1 \
+                 WHERE id LIKE 'user-pin-shifts:%' \
+                 OR id = 'user-pin-payments:cash'",
+                [],
+            )
+            .unwrap();
+    }
+    let opened = open_shift_scoped(
+        &ctx,
+        &open_token,
+        &OpenShiftScopedArgs {
+            terminal_id: None,
+            opening_balance_minor: 5000,
+        },
+    )
+    .await
+    .expect("live holder opens");
+    assert_eq!(opened.status, "open");
+    let payout = create_cash_payout_scoped(
+        &ctx,
+        &CreateCashPayoutArgs {
+            shift_id: "live-gate-shift".into(),
+            amount_minor: 2500,
+            reason: "live gate probe".into(),
+        },
+        &cash_token,
+    )
+    .await
+    .expect("live holder records cash payout");
+    assert_eq!(payout.amount_minor, 2500);
+    let expectation = get_shift_expected_cash_scoped(
+        &ctx,
+        &close_token,
+        &GetShiftExpectedCashArgs {
+            id: "live-gate-shift".into(),
+        },
+    )
+    .await
+    .expect("live holder reads drawer expectation");
+    assert_eq!(expectation.expected_cash_minor, 7500);
+    assert_eq!(
+        list_shifts_scoped(&ctx, &view_token)
+            .await
+            .expect("live holder lists")
+            .len(),
+        2
+    );
+    assert_eq!(
+        get_shift_scoped(&ctx, "live-gate-shift", &view_token)
+            .await
+            .expect("live holder gets")
+            .expect("seeded shift present")
+            .id,
+        "live-gate-shift"
+    );
+    assert_eq!(
+        get_shift_report_scoped(&ctx, "live-gate-shift", &view_token)
+            .await
+            .expect("live holder reports")
+            .cash_payouts
+            .len(),
+        1
+    );
+    let closed = close_shift_scoped(
+        &ctx,
+        &close_token,
+        &CloseShiftScopedArgs {
+            id: "live-gate-shift".into(),
+            closing_balance_minor: 7500,
+            notes: None,
+        },
+    )
+    .await
+    .expect("live holder closes");
+    assert_eq!(closed.status, "closed");
+    assert_eq!(counts(&bridge), (2, 1, "closed".to_string()));
+}
