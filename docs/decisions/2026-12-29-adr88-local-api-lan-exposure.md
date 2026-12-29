@@ -23,7 +23,24 @@ fingerprint are the anchor's, the anchor key is never persisted, the
 leaf carries the bind/`kasirmu.local` SANs; legacy single-block rows
 still load/serve with rotation as the remedy), and the integrator
 recipes were run verbatim end to end. Remaining: Slice 7 discovery
-(optional, separable, not landed — no mDNS advertiser exists yet). Implemented refusals answer `429
+(optional, separable, not landed — no mDNS advertiser exists yet).
+Final verification (2026-12-30, clean external worktree at `bdf1c2511`):
+`kasirmu-api` nextest 826 passed / 5 skipped, `kasirmu-local-api` nextest
+218 passed / 0 skipped, desktop `local_api`/`webhook` scoped nextest 89/89
+(clean-HEAD desktop test compilation is blocked by unrelated daemon-sweep
+test references whose functions exist only in uncommitted work from
+another lane; the scoped run used that one file plus a `ui/dist` link), UI
+`LocalApiSection` + `LocalApiWebhooksPanel` 57/57. Per-crate coverage,
+twice each: `kasirmu-api` 93.55% / 93.68% lines against floor 92.6 (the
+14-line delta is nondeterminism in `sales.rs`); `kasirmu-local-api` 86.52%
+twice identical against floor 93.3, rising to 90.33% with the desktop
+suite included — the floor is not met on these measures, was not lowered,
+and the canonical workspace coverage pair remains owed (desktop compile
+break above, plus load). Residuals: Slice 7 discovery unlanded; identities
+generated before the anchor/leaf fix need rotation before recipe pairing
+works; the Settings LAN panel is visually unverified; an
+`await_audit_writers` counter leak can hang plain `cargo test` in
+`kasirmu-local-api` (nextest process isolation masks it). Implemented refusals answer `429
 rate_limited` with `Retry-After` when shed and `403 lan_tier_required` below the
 D10 tier; failure summaries flush on a 15 s timer in the listener. One default is explicitly commercial and remains vetoable before it
 is built into UI copy or pricing pages: the tier split in D10.

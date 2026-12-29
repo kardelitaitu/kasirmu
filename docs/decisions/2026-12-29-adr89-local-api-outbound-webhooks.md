@@ -28,6 +28,25 @@ Capture runs inside the money mutation's transaction, so a capture failure other
 the exactly-once conflict rolls the sale/void/refund back with it. The one default that is commercial
 rather than technical — tier gating and endpoint caps in D9 — remains flagged as vetoable
 by the owner; vetoing it changes D9 only.
+Final verification (2026-12-30, clean external worktree at `bdf1c2511`):
+`kasirmu-api` nextest 826 passed / 5 skipped, `kasirmu-local-api` nextest
+218 passed / 0 skipped (including the ADR-89 end-to-end fan-out suite),
+desktop `local_api`/`webhook` scoped nextest 89/89 (clean-HEAD desktop
+test compilation is blocked by unrelated daemon-sweep test references;
+the scoped run used that one uncommitted file plus a `ui/dist` link), UI
+`LocalApiSection` + `LocalApiWebhooksPanel` 57/57. Per-crate coverage,
+twice each: `kasirmu-api` 93.55% / 93.68% lines against floor 92.6;
+`kasirmu-local-api` 86.52% twice identical against floor 93.3, 90.33%
+with the desktop suite included — floor not met on these measures, not
+lowered, canonical workspace pair owed. Residuals: events captured in the
+15 s poll window after an endpoint is disabled can still fan out on
+re-enable (D4 no-backfill needs a watermark migration to close fully);
+the envelope `store_id` can read `"default"` when neither the sale row nor
+a primary location names a store; delete-cancel can leave a stale
+delivery row; only delivered rows prune (30 days) — `dead_letter` /
+`cancelled` retention is unimplemented; delivery latency is poll-bound at
+15 s; daemon boot drain is not live-verified in a stock install; the
+Settings webhook panel is visually unverified.
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api and desktop-shell lanes own enforcement
 **Related:** ADR-87 (scoped integration surface; Phase 3 was explicitly left undecided
