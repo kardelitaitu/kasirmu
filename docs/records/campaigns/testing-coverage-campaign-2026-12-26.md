@@ -18726,3 +18726,15 @@ Continuing from round 370's residue list: the reachable dark lines outside the w
 Measured on a same-filter pair (`-- 'local_api_webhooks'`, `clean --profraw-only` before each run): `commands/local_api_webhooks.rs` **567/588 = 96.43% -> 573/588 = 97.45%** (+6, zero newly dark).
 
 **Trap banked — a hang that looked like a slow build.** The first run of the trio sat silent for six minutes with the output piped to `tail`, so it read as "still compiling". It was a **deadlock in the test itself**: two `state.db.lock().await` guards in ONE `vec![]` expression — temporaries live to the end of the statement, so the second `lock()` waited on the first forever. `tokio::sync::Mutex` is not reentrant, and no timeout exists, so the only signal was the missing output. Fix: take the guard once in a block and bind the two values. When a suite goes silent, check for a second lock on the same mutex before assuming the build is slow (and never pipe a probe through `tail` if you need to tell hang from compile).
+### Round 372 — the reused pairing and the legacy-id fallback (2026-12-30)
+
+The corrected ranking's residue list was narrowed further this round: `sync_bootstrap.rs` still had two unentered decision points — the **reuse** arm (a stored pairing whose row still resolves) and the **mirror-failure** arm (a device the global `terminals` table refuses to accept).
+
+**Two cases** (`3a1709f96`, 22 -> 24 tests in the module), driven by a new `spawn_recording_server` helper that records request PATHS and the registration body and stops on an idle timeout (the reuse case makes two calls, the fallback three):
+
+* `a_stored_pairing_that_still_resolves_is_reused_without_registering` — settings carry a pairing whose id IS a live `terminals.id`; assertions: `/api/v1/terminals` was **never** called, the mint still ran, the stored id and secret survive untouched, and the table still holds exactly one row. This is the arm that ships the stored secret straight to the mint.
+* `an_unmirrorable_device_pairs_under_the_legacy_uuid` — a `BEFORE INSERT ... RAISE(ABORT)` trigger blocks the mirror, so the bootstrap cannot name a row; it must fall back to the persisted legacy pairing id. Assertions: the registration body carries a 32-hex id that is not the hostname, the `terminals` table stays empty, and the server's secret is still stored.
+
+Measured on a same-filter pair (`-- 'sync_bootstrap'`, `clean --profraw-only` before each): `sync_bootstrap.rs` **187/202 = 92.57% -> 192/202 = 95.05%** (+5, zero newly dark).
+
+**Fixture note:** `kasirmu_bridge::health::get_device_id()` must be read before the trigger is installed (the fixture's own resolve has to answer `None` first), and `legacy_pairing_id` produces **32 hex characters**, not a dashed UUID — the first draft asserted 36 and failed loudly.
