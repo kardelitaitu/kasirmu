@@ -17665,3 +17665,28 @@ Everything left in the file is the #[tauri::command] decorators.
 /Volumes/External/kasirmu-tmp/rep70.json.
 
 Commit: test(coverage): drive the reports scope adapter.
+
+## Round 336 - the two sync probe doors, and a metric correction
+
+Goal round 71. commands/sync.rs measured 156/193 (80.8%). Its doors were already driven, but the two PROBE doors - test_sync_connection (pre-session pill) and test_sync_connection_scoped - had never run.
+
+### What landed: 156/193 -> 175/193 (90.7%), 11/11 green (+2 cases, +19 lines)
+
+1. Both probes answer a REFUSED target without hanging: with the saved URL pinned to http://127.0.0.1:1 the unscoped door (no session at all) and the scoped twin both answer a PingResult with ok false and a non-empty status line.
+2. The scoped probe enforces sync:manage BEFORE any egress: a reports:view session is PermissionDenied, a ghost token is InvalidSession.
+
+The 18 remaining lines are 14 #[tauri::command] decorators, the PG daemon stop-grace error arm (unreachable in-process: stop() only reports false when a worker fails to exit inside its grace period) and the pg_sync_start "already running" arm's sibling lines.
+
+### The first draft measured this machine, not the door
+
+The original case asserted "a fresh install has nothing listening on the local default" and FAILED with PingResult { ok: true, status: "Connected (1056ms)" } - because a developer's dev server was serving 127.0.0.1:3099 on this host. An assertion that depends on the absence of someone else's process is not a test of the door; the fixture now PINS both the global and the store settings to a refused port, so the refusal is deterministic.
+
+### METRIC CORRECTION - the "dark line" counts in earlier rounds were inflated
+
+Several rounds' narrative quoted dark-line counts dumped from raw llvm segments. A segment list includes region boundaries and gap regions whose count is 0 inside otherwise-covered lines, so those counts overstate the uncovered set by roughly 2-3x: authz.rs was described as having 25 dark lines when its honest uncovered-line count is 8. The per-file PERCENTAGES in this log are unaffected - they came from summary.lines throughout - but the prose line counts were not. From this round the honest measure is: a line is covered if ANY counted segment on it has count > 0.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/sync71b.json.
+
+Commit: test(coverage): drive the two sync probe doors.

@@ -434,3 +434,58 @@ async fn an_unconfigured_store_answers_every_sync_door_without_a_server() {
         "a decision with nowhere to send it records nothing and says so with false"
     );
 }
+
+#[tokio::test]
+async fn both_probe_doors_answer_a_refused_target_without_hanging() {
+    let (state, _temp_dir) = sync_state();
+    // Pin the target to a REFUSED port: the local default may be served by a
+    // developer's own dev server, so asserting "not ok" against the fallback
+    // would measure this machine, not the door.
+    {
+        let conn = state.db.lock().await;
+        platform_core::settings::Settings::set_sync_server_url(&conn, "http://127.0.0.1:1")
+            .unwrap();
+    }
+    {
+        let store = state.db_manager.open_store(STORE).unwrap();
+        let db = store.lock().unwrap();
+        platform_core::settings::Settings::set_sync_server_url(&db, "http://127.0.0.1:1").unwrap();
+    }
+    let app = mock_app(state);
+    let t = SYNC_TOKEN.to_string();
+
+    // The UNSCOPED probe takes no session at all: it is the pre-session pill,
+    // so it must answer from the saved settings and never hang.
+    let unscoped = ok(
+        "test_sync_connection",
+        test_sync_connection(app.state()).await,
+    );
+    assert!(
+        !unscoped.ok,
+        "a refused target is not a connection: {unscoped:?}"
+    );
+    assert!(!unscoped.status.is_empty(), "the pill needs a status line");
+
+    // The scoped twin resolves the store and probes the same target.
+    let scoped = ok(
+        "test_sync_connection_scoped",
+        test_sync_connection_scoped(t.clone(), app.state()).await,
+    );
+    assert!(!scoped.ok, "{scoped:?}");
+    assert!(!scoped.status.is_empty());
+}
+
+#[tokio::test]
+async fn the_scoped_probe_enforces_sync_manage_before_any_egress() {
+    let (state, _temp_dir) = sync_state();
+    let app = mock_app(state);
+
+    let denied = test_sync_connection_scoped(VIEWER_TOKEN.to_string(), app.state()).await;
+    assert!(
+        matches!(denied, Err(AppError::PermissionDenied(_))),
+        "a reports:view session may not probe the sync target, got {denied:?}"
+    );
+
+    let ghost = test_sync_connection_scoped("ghost-token".into(), app.state()).await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
+}
