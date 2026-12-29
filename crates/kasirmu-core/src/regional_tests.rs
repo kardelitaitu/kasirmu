@@ -411,3 +411,45 @@ fn region_code_parse_error_converts_to_core_validation() {
         }
     ));
 }
+
+#[test]
+fn location_disable_overrides_entity_enable_in_market_profile() {
+    // Twin of payment_methods: a location disable is a fact, not an
+    // absence. Filtering `is_enabled = 1` before dedupe dropped the
+    // location row and let the entity enable win, so the profile
+    // whitelist offered a rail checkout refuses as withheld. A stored
+    // non-boolean location override must likewise not fall through.
+    let conn = crate::migrations::fresh_db();
+    profile_seed(&conn);
+    for (id, scope, code, enabled) in [
+        ("lpm-cash-off", "location", "cash", 0),
+        ("lpm-card-on", "legal_entity", "va", 1),
+        ("lpm-card-odd", "location", "va", 2),
+    ] {
+        let scope_id = if scope == "location" {
+            "loc-profile"
+        } else {
+            "ent-profile"
+        };
+        conn.execute(
+            "INSERT INTO local_payment_methods
+                 (id, tenant_id, scope_type, scope_id, rail_code, label, is_enabled, parameters, created_at, updated_at)
+             VALUES (?1, 'default', ?2, ?3, ?4, ?4, ?5, '{}',
+                     '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z')",
+            rusqlite::params![id, scope, scope_id, code, enabled],
+        )
+        .unwrap();
+    }
+    let profile = load_active_market_profile(&conn, "loc-profile").unwrap();
+    assert!(
+        !profile.enabled_payment_rails.contains(&"cash".to_owned()),
+        "location disable must win: {:?}",
+        profile.enabled_payment_rails
+    );
+    assert!(
+        !profile.enabled_payment_rails.contains(&"va".to_owned()),
+        "non-boolean location override must not fall through: {:?}",
+        profile.enabled_payment_rails
+    );
+    assert!(profile.enabled_payment_rails.contains(&"qris".to_owned()));
+}
