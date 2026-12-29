@@ -368,7 +368,7 @@ The grades the eventual response will use already exist as states:
 | Verdict | Response |
 |---|---|
 | `valid` | Normal operation |
-| `unknown` (absent/malformed report) | Normal operation, but recorded; escalate on repetition (§Q4) |
+| `unknown` (absent/malformed report, or no usable pin) | Normal operation, but recorded; escalate on repetition (§Q4) |
 | `mismatch` (re-signed APK) | Refuse **renewal**; continue on the current signed entitlement until it expires or lapses |
 | `revoked` (ADR #58) | **Locked** — no new sessions. Strictly stronger than `mismatch`; see the precedence rule below |
 | Repeated mismatch + quota overrun | Flag tenant for review; surface in admin |
@@ -454,7 +454,7 @@ what makes §2.2 enforceable rather than aspirational:
 | present but not 64 hex digits | `Unknown` | Unusable is the same class as absent — the device made no usable claim |
 | a SHA-256 the channel does not hold | `Mismatch` | Positive evidence: the re-signed APK |
 | a SHA-256 the channel holds | `Valid` | Matched against the SET §Q-B decided, so rotation is an ordinary write |
-| anything, when the channel holds NO pin | `Unknown` | A channel nobody pinned has made no claim; calling it a mismatch would refuse renewal for every tenant on it |
+| anything, when the channel holds NO usable pin | `Unknown` | A channel nobody pinned has made no claim; calling it a mismatch would refuse renewal for every tenant on it. A stored set whose entries are all unusable (JSON null, legacy or hand-edited row) is the same state — no usable claim — and also reads `Unknown` on the server (2026-12-29) |
 
 **The `Unknown`/`Mismatch` split is the whole point, and it is pinned by a test.**
 `only_a_mismatch_counts_as_positive_evidence` asserts the predicate is true for exactly one verdict,
@@ -508,8 +508,10 @@ it.
 **The server stores only non-`valid` verdicts** (`build_integrity_reports`), because a `valid`
 report carries no signal and would bury a real violation in routine noise; §2.4's queue entry is a
 derived view over that durable record. `classifyBuildFingerprint` on the server mirrors
-`kasirmu_core::build_fingerprint::classify_build_fingerprint` arm for arm — including that an
-**empty pin set is `unknown`, not `mismatch`** — because the two must agree about the same report.
+`kasirmu_core::build_fingerprint::classify_build_fingerprint` including that an
+**empty pin set is `unknown`, not `mismatch`**; since 2026-12-29 the server additionally reads
+an all-unusable stored pin set as `unknown`, which the Rust specification does not yet mirror
+(the Rust classifier has no production caller today, so there is no runtime divergence).
 
 **What verification covers, updated after the device run.** `cargo ndk -t arm64-v8a check -p
 kasirmu-mobile` compiles the whole tablet app against the Android target (desktop build unchanged);
@@ -1051,7 +1053,7 @@ property, not a storage convenience. **Two corrections, 2026-09-22:** the set is
 no ordering rule exists in code, and none is needed, because membership is a set test; and
 membership is **not** checked in constant time — `build_fingerprint.rs:108-111` is
 `accepted.iter().any(|e| normalize(e) == candidate)`, which short-circuits, and
-`build_integrity.go:100-104` loops the same way. At four pins neither has any practical
+`build_integrity.go:101-110` loops the set skipping unusable pins (2026-12-29), still short-circuiting on a match. At four pins neither has any practical
 consequence, but the claims were wrong as written, and an unimplemented constant-time guarantee is
 exactly the sort of assertion this record exists to avoid.
 

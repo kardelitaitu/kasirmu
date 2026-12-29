@@ -1993,7 +1993,7 @@
    "path": "docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
    "class": "claims",
    "title": "ADR #57: Client Tamper Resistance Without Play Integrity",
-   "lines": 1214,
+   "lines": 1216,
    "headings": [
     "ADR #57: Client Tamper Resistance Without Play Integrity",
     "1. Context",
