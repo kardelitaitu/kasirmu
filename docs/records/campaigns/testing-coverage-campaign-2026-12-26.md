@@ -18187,3 +18187,48 @@ measurement script returned 0/288 for every file it had not yet rebuilt; the
 reliable shape is one `cargo llvm-cov` per filter with
 `cargo llvm-cov clean --profraw-only` before each run.
 
+## Round 358 — the LAN identity refusals and the pending-peer register (2026-12-30)
+
+`setup_lan.rs` is 1,350 lines and was 59.1% under its own module filter, with 234
+of the 273 dark lines inside `configure(&mut tauri::App)` (the Wry wall). The
+rest sat in seven helpers that take a plain `rusqlite::Connection` or a lock —
+all of them fail-closed arms that no existing test drove. Eleven cases appended
+to `apps/desktop-tauri/src/setup_lan_db_tests.rs`:
+
+**Identity material.** `sealed_material_that_cannot_be_opened_refuses_the_identity`
+(unseal failure is a broken identity, never a re-provision — a new salt would
+strand every paired peer); `material_is_generated_once_and_reused_from_the_sealed_setting`
+(first call mints and seals, second reads back the SAME salt);
+`an_unreadable_loopback_passphrase_refuses_lan_peers`; and
+`the_loopback_identity_is_auto_provisioned_and_reused` (the passphrase is sealed
+into settings on first boot and the salt survives a reload).
+
+**Peer pinning.** `the_peer_pin_list_is_adopted_or_refused_closed` covers all four
+arms in one pass: absent list = documented open enrolment, well-formed list
+adopted, malformed list REFUSES the identity (fail-open on a security control is
+the bug it prevents), and an unreadable settings table refuses rather than
+silently reopening.
+
+**The pending-peer register.** `a_malformed_pin_list_records_no_pending_peer`
+and `a_malformed_pending_list_is_left_untouched` (a malformed pending value is
+evidence, not garbage); `an_unreadable_settings_table_records_no_pending_peer`;
+`an_invalid_key_is_refused_without_recording`; `a_blocked_pending_write_is_logged_and_records_nothing`
+(a settings trigger raising ABORT proves the persistence failure is swallowed
+without a phantom record); `a_full_pending_list_refuses_a_new_key` (all
+MAX_PENDING_LAN_PEERS = 256 entries present, the 257th is refused rather than
+evicting an undecided entry); `a_blocked_security_event_write_keeps_the_pending_record`
+(an `audit_log` trigger proves the audit warn does not undo the enrolment
+evidence written before it).
+
+**Measured (filtered llvm-cov, `setup_lan`):** 420/711 = 59.1% -> **435/711 =
+61.2%** (+15 lines). Module 75/75 green.
+
+Two measurement notes, because the first batch appeared to buy only three lines:
+the tracing macro continuation lines inside these helpers are NOT counted by
+llvm (the same effect recorded in round 347), so a helper can be thoroughly
+exercised and still show a handful of dark "lines" that are only the `tracing!`
+arguments; and the pin-list-with-keys success arm shows dark for that reason
+even though the test drives it. The 15 real lines are the settings-read and
+persistence refusals, the poisoned tracker, the non-lease event arm, the Full
+outcome and the invalid-key refusal.
+
