@@ -759,7 +759,7 @@ compiled cold-boot market profile.
 - **`get_inventory_trend_scoped`** [D+T] — Get daily units sold (the inventory trend line) for the session's store.
 - **`get_inventory_turnover_scoped`** [D+T] — Get a stock-turnover snapshot for the session's store at one location. Units sold are net of refunded units (returned units are back on the shelf), matching the inventory trend.
 - **`get_low_stock_alerts_scoped`** [D+T] — Get low stock alerts for the session's default store location.
-- **`get_menu_engineering_scoped`** [D+T] — Get menu engineering for the session's store.
+- **`get_menu_engineering_scoped`** [D+T] — Get menu engineering for the session's store. Rows group by (unit price, resolved unit cost); when a product sold at several price/cost points, the reported unit price/cost and margin per unit are those of the highest-revenue point, while totals aggregate every point.
 - **`get_monthly_revenue_scoped`** [D+T] — Get monthly revenue for the session's store. A range cutting a month counts revenue, refunds, COGS and refunded cost only for in-range rows, so the partial bucket conserves against the daily sum over the same range instead of importing out-of-range cost.
 - **`get_payment_method_breakdown_scoped`** [D+T] — Get revenue split by payment method for the session's store.
 - **`get_sale_line_margins_scoped`** [D+T] — Get per-line cost and margin for a single sale (HPP exposure).
