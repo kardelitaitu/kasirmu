@@ -1515,7 +1515,7 @@ a fresh-install-only path:
 
 That is survivable for most of the registry and **not** survivable for the entries below, which are
 nailed by the dropped/renamed source each one reads — verified in the migration SQL itself, and
-incident-documented for the first of them at `init_script_re_applies_after_a_later_migration_replaces_its_seed_column` (`crates/kasirmu-core/src/migrations_tests.rs:540`, with the incident narrative at `:519-538`):
+incident-documented for the first of them at `init_script_re_applies_after_a_later_migration_replaces_its_seed_column` (`crates/kasirmu-core/src/migrations_tests.rs:551`, with the incident narrative at `:530-549`):
 
 | Migration | Why re-running it is impossible by construction |
 |---|---|

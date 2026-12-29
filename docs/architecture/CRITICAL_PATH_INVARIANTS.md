@@ -141,7 +141,7 @@ The per-line money bound is cumulative, not per refund: `refund_line_claim_ceili
 - `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:4482` — `refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
-- `platform/sync/src/queue_tests.rs:5696` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
+- `platform/sync/src/queue_tests.rs:5738` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
 
 **Scope note.** `platform/sync` re-derives all three bounds when replaying a refund whose sale and sale line are present locally (`apply_refund_with_sale_in_tx`, `platform/sync/src/queue/appliers_refund.rs`), using the same shared `refund_line_claim_ceiling` helper, so a split-refund sequence is refused at the same split on every terminal. A refund whose sale line is absent locally is not verifiable per-line and remains bounded by the cumulative header money cap alone.
 
