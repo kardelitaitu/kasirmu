@@ -761,6 +761,14 @@ fn upsert_users(tx: &rusqlite::Transaction<'_>, rows: &[SnapshotUser]) -> Result
     // is preserved (the UPDATE clause deliberately omits `pin_hash`) — a
     // snapshot pull can neither replicate credentials nor lock out an
     // operator who already has a working PIN.
+    // The conflict arm likewise never reactivates a locally trashed
+    // user: the snapshot carries no `deleted_at`, so assigning
+    // `excluded.is_active` unconditionally manufactured a
+    // trashed-but-active holder (tombstone retained, flag set) that
+    // every holder gate then had to refuse. A pull is not a restore
+    // door — clearing the tombstone would also resurrect the
+    // preserved local PIN — so a trashed row stays inactive while
+    // its profile fields still sync.
     let mut stmt = tx.prepare(
         "INSERT INTO users (id, username, pin_hash, display_name, role_id,
                             is_active, created_at, updated_at)
@@ -769,7 +777,8 @@ fn upsert_users(tx: &rusqlite::Transaction<'_>, rows: &[SnapshotUser]) -> Result
          ON CONFLICT (tenant_id, username) DO UPDATE SET
              display_name = excluded.display_name,
              role_id      = excluded.role_id,
-             is_active    = excluded.is_active,
+             is_active    = CASE WHEN users.deleted_at IS NOT NULL
+                                 THEN 0 ELSE excluded.is_active END,
              updated_at   = COALESCE(excluded.updated_at, ?9)",
     )?;
     for u in rows {

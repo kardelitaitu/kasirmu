@@ -396,37 +396,37 @@
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up.",
       "sql": "INSERT INTO receipt_barcodes (id, sale_id, barcode) VALUES (?1, ?2, ?3"
     },
-    "crates/kasirmu-core/src/db/staff.rs:113:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:131:.execute": {
       "fn": "fn seed_default_roles",
       "note": "single-statement autocommit: one INSERT for the role preset table, wrapped by SQLite in its own transaction. Called from seeding paths that run once per install. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "INSERT INTO roles (id, name, description, permissions, created_at, upd"
     },
-    "crates/kasirmu-core/src/db/staff.rs:1183:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:1255:.execute": {
       "fn": "fn purge_expired_users",
       "note": "single-statement autocommit: one anonymising UPDATE over expired users (housekeeping sweep), wrapped by SQLite in its own transaction. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "UPDATE users SET \\ username = 'deleted-' || id, display_name = 'Delete"
     },
-    "crates/kasirmu-core/src/db/staff.rs:794:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:866:.execute": {
       "fn": "fn create_user_in_tx",
-      "note": "caller-held by design: this is create_user_in_tx, whose doc says the caller must already hold a transaction (the standalone create_user_with_profile opens unchecked_transaction at staff.rs:708 before calling it, and that tx spans this INSERT and the assignment INSERT at :814). The census sees no transaction inside the fn, so it grades the pair multi; the atomicity lives one frame up, where the profile tx covers both writes. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
+      "note": "caller-held by design: this is create_user_in_tx, whose doc says the caller must already hold a transaction (the standalone create_user_with_profile opens unchecked_transaction at staff.rs:779 before calling it, and that tx spans this INSERT and the assignment INSERT at :886). The census sees no transaction inside the fn, so it grades the pair multi; the atomicity lives one frame up, where the profile tx covers both writes. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "INSERT INTO users (id, username, pin_hash, display_name, role_id, crea"
     },
-    "crates/kasirmu-core/src/db/staff.rs:814:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:886:.execute": {
       "fn": "fn create_user_in_tx",
-      "note": "caller-held by design: second half of create_user_in_tx (the default assignment), covered by the caller tx opened at staff.rs:708. See the :794 note. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
+      "note": "caller-held by design: second half of create_user_in_tx (the default assignment), covered by the caller tx opened at staff.rs:779. See the :866 note. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
     },
-    "crates/kasirmu-core/src/db/staff.rs:914:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:986:.execute": {
       "fn": "fn update_user_in_tx",
-      "note": "caller-held by design: this is update_user_in_tx, whose doc says callers that already hold a transaction must use it to avoid a nested BEGIN (the standalone update_user opens unchecked_transaction at staff.rs:858 before calling it, spanning this UPDATE and the assignment sync at :960). Shape multi is the census counting the two writes, not two open transactions. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
+      "note": "caller-held by design: this is update_user_in_tx, whose doc says callers that already hold a transaction must use it to avoid a nested BEGIN (the standalone update_user opens unchecked_transaction at staff.rs:928 before calling it, spanning this UPDATE and the assignment sync at :1032). Shape multi is the census counting the two writes, not two open transactions. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, is_ac"
     },
-    "crates/kasirmu-core/src/db/staff.rs:960:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:1032:.execute": {
       "fn": "fn update_user_in_tx",
-      "note": "caller-held by design: second half of update_user_in_tx (the assignment role sync), covered by the caller tx opened at staff.rs:858. See the :914 note. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
+      "note": "caller-held by design: second half of update_user_in_tx (the assignment role sync), covered by the caller tx opened at staff.rs:928. See the :986 note. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
     },
-    "crates/kasirmu-core/src/db/staff.rs:984:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:1056:.execute": {
       "fn": "fn update_user_pin",
       "note": "single-statement autocommit: one UPDATE of the pin hash, wrapped by SQLite in its own transaction; there is no second write in this fn to lose atomicity against. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "UPDATE users SET pin_hash = ?1, updated_at = ?2 WHERE id = ?3"
