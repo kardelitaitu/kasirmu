@@ -1190,6 +1190,22 @@ async fn lookup_sale_by_gateway_reference(
 
 /// Enqueue a `finalize_sale` action into the offline_queue so the local
 /// terminal can complete the pending sale via sync.
+///
+/// Idempotent per sale, not just per event: one payment produces
+/// several DISTINCT paid events (Stripe `charge.captured` +
+/// `payment_intent.succeeded`, Square `payment.created` +
+/// `payment.updated`, a Midtrans settlement after a Stripe capture),
+/// each with its own event id, so the event-id dedup gate cannot stop
+/// the second enqueue. Finalize is a once-per-sale transition, so an
+/// existing `finalize_sale` row for the same sale under the same
+/// tenant (rows are retained 90 days, past every provider's
+/// redelivery window) makes this call a no-op success -- the first
+/// row is still deliverable, and a duplicate landing after a refund
+/// would otherwise dead-letter as a false Conflict on the terminal.
+/// Fully concurrent deliveries can both pass the check (the CC2
+/// class); the sequential twin-event shape providers actually
+/// produce is deduped. A row whose payload was written in another
+/// shape simply misses the match and keeps today's behaviour.
 async fn enqueue_finalize_sale(
     state: &CloudServerState,
     sale_id: &str,
@@ -1227,6 +1243,29 @@ async fn enqueue_finalize_sale(
                     format!("failed to enqueue finalize_sale: {e}"),
                 )
             })?;
+        let already_queued: bool = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM offline_queue
+                 WHERE action = 'finalize_sale' AND tenant_id = $1 AND payload = $2)",
+                &[&tenant_id, &payload],
+            )
+            .await
+            .map(|r| r.get::<_, bool>(0))
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to enqueue finalize_sale: {e}"),
+                )
+            })?;
+        if already_queued {
+            tx.commit().await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to enqueue finalize_sale: {e}"),
+                )
+            })?;
+            return Ok(());
+        }
         tx.execute(
             "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id)
              VALUES ($1, $2, $3, 'pending', $4, $5)",
@@ -1248,7 +1287,25 @@ async fn enqueue_finalize_sale(
         return Ok(());
     }
 
+    // The conn lock is held across check + insert, so the SQLite arm
+    // is atomic against concurrent deliveries on this process.
     let conn = state.db.lock().await;
+    let already_queued: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM offline_queue
+             WHERE action = 'finalize_sale' AND tenant_id = ?1 AND payload = ?2)",
+            params![tenant_id, payload],
+            |row| row.get(0),
+        )
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to enqueue finalize_sale: {e}"),
+            )
+        })?;
+    if already_queued {
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id)
          VALUES (?1, ?2, ?3, 'pending', ?4, ?5)",

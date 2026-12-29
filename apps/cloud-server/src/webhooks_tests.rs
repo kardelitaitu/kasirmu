@@ -632,6 +632,69 @@ async fn stripe_partial_capture_intent_never_finalizes_the_full_sale() {
     assert_eq!(finalize_queue_count(&state).await, 1);
 }
 
+#[tokio::test]
+async fn stripe_distinct_paid_events_for_one_sale_enqueue_one_finalize() {
+    // One manual-capture payment produces TWO distinct paid events --
+    // charge.captured and payment_intent.succeeded -- with different
+    // event ids, so the event-id dedup gate cannot stop the second.
+    // Finalize is a once-per-sale transition; a second queued row is
+    // at best sync churn and, if it lands after a refund, a false
+    // Conflict dead-letter on the terminal. The Midtrans ledger gate
+    // already gives that provider this guarantee; Stripe (and Square
+    // created+updated, sharing the enqueue) must match.
+    let state = test_state_with_stripe("whsec_distinct_paid_events");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_distinct_paid", "sale-distinct-paid");
+        seed_payment(&conn, "pi_distinct_other", "sale-distinct-other");
+    }
+    let charge = serde_json::json!({
+        "id": "ch_distinct_paid", "payment_intent": "pi_distinct_paid",
+        "captured": true, "amount_captured": 1000,
+        "currency": "usd", "status": "succeeded",
+    });
+    let (status, json) =
+        post_stripe_payment_object(&state, "evt_charge_captured", "charge.captured", charge).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+
+    let intent = serde_json::json!({
+        "id": "pi_distinct_paid", "amount": 1000, "amount_received": 1000,
+        "currency": "usd", "status": "succeeded",
+    });
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_intent_succeeded",
+        "payment_intent.succeeded",
+        intent,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the twin event is acknowledged");
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(
+        finalize_queue_count(&state).await,
+        1,
+        "a distinct paid event for the same sale must not queue a second finalize"
+    );
+
+    // The dedup is per sale, never a blanket finalize suppressor.
+    let other = serde_json::json!({
+        "id": "pi_distinct_other", "amount": 1000, "amount_received": 1000,
+        "currency": "usd", "status": "succeeded",
+    });
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_other_succeeded",
+        "payment_intent.succeeded",
+        other,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(finalize_queue_count(&state).await, 2);
+}
+
 // ── Subscription lifecycle → tenant plan (ADR sync-plan-gating) ──
 
 /// Send a signed Stripe subscription event through the router.
@@ -2328,11 +2391,12 @@ async fn a_dedup_row_that_fails_to_write_is_never_answered_as_accepted() {
         .unwrap()
     };
     assert_eq!(
-        depth, 2,
-        "recorded exposure, not this round's target: the duplicate the lost dedup row \
-         permits still runs, because the side effect and its dedup row are not atomic \
-         (register CC2 follow-up). This round proves it is no longer SILENT — no \
-         delivery is answered accepted — so a retrying provider and the log both see it"
+        depth, 1,
+        "the lost dedup row no longer duplicates the side effect: enqueue is \
+         idempotent per sale, so the redelivery finds the first finalize row \
+         and queues no second. The failure is still never SILENT — no delivery \
+         is answered accepted — so a retrying provider and the log both see it; \
+         side effects other than finalize remain the register CC2 exposure"
     );
 }
 
