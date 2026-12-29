@@ -702,6 +702,11 @@ async fn stripe_webhook_handler(
     {
         refund_gate::record_stripe_refund_terminal(&state, &payment_id).await?;
     }
+    // A formal dispute is the chargeback twin: money withdrawn by
+    // the issuer, terminal for finalizing (see `refund_gate`).
+    if let Some(payment_id) = refund_gate::stripe_dispute_event_payment_id(&event.r#type, object) {
+        refund_gate::record_stripe_refund_terminal(&state, &payment_id).await?;
+    }
     if paid_status.is_none() || object_status != paid_status {
         tracing::debug!(
             event_type = %event.r#type,

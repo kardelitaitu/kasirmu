@@ -58,9 +58,10 @@ a `CloudServerConfig`.
 - **No production `unsafe`.** The only `unsafe` is test-only `std::env::set_var`
   in `db_tests.rs`.
 - Logging stays on stdout by design: the container already collects it.
-- **A Midtrans settlement after refund/partial_refund/void never
-  finalizes.** The ledger terminal set is six statuses — `settlement`,
-  `capture`, `amount_mismatch`, `refund`, `partial_refund`, `void` — held
+- **A Midtrans settlement after refund/partial_refund/chargeback/
+  partial_chargeback/void never finalizes.** The ledger terminal set is
+  eight statuses — `settlement`, `capture`, `amount_mismatch`, `refund`,
+  `partial_refund`, `chargeback`, `partial_chargeback`, `void` — held
   identically in `mark_status`'s SQL guard and the webhook's
   `is_terminal_ledger_status`; an out-of-order settlement notification
   after a recorded money-back status is logged and does not enqueue
@@ -94,7 +95,17 @@ a `CloudServerConfig`.
   `finalize_sale`; the first evidence-bearing delivery still answers
   `amount_currency_mismatch`. An explicit zero refund with no
   `refund_ids` and no marker finalizes normally
-  (`src/webhooks/refund_gate.rs`).
+  (`src/webhooks/refund_gate.rs`). Formal dispute evidence is terminal
+  the same way, reusing those markers: a Stripe
+  `charge.dispute.created`/`updated`/`closed` in a formal-dispute
+  status (`needs_response`, `under_review`, appeal variants, `lost`),
+  `charge.dispute.funds_withdrawn`, a `charge.captured` carrying
+  `disputed: true`, or a Square `dispute.created`/
+  `dispute.state.updated` in `EVIDENCE_REQUIRED`/`PROCESSING`/`LOST`/
+  `ACCEPTED` (payment in `object.dispute.disputed_payment.payment_id`)
+  blocks a delayed gross paid/completed delivery from finalizing.
+  Inquiry states (`warning_*`, `INQUIRY_*`) and won/prevented disputes
+  withdraw no money and record nothing.
 - **Stale Stripe subscription events never move the plan.** Plan-changing
   events carry an applied-event watermark per tenant (the event `created`
   second); an older redelivery is accepted as `stale_event` with the plan

@@ -40,7 +40,8 @@ pub(super) struct MidtransNotification {
     #[allow(dead_code)]
     transaction_id: Option<String>,
     /// Lifecycle status: `pending`, `authorize`, `capture`, `settlement`,
-    /// `expire`, `cancel`, `refund`, `partial_refund`, `void`.
+    /// `expire`, `cancel`, `refund`, `partial_refund`, `chargeback`,
+    /// `partial_chargeback`, `void`.
     transaction_status: String,
     /// Numeric status code as sent (part of the signed preimage). The
     /// wire name is `status_code`; this struct previously read a
@@ -206,7 +207,8 @@ pub(super) async fn midtrans_webhook_handler(
         })));
     }
 
-    // The mirror image: `refund`/`partial_refund`/`void` are TERMINAL
+    // The mirror image: `refund`/`partial_refund`/`chargeback`/
+    // `partial_chargeback`/`void` are TERMINAL
     // once recorded, so the unsigned status must not mint them from a
     // notification whose
     // SIGNED code says something else. A genuine pending (201) or
@@ -217,7 +219,11 @@ pub(super) async fn midtrans_webhook_handler(
     // is ignored without touching the ledger. (A flipped copy of the
     // settlement notification itself is indistinguishable — same
     // signed fields — and stays the named fail-closed residual.)
-    if (status == "refund" || status == "partial_refund" || status == "void")
+    if (status == "refund"
+        || status == "partial_refund"
+        || status == "chargeback"
+        || status == "partial_chargeback"
+        || status == "void")
         && status_code != "200"
     {
         tracing::warn!(
@@ -271,6 +277,8 @@ pub(super) async fn midtrans_webhook_handler(
         if is_terminal_ledger_status(&entry.status) {
             if entry.status == "refund"
                 || entry.status == "partial_refund"
+                || entry.status == "chargeback"
+                || entry.status == "partial_chargeback"
                 || entry.status == "void"
             {
                 // Out-of-order money-back: the payment was returned before
@@ -403,8 +411,9 @@ fn signed_amount_matches_ledger(event: &MidtransNotification, entry: &LedgerEntr
 /// The terminal ledger statuses a redelivery must not move a row out of:
 /// the two settled statuses, `amount_mismatch` (the incident record that
 /// must survive for manual reconciliation), and
-/// `refund`/`partial_refund`/`void` (money went back to the
-/// customer). Notifications can arrive out of order, so a money-back
+/// `refund`/`partial_refund`/`chargeback`/`partial_chargeback`/
+/// `void` (money went back to the customer). Notifications can
+/// arrive out of order, so a money-back
 /// status recorded before the delayed `settlement` notification must
 /// win: finalizing on that settlement would complete the sale at
 /// the full gross and deduct full stock even though some or all of
@@ -419,5 +428,7 @@ fn is_terminal_ledger_status(status: &str) -> bool {
         || status == "amount_mismatch"
         || status == "refund"
         || status == "partial_refund"
+        || status == "chargeback"
+        || status == "partial_chargeback"
         || status == "void"
 }

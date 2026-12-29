@@ -291,6 +291,8 @@ fn the_terminal_status_set_is_defined_once_in_effect() {
         "amount_mismatch",
         "refund",
         "partial_refund",
+        "chargeback",
+        "partial_chargeback",
         "void",
     ];
     for status in webhook_set {
@@ -330,7 +332,13 @@ fn the_terminal_status_set_is_defined_once_in_effect() {
         terminal_fn.contains("status == \"amount_mismatch\""),
         "the terminal set no longer includes `amount_mismatch`"
     );
-    for status in ["refund", "partial_refund", "void"] {
+    for status in [
+        "refund",
+        "partial_refund",
+        "chargeback",
+        "partial_chargeback",
+        "void",
+    ] {
         assert!(
             terminal_fn.contains(&format!("status == \"{status}\"")),
             "the terminal set no longer includes `{status}`: a settlement \

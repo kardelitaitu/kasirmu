@@ -141,6 +141,13 @@ pub(super) async fn square_webhook_handler(
     {
         refund_gate::record_square_refund_terminal(&state, refunded_payment_id).await?;
     }
+    // A formal dispute is the chargeback twin: money held or
+    // forfeited, terminal for finalizing (see `refund_gate`).
+    if let Some(disputed_payment_id) =
+        refund_gate::square_dispute_event_payment_id(&event.r#type, event.data.object.as_ref())
+    {
+        refund_gate::record_square_refund_terminal(&state, disputed_payment_id).await?;
+    }
 
     // 7. Paid gate: only a payment event whose payment object is COMPLETED
     //    may finalise. PENDING/FAILED/CANCELED and every other event type

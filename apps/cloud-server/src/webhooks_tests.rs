@@ -4201,3 +4201,298 @@ async fn square_refund_seen_before_delayed_completed_payment_never_finalizes() {
     }
     assert_eq!(finalize_queue_count(&state).await, 2);
 }
+
+/// Chargeback twin of the partial-refund terminal rule: Midtrans
+/// documents `settlement` -> `chargeback`/`partial_chargeback` as
+/// money-back statuses, so a signed chargeback recorded before the
+/// delayed settlement must block finalizing the full sale (the net
+/// kept is below gross, or zero). The unsigned-status flip guard
+/// applies too: a pending (signed 201) flipped to `chargeback` must
+/// not mint the terminal record.
+#[tokio::test]
+async fn midtrans_chargeback_is_terminal_for_finalizing_the_full_sale() {
+    for money_back in ["chargeback", "partial_chargeback"] {
+        let state = midtrans_state();
+        let order = format!("QRIS-back-{money_back}");
+        issue_order(&state, &order, 15000).await;
+        let sig = midtrans_sig(&order, "200", "15000.00", MID_KEY);
+        let resp = notify(
+            state.clone(),
+            serde_json::json!({
+                "order_id": order,
+                "transaction_status": money_back,
+                "status_code": "200",
+                "gross_amount": "15000.00",
+                "signature_type": "sha512",
+                "signature_key": sig,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(queue_depth(&state).await, 0);
+        let resp = notify(state.clone(), settlement_body(&order, "15000.00", &sig)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json: serde_json::Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(
+            json["status"], "already_processed",
+            "settlement after {money_back} must be treated as already processed"
+        );
+        assert_eq!(
+            queue_depth(&state).await,
+            0,
+            "settlement after {money_back} must not enqueue finalize_sale for the full gross"
+        );
+        let l = LedgerDb {
+            db: state.db.clone(),
+            pg: None,
+        };
+        assert_eq!(
+            l.lookup(&order).await.unwrap().unwrap().status,
+            money_back,
+            "the {money_back} record must survive the late settlement"
+        );
+    }
+
+    // Flipped pending (signed 201) cannot mint the terminal record.
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-chargeback-flipped", 15000).await;
+    let flipped_sig = midtrans_sig("QRIS-chargeback-flipped", "201", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-chargeback-flipped",
+            "transaction_status": "chargeback",
+            "status_code": "201",
+            "gross_amount": "15000.00",
+            "signature_type": "sha512",
+            "signature_key": flipped_sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let settle_sig = midtrans_sig("QRIS-chargeback-flipped", "200", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        settlement_body("QRIS-chargeback-flipped", "15000.00", &settle_sig),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        queue_depth(&state).await,
+        1,
+        "genuine settlement after a flipped chargeback must finalize"
+    );
+}
+
+#[tokio::test]
+async fn stripe_dispute_seen_before_delayed_paid_event_never_finalizes() {
+    // Dispute twin of the refund-terminal fix: a formal dispute
+    // (`charge.dispute.created`, status `needs_response`) withdraws
+    // the money, so a delayed gross `payment_intent.succeeded`
+    // created before the dispute must not finalize the sale. The
+    // same holds for a `charge.captured` already carrying
+    // `disputed: true`. An inquiry (`warning_needs_response`, no
+    // funds withdrawn) and a won dispute move no money back and
+    // are not terminal evidence.
+    let state = test_state_with_stripe("whsec_dispute_terminal");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_dispute_first", "sale-dispute-first");
+        seed_payment(&conn, "pi_disputed_capture", "sale-disputed-capture");
+        seed_payment(&conn, "pi_inquiry_only", "sale-inquiry-only");
+        seed_payment(&conn, "pi_dispute_won", "sale-dispute-won");
+    }
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_dispute_created_first",
+        "charge.dispute.created",
+        serde_json::json!({
+            "id": "dp_first", "charge": "ch_dispute_first",
+            "payment_intent": "pi_dispute_first",
+            "amount": 1000, "currency": "usd", "status": "needs_response",
+            "reason": "fraudulent",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_disputed_capture_first",
+        "charge.captured",
+        serde_json::json!({
+            "id": "ch_disputed_capture", "payment_intent": "pi_disputed_capture",
+            "amount": 1000, "amount_captured": 1000, "captured": true,
+            "amount_refunded": 0, "refunded": false, "disputed": true,
+            "currency": "usd", "status": "succeeded",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    for (event_id, payment_id) in [
+        ("evt_pi_delayed_after_dispute", "pi_dispute_first"),
+        (
+            "evt_pi_delayed_after_disputed_capture",
+            "pi_disputed_capture",
+        ),
+    ] {
+        let (status, json) = post_stripe_payment_object(
+            &state,
+            event_id,
+            "payment_intent.succeeded",
+            serde_json::json!({
+                "id": payment_id, "amount": 1000, "amount_received": 1000,
+                "currency": "usd", "status": "succeeded",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // Inquiry and won dispute: no money withdrawn, still finalizes.
+    for (event_id, event_type, payment_id, dispute_status) in [
+        (
+            "evt_dispute_inquiry",
+            "charge.dispute.created",
+            "pi_inquiry_only",
+            "warning_needs_response",
+        ),
+        (
+            "evt_dispute_won",
+            "charge.dispute.closed",
+            "pi_dispute_won",
+            "won",
+        ),
+    ] {
+        let (status, json) = post_stripe_payment_object(
+            &state,
+            event_id,
+            event_type,
+            serde_json::json!({
+                "id": format!("dp_{payment_id}"), "charge": "ch_other",
+                "payment_intent": payment_id,
+                "amount": 1000, "currency": "usd", "status": dispute_status,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{event_id}");
+        assert_eq!(json["status"], "ignored", "{event_id}");
+        let (status, json) = post_stripe_payment_object(
+            &state,
+            &format!("evt_paid_{payment_id}"),
+            "payment_intent.succeeded",
+            serde_json::json!({
+                "id": payment_id, "amount": 1000, "amount_received": 1000,
+                "currency": "usd", "status": "succeeded",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{payment_id} paid");
+        assert_eq!(json["status"], "accepted", "{payment_id} must finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 2);
+}
+
+#[tokio::test]
+async fn square_dispute_seen_before_delayed_completed_payment_never_finalizes() {
+    // Square twin: `dispute.created` in a formal-dispute state
+    // names its payment only in
+    // `object.dispute.disputed_payment.payment_id` (`data.id` is
+    // the dispute id), and a delayed gross `payment.updated`
+    // COMPLETED delivery created before the dispute carries no
+    // dispute fields. An inquiry state and a won dispute move no
+    // money back and are not terminal evidence.
+    let secret = "sq0csp-dispute-terminal-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_sq_dispute_first", "sale-sq-dispute-first");
+        seed_payment(&conn, "pmt_sq_inquiry_only", "sale-sq-inquiry-only");
+        seed_payment(&conn, "pmt_sq_dispute_won", "sale-sq-dispute-won");
+    }
+    let created_at = || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let dispute_payload =
+        |event_id: &str, event_type: &str, payment_id: &str, dispute_state: &str| {
+            serde_json::json!({
+                "merchant_id": "m_001", "type": event_type,
+                "event_id": event_id, "created_at": created_at(),
+                "data": {"type": "dispute", "id": format!("dsp_{payment_id}"),
+                         "object": {"dispute": {
+                             "id": format!("dsp_{payment_id}"),
+                             "amount_money": {"amount": 1000, "currency": "USD"},
+                             "reason": "NO_KNOWLEDGE", "state": dispute_state,
+                             "disputed_payment": {"payment_id": payment_id},
+                         }}},
+            })
+            .to_string()
+        };
+    let completed_payload = |event_id: &str, payment_id: &str| {
+        serde_json::json!({
+            "merchant_id": "m_001", "type": "payment.updated",
+            "event_id": event_id, "created_at": created_at(),
+            "data": {"type": "payment", "id": payment_id, "object": {"payment": {
+                "id": payment_id, "status": "COMPLETED",
+                "amount_money": {"amount": 1000, "currency": "USD"},
+            }}},
+        })
+        .to_string()
+    };
+
+    let payload = dispute_payload(
+        "evt_sq_dispute_first",
+        "dispute.created",
+        "pmt_sq_dispute_first",
+        "EVIDENCE_REQUIRED",
+    );
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let payload = completed_payload("evt_sq_delayed_after_dispute", "pmt_sq_dispute_first");
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json["status"], "ignored",
+        "disputed payment must not finalise"
+    );
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    for (event_id, event_type, payment_id, dispute_state) in [
+        (
+            "evt_sq_dispute_inquiry",
+            "dispute.created",
+            "pmt_sq_inquiry_only",
+            "INQUIRY_EVIDENCE_REQUIRED",
+        ),
+        (
+            "evt_sq_dispute_won",
+            "dispute.state.updated",
+            "pmt_sq_dispute_won",
+            "WON",
+        ),
+    ] {
+        let payload = dispute_payload(event_id, event_type, payment_id, dispute_state);
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let (status, json) = post_square_event(&state, &payload, &signature).await;
+        assert_eq!(status, StatusCode::OK, "{event_id}");
+        assert_eq!(json["status"], "ignored", "{event_id}");
+        let payload = completed_payload(&format!("evt_sq_paid_{payment_id}"), payment_id);
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let (status, json) = post_square_event(&state, &payload, &signature).await;
+        assert_eq!(status, StatusCode::OK, "{payment_id} paid");
+        assert_eq!(json["status"], "accepted", "{payment_id} must finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 2);
+}
