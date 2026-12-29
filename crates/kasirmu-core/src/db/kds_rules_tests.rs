@@ -334,3 +334,50 @@ fn store_seed_product_cat(conn: &Connection) {
     seed_product(conn, "CAT-SKU", Some("cat-1"), Some("grill"));
     seed_product(conn, "NO-CAT", None, None);
 }
+
+/// Stored `is_active` outside {0, 1} must refuse on the list door,
+/// never read as active: the matcher filters on the projected bool,
+/// so a 2 / -1 legacy/mirrored row would reroute lines as a live
+/// rule (no schema CHECK guards the column).
+#[test]
+fn kds_non_boolean_is_active_refuses_on_projection_doors() {
+    let conn = seeded_conn();
+    let store = Store::new(&conn);
+    let saved = store
+        .save_kds_routing_rules(
+            "resto-1",
+            &[input(1, KdsRuleMatcher::Sku, "BURGER", "station-grill")],
+        )
+        .unwrap();
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE kds_routing_rules SET is_active = ?1 WHERE id = ?2",
+            params![bad, saved[0].id],
+        )
+        .unwrap();
+        let err = store.list_kds_routing_rules("resto-1").unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} list must refuse, got {err:?}"
+        );
+        let stored: i64 = conn
+            .query_row(
+                "SELECT is_active FROM kds_routing_rules WHERE id = ?1",
+                params![saved[0].id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad, "refusal must not rewrite the row");
+    }
+    for (stored, active) in [(0_i64, false), (1, true)] {
+        conn.execute(
+            "UPDATE kds_routing_rules SET is_active = ?1 WHERE id = ?2",
+            params![stored, saved[0].id],
+        )
+        .unwrap();
+        assert_eq!(
+            store.list_kds_routing_rules("resto-1").unwrap()[0].is_active,
+            active
+        );
+    }
+}

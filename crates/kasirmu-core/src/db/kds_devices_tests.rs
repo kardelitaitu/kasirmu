@@ -345,3 +345,55 @@ fn list_refuses_inexact_restaurant_pos_id_but_keeps_interior_space() {
         "an interior-space terminal id is exact and simply has no devices"
     );
 }
+
+/// Stored `is_active` outside {0, 1} must refuse on both projection
+/// doors, never read as active: routing filters on the projected
+/// bool, so a 2 / -1 legacy/mirrored row would receive kitchen
+/// tickets as a live device (no schema CHECK guards the column).
+#[test]
+fn kds_non_boolean_is_active_refuses_on_projection_doors() {
+    let conn = fresh();
+    seed_pos(&conn);
+    let s = store(&conn);
+    let device = s.register_kds_device(input("Grill", vec![])).unwrap();
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE kds_devices SET is_active = ?1 WHERE id = ?2",
+            params![bad, device.id],
+        )
+        .unwrap();
+        let err = s.get_kds_device(&device.id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} get must refuse, got {err:?}"
+        );
+        let err = s.list_kds_devices_for_restaurant("pos-1").unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} list must refuse, got {err:?}"
+        );
+        let stored: i64 = conn
+            .query_row(
+                "SELECT is_active FROM kds_devices WHERE id = ?1",
+                params![device.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad, "refusal must not rewrite the row");
+    }
+    for (stored, active) in [(0_i64, false), (1, true)] {
+        conn.execute(
+            "UPDATE kds_devices SET is_active = ?1 WHERE id = ?2",
+            params![stored, device.id],
+        )
+        .unwrap();
+        assert_eq!(
+            s.get_kds_device(&device.id).unwrap().unwrap().is_active,
+            active
+        );
+        assert_eq!(
+            s.list_kds_devices_for_restaurant("pos-1").unwrap()[0].is_active,
+            active
+        );
+    }
+}

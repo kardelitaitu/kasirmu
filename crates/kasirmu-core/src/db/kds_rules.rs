@@ -38,7 +38,7 @@ impl Store<'_> {
              ORDER BY priority ASC, created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![restaurant_pos_id], Self::row_to_kds_routing_rule)?;
-        rows.map(|r| Ok(r?)).collect()
+        rows.map(|r| exact_stored_rule(r?)).collect()
     }
 
     /// Replace the complete rule set of one restaurant atomically.
@@ -67,17 +67,16 @@ impl Store<'_> {
             });
         }
         for (i, rule) in rules.iter().enumerate() {
-            if rule.matcher_value.trim().is_empty() {
-                return Err(CoreError::Validation {
-                    field: "matcher_value",
-                    message: format!("rule at index {i}: matcher_value must not be empty"),
-                });
-            }
-            if rule.target_station.trim().is_empty() {
-                return Err(CoreError::Validation {
-                    field: "target_station",
-                    message: format!("rule at index {i}: target_station must not be empty"),
-                });
+            for (field, value) in [
+                ("matcher_value", &rule.matcher_value),
+                ("target_station", &rule.target_station),
+            ] {
+                if value.trim().is_empty() {
+                    return Err(CoreError::Validation {
+                        field,
+                        message: format!("rule at index {i}: {field} must not be empty"),
+                    });
+                }
             }
         }
 
@@ -132,9 +131,10 @@ impl Store<'_> {
         }
     }
 
-    fn row_to_kds_routing_rule(row: &rusqlite::Row) -> rusqlite::Result<KdsRoutingRule> {
+    fn row_to_kds_routing_rule(row: &rusqlite::Row) -> rusqlite::Result<(KdsRoutingRule, i64)> {
         let kind_str: String = row.get("matcher_kind")?;
-        Ok(KdsRoutingRule {
+        let is_active: i64 = row.get("is_active")?;
+        let rule = KdsRoutingRule {
             id: row.get("id")?,
             restaurant_pos_id: row.get("restaurant_pos_id")?,
             priority: row.get("priority")?,
@@ -146,11 +146,24 @@ impl Store<'_> {
             matcher: KdsRuleMatcher::parse_db(&kind_str).unwrap_or(KdsRuleMatcher::Sku),
             matcher_value: row.get("matcher_value")?,
             target_station: row.get("target_station")?,
-            is_active: row.get::<_, i64>("is_active")? != 0,
+            is_active: is_active == 1,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
-        })
+        };
+        Ok((rule, is_active))
     }
+}
+
+/// Exact booleans only: no schema CHECK, so `is_active` outside
+/// {0, 1} is legacy/mirrored material the matcher must not apply
+/// as a live rule.
+fn exact_stored_rule((rule, value): (KdsRoutingRule, i64)) -> Result<KdsRoutingRule, CoreError> {
+    matches!(value, 0 | 1)
+        .then_some(rule)
+        .ok_or_else(|| CoreError::Validation {
+            field: "is_active",
+            message: format!("0 or 1, got {value}"),
+        })
 }
 
 #[cfg(test)]
