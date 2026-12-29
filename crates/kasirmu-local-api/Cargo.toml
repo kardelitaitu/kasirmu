@@ -30,6 +30,13 @@ hex = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
+# ADR-88 D3 LAN TLS identity (tls_identity.rs): certificate generation,
+# the rustls server config and its tokio acceptor; base64 decodes the
+# stored PEM rows back to DER.
+rcgen = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+base64 = { workspace = true }
 # ADR-89 D5 destination shape validation (webhook_destination.rs).
 url = { workspace = true }
 

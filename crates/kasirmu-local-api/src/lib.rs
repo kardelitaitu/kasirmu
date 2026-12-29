@@ -54,6 +54,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 pub mod api_key_doors;
 pub mod api_keys;
 mod audit;
+pub mod tls_identity;
 pub mod webhook_destination;
 
 #[cfg(test)]

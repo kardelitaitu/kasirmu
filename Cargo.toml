@@ -176,6 +176,12 @@ tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_j
 deadpool-postgres = { version = "0.15", features = ["serde"] }
 tokio-postgres-rustls = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# ADR-88 D3 LAN TLS identity: self-signed certificate generation and the
+# TLS listener acceptor. ring only — aws-lc-rs stays out of the lockfile
+# so the tree keeps one crypto provider; tokio-rustls defaults would pull
+# it in, hence default-features = false.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 prometheus = { version = "0.14", features = ["process"] }
 mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
