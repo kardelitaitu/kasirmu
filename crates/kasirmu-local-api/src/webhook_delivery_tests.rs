@@ -1,0 +1,491 @@
+//! ADR-89 D4/D7 delivery-engine tests over real migrated global +
+//! store databases with a recording sender.
+
+use super::*;
+use crate::webhook_destination::DestinationClass;
+use crate::webhooks::{NewWebhook, create_on, rotate_on, set_active_on};
+use chrono::TimeZone;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 30, 12, 0, 0).unwrap()
+}
+
+fn ts(t: DateTime<Utc>) -> String {
+    t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+#[derive(Clone, Default)]
+struct RecordingSender {
+    outcomes: Arc<Mutex<VecDeque<SendOutcome>>>,
+    requests: Arc<Mutex<Vec<SendRequest>>>,
+    delay: Duration,
+}
+
+impl RecordingSender {
+    fn with(outcomes: Vec<SendOutcome>) -> Self {
+        Self {
+            outcomes: Arc::new(Mutex::new(outcomes.into())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            delay: Duration::ZERO,
+        }
+    }
+    fn sent(&self) -> Vec<SendRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Sender for RecordingSender {
+    fn send<'a>(
+        &'a self,
+        req: SendRequest,
+    ) -> Pin<Box<dyn Future<Output = SendOutcome> + Send + 'a>> {
+        self.requests.lock().unwrap().push(req);
+        let outcome = self
+            .outcomes
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(SendOutcome::Delivered { status: 200 });
+        let delay = self.delay;
+        Box::pin(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            outcome
+        })
+    }
+}
+
+struct Fixture {
+    global: Connection,
+    store: Connection,
+    endpoint_id: String,
+    secret: String,
+}
+
+fn fixture() -> Fixture {
+    let global = kasirmu_core::migrations::fresh_db();
+    let store = kasirmu_core::migrations::fresh_db();
+    let created = create_on(
+        &global,
+        NewWebhook {
+            store_id: "store-1".to_string(),
+            name: "hook".to_string(),
+            url: "https://example.com/hook".to_string(),
+            class: DestinationClass::PublicHttps,
+            event_types: vec!["sale.completed".to_string(), "refund.created".to_string()],
+            created_by: "user-owner".to_string(),
+            own_ports: vec![3099],
+        },
+        now(),
+    )
+    .unwrap();
+    Fixture {
+        global,
+        store,
+        endpoint_id: created.endpoint.id,
+        secret: created.secret,
+    }
+}
+
+fn insert_event(store: &Connection, id: &str, ty: &str, entity: &str, at: DateTime<Utc>) {
+    let body = serde_json::json!({
+        "id": id, "type": ty, "occurred_at": ts(at),
+        "store_id": "store-1", "entity_id": entity, "data": {"id": entity}
+    })
+    .to_string();
+    store
+        .execute(
+            "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+             VALUES (?1, ?2, ?3, NULL, 'store-1', ?4, ?5)",
+            rusqlite::params![id, ty, entity, ts(at), body],
+        )
+        .unwrap();
+}
+
+fn cfg() -> DrainConfig {
+    DrainConfig {
+        own_ports: vec![3099],
+        ..DrainConfig::default()
+    }
+}
+
+fn delivery_status(store: &Connection) -> (String, i64, Option<String>) {
+    store
+        .query_row(
+            "SELECT status, attempts, last_error FROM webhook_deliveries ORDER BY created_at, id LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn fanout_delivers_once_no_backfill_type_filter() {
+    let f = fixture();
+    // Before endpoint creation: never backfilled.
+    insert_event(
+        &f.store,
+        "evt_old",
+        "sale.completed",
+        "s0",
+        now() - chrono::Duration::hours(1),
+    );
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    // Not subscribed.
+    insert_event(&f.store, "evt_2", "sale.voided", "s1", now());
+    let sender = Arc::new(RecordingSender::default());
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.materialised, 1);
+    assert_eq!(report.delivered, 1);
+    assert_eq!(sender.sent().len(), 1);
+    assert_eq!(sender.sent()[0].secret, f.secret);
+    assert_eq!(sender.sent()[0].event_id, "evt_1");
+    // Idempotent: second drain materialises and sends nothing.
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.materialised, 0);
+    assert_eq!(sender.sent().len(), 1);
+    assert_eq!(delivery_status(&f.store).0, "delivered");
+}
+
+#[tokio::test]
+async fn disabled_events_not_backfilled_parked_resume() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    // Materialise parked via paused drain, then disable.
+    let mut paused = cfg();
+    paused.paused = true;
+    let sender = Arc::new(RecordingSender::default());
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &paused, now())
+        .await
+        .unwrap();
+    assert_eq!(report.materialised, 1);
+    assert_eq!(report.delivered, 0);
+    set_active_on(
+        &f.global,
+        "store-1",
+        &f.endpoint_id,
+        false,
+        Some("off"),
+        now(),
+    )
+    .unwrap();
+    insert_event(&f.store, "evt_2", "sale.completed", "s2", now());
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.delivered, 0);
+    assert!(sender.sent().is_empty());
+    // Re-enable: parked evt_1 resumes, evt_2 (captured while
+    // disabled) is not backfilled.
+    set_active_on(&f.global, "store-1", &f.endpoint_id, true, None, now()).unwrap();
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.delivered, 1);
+    assert_eq!(sender.sent()[0].event_id, "evt_1");
+}
+
+#[tokio::test]
+async fn deleted_endpoint_cancels_pending() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    let mut paused = cfg();
+    paused.paused = true;
+    let sender = Arc::new(RecordingSender::default());
+    drain_store(&f.global, &f.store, "store-1", &sender, &paused, now())
+        .await
+        .unwrap();
+    crate::webhooks::delete_on(&f.global, "store-1", &f.endpoint_id).unwrap();
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.cancelled, 1);
+    assert!(sender.sent().is_empty());
+    assert_eq!(delivery_status(&f.store).0, "cancelled");
+}
+
+#[tokio::test]
+async fn failure_retries_with_backoff_then_dead_letters_by_age_and_requeues() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    let sender = Arc::new(RecordingSender::with(vec![
+        SendOutcome::HttpFailure {
+            status: 500,
+            retry_after: None,
+        },
+        SendOutcome::HttpFailure {
+            status: 500,
+            retry_after: None,
+        },
+    ]));
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.failed, 1);
+    let (status, attempts, err) = delivery_status(&f.store);
+    assert_eq!(
+        (status.as_str(), attempts, err.as_deref()),
+        ("pending", 1, Some("http_500"))
+    );
+    // Not due immediately; due after the 1m backoff (+ jitter < 10%).
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.claimed, 0);
+    let later = now() + chrono::Duration::seconds(70);
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), later)
+        .await
+        .unwrap();
+    assert_eq!(delivery_status(&f.store).1, 2);
+    // Past the 7-day age cap: dead-letters without another send.
+    let old = now() + chrono::Duration::days(8);
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), old)
+        .await
+        .unwrap();
+    assert_eq!(report.dead_lettered, 1);
+    assert_eq!(sender.sent().len(), 2);
+    assert_eq!(delivery_status(&f.store).0, "dead_letter");
+    // Manual requeue opens a fresh window and delivers.
+    let delivery_id: String = f
+        .store
+        .query_row("SELECT id FROM webhook_deliveries", [], |r| r.get(0))
+        .unwrap();
+    assert!(requeue_delivery(&f.store, &delivery_id, old).unwrap());
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), old)
+        .await
+        .unwrap();
+    assert_eq!(report.delivered, 1);
+}
+
+#[test]
+fn backoff_schedule_matches_adr() {
+    // 1m, 5m, 15m, 1h, then 6h; jitter is deterministic and <10%.
+    for (attempts, base) in [
+        (1, 60),
+        (2, 300),
+        (3, 900),
+        (4, 3600),
+        (5, 21600),
+        (9, 21600),
+    ] {
+        let d = backoff_after(attempts, "del_x").as_secs();
+        assert!((base..=base + base / 10).contains(&d), "{attempts}: {d}");
+        assert_eq!(d, backoff_after(attempts, "del_x").as_secs());
+    }
+}
+
+#[tokio::test]
+async fn stale_lease_reclaimed_and_counted() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    let mut paused = cfg();
+    paused.paused = true;
+    let sender = Arc::new(RecordingSender::default());
+    drain_store(&f.global, &f.store, "store-1", &sender, &paused, now())
+        .await
+        .unwrap();
+    // Simulate a killed-mid-send claim: delivering, lease expired,
+    // one attempt already counted.
+    f.store
+        .execute(
+            "UPDATE webhook_deliveries SET status='delivering', attempts=1, lease_until=?1",
+            [ts(now() - chrono::Duration::minutes(1))],
+        )
+        .unwrap();
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.delivered, 1);
+    assert_eq!(delivery_status(&f.store).1, 2);
+    assert_eq!(sender.sent()[0].event_id, "evt_1");
+}
+
+#[tokio::test]
+async fn gone_410_disables_endpoint() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    let sender = Arc::new(RecordingSender::with(vec![SendOutcome::HttpFailure {
+        status: 410,
+        retry_after: None,
+    }]));
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    let ep = crate::webhooks::get_on(&f.global, "store-1", &f.endpoint_id)
+        .unwrap()
+        .unwrap();
+    assert!(!ep.active);
+    assert_eq!(ep.pause_reason.as_deref(), Some("http_410"));
+    assert_eq!(delivery_status(&f.store).0, "dead_letter");
+    let audits: i64 = f
+        .store
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action='local_api.webhook.disable'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 1);
+}
+
+#[tokio::test]
+async fn retry_after_capped_at_one_hour() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    let sender = Arc::new(RecordingSender::with(vec![SendOutcome::HttpFailure {
+        status: 429,
+        retry_after: Some(Duration::from_secs(86_400)),
+    }]));
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    let next: String = f
+        .store
+        .query_row("SELECT next_attempt_at FROM webhook_deliveries", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(next, ts(now() + chrono::Duration::hours(1)));
+}
+
+#[tokio::test]
+async fn rotate_changes_secret_disable_mid_retry_stops() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    let sender = Arc::new(RecordingSender::with(vec![SendOutcome::Transport {
+        code: "timeout",
+    }]));
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(sender.sent()[0].secret, f.secret);
+    let rotated = rotate_on(&f.global, "store-1", &f.endpoint_id, now()).unwrap();
+    let later = now() + chrono::Duration::seconds(70);
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), later)
+        .await
+        .unwrap();
+    assert_eq!(sender.sent()[1].secret, rotated.secret);
+    // Fail again, disable, and the retry must not send.
+    insert_event(&f.store, "evt_2", "sale.completed", "s2", later);
+    let sender2 = Arc::new(RecordingSender::with(vec![SendOutcome::Transport {
+        code: "timeout",
+    }]));
+    drain_store(&f.global, &f.store, "store-1", &sender2, &cfg(), later)
+        .await
+        .unwrap();
+    set_active_on(
+        &f.global,
+        "store-1",
+        &f.endpoint_id,
+        false,
+        Some("off"),
+        later,
+    )
+    .unwrap();
+    let report = drain_store(
+        &f.global,
+        &f.store,
+        "store-1",
+        &sender2,
+        &cfg(),
+        later + chrono::Duration::hours(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.claimed, 0);
+    assert_eq!(sender2.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn ping_delivers_through_engine() {
+    let f = fixture();
+    let sender = Arc::new(RecordingSender::default());
+    let out = ping_endpoint(
+        &f.global,
+        &f.store,
+        "store-1",
+        &f.endpoint_id,
+        &sender,
+        &cfg(),
+        now(),
+    )
+    .await
+    .unwrap();
+    assert!(out.delivered, "{out:?}");
+    assert_eq!(sender.sent()[0].event_type, "ping");
+    let ty: String = f
+        .store
+        .query_row("SELECT type FROM webhook_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ty, "ping");
+}
+
+#[tokio::test]
+async fn serial_per_endpoint_and_concurrency_cap() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    insert_event(&f.store, "evt_2", "sale.completed", "s2", now());
+    let sender = Arc::new(RecordingSender::default());
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    // One in flight per endpoint per drain.
+    assert_eq!(report.claimed, 1);
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.claimed, 1);
+}
+
+#[tokio::test]
+async fn prune_delivered_after_30_days() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    let sender = Arc::new(RecordingSender::default());
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    let later = now() + chrono::Duration::days(31);
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), later)
+        .await
+        .unwrap();
+    let deliveries: i64 = f
+        .store
+        .query_row("SELECT COUNT(*) FROM webhook_deliveries", [], |r| r.get(0))
+        .unwrap();
+    let events: i64 = f
+        .store
+        .query_row("SELECT COUNT(*) FROM webhook_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!((deliveries, events), (0, 0));
+}
+
+#[tokio::test]
+async fn drain_stores_skips_poisoned_store() {
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    let sender = Arc::new(RecordingSender::default());
+    let poisoned = Connection::open_in_memory().unwrap(); // no schema
+    let results = drain_stores(
+        &f.global,
+        vec![
+            ("store-bad".to_string(), poisoned),
+            ("store-1".to_string(), f.store),
+        ],
+        &sender,
+        &cfg(),
+        now(),
+    )
+    .await;
+    assert!(results[0].1.is_err());
+    assert_eq!(results[1].1.as_ref().unwrap().delivered, 1);
+}

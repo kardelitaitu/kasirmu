@@ -769,6 +769,12 @@ fn parse_event_types(stored: &str) -> Result<Vec<String>, WebhookError> {
     validate_event_types(&types).map_err(|_| WebhookError::CorruptRow("event_types"))
 }
 
+#[path = "webhook_sender.rs"]
+pub mod sender;
+
+#[path = "webhook_delivery.rs"]
+pub mod delivery;
+
 #[cfg(test)]
 #[path = "webhooks_tests.rs"]
 mod tests;
