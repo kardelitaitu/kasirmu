@@ -18763,3 +18763,18 @@ Measured, not assumed: calling `open_in_browser("https://example.com/...") ` in 
 Measured on a same-filter pair (`-- 'commands::browser'`): `commands/browser.rs` **9/18 = 50.0% -> 13/18 = 72.2%** (+4). The five dark lines left are the opener call itself, its `map_err`, and the two decorator/signature lines.
 
 Also observed at HEAD (foreign, left alone): `commands/settings_tests.rs:477` carries an unused `kasirmu_hal::ReceiptPrinter` import that surfaces as a lib-test warning.
+### Round 375 — the denominator moved, and the floor was re-derived from an identical pair (2026-12-30)
+
+Two full `--lib` sweeps at HEAD (`1004 passed / 1 skipped` each) came back **bit-identical**: **10181/11767 = 86.52%**, 86 files, same denominator both runs. Against round 370's `10166/12207 = 83.28%`, that is +15 covered lines and **−440 instrumented lines**.
+
+The −440 is not a test result. **ADR-88 Slice 7** (`88490f002`, opt-in mDNS discovery) moved the LAN server body out of `commands/local_api_lan.rs` into the bridge crate: that file fell from 906 to 466 instrumented lines, which is why its dark count dropped by 128 without a single test being written, and why the crate percentage jumped. The moved code still exists — it is graded under `crates/kasirmu-local-api` now — so this is a relocation, not a deletion, and the crate rose on both counts: real tests (+15) plus a smaller denominator.
+
+| Run | covered/total | % | tests |
+|---|---|---|---|
+| app105 (round 370) | 10166 / 12207 | 83.28 | 996 |
+| app110a | 10181 / 11767 | 86.52 | 1004 |
+| app110b | 10181 / 11767 | 86.52 | 1004 |
+
+**Floor ratchet** (`67197546b`, block `_ratchet_app_2026_12_30c`): `kasirmu-app` 81.0 -> **84.5** (measured minus 2.0). `verify-coverage-floors.py --self-test` passes (LADDER OK, 10 shell rungs). `main.rs` is 12 lines and is not instrumented by the lib probe, so the canonical workspace report cannot land more than a rounding step away.
+
+**Lesson for the floor system:** a percentage rose because a *denominator* shrank, so the pair is only meaningful with the denominator beside it — every future ratchet records covered/total, not the percentage alone, and a floor set across a code MOVE says so. The prior round's "128 closed lines" reading in `local_api_lan.rs` would have been claimed as test progress by a sweep that did not diff the totals.
