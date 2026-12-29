@@ -249,7 +249,12 @@ impl MemoDuration {
     /// Boundary is exclusive: a memo is active up to but not including its
     /// expiry instant, so `now == expires_at` reads as expired.
     pub fn is_expired(self, published_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-        now >= self.expires_at(published_at)
+        crate::time_verdict::deadline_verdict(
+            now,
+            self.expires_at(published_at),
+            crate::time_verdict::Boundary::Exclusive,
+        )
+        .is_expired()
     }
 }
 

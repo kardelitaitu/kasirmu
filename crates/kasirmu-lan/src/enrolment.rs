@@ -124,7 +124,8 @@ fn normalise_key(key_hex: &str) -> Result<String, EnrolmentError> {
 /// a future `first_seen` as fresh would keep the entry approvable
 /// until TTL after that future date, defeating the window.
 fn is_expired(peer: &PendingLanPeer, now: i64) -> bool {
-    peer.first_seen > now || now.saturating_sub(peer.first_seen) >= PENDING_LAN_PEER_TTL_SECS
+    !foundation::time_verdict::freshness_verdict(now, peer.first_seen, PENDING_LAN_PEER_TTL_SECS)
+        .is_fresh()
 }
 
 /// Truncate a peer addr to the persisted cap, in bytes on a char

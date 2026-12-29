@@ -82,6 +82,7 @@ live work.
 //! - [`sync_wire`] — offline-queue and sync push/pull/auth/memo wire vocabulary (ADR-80)
 //! - [`workspace_type`] — workspace vertical keys
 //! - [`regional`] — regional scope chain, market presets and axis validation
+//! - [`time_verdict`] — deadline/window/freshness verdicts with the boundary named
 //! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
 
 #![deny(unsafe_code)]
@@ -130,6 +131,7 @@ pub mod sync_dto;
 pub mod sync_wire;
 pub mod tax;
 pub mod terminal;
+pub mod time_verdict;
 pub mod timestamp;
 pub mod timezone;
 pub mod topology;

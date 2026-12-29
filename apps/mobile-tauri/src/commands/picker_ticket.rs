@@ -19,6 +19,7 @@ next: none | perf: N/A
 //! credential narrow: once an opaque session token exists, all
 //! authenticated commands use it instead.
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
@@ -71,7 +72,7 @@ pub fn verify_picker_ticket(secret: &[u8], ticket: &str, now_ts: i64) -> Option<
     let expiry_ts: i64 = parts.next()?.parse().ok()?;
     let sig = parts.next()?;
 
-    if user_id.is_empty() || expiry_ts < now_ts {
+    if user_id.is_empty() || deadline_verdict(now_ts, expiry_ts, Boundary::Inclusive).is_expired() {
         return None;
     }
 

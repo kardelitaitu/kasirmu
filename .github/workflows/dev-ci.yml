@@ -1975,6 +1975,13 @@ jobs:
         run: python3 scripts/verify/verify-boolean-reads.py
       - name: Boolean reads self-test
         run: python3 scripts/verify/verify-boolean-reads.py --self-test
+      # Time-verdicts census: hand-rolled expiry/window/freshness
+      # comparisons outside foundation::time_verdict are baselined
+      # shrink-only and a stale entry fails.
+      - name: Time verdicts
+        run: python3 scripts/verify/verify-time-verdicts.py
+      - name: Time verdicts self-test
+        run: python3 scripts/verify/verify-time-verdicts.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the

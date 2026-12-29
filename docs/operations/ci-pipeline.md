@@ -207,6 +207,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `redirect-policy` — Redirect policy (outbound clients refuse redirects and proxies) | `static-gates` (dev-ci.yml) | Required | `check.sh` (redirect policy; redirect policy self-test) |
 | `holder-liveness` — Holder liveness (live-holder seam census at auth doors) | `static-gates` (dev-ci.yml) | Required | `check.sh` (holder liveness; holder liveness self-test) |
 | `boolean-reads` — Boolean reads (exact-boolean census: columns + projection sites) | `static-gates` (dev-ci.yml) | Required | `check.sh` (boolean reads; boolean reads self-test) |
+| `time-verdicts` — Time verdicts (foundation time-verdict seam census) | `static-gates` (dev-ci.yml) | Required | `check.sh` (time verdicts; time verdicts self-test) |
 | `gate-completeness` — Gate roster completeness | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate completeness; gate completeness self-test) |
 | `skill-drift` — Skill drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift) |
 | `skill-drift-tests` — Skill drift guard self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift-guard-tests) |

@@ -42,6 +42,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, Utc};
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -357,7 +358,7 @@ impl ApiKeyStore {
         let store_id = validate_identity_field(&req.store_id, ApiKeyError::InvalidStoreId)?;
         let created_by = validate_identity_field(&req.created_by, ApiKeyError::InvalidCreatedBy)?;
         if let Some(expires_at) = req.expires_at
-            && expires_at <= req.now
+            && deadline_verdict(req.now, expires_at, Boundary::Exclusive).is_expired()
         {
             return Err(ApiKeyError::InvalidExpiry);
         }
@@ -538,7 +539,13 @@ impl ApiKeyStore {
             // Stored timestamps share the schema format, so the
             // string compare is the chronological compare. Expiry
             // is exclusive: at expires_at the key is dead.
-            if fmt_ts(now) >= expires_at {
+            if deadline_verdict(
+                fmt_ts(now).as_str(),
+                expires_at.as_str(),
+                Boundary::Exclusive,
+            )
+            .is_expired()
+            {
                 return Ok(VerifyOutcome::Expired(identity));
             }
         }
