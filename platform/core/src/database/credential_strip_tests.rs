@@ -155,3 +155,102 @@ fn stripped_backup_carries_no_endpoint_or_secret_bytes() {
         );
     }
 }
+
+fn conn_with_settings(rows: &[(&str, &str)]) -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+        .unwrap();
+    for (key, value) in rows {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+    conn
+}
+
+fn setting_keys(conn: &Connection) -> Vec<String> {
+    let mut stmt = conn
+        .prepare("SELECT key FROM settings ORDER BY key")
+        .unwrap();
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+}
+
+/// ADR-88 D3: a restored copy must not transplant the LAN server
+/// identity — the sealed private key would let it impersonate the
+/// original register to every pinned integrator, and the certificate
+/// is the fingerprint half of the same identity. Both settings rows
+/// wipe, counted in `lan_tls_identity` and in `total()`; every other
+/// setting survives.
+#[test]
+fn wipe_removes_lan_tls_identity_rows_and_counts_them() {
+    let mut conn = conn_with_settings(&[
+        ("local_api.lan_tls_key", "sealed-key-ciphertext"),
+        ("local_api.lan_tls_cert", "-----BEGIN CERTIFICATE-----"),
+        ("store.name", "Kafe Lima"),
+        ("local_api.lan_enabled", "true"),
+    ]);
+    // A credential table beside the settings rows: the counts add up
+    // across both halves of the strip.
+    conn.execute_batch(
+        "CREATE TABLE api_keys (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL);\
+         INSERT INTO api_keys VALUES ('key-1', 'hash-1');",
+    )
+    .unwrap();
+
+    let wiped = wipe_credentials(&mut conn).unwrap();
+    assert_eq!(wiped.lan_tls_identity, 2);
+    assert_eq!(wiped.api_keys, 1);
+    assert_eq!(wiped.total(), 3);
+    assert_eq!(
+        setting_keys(&conn),
+        vec!["local_api.lan_enabled", "store.name"],
+        "only the TLS identity rows go; ordinary settings are untouched"
+    );
+    // Idempotent.
+    assert_eq!(wipe_credentials(&mut conn).unwrap().lan_tls_identity, 0);
+}
+
+/// The settings table alone is enough to wipe: a copy carrying no
+/// credential TABLE but carrying the TLS identity rows must still
+/// strip them (the absent-table early return must not skip settings).
+#[test]
+fn wipe_strips_lan_tls_identity_from_a_settings_only_database() {
+    let mut conn = conn_with_settings(&[
+        ("local_api.lan_tls_key", "sealed-key-ciphertext"),
+        ("local_api.lan_tls_cert", "-----BEGIN CERTIFICATE-----"),
+    ]);
+    let wiped = wipe_credentials(&mut conn).unwrap();
+    assert_eq!(wiped.lan_tls_identity, 2);
+    assert_eq!(wiped.total(), 2);
+    assert!(setting_keys(&conn).is_empty());
+}
+
+/// Near-miss spellings are distinct rows under BINARY collation and
+/// carry the same identity: a transplant spelled `LOCAL_API.LAN_TLS_KEY`
+/// is still the private key, so the wipe folds case and padding the
+/// same way the settings predicates do.
+#[test]
+fn wipe_removes_near_miss_spellings_of_the_lan_tls_rows() {
+    let mut conn = conn_with_settings(&[
+        ("LOCAL_API.LAN_TLS_KEY", "sealed-key-ciphertext"),
+        ("  local_api.lan_tls_cert  ", "-----BEGIN CERTIFICATE-----"),
+        ("store.name", "Kafe Lima"),
+    ]);
+    let wiped = wipe_credentials(&mut conn).unwrap();
+    assert_eq!(wiped.lan_tls_identity, 2);
+    assert_eq!(setting_keys(&conn), vec!["store.name"]);
+}
+
+/// An old backup may have no settings table at all: zero, not an error,
+/// and the credential tables beside it still strip.
+#[test]
+fn wipe_without_a_settings_table_is_zero_for_lan_tls_identity() {
+    let mut conn = conn_with_keys(2);
+    let wiped = wipe_credentials(&mut conn).unwrap();
+    assert_eq!(wiped.lan_tls_identity, 0);
+    assert_eq!(wiped.api_keys, 2);
+    assert_eq!(wiped.total(), 2);
+}

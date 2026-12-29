@@ -1,7 +1,7 @@
 //! Stripping credentials out of database copies (ADR-87 D5,
-//! ADR-89 D4).
+//! ADR-89 D4, ADR-88 D3).
 //!
-//! Two credential families live in database files whose copies can
+//! Credential families live in database files whose copies can
 //! leave the install. The `api_keys` table exists in every database
 //! file (the shared migration registry creates it) but is
 //! authoritative only in the global DB; a stored hash is a
@@ -10,7 +10,12 @@
 //! and a worse transplant: a restored endpoint is a planted
 //! destination and its sealed secret a usable signing credential,
 //! and the store-DB `webhook_events` / `webhook_deliveries` rows
-//! would resurrect pending sends to it. Any copy that can leave
+//! would resurrect pending sends to it. The LAN TLS identity pair
+//! (`settings.local_api.lan_tls_key` / `local_api.lan_tls_cert`,
+//! ADR-88 D3) lives in settings rows rather than a table of its own,
+//! and its transplant is impersonation: a restored sealed private
+//! key lets the copy present the original register's fingerprint to
+//! every pinned integrator. Any copy that can leave
 //! the install — a backup snapshot, an exported file, a staged
 //! restore candidate — must therefore carry none of these rows,
 //! because a restored hash authenticates and a restored endpoint
@@ -36,6 +41,7 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::error::PlatformError;
+use crate::settings::keys::{LOCAL_API_LAN_TLS_CERT, LOCAL_API_LAN_TLS_KEY};
 
 /// How many rows [`wipe_credentials`] removed, per table. A table
 /// absent from the database reports zero.
@@ -49,13 +55,21 @@ pub struct CredentialWipe {
     pub webhook_events: usize,
     /// Webhook delivery rows removed (ADR-89 D4).
     pub webhook_deliveries: usize,
+    /// LAN TLS identity settings rows removed — the sealed private
+    /// key and its certificate (ADR-88 D3). Zero when the database
+    /// has no `settings` table (an old backup) or neither row.
+    pub lan_tls_identity: usize,
 }
 
 impl CredentialWipe {
     /// Every row removed across all credential tables.
     #[must_use]
     pub fn total(&self) -> usize {
-        self.api_keys + self.webhook_endpoints + self.webhook_events + self.webhook_deliveries
+        self.api_keys
+            + self.webhook_endpoints
+            + self.webhook_events
+            + self.webhook_deliveries
+            + self.lan_tls_identity
     }
 }
 
@@ -70,7 +84,8 @@ const CREDENTIAL_TABLES: [&str; 4] = [
 ];
 
 /// Delete every credential row from `conn` — `api_keys`, the local
-/// webhook registry, and the webhook event/delivery tables —
+/// webhook registry, the webhook event/delivery tables, and the LAN
+/// TLS identity settings rows —
 /// returning the per-table counts. Zero for a table that is absent
 /// (a pre-migration backup) or already empty. See the module doc
 /// for why copies are stripped rather than revoked: a copy that
@@ -89,7 +104,17 @@ pub fn wipe_credentials(conn: &mut Connection) -> Result<CredentialWipe, Platfor
             present.push(table);
         }
     }
-    if present.is_empty() {
+    // The LAN TLS identity lives in `settings` rows, so that table's
+    // presence counts too: a copy with no credential table but with
+    // the identity rows must still strip them. An absent `settings`
+    // table (a backup from before it) is zero, not an error.
+    let settings_present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+         WHERE type = 'table' AND name = 'settings')",
+        [],
+        |row| row.get(0),
+    )?;
+    if present.is_empty() && !settings_present {
         return Ok(CredentialWipe::default());
     }
     // Before the deletes, on this connection: secure_delete zeroes
@@ -109,6 +134,19 @@ pub fn wipe_credentials(conn: &mut Connection) -> Result<CredentialWipe, Platfor
                 "webhook_events" => wiped.webhook_events = removed,
                 _ => wiped.webhook_deliveries = removed,
             }
+        }
+        if settings_present {
+            // Folded like the settings predicates fold: the table is
+            // BINARY-collated, so `LOCAL_API.LAN_TLS_KEY` and a padded
+            // spelling are distinct rows carrying the same identity,
+            // and a transplant under a near-miss spelling is still a
+            // transplant. SQLite `trim`/`lower` are ASCII here, which
+            // is the spelling space these keys live in.
+            wiped.lan_tls_identity = tx.execute(
+                "DELETE FROM settings \
+                 WHERE lower(trim(key)) IN (?1, ?2)",
+                [LOCAL_API_LAN_TLS_KEY, LOCAL_API_LAN_TLS_CERT],
+            )?;
         }
         tx.commit()?;
         wiped

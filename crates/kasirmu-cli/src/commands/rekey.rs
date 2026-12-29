@@ -39,9 +39,11 @@
 //! `portable_key` / `candidate_keys` call sites, and those families live in seven
 //! different shapes:
 //!
-//! 1. **six plain `settings` rows**, whose whole `value` is the ciphertext —
+//! 1. **seven plain `settings` rows**, whose whole `value` is the ciphertext —
 //!    `sync_api_key`, `sync_terminal_secret`, `pg_sync.password`,
-//!    `rate_sync.api_key`, `lan_server.psk`, `local_api.secret`;
+//!    `rate_sync.api_key`, `lan_server.psk`, `local_api.secret`,
+//!    `local_api.lan_tls_key` (the sealed LAN TLS private key, ADR-88 D3;
+//!    its certificate row is public and never rewrapped);
 //! 2. **one FIELD inside a JSON blob** — the `password` member of
 //!    `settings.smtp_config`, whose sibling members are in the clear;
 //! 3. **two `users` COLUMNS** — `national_id` and `monthly_take_home_minor`;
@@ -109,7 +111,7 @@ use kasirmu_security::install_key::{
 
 use crate::cli::RekeyArgs;
 
-/// The table holding the six portable whole-row families, the licence
+/// The table holding the seven portable whole-row families, the licence
 /// whole-row family and the SMTP blob.
 pub(crate) const SETTINGS_TABLE: &str = "settings";
 
@@ -147,7 +149,7 @@ pub(crate) const HELP_HEAD: &str = concat!(
     "only after the sweep has been verified inside its own transaction. Re-running with --confirm\n",
     "after an interruption RESUMES the rotation rather than starting a new one.\n",
     "\n",
-    "The sweep is TOTAL over the seven shapes the install-key-derived families live in: the six\n",
+    "The sweep is TOTAL over the seven shapes the install-key-derived families live in: the seven\n",
     "portable whole-row settings keys, the password FIELD inside settings.smtp_config's JSON blob,\n",
     "the users.national_id / users.monthly_take_home_minor columns, the credential FIELD inside\n",
     "settings.cloud_export_config's JSON blob, the whole payment_gateways.config_json column,\n",
@@ -214,7 +216,8 @@ pub(crate) fn settings_family(key: &str) -> Option<AtRestFamily> {
         keys::RATE_SYNC_API_KEY => Some(AtRestFamily::RateApiKey),
         keys::LAN_SERVER_PSK => Some(AtRestFamily::LanPsk),
         keys::LOCAL_API_SECRET => Some(AtRestFamily::LocalApiSecret),
-        // Whole-value like the six above, but NOT rewrapped through the generic
+        keys::LOCAL_API_LAN_TLS_KEY => Some(AtRestFamily::LanTlsKey),
+        // Whole-value like the seven above, but NOT rewrapped through the generic
         // family path: the pre-M3c rows are machine-bound and need the machine id.
         // See [`rewrap_license_row`].
         keys::LICENSE_API_KEY => Some(AtRestFamily::LicenseApiKey),
@@ -463,7 +466,7 @@ pub(crate) enum VisitOutcome {
 /// What a walk saw and did. Counts only — no key, no value, no id.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SweepTally {
-    /// `settings` rows whose whole value is sealed, for the six portable families.
+    /// `settings` rows whose whole value is sealed, for the seven portable families.
     pub settings_rows: usize,
     /// `settings.license.api_key` rows: also a sealed whole value, but migrated
     /// through the licence reader's candidate chain (machine id included) rather
@@ -965,7 +968,8 @@ pub(crate) fn run_rekey_with_keyring(
     println!("In scope in this store — every row that derives from the install key:");
     println!(
         "{:>6}  settings row(s), whole value sealed (sync_api_key, sync_terminal_secret, \
-         pg_sync.password, rate_sync.api_key, lan_server.psk, local_api.secret)",
+         pg_sync.password, rate_sync.api_key, lan_server.psk, local_api.secret, \
+         local_api.lan_tls_key)",
         scope.settings_rows
     );
     println!(

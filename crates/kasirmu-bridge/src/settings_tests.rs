@@ -924,6 +924,13 @@ fn is_credential_family(name: &str) -> bool {
         // bare "TOKEN" would sweep any future `*_TOKEN` setting into the
         // credential family before anyone had decided it was one.
         "AUTH_TOKEN",
+        // The LAN TLS identity pair (ADR-88 D3): the sealed private key
+        // is a credential and the certificate is device identity, but
+        // neither name carries SECRET/API_KEY/PASSWORD. Full constant
+        // names, narrowed like REDIS_URL / AUTH_TOKEN above, so a future
+        // `*_TLS_*` setting is not swept in before anyone decides it.
+        "LOCAL_API_LAN_TLS_KEY",
+        "LOCAL_API_LAN_TLS_CERT",
     ];
     MARKERS.iter().any(|marker| name.contains(marker))
 }
@@ -1132,7 +1139,7 @@ fn every_credential_family_key_declared_in_keys_rs_is_blocked() {
 /// parsing the registry: name -> constant -> both verdicts.
 #[test]
 fn credential_table_is_blocked_by_both_surfaces() {
-    let table: [(&str, &str); 20] = [
+    let table: [(&str, &str); 22] = [
         ("SYNC_API_KEY", keys::SYNC_API_KEY),
         ("AUTH_TOKEN", keys::AUTH_TOKEN),
         ("SYNC_TERMINAL_SECRET", keys::SYNC_TERMINAL_SECRET),
@@ -1153,6 +1160,8 @@ fn credential_table_is_blocked_by_both_surfaces() {
         ("SYNC_TERMINAL_ID", keys::SYNC_TERMINAL_ID),
         ("MACHINE_ID", keys::MACHINE_ID),
         ("HARDWARE_FINGERPRINT", keys::HARDWARE_FINGERPRINT),
+        ("LOCAL_API_LAN_TLS_KEY", keys::LOCAL_API_LAN_TLS_KEY),
+        ("LOCAL_API_LAN_TLS_CERT", keys::LOCAL_API_LAN_TLS_CERT),
     ];
     // The table is the readable statement of the swept set, so it must BE the
     // swept set. The computed balance in

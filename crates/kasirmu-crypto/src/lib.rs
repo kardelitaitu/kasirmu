@@ -916,6 +916,15 @@ const PAYMENT_GATEWAY_AT_REST_DOMAIN: &[u8] = b"kasirmu.payment-gateway-at-rest.
 /// is `derive_key(domain, "static")`.
 const WEBHOOK_SECRET_DOMAIN: &[u8] = b"oz-pos.webhook-secret.v1:";
 
+/// LAN TLS private-key at-rest domain-separation prefix (ADR-88 D3).
+///
+/// Seals `settings.local_api.lan_tls_key` — the PEM private key of the
+/// self-signed certificate the LAN listener serves, generated on first
+/// enable and sealed from birth. Like [`WEBHOOK_SECRET_DOMAIN`] the
+/// family's legacy closure is `derive_key(domain, "static")`, and like
+/// the webhook family it has no legacy plaintext form.
+const LAN_TLS_KEY_DOMAIN: &[u8] = b"oz-pos.lan-tls-key.v1:";
+
 // ── Licence api key (M3c: install/master family, machine-id legacy) ──
 
 /// Encrypt a licence api_key under the install/master at-rest key family (M3c).
@@ -1286,6 +1295,35 @@ pub fn decrypt_webhook_secret(ciphertext: &str) -> Result<String, CryptoError> {
     )
 }
 
+/// Encrypt the LAN listener's TLS private key (PEM) for at-rest storage
+/// in `settings.local_api.lan_tls_key` (static key, portable; ADR-88 D3).
+///
+/// Modelled on [`encrypt_webhook_secret`]: the write goes through
+/// [`portable_key_checked`], so a malformed master key refuses it and a
+/// process requiring confidential writes refuses the legacy
+/// public-constant derivation — certificate generation fails rather
+/// than sealing the server identity under a key anyone with this
+/// source can recompute.
+pub fn encrypt_lan_tls_key(plaintext: &str) -> Result<String, CryptoError> {
+    let key = portable_key_checked(LAN_TLS_KEY_DOMAIN, |d| derive_key(d, "static"))?;
+    encrypt(plaintext, &key)
+}
+
+/// Decrypt a LAN TLS private key previously encrypted with
+/// [`encrypt_lan_tls_key`].
+///
+/// Fails closed with **no legacy plaintext passthrough**: this family
+/// has no plaintext era — the key is sealed from birth (ADR-88 D3) —
+/// so a stored plaintext PEM is corruption or a transplant from
+/// another install, and it errors rather than being served as this
+/// install's server identity.
+pub fn decrypt_lan_tls_key(ciphertext: &str) -> Result<String, CryptoError> {
+    decrypt_with_candidates(
+        ciphertext,
+        &candidate_keys(LAN_TLS_KEY_DOMAIN, |d| derive_key(d, "static")),
+    )
+}
+
 /// Encrypt a user-profile sensitive field for at-rest storage (static key).
 pub fn encrypt_profile_field(plaintext: &str) -> Result<String, CryptoError> {
     let key = portable_key_checked(PROFILE_AT_REST_DOMAIN, derive_static_key)?;
@@ -1419,6 +1457,13 @@ pub enum AtRestFamily {
     /// every database file, so a rotation sweep walks it wherever it is
     /// present and skips a store that does not have it yet.
     WebhookSecret,
+    /// `settings.local_api.lan_tls_key` (ADR-88 D3): the sealed PEM
+    /// private key of the LAN listener's self-signed certificate. A
+    /// plain whole-row settings family like `LocalApiSecret`, sealed
+    /// from birth; the matching certificate row
+    /// (`local_api.lan_tls_cert`) is public pairing material and is
+    /// deliberately NOT a family — a rotation never rewraps it.
+    LanTlsKey,
 }
 
 /// The signature every install-key derivation closure in this crate shares: a
@@ -1434,7 +1479,7 @@ impl AtRestFamily {
     ///
     /// The two closures are **not** interchangeable (hazard H5): `SmtpAtRest`,
     /// `ProfileAtRest`, `CloudExportAtRest` and `PaymentGatewayAtRest` derive
-    /// through [`derive_static_key`], the other eight through
+    /// through [`derive_static_key`], the other nine through
     /// `derive_key(d, "static")`. Unifying them would change what existing
     /// ciphertext means.
     fn derivation(self) -> (&'static [u8], LegacyKeyFn) {
@@ -1451,14 +1496,16 @@ impl AtRestFamily {
             Self::PaymentGatewayAtRest => (PAYMENT_GATEWAY_AT_REST_DOMAIN, derive_static_key),
             Self::LicenseApiKey => (LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static")),
             Self::WebhookSecret => (WEBHOOK_SECRET_DOMAIN, |d| derive_key(d, "static")),
+            Self::LanTlsKey => (LAN_TLS_KEY_DOMAIN, |d| derive_key(d, "static")),
         }
     }
 
     /// Whether a value that is NOT this crate's ciphertext is a legacy plaintext
     /// this family should re-encrypt during a rotation.
     ///
-    /// Every family but LocalApiSecret and WebhookSecret answers "anything not in
-    /// our ciphertext format", which is the same gate their own readers use.
+    /// Every family but LocalApiSecret, WebhookSecret and LanTlsKey answers
+    /// "anything not in our ciphertext format", which is the same gate their
+    /// own readers use.
     /// [`Self::LocalApiSecret`] cannot use that gate and takes a **positive** test
     /// instead: its legacy plaintext is exactly 64 lowercase hex characters, which
     /// IS valid base64 of 48 bytes and so passes [`looks_like_ciphertext`]. See
@@ -1469,11 +1516,14 @@ impl AtRestFamily {
     /// plaintext shape (`whsec_` plus 64 hex) fails the shape test, so the shared
     /// gate would misclassify a stored plaintext as a legacy row and seal over
     /// it. A plaintext row is unreadable to a sweep, never converted into
-    /// confident ciphertext.
+    /// confident ciphertext. [`Self::LanTlsKey`] answers **false, explicitly**
+    /// for the same reason (ADR-88 D3): the private key is sealed from birth,
+    /// and a stored plaintext PEM — which also fails the shape test — is
+    /// corruption or a transplant, never a legacy row to seal over.
     fn accepts_legacy_plaintext(self, value: &str) -> bool {
         match self {
             Self::LocalApiSecret => is_legacy_local_api_secret(value),
-            Self::WebhookSecret => false,
+            Self::WebhookSecret | Self::LanTlsKey => false,
             _ => !looks_like_ciphertext(value),
         }
     }

@@ -516,3 +516,55 @@ fn decision_pin_membership_tests_live_only_in_the_identity_functions() {
         strays.join("\n")
     );
 }
+
+/// ADR-88 D3: the LAN TLS identity pair. The private key is a credential
+/// (deny-listed: never raw-readable, never exported); the certificate is
+/// public material but per-device identity (non-exportable only, so it
+/// stays readable for fingerprint pairing yet never travels in a package
+/// or survives a restore transplant). Near-miss spellings fold onto both
+/// verdicts, exactly like every other row on the two lists.
+#[test]
+fn lan_tls_identity_keys_are_denied_and_non_exportable() {
+    assert_eq!(LOCAL_API_LAN_TLS_KEY, "local_api.lan_tls_key");
+    assert_eq!(LOCAL_API_LAN_TLS_CERT, "local_api.lan_tls_cert");
+
+    // The key half: credential identity, both predicates, every fold.
+    assert!(SECRET_KEY_DENY_LIST.contains(&LOCAL_API_LAN_TLS_KEY));
+    assert_eq!(
+        credential_base(LOCAL_API_LAN_TLS_KEY),
+        Some(LOCAL_API_LAN_TLS_KEY)
+    );
+    assert_eq!(device_base(LOCAL_API_LAN_TLS_KEY), None);
+    for variant in near_miss_variants(LOCAL_API_LAN_TLS_KEY) {
+        assert!(
+            is_secret_setting_key(&variant),
+            "near-miss {variant:?} of the LAN TLS key must be refused on read"
+        );
+        assert!(
+            is_non_exportable_setting_key(&variant),
+            "near-miss {variant:?} of the LAN TLS key must never leave the backend"
+        );
+        assert_eq!(credential_base(&variant), Some(LOCAL_API_LAN_TLS_KEY));
+    }
+
+    // The cert half: device identity, egress predicate only — the read
+    // gate stays open because the certificate is public pairing material.
+    assert!(NON_EXPORTABLE_DEVICE_KEYS.contains(&LOCAL_API_LAN_TLS_CERT));
+    assert_eq!(
+        device_base(LOCAL_API_LAN_TLS_CERT),
+        Some(LOCAL_API_LAN_TLS_CERT)
+    );
+    assert_eq!(credential_base(LOCAL_API_LAN_TLS_CERT), None);
+    assert!(!is_secret_setting_key(LOCAL_API_LAN_TLS_CERT));
+    for variant in near_miss_variants(LOCAL_API_LAN_TLS_CERT) {
+        assert!(
+            is_non_exportable_setting_key(&variant),
+            "near-miss {variant:?} of the LAN TLS cert must never leave the backend"
+        );
+        assert_eq!(device_base(&variant), Some(LOCAL_API_LAN_TLS_CERT));
+        assert!(
+            !is_secret_setting_key(&variant),
+            "the cert is public material in every spelling: {variant:?}"
+        );
+    }
+}

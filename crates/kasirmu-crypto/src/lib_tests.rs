@@ -1107,14 +1107,14 @@ fn the_previous_branch_adds_nothing_outside_a_rotation() {
 
 /// Every family carries its OWN domain and its OWN legacy closure (hazard H5).
 ///
-/// Eleven families, eleven distinct domains, and rows 7–10 on `derive_static_key`
-/// while rows 1–6 and the webhook row use `derive_key(d, "static")`. Unifying the two closures — the
+/// Twelve families, twelve distinct domains, and rows 7–10 on `derive_static_key`
+/// while rows 1–6 and the webhook / LAN-TLS rows use `derive_key(d, "static")`. Unifying the two closures — the
 /// "tidy" refactor — would silently change what existing ciphertext means for one
 /// group, so the difference is pinned rather than left to a comment.
 #[test]
 fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
     use AtRestFamily::{
-        CloudExportAtRest, LanPsk, LocalApiSecret, PaymentGatewayAtRest, PgSyncPassword,
+        CloudExportAtRest, LanPsk, LanTlsKey, LocalApiSecret, PaymentGatewayAtRest, PgSyncPassword,
         ProfileAtRest, RateApiKey, SmtpAtRest, SyncApiKey, SyncTerminalSecret, WebhookSecret,
     };
 
@@ -1130,6 +1130,7 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
         CloudExportAtRest,
         PaymentGatewayAtRest,
         WebhookSecret,
+        LanTlsKey,
     ];
     let mut seen = std::collections::HashSet::new();
     for family in families {
@@ -1148,7 +1149,7 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
             "the wrong legacy closure is attached to {family:?} (hazard H5)"
         );
     }
-    assert_eq!(seen.len(), 11, "all eleven families must be distinct");
+    assert_eq!(seen.len(), 12, "all twelve families must be distinct");
 }
 
 /// A legacy plaintext row is re-encrypted for every family, and the result opens
@@ -1159,9 +1160,9 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
 /// base64-shaped and the shared gate cannot tell it from ciphertext. So "a legacy
 /// row" is not one string across the families, and a test that used one would
 /// be asserting the wrong contract for the LocalApiSecret family. `WebhookSecret`
-/// is in the census with the opposite expectation: it has no legacy plaintext
-/// form at all (ADR-89 secrets are sealed from birth), so a plaintext row is
-/// unreadable to a sweep, never converted.
+/// and `LanTlsKey` are in the census with the opposite expectation: they have
+/// no legacy plaintext form at all (ADR-89 / ADR-88 secrets are sealed from
+/// birth), so a plaintext row is unreadable to a sweep, never converted.
 #[test]
 fn rewrap_converts_a_legacy_plaintext_row_into_ciphertext_for_every_family() {
     use AtRestFamily::*;
@@ -1178,13 +1179,19 @@ fn rewrap_converts_a_legacy_plaintext_row_into_ciphertext_for_every_family() {
         CloudExportAtRest,
         PaymentGatewayAtRest,
         WebhookSecret,
+        LanTlsKey,
     ] {
-        if family == WebhookSecret {
-            let plaintext = format!("whsec_{}", "0123456789abcdef".repeat(4));
+        if matches!(family, WebhookSecret | LanTlsKey) {
+            let plaintext = if family == WebhookSecret {
+                format!("whsec_{}", "0123456789abcdef".repeat(4))
+            } else {
+                "-----BEGIN PRIVATE KEY-----\nplaintext-pem\n-----END PRIVATE KEY-----\n"
+                    .to_string()
+            };
             assert_eq!(
                 rewrap(family, &plaintext).unwrap(),
                 None,
-                "WebhookSecret must refuse a plaintext row, not convert it"
+                "{family:?} must refuse a plaintext row, not convert it"
             );
             continue;
         }
@@ -1563,6 +1570,81 @@ fn webhook_secret_plaintext_is_refused_never_passed_through() {
         );
         assert!(
             !AtRestFamily::WebhookSecret.accepts_legacy_plaintext(value),
+            "accepts_legacy_plaintext is explicitly false: {value:?}"
+        );
+    }
+}
+
+// ── ADR-88: the LAN TLS private-key family ───────────────────────────
+
+/// A synthetic PKCS#8-shaped PEM: the real plaintext shape the LAN
+/// listener stores sealed.
+const LAN_TLS_PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
+                           MC4CAQAwBQYDK2VwBCIEIExampleSyntheticKeyMaterialOnly0000\n\
+                           -----END PRIVATE KEY-----\n";
+
+/// The LAN TLS family round-trips a PEM under envelope v2 and is not
+/// interchangeable with its siblings (ADR-88 D3).
+#[test]
+fn lan_tls_key_round_trips_and_is_not_interchangeable() {
+    let ciphertext = encrypt_lan_tls_key(LAN_TLS_PEM).expect("encrypt");
+
+    assert_ne!(
+        ciphertext, LAN_TLS_PEM,
+        "the stored form must not be the key"
+    );
+    assert!(
+        !ciphertext.contains("PRIVATE KEY"),
+        "no PEM armour may survive sealing"
+    );
+    assert!(
+        ciphertext.starts_with("kasirmu.v2."),
+        "writer must emit the v2 envelope, got {ciphertext}"
+    );
+    assert_eq!(
+        decrypt_lan_tls_key(&ciphertext).expect("decrypt"),
+        LAN_TLS_PEM
+    );
+    assert!(is_current_envelope(AtRestFamily::LanTlsKey, &ciphertext));
+    assert!(opens_under_current_key_only(
+        AtRestFamily::LanTlsKey,
+        &ciphertext
+    ));
+
+    // Domain separation, both directions: a sibling family's ciphertext
+    // is refused here, and this family's is refused by the siblings.
+    assert!(decrypt_local_api_secret(&ciphertext).is_err());
+    assert!(decrypt_webhook_secret(&ciphertext).is_err());
+    assert!(decrypt_lan_psk(&ciphertext).is_err());
+    let sibling = encrypt_webhook_secret(LAN_TLS_PEM).expect("encrypt sibling");
+    assert!(decrypt_lan_tls_key(&sibling).is_err());
+    let sibling = encrypt_local_api_secret(LAN_TLS_PEM).expect("encrypt sibling");
+    assert!(decrypt_lan_tls_key(&sibling).is_err());
+}
+
+/// **Sealed from birth (ADR-88 D3).** There is no legacy plaintext era:
+/// a stored plaintext PEM is corruption or a transplant, so the reader
+/// refuses it and a rotation sweep leaves it unreadable — never passes
+/// it through, never seals over it.
+#[test]
+fn lan_tls_key_plaintext_pem_is_refused_never_passed_through() {
+    for value in [LAN_TLS_PEM, "not-a-key", ""] {
+        assert!(
+            decrypt_lan_tls_key(value).is_err(),
+            "plaintext {value:?} must be refused, never passed through"
+        );
+        assert_eq!(
+            rewrap(AtRestFamily::LanTlsKey, value).unwrap(),
+            None,
+            "a sweep must leave a plaintext LAN TLS row untouched: {value:?}"
+        );
+        assert_eq!(
+            rewrap_resumable(AtRestFamily::LanTlsKey, value).unwrap(),
+            RewrapOutcome::Unreadable,
+            "plaintext is unreadable to this family, not legacy: {value:?}"
+        );
+        assert!(
+            !AtRestFamily::LanTlsKey.accepts_legacy_plaintext(value),
             "accepts_legacy_plaintext is explicitly false: {value:?}"
         );
     }
@@ -2275,11 +2357,11 @@ fn envelope_key_id_and_audit_mac_are_known_answers() {
 /// Mutation survivor (one family's domain constant edited): the domain
 /// strings are stored wire format. Encrypt/decrypt share the constant,
 /// so a typo round-trips cleanly while orphaning every existing row of
-/// that family; only the literal table catches it. All twelve families,
+/// that family; only the literal table catches it. All thirteen families,
 /// including the licence family the distinctness test does not list.
 #[test]
 fn every_family_domain_is_the_stored_wire_format() {
-    let expected: [(AtRestFamily, &[u8]); 12] = [
+    let expected: [(AtRestFamily, &[u8]); 13] = [
         (AtRestFamily::SyncApiKey, b"oz-pos.sync-api-key.v1:"),
         (
             AtRestFamily::SyncTerminalSecret,
@@ -2304,6 +2386,7 @@ fn every_family_domain_is_the_stored_wire_format() {
         ),
         (AtRestFamily::LicenseApiKey, b"oz-pos.license-api-key.v1:"),
         (AtRestFamily::WebhookSecret, b"oz-pos.webhook-secret.v1:"),
+        (AtRestFamily::LanTlsKey, b"oz-pos.lan-tls-key.v1:"),
     ];
     for (family, domain) in expected {
         assert_eq!(

@@ -92,6 +92,7 @@ type FamilyDecrypt = fn(&str) -> Result<String, kasirmu_core::crypto::CryptoErro
 ///     pg_sync.password      encrypt_pg_sync_password      -> PG_SYNC_PASSWORD
 ///     rate_sync.api_key     encrypt_rate_api_key          -> RATE_SYNC_API_KEY
 ///     local_api.secret      encrypt_local_api_secret      -> LOCAL_API_SECRET
+///     local_api.lan_tls_key encrypt_lan_tls_key           -> LOCAL_API_LAN_TLS_KEY
 ///
 ///   ASKED through the licence reader rather than `credential_family` (the reader
 ///   takes the persisted machine id as its legacy candidate, so the signature
@@ -162,6 +163,7 @@ fn credential_family(key: &str) -> Option<FamilyDecrypt> {
         keys::PG_SYNC_PASSWORD => Some(kasirmu_core::crypto::decrypt_pg_sync_password),
         keys::RATE_SYNC_API_KEY => Some(kasirmu_core::crypto::decrypt_rate_api_key),
         keys::LAN_SERVER_PSK => Some(kasirmu_core::crypto::decrypt_lan_psk),
+        keys::LOCAL_API_LAN_TLS_KEY => Some(kasirmu_core::crypto::decrypt_lan_tls_key),
         keys::LOCAL_API_SECRET => Some(kasirmu_core::crypto::decrypt_local_api_secret),
         _ => None,
     }
@@ -265,6 +267,11 @@ fn classify_stored_value(key: &str, value: &str, machine_id: Option<&str>) -> St
     }
     match decrypt(value) {
         Ok(_) => StoredForm::Encrypted,
+        // Sealed from birth (ADR-88 D3): the LAN TLS private key has no
+        // legacy plaintext era, so a value its family cannot open — a
+        // plaintext PEM included — is corruption or a transplant, never
+        // a legacy row awaiting re-save.
+        Err(_) if key == keys::LOCAL_API_LAN_TLS_KEY => StoredForm::Invalid,
         // Before the shape test, because for this one family the legacy plaintext
         // IS base64-shaped and would otherwise be misfiled as INVALID.
         Err(_) if legacy_plaintext_shape(key, value) => StoredForm::LegacyPlaintext,
@@ -485,3 +492,7 @@ pub(crate) const LEGACY_PLAINTEXT_NOTE: &str = concat!(
     "all. The two read alike and mean different things — one is an incident, the other ",
     "is hygiene — and only the form tells you which you are looking at."
 );
+
+#[cfg(test)]
+#[path = "credential_settings_tests.rs"]
+mod tests;

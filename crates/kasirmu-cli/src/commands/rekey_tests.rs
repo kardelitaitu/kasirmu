@@ -34,13 +34,13 @@ use super::*;
 use rusqlite::{Connection, params};
 
 use kasirmu_core::crypto::{
-    AtRestFamily, decrypt_cloud_export_secret, decrypt_lan_psk, decrypt_license_api_key,
-    decrypt_local_api_secret, decrypt_payment_gateway_config, decrypt_profile_field,
-    decrypt_sync_api_key, decrypt_webhook_secret, encrypt_api_key, encrypt_cloud_export_secret,
-    encrypt_lan_psk, encrypt_license_api_key, encrypt_local_api_secret,
-    encrypt_payment_gateway_config, encrypt_profile_field, encrypt_smtp_at_rest,
-    encrypt_sync_api_key, encrypt_webhook_secret, opens_under_current_key_only,
-    rewrap_license_api_key, set_install_key,
+    AtRestFamily, decrypt_cloud_export_secret, decrypt_lan_psk, decrypt_lan_tls_key,
+    decrypt_license_api_key, decrypt_local_api_secret, decrypt_payment_gateway_config,
+    decrypt_profile_field, decrypt_sync_api_key, decrypt_webhook_secret, encrypt_api_key,
+    encrypt_cloud_export_secret, encrypt_lan_psk, encrypt_lan_tls_key, encrypt_license_api_key,
+    encrypt_local_api_secret, encrypt_payment_gateway_config, encrypt_profile_field,
+    encrypt_smtp_at_rest, encrypt_sync_api_key, encrypt_webhook_secret,
+    opens_under_current_key_only, rewrap_license_api_key, set_install_key,
 };
 use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
 use kasirmu_core::settings::keys;
@@ -210,12 +210,13 @@ fn family_label(family: AtRestFamily) -> &'static str {
         AtRestFamily::PaymentGatewayAtRest => "payment_gateway_config",
         AtRestFamily::LicenseApiKey => "license_api_key",
         AtRestFamily::WebhookSecret => "webhook_secret",
+        AtRestFamily::LanTlsKey => "lan_tls_key",
     }
 }
 
 // ── The family mapping ───────────────────────────────────────────────────────
 
-/// The seven whole-row families map, and nothing else does.
+/// The eight whole-row families map, and nothing else does.
 ///
 /// `license.api_key` is one of them as of the M3c follow-up: its writes are
 /// install-key-derived, so a rotation must reach it. It is rewrapped through the
@@ -226,7 +227,7 @@ fn family_label(family: AtRestFamily) -> &'static str {
 /// but its value is a JSON blob rather than a whole-row ciphertext, so mapping it
 /// here would hand the sweep a blob to decrypt as if it were a sealed value.
 #[test]
-fn settings_family_maps_exactly_the_seven_whole_row_families() {
+fn settings_family_maps_exactly_the_eight_whole_row_families() {
     for (key, family) in [
         (keys::SYNC_API_KEY, AtRestFamily::SyncApiKey),
         (keys::SYNC_TERMINAL_SECRET, AtRestFamily::SyncTerminalSecret),
@@ -235,12 +236,16 @@ fn settings_family_maps_exactly_the_seven_whole_row_families() {
         (keys::LAN_SERVER_PSK, AtRestFamily::LanPsk),
         (keys::LOCAL_API_SECRET, AtRestFamily::LocalApiSecret),
         (keys::LICENSE_API_KEY, AtRestFamily::LicenseApiKey),
+        (keys::LOCAL_API_LAN_TLS_KEY, AtRestFamily::LanTlsKey),
     ] {
         assert_eq!(settings_family(key), Some(family), "{key} must map");
     }
 
     for key in [
         keys::SMTP_CONFIG,
+        // The LAN TLS certificate is public pairing material, not a
+        // sealed row: a rotation must never rewrap it (ADR-88 D3).
+        keys::LOCAL_API_LAN_TLS_CERT,
         CLOUD_EXPORT_SETTINGS_KEY,
         keys::STORE_NAME,
         "sync.auth_token",
@@ -269,6 +274,11 @@ fn family_lookup_folds_case_and_whitespace_so_a_variant_row_is_not_walked_past()
     assert_eq!(
         settings_family("  sync_api_key  "),
         Some(AtRestFamily::SyncApiKey)
+    );
+    assert_eq!(
+        settings_family("LOCAL_API.LAN_TLS_KEY"),
+        Some(AtRestFamily::LanTlsKey),
+        "a variant-spelled LAN TLS key row is still the family's row"
     );
     assert!(is_smtp_config_key("SMTP_CONFIG"));
     assert!(is_smtp_config_key(" smtp_config "));
@@ -421,6 +431,7 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
         keys::RATE_SYNC_API_KEY,
         keys::LAN_SERVER_PSK,
         keys::LOCAL_API_SECRET,
+        keys::LOCAL_API_LAN_TLS_KEY,
     ] {
         set_setting(&conn, key, "a-whole-row-value");
     }
@@ -454,8 +465,8 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
     .expect("the walk runs");
 
     assert_eq!(
-        tally.settings_rows, 6,
-        "the six portable whole-row settings keys"
+        tally.settings_rows, 7,
+        "the seven portable whole-row settings keys"
     );
     assert_eq!(
         tally.license_rows, 1,
@@ -474,8 +485,8 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
         tally.gateway_rows, 2,
         "both payment_gateways config columns"
     );
-    assert_eq!(tally.total_rows(), 13);
-    assert_eq!(seen.len(), 13);
+    assert_eq!(tally.total_rows(), 14);
+    assert_eq!(seen.len(), 14);
 
     assert!(
         seen.iter().any(|target| matches!(
@@ -503,9 +514,9 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
 
 /// The structural guard: every install-key-derived family is reached by the walk.
 ///
-/// `AtRestFamily` is the authoritative list of at-rest families, and all twelve of
+/// `AtRestFamily` is the authoritative list of at-rest families, and all thirteen of
 /// its variants derive from the install key, so a rotation that walks fewer than
-/// twelve leaves rows under a key it is about to retire. That is REKEY-SCOPE-01:
+/// thirteen leaves rows under a key it is about to retire. That is REKEY-SCOPE-01:
 /// `CloudExportAtRest` and `PaymentGatewayAtRest` were added to the enum, no walk
 /// shape was added for them, and every test still passed because none of them
 /// asked how many families exist.
@@ -523,6 +534,7 @@ fn every_at_rest_family_is_reached_by_the_walk() {
         keys::RATE_SYNC_API_KEY,
         keys::LAN_SERVER_PSK,
         keys::LOCAL_API_SECRET,
+        keys::LOCAL_API_LAN_TLS_KEY,
     ] {
         set_setting(&conn, key, "a-whole-row-value");
     }
@@ -559,6 +571,7 @@ fn every_at_rest_family_is_reached_by_the_walk() {
         vec![
             "cloud_export_credential_field",
             "lan_psk",
+            "lan_tls_key",
             "license_api_key",
             "local_api_secret",
             "payment_gateway_config",
@@ -1901,4 +1914,49 @@ fn an_already_current_licence_row_is_skipped_not_rewritten_or_refused() {
     assert_eq!(outcome.swept.unreadable, 0);
     assert_eq!(outcome.verified.not_under_current, 0);
     assert_eq!(read_setting(&conn, keys::LICENSE_API_KEY), sealed);
+}
+
+/// ADR-88 D3: the sealed LAN TLS private key is a plain whole-row
+/// settings family, so the generic sweep rewraps it under the current
+/// key — and a plaintext PEM row (sealed from birth, so corruption or
+/// a transplant) is counted unreadable, never sealed over.
+#[test]
+fn the_sweep_rewraps_the_lan_tls_key_and_refuses_a_plaintext_pem() {
+    let pem = "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n";
+    let sealed = encrypt_lan_tls_key(pem).expect("seal the LAN TLS key");
+
+    let conn = fresh_db();
+    set_setting(&conn, keys::LOCAL_API_LAN_TLS_KEY, &sealed);
+    set_setting(
+        &conn,
+        keys::LOCAL_API_LAN_TLS_CERT,
+        "-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----\n",
+    );
+    let tally = walk_at_rest_rows(&conn, |target, stored| rewrap_visitor(target, stored, None))
+        .expect("the walk runs");
+    assert_eq!(
+        tally.settings_rows, 1,
+        "only the sealed key row is in scope"
+    );
+    assert_eq!(tally.rewritten, 1);
+    assert_eq!(tally.unreadable, 0);
+    let after = read_setting(&conn, keys::LOCAL_API_LAN_TLS_KEY);
+    assert_eq!(decrypt_lan_tls_key(&after).expect("read back"), pem);
+    assert!(opens_under_current_key_only(
+        AtRestFamily::LanTlsKey,
+        &after
+    ));
+    assert!(
+        read_setting(&conn, keys::LOCAL_API_LAN_TLS_CERT).contains("BEGIN CERTIFICATE"),
+        "the public certificate row is never rewritten by a rotation"
+    );
+
+    // Plaintext PEM: unreadable, left byte-identical.
+    let conn = fresh_db();
+    set_setting(&conn, keys::LOCAL_API_LAN_TLS_KEY, pem);
+    let tally = walk_at_rest_rows(&conn, |target, stored| rewrap_visitor(target, stored, None))
+        .expect("the walk runs");
+    assert_eq!(tally.unreadable, 1);
+    assert_eq!(tally.rewritten, 0);
+    assert_eq!(read_setting(&conn, keys::LOCAL_API_LAN_TLS_KEY), pem);
 }
