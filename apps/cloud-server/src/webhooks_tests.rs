@@ -3500,8 +3500,8 @@ async fn padded_metadata_tenant_resolves_and_records_trimmed() {
 /// late settlement must NOT enqueue `finalize_sale` — finalizing would
 /// complete the sale and deduct stock for a payment that was returned.
 /// `refund`/`void` are therefore terminal ledger statuses, like
-/// `settlement` itself. (`partial_refund` deliberately is not: most of
-/// the money stayed, and the sale should still complete.)
+/// `settlement` itself. (`partial_refund` is terminal too — see
+/// `midtrans_partial_refund_is_terminal_for_finalizing_the_full_sale`.)
 #[tokio::test]
 async fn midtrans_settlement_after_refund_or_void_never_finalizes() {
     for money_back in ["refund", "void"] {
@@ -3550,6 +3550,157 @@ async fn midtrans_settlement_after_refund_or_void_never_finalizes() {
             "the {money_back} record must survive the late settlement"
         );
     }
+}
+
+/// A signed `partial_refund` recorded before the delayed settlement
+/// must block finalizing the FULL sale, exactly as a partial refund
+/// blocks the Stripe/Square twins: the net kept is below the issued
+/// gross, so finalizing records a full sale (and deducts full stock)
+/// for money already returned. `partial_refund` is therefore
+/// terminal for finalizing, like `refund`/`void`. The mirror flip
+/// guard applies too: `transaction_status` is unsigned, so a genuine
+/// pending (signed 201) flipped to `partial_refund` must not mint
+/// that terminal record and eat a later genuine settlement. And a
+/// `partial_refund` arriving AFTER settlement must not enqueue a
+/// second finalize or rewrite the settled ledger row (reversing an
+/// already-finalized sale is a separate design decision).
+#[tokio::test]
+async fn midtrans_partial_refund_is_terminal_for_finalizing_the_full_sale() {
+    // partial_refund first, delayed settlement second: no finalize.
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-partial-first", 15000).await;
+    let sig = midtrans_sig("QRIS-partial-first", "200", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-partial-first",
+            "transaction_status": "partial_refund",
+            "status_code": "200",
+            "gross_amount": "15000.00",
+            "signature_type": "sha512",
+            "signature_key": sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(queue_depth(&state).await, 0);
+    let resp = notify(
+        state.clone(),
+        settlement_body("QRIS-partial-first", "15000.00", &sig),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        json["status"], "already_processed",
+        "settlement after partial_refund must be treated as already processed"
+    );
+    assert_eq!(
+        queue_depth(&state).await,
+        0,
+        "settlement after partial_refund must not enqueue finalize_sale for the full gross"
+    );
+    let l = LedgerDb {
+        db: state.db.clone(),
+        pg: None,
+    };
+    assert_eq!(
+        l.lookup("QRIS-partial-first")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "partial_refund",
+        "the partial_refund record must survive the late settlement"
+    );
+
+    // Flipped pending (signed 201) cannot mint the terminal record.
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-partial-flipped", 15000).await;
+    let flipped_sig = midtrans_sig("QRIS-partial-flipped", "201", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-partial-flipped",
+            "transaction_status": "partial_refund",
+            "status_code": "201",
+            "gross_amount": "15000.00",
+            "signature_type": "sha512",
+            "signature_key": flipped_sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let l = LedgerDb {
+        db: state.db.clone(),
+        pg: None,
+    };
+    assert_ne!(
+        l.lookup("QRIS-partial-flipped")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "partial_refund",
+        "a partial_refund flipped onto signed code 201 must not become terminal"
+    );
+    let settle_sig = midtrans_sig("QRIS-partial-flipped", "200", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        settlement_body("QRIS-partial-flipped", "15000.00", &settle_sig),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        queue_depth(&state).await,
+        1,
+        "genuine settlement after a flipped partial_refund must finalize"
+    );
+
+    // Settlement first, partial_refund second: exactly one finalize,
+    // settled row not rewritten.
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-partial-after", 15000).await;
+    let sig = midtrans_sig("QRIS-partial-after", "200", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        settlement_body("QRIS-partial-after", "15000.00", &sig),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(queue_depth(&state).await, 1);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-partial-after",
+            "transaction_status": "partial_refund",
+            "status_code": "200",
+            "gross_amount": "15000.00",
+            "signature_type": "sha512",
+            "signature_key": sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        queue_depth(&state).await,
+        1,
+        "partial_refund after settlement must not enqueue a second finalize"
+    );
+    let l = LedgerDb {
+        db: state.db.clone(),
+        pg: None,
+    };
+    assert_eq!(
+        l.lookup("QRIS-partial-after")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "settlement",
+        "partial_refund after settlement must not rewrite the settled row"
+    );
 }
 
 /// The mirror image: `expire` then a signed settlement is a late-paid

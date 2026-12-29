@@ -58,12 +58,16 @@ a `CloudServerConfig`.
 - **No production `unsafe`.** The only `unsafe` is test-only `std::env::set_var`
   in `db_tests.rs`.
 - Logging stays on stdout by design: the container already collects it.
-- **A Midtrans settlement after refund/void never finalizes.** The ledger
-  terminal set is five statuses — `settlement`, `capture`, `amount_mismatch`,
-  `refund`, `void` — held identically in `mark_status`'s SQL guard and the
-  webhook's `is_terminal_ledger_status`; an out-of-order settlement
-  notification after a recorded refund/void is logged and does not enqueue
-  `finalize_sale`. `partial_refund`, `expire`, `cancel` and `pending` stay
+- **A Midtrans settlement after refund/partial_refund/void never
+  finalizes.** The ledger terminal set is six statuses — `settlement`,
+  `capture`, `amount_mismatch`, `refund`, `partial_refund`, `void` — held
+  identically in `mark_status`'s SQL guard and the webhook's
+  `is_terminal_ledger_status`; an out-of-order settlement notification
+  after a recorded money-back status is logged and does not enqueue
+  `finalize_sale` at the full gross (the net-kept rule the Stripe/Square
+  refund gates apply). A money-back status is only recorded from a
+  notification whose signed `status_code` is `200`, so a flipped pending
+  notification cannot mint it. `expire`, `cancel` and `pending` stay
   non-terminal (a later signed settlement is late-paid).
 - **Refunded Stripe/Square money never finalizes the full sale.** Paid
   Stripe (`charge.captured`/`payment_intent.succeeded`) and Square
