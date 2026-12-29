@@ -9681,3 +9681,116 @@ fn legacy_receipt_consumed_refund_lands_without_second_stock_credit() {
     assert_eq!(inventory_qty(&store, "COFFEE"), 50, "exactly one credit");
     assert_eq!(loyalty_points(&store), 60, "no second points reversal");
 }
+
+/// Conflict-matrix cell for `product.created`: the effect receipt
+/// (`product:<sku>:create`) proves a create landed, not that THIS
+/// delivery describes the same product. A same-SKU redelivery carrying
+/// a different name/price — two terminals created the SKU independently
+/// and both creates reached the relay — was suppressed by the receipt
+/// before the arm could compare, so the catalog divergence the store
+/// exists to surface (`create_product_if_absent_with_tx` Conflicts on
+/// same-SKU-different-data) never dead-lettered and each terminal kept
+/// selling at its own price. An identical redelivery stays a benign
+/// receipt skip; a differing one must Conflict like the other
+/// same-identity-different-content cells (stock.movement, refund,
+/// payment, complete_sale lines).
+#[test]
+fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let create = |name: &str, price_minor: i64| {
+        OfflineQueueItem::new(
+            "product.created",
+            &serde_json::json!({
+                "sku": "COFFEE",
+                "name": name,
+                "price_minor": price_minor,
+                "currency": "USD",
+                "category_id": serde_json::Value::Null,
+                "barcode": serde_json::Value::Null,
+                "initial_stock": 5,
+            })
+            .to_string(),
+        )
+    };
+
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &create("Coffee", 350))
+            .unwrap()
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 5);
+
+    // Identical redelivery under a fresh item id: benign receipt skip,
+    // no failure recorded, stock not re-seeded.
+    assert!(
+        !queue
+            .apply_remote_atomic(&store, &create("Coffee", 350))
+            .unwrap(),
+        "an identical redelivery is absorbed by the effect receipt"
+    );
+    assert!(store.list_remote_failures().unwrap().is_empty());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 5);
+
+    // Differing redelivery: divergence, not a replay. It must refuse
+    // visibly (permanent Conflict, dead-lettered) and leave the landed
+    // row and its stock untouched.
+    let differing = create("Different Coffee", 450);
+    let error = queue
+        .apply_remote_atomic(&store, &differing)
+        .expect_err("a differing same-SKU redelivery must not be receipt-suppressed");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "divergence is a permanent Conflict, got {error:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing.id)
+            .unwrap(),
+        "the divergence quarantines visibly for an operator"
+    );
+    // Every compared field convicts on its own: a redelivery that
+    // differs only in price, only in currency, or only by carrying a
+    // barcode/category/type the landed row does not have is the same
+    // divergence, not a replay.
+    for variant in [
+        serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 451,
+            "currency": "USD", "initial_stock": 5}),
+        serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
+            "currency": "EUR", "initial_stock": 5}),
+        serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
+            "currency": "USD", "barcode": "9780201379624", "initial_stock": 5}),
+        serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
+            "currency": "USD", "category_id": "cat-drinks", "initial_stock": 5}),
+        serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
+            "currency": "USD", "product_type": "service", "initial_stock": 5}),
+    ] {
+        let item = OfflineQueueItem::new("product.created", &variant.to_string());
+        let error = queue
+            .apply_remote_atomic(&store, &item)
+            .expect_err("a single-field divergence must not be receipt-suppressed");
+        assert!(
+            matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+            "single-field divergence is a Conflict, got {error:?} for {variant}"
+        );
+    }
+
+    // Currency spelling is not identity: an otherwise identical
+    // redelivery in lowercase is the same product, absorbed benignly.
+    let lower = OfflineQueueItem::new(
+        "product.created",
+        &serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
+            "currency": "usd", "initial_stock": 5})
+        .to_string(),
+    );
+    assert!(
+        !queue.apply_remote_atomic(&store, &lower).unwrap(),
+        "a lowercase-currency identical redelivery stays a benign skip"
+    );
+
+    let landed = store.get_product("COFFEE").unwrap().unwrap().product;
+    assert_eq!(landed.name, "Coffee");
+    assert_eq!(landed.price.minor_units, 350);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 5);
+}
