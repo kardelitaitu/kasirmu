@@ -554,6 +554,27 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 			expiresAt = now.AddDate(0, req.Months, 0)
 		}
 
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin activate/revoke/renew/
+		// tier-override hold, and re-fetch the tenant row under it:
+		// the active-subscription check below, the create, and the
+		// tenant status flip are a check-then-act on shared rows.
+		// Unlocked, two concurrent grants both passed the check and
+		// stacked two active subscriptions, and a concurrent
+		// tenant-row write (contact edit, region move, revoke)
+		// landing between the fetch above and the flip save was
+		// overwritten by the stale snapshot. The fetch above only
+		// proves existence for the 404/body-validation order; the
+		// row saved below is the one re-fetched here. Mirrors
+		// handleAdminRenew (admin_dashboard.go).
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
+		if freshErr != nil {
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		}
+		tenant = fresh
+
 		// Conflict: stacking a manual grant on an active subscription
 		// would shadow it (subscriptionSummary returns the latest record).
 		//
