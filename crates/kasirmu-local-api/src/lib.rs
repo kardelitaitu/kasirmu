@@ -1035,3 +1035,7 @@ pub struct LocalApiRotateResult {
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "e2e_adr87_tests.rs"]
+mod e2e_adr87_tests;
