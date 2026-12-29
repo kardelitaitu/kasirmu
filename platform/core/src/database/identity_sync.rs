@@ -27,16 +27,41 @@
 use crate::error::PlatformError;
 use rusqlite::Connection;
 
+struct UserRow {
+    username: String,
+    pin_hash: String,
+    display_name: String,
+    role_id: String,
+    is_active: i64,
+    created_at: String,
+    tenant_id: String,
+    deleted_at: Option<String>,
+    purged_at: Option<String>,
+}
+
+struct RoleRow {
+    name: String,
+    description: String,
+    permissions: String,
+    created_at: String,
+    deleted_at: Option<String>,
+    purged_at: Option<String>,
+}
+
 /// Copy the user's `users` row — and the `roles` row it references, for the
 /// foreign key — from the global identity database into a store database.
 ///
 /// Returns `Ok(false)` when the global DB has no such user; callers decide
-/// whether that is fatal. `Ok(true)` means the store DB now authorizes
-/// `user_id` through its own tables.
+/// whether that is fatal. `Ok(true)` means the store DB now holds the row
+/// with the global DB's auth state — a trashed holder replicates trashed
+/// and still does not authorize.
 ///
-/// Auth-relevant fields (`role_id`, `is_active`) are refreshed on conflict so
-/// a re-mint picks up deactivations and role changes; display and contact
-/// fields are left to whatever the store DB already holds.
+/// Auth-relevant fields (`role_id`, `is_active`, and the trash/purge stamps
+/// of both the user and its role) are refreshed on conflict so a re-mint
+/// picks up deactivations, role changes, trashing, and restores. Trashing
+/// sets `deleted_at` without clearing `is_active`, so omitting the stamps
+/// would resurrect a trashed holder — or a trashed, granting role — as live
+/// in the store DB that authorization reads.
 ///
 /// The writes run in ONE transaction: a store DB holding a role row but no
 /// user row — or the reverse — is worse than a failed mint, because that
@@ -47,21 +72,24 @@ pub fn ensure_session_user_in_store(
     store: &Connection,
     user_id: &str,
 ) -> Result<bool, PlatformError> {
-    let user: Option<(String, String, String, String, i64, String, String)> = global
+    let user: Option<UserRow> = global
         .query_row(
-            "SELECT username, pin_hash, display_name, role_id, is_active, created_at, tenant_id
+            "SELECT username, pin_hash, display_name, role_id, is_active, created_at, tenant_id,
+                    deleted_at, purged_at
              FROM users WHERE id = ?1",
             [user_id],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
+                Ok(UserRow {
+                    username: r.get(0)?,
+                    pin_hash: r.get(1)?,
+                    display_name: r.get(2)?,
+                    role_id: r.get(3)?,
+                    is_active: r.get(4)?,
+                    created_at: r.get(5)?,
+                    tenant_id: r.get(6)?,
+                    deleted_at: r.get(7)?,
+                    purged_at: r.get(8)?,
+                })
             },
         )
         .map(Some)
@@ -72,19 +100,27 @@ pub fn ensure_session_user_in_store(
             ))),
         })?;
 
-    let Some((username, pin_hash, display_name, role_id, is_active, created_at, tenant_id)) = user
-    else {
+    let Some(user) = user else {
         return Ok(false);
     };
 
     // The role row must exist before the user row: `users.role_id` is a
     // foreign key into `roles`.
-    let role: Option<(String, String, String, String)> = global
+    let role: Option<RoleRow> = global
         .query_row(
-            "SELECT name, description, permissions, created_at
+            "SELECT name, description, permissions, created_at, deleted_at, purged_at
              FROM roles WHERE id = ?1",
-            [&role_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            [&user.role_id],
+            |r| {
+                Ok(RoleRow {
+                    name: r.get(0)?,
+                    description: r.get(1)?,
+                    permissions: r.get(2)?,
+                    created_at: r.get(3)?,
+                    deleted_at: r.get(4)?,
+                    purged_at: r.get(5)?,
+                })
+            },
         )
         .map(Some)
         .or_else(|e| match e {
@@ -98,39 +134,55 @@ pub fn ensure_session_user_in_store(
         .unchecked_transaction()
         .map_err(|e| PlatformError::Internal(format!("store db transaction: {e}")))?;
 
-    if let Some((name, description, permissions, role_created_at)) = role {
+    if let Some(role) = role {
         tx.execute(
-            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at,
+                                deleted_at, purged_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
                 permissions = excluded.permissions,
-                updated_at = excluded.updated_at",
-            rusqlite::params![role_id, name, description, permissions, role_created_at],
+                updated_at = excluded.updated_at,
+                deleted_at = excluded.deleted_at,
+                purged_at = excluded.purged_at",
+            rusqlite::params![
+                user.role_id,
+                role.name,
+                role.description,
+                role.permissions,
+                role.created_at,
+                role.deleted_at,
+                role.purged_at
+            ],
         )
         .map_err(|e| PlatformError::Internal(format!("store db role upsert: {e}")))?;
     }
 
     tx.execute(
-        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, tenant_id, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, tenant_id,
+                            created_at, updated_at, deleted_at, purged_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)
          ON CONFLICT(id) DO UPDATE SET
             username = excluded.username,
             pin_hash = excluded.pin_hash,
             display_name = excluded.display_name,
             role_id = excluded.role_id,
             is_active = excluded.is_active,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at,
+            deleted_at = excluded.deleted_at,
+            purged_at = excluded.purged_at",
         rusqlite::params![
             user_id,
-            username,
-            pin_hash,
-            display_name,
-            role_id,
-            is_active,
-            tenant_id,
-            created_at
+            user.username,
+            user.pin_hash,
+            user.display_name,
+            user.role_id,
+            user.is_active,
+            user.tenant_id,
+            user.created_at,
+            user.deleted_at,
+            user.purged_at
         ],
     )
     .map_err(|e| PlatformError::Internal(format!("store db user upsert: {e}")))?;
@@ -155,7 +207,9 @@ mod tests {
                 description TEXT NOT NULL DEFAULT '',
                 permissions TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                purged_at TEXT
              );
              CREATE TABLE users (
                 id TEXT PRIMARY KEY,
@@ -166,7 +220,9 @@ mod tests {
                 is_active INTEGER NOT NULL DEFAULT 1,
                 tenant_id TEXT NOT NULL DEFAULT 'default',
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                purged_at TEXT
              );
              CREATE UNIQUE INDEX idx_users_tenant_username ON users(tenant_id, username);",
         )
@@ -252,6 +308,94 @@ mod tests {
             })
             .unwrap();
         assert_eq!(active, 0, "a deactivated user must replicate inactive");
+    }
+
+    #[test]
+    fn replicates_trashed_user_and_role_and_refreshes_restore() {
+        // Trashing sets deleted_at but leaves is_active = 1. Replication
+        // must carry that state into the store db, or the copied row is
+        // live there and authorizes a holder (or role) the global db has
+        // trashed. Restoring in the global db must clear it again.
+        let global = Connection::open_in_memory().unwrap();
+        let store = Connection::open_in_memory().unwrap();
+        schema(&global);
+        schema(&store);
+        seed_global_user(&global, "user-1", "owner", 1);
+        global
+            .execute_batch(
+                "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z',
+                                  purged_at = '2026-12-29T01:00:00.000Z'
+                 WHERE id = 'user-1';
+                 UPDATE roles SET deleted_at = '2026-12-29T00:00:00.000Z',
+                                  purged_at = '2026-12-29T01:00:00.000Z'
+                 WHERE id = 'role-owner';",
+            )
+            .unwrap();
+
+        assert!(ensure_session_user_in_store(&global, &store, "user-1").unwrap());
+        let trash = |table: &str, id: &str| -> (Option<String>, Option<String>) {
+            store
+                .query_row(
+                    &format!("SELECT deleted_at, purged_at FROM {table} WHERE id = ?1"),
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        let expected = (
+            Some("2026-12-29T00:00:00.000Z".to_string()),
+            Some("2026-12-29T01:00:00.000Z".to_string()),
+        );
+        assert_eq!(
+            trash("users", "user-1"),
+            expected,
+            "trashed user replicated live"
+        );
+        assert_eq!(
+            trash("roles", "role-owner"),
+            expected,
+            "trashed role replicated granting"
+        );
+
+        global
+            .execute_batch(
+                "UPDATE users SET deleted_at = NULL, purged_at = NULL WHERE id = 'user-1';
+                 UPDATE roles SET deleted_at = NULL, purged_at = NULL WHERE id = 'role-owner';",
+            )
+            .unwrap();
+        assert!(ensure_session_user_in_store(&global, &store, "user-1").unwrap());
+        assert_eq!(
+            trash("users", "user-1"),
+            (None, None),
+            "restore must clear user trash"
+        );
+        assert_eq!(
+            trash("roles", "role-owner"),
+            (None, None),
+            "restore must clear role trash"
+        );
+
+        // And the reverse on the now-existing live rows: a later trash in
+        // the global db must stamp the store copies on refresh, not leave
+        // the earlier live replication authorizing.
+        global
+            .execute_batch(
+                "UPDATE users SET deleted_at = '2026-12-29T02:00:00.000Z' WHERE id = 'user-1';
+                 UPDATE roles SET deleted_at = '2026-12-29T02:00:00.000Z' WHERE id = 'role-owner';",
+            )
+            .unwrap();
+        assert!(ensure_session_user_in_store(&global, &store, "user-1").unwrap());
+        let retrash = (Some("2026-12-29T02:00:00.000Z".to_string()), None);
+        assert_eq!(
+            trash("users", "user-1"),
+            retrash,
+            "re-trash must stamp existing user"
+        );
+        assert_eq!(
+            trash("roles", "role-owner"),
+            retrash,
+            "re-trash must stamp existing role"
+        );
     }
 
     #[test]
