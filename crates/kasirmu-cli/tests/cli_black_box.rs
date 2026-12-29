@@ -2666,6 +2666,37 @@ fn restore_notes_name_the_snapshot_only_when_one_was_kept() {
     assert_eq!(value["migrated"], 0);
 }
 
+/// Restoring an older candidate reports how many migrations brought it
+/// forward: the current-candidate pin above only ever sees `migrated: 0`,
+/// so a swapped subtraction (a negative count, and the migration note
+/// suppressed) survived mutation testing. The candidate here is the
+/// oldest genuine snapshot — init-migration tables, no ledger yet.
+#[test]
+fn restore_of_an_older_candidate_reports_the_migrations_applied() {
+    let source = Store::new();
+    let candidate = source.root().join("older.db");
+    {
+        let conn = rusqlite::Connection::open(&candidate).unwrap();
+        let init = kasirmu_core::migrations::ALL
+            .first()
+            .expect("the migration registry starts with the init migration");
+        conn.execute_batch(init.sql).unwrap();
+    }
+    let candidate = candidate.to_str().unwrap().to_string();
+
+    let store = Store::new();
+    let out = store.run(&["--format", "json", "restore", "--input", &candidate]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("restore prints one JSON object");
+    assert_eq!(value["ok"], true);
+    let migrated = value["migrated"].as_i64().expect("migrated is a count");
+    assert!(
+        migrated > 0,
+        "an older candidate is brought forward by migrations, got {migrated}"
+    );
+}
+
 /// A corrupt source must not produce a "backup" an operator could trust:
 /// the core snapshot verifies itself before promotion, so
 /// `backup --verify` over a damaged page fails loudly, keeps no output
