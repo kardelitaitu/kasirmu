@@ -18406,3 +18406,64 @@ arguments after the bridge door became async and took a connection
 red. The lane landed `23453d29b` (real webhook ping, delivery log, requeue doors)
 about two minutes later; this round polled `cargo check -p kasirmu-app --lib`
 until it was green rather than measuring a broken tree.
+
+## Round 362 — the webhook tick's own-port set and the unopenable-store skip (2026-12-30)
+
+`setup_local_api.rs` grew from 132 to 282 instrumented-bearing lines when the ADR-89
+webhook lane landed the real delivery daemon (`23453d29b`), which made its 15.4%
+figure from the round-95 sweep stale. Measured fresh, the file sat at 45/148 = 30.4%
+under its own filter; the tick body's two loop arms were still unentered.
+
+Two cases appended to `setup_local_api_tests.rs` (4 -> 6 green):
+
+**`webhook_tick_dedupes_the_caller_supplied_own_ports`** — the caller's
+running-handle ports join the configured loopback + LAN port set, which is a
+*refusal* set (a loopback endpoint on one of those ports is our own listener, never
+a webhook target). The tick is called with `[DEFAULT_LAN_PORT, 45999]`: the first is
+already in the configured set (the false arm of the `contains` check) and the second
+is new (the true arm, the `push`).
+
+**`webhook_tick_skips_an_unopenable_store_and_drains_the_rest`** — two stores
+registered with endpoints, one of whose DB cannot be opened: the tick logs and skips
+that store, the healthy store still drains, and the report carries exactly one
+entry. Without this case a registry-wide failure would be indistinguishable from a
+per-store skip.
+
+**Measured (same-filter pair, `setup_local_api`):** 45/148 = 30.4% ->
+50/148 = **33.8%** (+5 lines: :57-:59 and :75-:76, zero newly dark).
+
+**Trap banked:** a store DB lives at `data_dir/store-<id>.sqlite` and the manager
+creates it lazily, so "make `open_store` fail" needs a **directory** at that exact
+file path (CANTOPEN on every attempt). A stray file named after the store id does
+nothing, and the first attempt at this fixture asserted a skip that never happened.
+
+**The file's remaining dark is entirely wall.** :91-:166 is `spawn_webhook_daemon`
+(`app.state::<AppState>()`, `app.handle().clone()` — a concrete `AppHandle`), and
+:179-:278 is `configure(&mut tauri::App)` (Wry runtime). Neither is reachable from
+`tauri::test::MockRuntime`.
+
+## The app-lib ceiling, quantified (decision needed)
+
+The honest app-lib total is **84.2%** (9588/11387 at snapshot `1c938d2c2`), and the
+~1800 dark lines decompose almost completely into two structural classes:
+
+| Class | Lines (approx) | Why unreachable |
+|---|---|---|
+| `#[tauri::command]` + `#[specta::specta]` decorator lines | ~1000 (two per registered command, 501 commands) | llvm instruments the attribute expansion; no test can "enter" a decorator |
+| `configure(&mut tauri::App)` / `build_app()` bodies | ~800 (setup_lan 239, setup_daemons 169, state 162, app_setup 122, setup_local_api 51, setup_cloud 38, app_builder 25) | the Wry runtime; `App<MockRuntime>` is a different type |
+
+Everything below that sits at 90-97% (auth 91, hardware 92, inventory 93, kds 94,
+license 92, pos 93, products 93, reports 94, settings 92, staff 91, tables 94,
+terminals 92, workspaces 94), and each file's remaining dark lines are a regular
+series 14-16 lines apart — the decorator pair of each command, not reachable
+branches. Two exceptions were checked and are also structural: `kds.rs:54-56` is the
+`HandleSink`/`sink_for` pair (AppHandle only) and `products_images.rs:131-137` is
+`resolve_image_path` (a `dead_code` AppHandle helper held by the Wave-A extraction
+contract).
+
+So the next real raise needs seam 3 of
+`docs/plans/_active/todo-coverage-seams-kasirmu-app.md` — splitting
+`configure(&mut tauri::App)` into value-taking stages (or making it generic over
+`R: Runtime`, so a mock-runtime test can call it). Both change boot plumbing, so
+they need the owner's explicit approval; rounds 95-97 have deliberately not touched
+them.
