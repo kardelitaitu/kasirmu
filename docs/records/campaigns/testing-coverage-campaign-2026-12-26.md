@@ -17093,3 +17093,29 @@ Four cases over a fresh global db (seeded currencies + default roles + owner/lit
 apps/desktop-tauri/src/commands/exchange_rates.rs 0/79 (0.0%) -> 74/79 (93.7%), 4/4 green. The five dark lines are the per-door decorator/signature lines 76, 94, 111, 128, 147. Report /Volumes/External/kasirmu-tmp/er48.json.
 
 Commit: test(coverage): drive the exchange-rate doors and their forward fallback.
+
+## Round 313 - the six KDS-device doors
+
+Goal round 50. kds_device.rs was 0/73 and had no tablet twin (the tablet has the shim but no suite), so the whole file was written fresh.
+
+### What landed
+
+Four cases. The fixture resolves the SESSION STORE (not the global db): it opens store-a through the manager, seeds a terminal there for the kds_devices.restaurant_pos_id FK, and seeds one sale plus one pending kds_order for the ack door.
+
+1. register_list_and_get_answer_the_store_rows: a fresh device is active, Disconnected, last_seen None, station_ids round-trips; list finds it; get finds it; an unknown id is None (not an error).
+2. status_changes_stamp_last_seen_and_deactivate_is_a_soft_delete: Connected stamps last_seen_at; Stale CLEARS it (the store only stamps on Connected - a behaviour the door's older doc comment does not spell out); deactivate flips is_active but the row is retained and still listed; unknown ids on both writes are typed not-found.
+3. ack_advances_once_and_reports_the_race_as_false: first ack true (pending -> preparing), a second device gets false (optimistic lock), unknown order false.
+4. every_door_gates_on_the_kds_permissions: the lite sales:view role is PermissionDenied on all six doors - kds:view covers list/get, kds:update covers register/status/deactivate/ack; unknown token InvalidSession.
+
+### Traps
+
+- kds_devices.lives in the STORE db and its restaurant_pos_id FK points at terminals.id THERE, not the global terminals row (that one exists for memo fan-out); both fixtures need their own terminal.
+- kds_orders.sale_id carries a real FK, so the ack fixture needs a minimal sales row: INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at).
+- list_kds_devices resolves restaurant_pos_id from the session, falling back to terminal_id; both collapse to "terminal-1" here.
+- AppError::Core sub_kind needs a core enum import; matching on the message is enough for a not-found assertion.
+
+### Measured
+
+apps/desktop-tauri/src/commands/kds_device.rs 0/73 (0.0%) -> 67/73 (91.8%), 4/4 green. The six dark lines are the per-door decorator/signature lines 25, 39, 52, 69, 87, 105. Report /Volumes/External/kasirmu-tmp/kds49.json.
+
+Commit: test(coverage): drive the six KDS-device doors.
