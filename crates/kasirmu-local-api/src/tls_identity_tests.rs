@@ -52,8 +52,24 @@ fn generated_certificate_sans_are_exactly_the_bind_ip_and_local_name() {
     let conn = kasirmu_core::migrations::fresh_db();
     let identity = load_or_create_identity(&conn, bind()).unwrap();
 
-    let der = pem_to_der(identity.cert_pem(), "CERTIFICATE").expect("export PEM decodes");
-    let parsed = parse_certificate_der(&der).expect("generated certificate parses");
+    // The stored row is leaf block then anchor block; the leaf
+    // carries the SANs, the exported anchor carries none.
+    let (cert_row, _) = stored_rows(&conn);
+    let blocks =
+        pem_blocks_to_der(&cert_row.expect("cert row"), "CERTIFICATE").expect("chain row decodes");
+    assert_eq!(blocks.len(), 2, "leaf + anchor chain");
+    assert_eq!(
+        identity.cert_pem(),
+        blocks[1].0,
+        "the export is the anchor block, not the leaf"
+    );
+    let parsed = parse_certificate_der(&blocks[0].1).expect("generated leaf parses");
+    let anchor = parse_certificate_der(&blocks[1].1).expect("generated anchor parses");
+    assert!(
+        anchor.sans.is_empty(),
+        "anchor names no host: {:?}",
+        anchor.sans
+    );
     assert_eq!(
         parsed.sans,
         vec![
@@ -78,8 +94,9 @@ fn ipv6_unique_local_bind_generates_an_identity() {
     let conn = kasirmu_core::migrations::fresh_db();
     let ula: IpAddr = "fd12:3456::50".parse().unwrap();
     let identity = load_or_create_identity(&conn, ula).unwrap();
-    let der = pem_to_der(identity.cert_pem(), "CERTIFICATE").unwrap();
-    let parsed = parse_certificate_der(&der).unwrap();
+    let (cert_row, _) = stored_rows(&conn);
+    let blocks = pem_blocks_to_der(&cert_row.expect("cert row"), "CERTIFICATE").unwrap();
+    let parsed = parse_certificate_der(&blocks[0].1).unwrap();
     assert_eq!(
         parsed.sans,
         vec![

@@ -1,18 +1,33 @@
 //! LAN TLS identity for the local API (ADR-88 D3, Slice 3 lane B).
 //!
-//! The LAN listener speaks TLS only, with a self-signed certificate
-//! generated on first enable: SANs exactly the entered bind IP and
-//! `kasirmu.local`, five-year validity, no store, tenant or terminal
-//! identity anywhere in the certificate. Pairing is by SHA-256
-//! fingerprint of the certificate DER (displayed grouped for visual
-//! comparison) plus the exportable certificate PEM — public material
-//! an integrator verifies with, never a verification bypass.
+//! The LAN listener speaks TLS only, with a certificate chain
+//! generated on first enable: a self-signed anchor (the pairing
+//! material integrators export and trust) signing one leaf whose
+//! SANs are exactly the entered bind IP and `kasirmu.local`,
+//! five-year validity, no store, tenant or terminal identity
+//! anywhere in either certificate. The chain shape is load-bearing,
+//! not ceremony: the exported PEM is used as a trust anchor
+//! (`curl --cacert`, Python `cafile=`, Node `ca:`), and a lone
+//! self-signed leaf is refused in that role by OpenSSL-based
+//! clients, while a lone CA-shaped certificate is refused as an
+//! end-entity by webpki-based ones — anchor plus leaf is the one
+//! shape both families verify (pinned by the EXTENDING §7.8
+//! recipe E2E in `lan_tests`). Pairing is by SHA-256 fingerprint
+//! of the anchor DER (displayed grouped for visual comparison)
+//! plus the exportable anchor PEM — public material an integrator
+//! verifies with, never a verification bypass. The anchor key is
+//! used once to sign the leaf and never persisted; rotation mints
+//! a fresh anchor and leaf together.
 //!
-//! Storage is two global-DB settings rows: the certificate PEM in
-//! [`SETTINGS_LAN_TLS_CERT`] and the private-key PEM sealed under the
-//! LAN TLS key at-rest family in [`SETTINGS_LAN_TLS_KEY`]. The pair is
-//! written in one transaction, and sealing happens before any write,
-//! so a failure persists neither row.
+//! Storage is two global-DB settings rows: the chain PEM (leaf
+//! block, then anchor block) in [`SETTINGS_LAN_TLS_CERT`] and the
+//! leaf private-key PEM sealed under the LAN TLS key at-rest
+//! family in [`SETTINGS_LAN_TLS_KEY`]. The pair is written in one
+//! transaction, and sealing happens before any write, so a failure
+//! persists neither row. A legacy single-block row (the pre-chain
+//! self-signed leaf) still loads and serves, but its exported PEM
+//! is not anchor-shaped, so documented pairing recipes cannot
+//! verify against it — rotation is the remedy.
 //!
 //! Loading fails closed. Both rows present but undecryptable,
 //! unparseable, mismatched as a keypair, expired, not yet valid, or
@@ -164,8 +179,12 @@ impl std::error::Error for TlsIdentityError {}
 /// pairing material (fingerprint, certificate PEM), the validity
 /// window, and the config/acceptor the listener serves with.
 pub struct LanTlsIdentity {
+    /// The anchor PEM — the exportable pairing material. The leaf
+    /// travels only inside the served chain.
     cert_pem: String,
     fingerprint: String,
+    /// The leaf's SANs, parsed at build time for the bind check.
+    sans: Vec<SubjectAltName>,
     not_before: DateTime<Utc>,
     not_after: DateTime<Utc>,
     config: Arc<rustls::ServerConfig>,
@@ -184,8 +203,8 @@ impl fmt::Debug for LanTlsIdentity {
 }
 
 impl LanTlsIdentity {
-    /// SHA-256 of the certificate DER, lowercase hex — the value an
-    /// integrator pins.
+    /// SHA-256 of the anchor certificate DER, lowercase hex — the
+    /// value an integrator pins.
     pub fn fingerprint_sha256(&self) -> String {
         self.fingerprint.clone()
     }
@@ -201,9 +220,10 @@ impl LanTlsIdentity {
             .join(":")
     }
 
-    /// The certificate PEM, for export to integrators
+    /// The anchor certificate PEM, for export to integrators
     /// (`curl --cacert`, Python `verify=`, Node `ca:`). Public
-    /// material; contains no key.
+    /// material; contains no key. This is the trust anchor, not
+    /// the leaf the listener presents first in its chain.
     pub fn cert_pem(&self) -> &str {
         &self.cert_pem
     }
@@ -403,30 +423,65 @@ fn generate_and_persist(
     not_after: (i32, u8, u8),
 ) -> Result<LanTlsIdentity, TlsIdentityError> {
     validate_bind_ip(bind_ip)?;
+    let gen_err = |e: rcgen::Error| TlsIdentityError::GenerationFailed(e.to_string());
+    let not_before = rcgen::date_time_ymd(not_before.0, not_before.1, not_before.2);
+    let not_after = rcgen::date_time_ymd(not_after.0, not_after.1, not_after.2);
 
-    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
-        .map_err(|e| TlsIdentityError::GenerationFailed(e.to_string()))?;
-    let mut params = rcgen::CertificateParams::default();
-    // No subject identity at all: the SANs are the whole name, and
-    // they carry no store, tenant or terminal fact (ADR-88 D3).
-    params.distinguished_name = rcgen::DistinguishedName::new();
-    params.subject_alt_names = vec![
+    // The anchor: self-signed, CA:TRUE with pathlen 0 (the
+    // narrowest anchor shape — it vouches for its leaf and no CA
+    // below it), subject exactly the local name. The subject must
+    // not be empty and the shape must be anchor-like, or the
+    // exported PEM cannot serve as the trust anchor the pairing
+    // recipes hand it to clients as: an empty issuer DN is
+    // unfindable (SecureTransport) and a non-CA leaf is refused
+    // as an anchor (OpenSSL). No store, tenant or terminal fact
+    // anywhere (ADR-88 D3).
+    let anchor_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(gen_err)?;
+    let mut anchor_params = rcgen::CertificateParams::default();
+    anchor_params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, LAN_TLS_DNS_NAME);
+    anchor_params.not_before = not_before;
+    anchor_params.not_after = not_after;
+    anchor_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+    anchor_params.key_usages = vec![
+        rcgen::KeyUsagePurpose::DigitalSignature,
+        rcgen::KeyUsagePurpose::KeyCertSign,
+    ];
+    anchor_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let anchor_cert = anchor_params.self_signed(&anchor_key).map_err(gen_err)?;
+    let issuer = rcgen::Issuer::new(anchor_params, anchor_key);
+
+    // The leaf: the certificate the listener presents, SANs
+    // exactly the bind IP and the local name, explicitly not a CA
+    // (webpki refuses a CA-shaped end-entity).
+    let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(gen_err)?;
+    let mut leaf_params = rcgen::CertificateParams::default();
+    leaf_params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, LAN_TLS_DNS_NAME);
+    leaf_params.subject_alt_names = vec![
         rcgen::SanType::IpAddress(bind_ip),
         rcgen::SanType::DnsName(
-            rcgen::string::Ia5String::try_from(LAN_TLS_DNS_NAME)
-                .map_err(|e| TlsIdentityError::GenerationFailed(e.to_string()))?,
+            rcgen::string::Ia5String::try_from(LAN_TLS_DNS_NAME).map_err(gen_err)?,
         ),
     ];
-    params.not_before = rcgen::date_time_ymd(not_before.0, not_before.1, not_before.2);
-    params.not_after = rcgen::date_time_ymd(not_after.0, not_after.1, not_after.2);
-    params.is_ca = rcgen::IsCa::NoCa;
-    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    let certificate = params
-        .self_signed(&key_pair)
-        .map_err(|e| TlsIdentityError::GenerationFailed(e.to_string()))?;
-    let cert_pem = certificate.pem();
-    let key_pem = key_pair.serialize_pem();
+    leaf_params.not_before = not_before;
+    leaf_params.not_after = not_after;
+    leaf_params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    leaf_params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    leaf_params.use_authority_key_identifier_extension = true;
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer).map_err(gen_err)?;
+    // The anchor key dies with `issuer` here: never persisted, so
+    // a database leak yields no signing key, and re-issuing a leaf
+    // under a pinned anchor is impossible by construction —
+    // rotation replaces the whole identity and re-pairs clients.
+    drop(issuer);
+
+    let cert_pem = format!("{}{}", leaf_cert.pem(), anchor_cert.pem());
+    let key_pem = leaf_key.serialize_pem();
 
     // Seal before touching storage: a seal failure persists nothing.
     let sealed_key = kasirmu_core::crypto::encrypt_lan_tls_key(&key_pem)
@@ -458,10 +513,19 @@ fn build_identity(cert_pem: String, key_pem: &str) -> Result<LanTlsIdentity, Tls
     let corrupt = |detail: &str| TlsIdentityError::Corrupt {
         detail: detail.to_string(),
     };
-    let cert_der = pem_to_der(&cert_pem, "CERTIFICATE")
-        .ok_or_else(|| corrupt("certificate row is not a certificate PEM"))?;
-    let parsed =
-        parse_certificate_der(&cert_der).ok_or_else(|| corrupt("certificate does not parse"))?;
+    // One block is the legacy self-signed leaf (loads and serves;
+    // rotation is the remedy for its un-anchor-shaped export).
+    // Two blocks are leaf then anchor, the shape generation
+    // writes today. Anything else is corrupt.
+    let blocks = pem_blocks_to_der(&cert_pem, "CERTIFICATE")
+        .filter(|blocks| (1..=2).contains(&blocks.len()))
+        .ok_or_else(|| corrupt("certificate row is not a certificate PEM chain"))?;
+    let (_, leaf_der) = &blocks[0];
+    let (anchor_pem, anchor_der) = blocks.get(1).unwrap_or(&blocks[0]);
+    let leaf = parse_certificate_der(leaf_der)
+        .ok_or_else(|| corrupt("leaf certificate does not parse"))?;
+    let anchor = parse_certificate_der(anchor_der)
+        .ok_or_else(|| corrupt("anchor certificate does not parse"))?;
     let key_der = pem_to_der(key_pem, "PRIVATE KEY")
         .ok_or_else(|| corrupt("unsealed key is not a PKCS#8 private-key PEM"))?;
 
@@ -470,12 +534,16 @@ fn build_identity(cert_pem: String, key_pem: &str) -> Result<LanTlsIdentity, Tls
     // the tree keeps one crypto provider (pg_transport precedent).
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let chain: Vec<rustls::pki_types::CertificateDer<'static>> = blocks
+        .iter()
+        .map(|(_, der)| rustls::pki_types::CertificateDer::from(der.clone()))
+        .collect();
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|_| corrupt("TLS 1.2/1.3 server configuration refused"))?
         .with_no_client_auth()
         .with_single_cert(
-            vec![rustls::pki_types::CertificateDer::from(cert_der.clone())],
+            chain,
             rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
                 key_der,
             )),
@@ -484,10 +552,12 @@ fn build_identity(cert_pem: String, key_pem: &str) -> Result<LanTlsIdentity, Tls
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
     Ok(LanTlsIdentity {
-        cert_pem,
-        fingerprint: hex::encode(sha2::Sha256::digest(&cert_der)),
-        not_before: parsed.not_before,
-        not_after: parsed.not_after,
+        cert_pem: anchor_pem.clone(),
+        fingerprint: hex::encode(sha2::Sha256::digest(anchor_der)),
+        sans: leaf.sans,
+        // The chain is only as valid as its narrower window.
+        not_before: leaf.not_before.max(anchor.not_before),
+        not_after: leaf.not_after.min(anchor.not_after),
         config: Arc::new(config),
     })
 }
@@ -496,15 +566,8 @@ fn build_identity(cert_pem: String, key_pem: &str) -> Result<LanTlsIdentity, Tls
 /// plus the local name; anything else is a moved bind (or foreign
 /// rows) and refuses with rotation as the remedy.
 fn check_sans(identity: &LanTlsIdentity, bind_ip: IpAddr) -> Result<(), TlsIdentityError> {
-    let der =
-        pem_to_der(&identity.cert_pem, "CERTIFICATE").ok_or_else(|| TlsIdentityError::Corrupt {
-            detail: "certificate row is not a certificate PEM".to_string(),
-        })?;
-    let parsed = parse_certificate_der(&der).ok_or_else(|| TlsIdentityError::Corrupt {
-        detail: "certificate does not parse".to_string(),
-    })?;
-    let covers_bind = parsed.sans.contains(&SubjectAltName::Ip(bind_ip));
-    let covers_name = parsed
+    let covers_bind = identity.sans.contains(&SubjectAltName::Ip(bind_ip));
+    let covers_name = identity
         .sans
         .iter()
         .any(|san| matches!(san, SubjectAltName::Dns(name) if name == LAN_TLS_DNS_NAME));
@@ -534,28 +597,59 @@ fn check_validity(identity: &LanTlsIdentity, now: DateTime<Utc>) -> Result<(), T
     }
 }
 
-/// Strict PEM decoding for the two labels this module stores: exact
-/// header/footer lines, base64 body, nothing outside the block.
-fn pem_to_der(pem: &str, label: &str) -> Option<Vec<u8>> {
+/// Strict PEM decoding for the labels this module stores: exact
+/// header/footer lines, base64 bodies, nothing outside the
+/// blocks. Returns each block's PEM text beside its DER, in
+/// order — the chain row is leaf block then anchor block.
+fn pem_blocks_to_der(pem: &str, label: &str) -> Option<Vec<(String, Vec<u8>)>> {
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
+    let mut blocks = Vec::new();
     let mut body = String::new();
-    let mut state = 0u8; // 0 before begin, 1 in body, 2 after end
+    let mut block_text = String::new();
+    let mut inside = false;
     for line in pem.lines() {
         let line = line.trim();
-        match state {
-            0 if line.is_empty() => {}
-            0 if line == begin => state = 1,
-            1 if line == end => state = 2,
-            1 => body.push_str(line),
-            2 if line.is_empty() => {}
-            _ => return None,
+        if !inside {
+            if line.is_empty() {
+                continue;
+            }
+            if line != begin {
+                return None;
+            }
+            inside = true;
+            body.clear();
+            block_text = format!("{begin}\n");
+        } else if line == end {
+            if body.is_empty() {
+                return None;
+            }
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(&body)
+                .ok()?;
+            block_text.push_str(&format!("{end}\n"));
+            blocks.push((std::mem::take(&mut block_text), der));
+            inside = false;
+        } else {
+            body.push_str(line);
+            block_text.push_str(line);
+            block_text.push('\n');
         }
     }
-    if state != 2 || body.is_empty() {
+    if inside || blocks.is_empty() {
         return None;
     }
-    base64::engine::general_purpose::STANDARD.decode(body).ok()
+    Some(blocks)
+}
+
+/// [`pem_blocks_to_der`] for the single-block values (the sealed
+/// key's plaintext, the exported anchor in tests).
+fn pem_to_der(pem: &str, label: &str) -> Option<Vec<u8>> {
+    let blocks = pem_blocks_to_der(pem, label)?;
+    if blocks.len() != 1 {
+        return None;
+    }
+    blocks.into_iter().next().map(|(_, der)| der)
 }
 
 /// One subject alternative name, as much of it as the SAN check and
