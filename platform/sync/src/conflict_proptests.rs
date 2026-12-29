@@ -638,3 +638,99 @@ proptest! {
         }
     }
 }
+
+// ── 7. The erasure tombstone converges instead of quarantining ──────
+//
+// `customer.erased` is the one customer fact that syncs: the producer
+// enqueues it in the same transaction as the scrub, both pull
+// dispatchers apply it, and the effect key names it
+// (`customer:<id>:erase`). It was nevertheless absent from
+// `is_known_sync_action`, so the push-conflict lane treated this
+// build's own tombstone as an action from a newer client: two
+// terminals erasing the same customer never converged — the local
+// tombstone stayed pending (re-pushing into the same conflict) and
+// the server's tombstone dead-lettered. Every other applier action
+// is in the known vocabulary; this section pins the missing one and
+// the three-way convergence the pairwise examples cannot state.
+
+fn erased_item(created_at: String) -> OfflineQueueItem {
+    item(
+        "customer.erased".into(),
+        format!(r#"{{"customer_id":"cust-1","erased_at":"{created_at}"}}"#),
+        created_at,
+    )
+}
+
+#[test]
+fn customer_erased_is_known_own_entity_and_created_at_lww() {
+    assert!(is_known_sync_action("customer.erased"));
+    assert_eq!(conflict_entity("customer.erased"), "customer.erased");
+    // The audit-only hard-delete spelling is not a sync action and
+    // must keep quarantining, as must any other customer.* drift.
+    assert!(!is_known_sync_action("customer.deleted"));
+    assert!(!is_known_sync_action("customer.updated"));
+
+    let older = "2026-09-01T00:00:00Z".to_string();
+    let newer = "2026-09-02T00:00:00Z".to_string();
+    let local = erased_item(older.clone());
+    let remote = erased_item(newer.clone());
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, remote.id);
+    assert_eq!(resolve_conflict(&remote, &local).winner.id, remote.id);
+
+    // Same instant: the server's tombstone wins, like every other
+    // created-at tie in this module.
+    let tied_remote = erased_item(older);
+    assert_eq!(
+        resolve_conflict(&local, &tied_remote).winner.id,
+        tied_remote.id,
+        "created-at tie goes to the remote side"
+    );
+
+    // Against any other family it is still divergence, never a merge.
+    let sale = item(
+        "complete_sale".into(),
+        r#"{"status":"completed"}"#.into(),
+        newer,
+    );
+    assert_eq!(resolve_conflict(&local, &sale).winner.id, local.id);
+    assert_eq!(resolve_conflict(&sale, &local).winner.id, sale.id);
+}
+
+proptest! {
+    /// Three terminals erase the same customer; whichever order and
+    /// grouping their tombstones are folded in, the surviving
+    /// tombstone is the latest one — payload included, so every
+    /// replica agrees on the `erased_at` stamp it converges to.
+    /// (Exact-instant ties carry identical payloads here because the
+    /// producer stamps `erased_at` with the item's own instant; the
+    /// tie itself is remote-authoritative, pinned above.)
+    #[test]
+    fn customer_erased_tombstones_converge_under_any_fold(
+        stamps in prop::collection::vec(timestamps(), 3..=3),
+    ) {
+        let items: Vec<OfflineQueueItem> =
+            stamps.iter().cloned().map(erased_item).collect();
+        let want_stamp = stamps.iter().max().expect("three stamps").clone();
+        let want_payload = format!(
+            r#"{{"customer_id":"cust-1","erased_at":"{want_stamp}"}}"#
+        );
+
+        // Every permutation, folded left; plus the right-grouped fold
+        // of the as-arrived order.
+        for perm in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let mut acc = items[perm[0]].clone();
+            for &idx in &perm[1..] {
+                acc = resolve_conflict(&acc, &items[idx]).winner;
+            }
+            prop_assert_eq!(&acc.created_at, &want_stamp, "perm {:?}", perm);
+            prop_assert_eq!(&acc.payload, &want_payload, "perm {:?}", perm);
+        }
+        let grouped = resolve_conflict(
+            &items[0],
+            &resolve_conflict(&items[1], &items[2]).winner,
+        )
+        .winner;
+        prop_assert_eq!(&grouped.created_at, &want_stamp);
+        prop_assert_eq!(&grouped.payload, &want_payload);
+    }
+}

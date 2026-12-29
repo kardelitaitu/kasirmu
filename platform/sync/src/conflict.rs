@@ -388,10 +388,14 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
 /// Whether this build knows an action well enough to let it win a
 /// conflict (G3.2): the ADR-21 dispatched families plus the exact
 /// actions the pull appliers implement (`payment.recorded` has an
-/// applier but no dispatch family and keeps created-at LWW; the
-/// sale transitions, `finalize_sale` included, dispatch to the sale
-/// status DAG). Anything else is unknown — from a newer client, a
-/// rename, or corruption — and must quarantine, never win.
+/// applier but no dispatch family and keeps created-at LWW;
+/// `customer.erased`, the erasure tombstone both pull dispatchers
+/// apply, is the same shape and was missing here, so a push conflict
+/// between two terminals' tombstones quarantined instead of
+/// converging; the sale transitions, `finalize_sale` included,
+/// dispatch to the sale status DAG). Anything else is unknown — from
+/// a newer client, a rename, or corruption — and must quarantine,
+/// never win.
 pub fn is_known_sync_action(action: &str) -> bool {
     action.starts_with("sale.")
         || action.starts_with("stock.")
@@ -406,7 +410,12 @@ pub fn is_known_sync_action(action: &str) -> bool {
         || action.starts_with("preference.")
         || matches!(
             action,
-            "complete_sale" | "void_sale" | "refund_sale" | "finalize_sale" | "payment.recorded"
+            "complete_sale"
+                | "void_sale"
+                | "refund_sale"
+                | "finalize_sale"
+                | "payment.recorded"
+                | "customer.erased"
         )
 }
 
