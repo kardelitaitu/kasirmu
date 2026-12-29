@@ -2786,7 +2786,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1075,
+   "lines": 1077,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2860,7 +2860,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel card cashier check count create deactivated delete desktop device dinamis directly door every gift instance jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi listed live lokasi loyalitas missing must name nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused registered requires resolved resume retur revalidation row sale sales scoped server session set sinkronisasi specta src status stock stok store stored table tauri tenant token toko trashed update url user variant windowed workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel card cashier check count create deactivated delete desktop device dinamis directly door every gift instance jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi listed live lokasi loyalitas missing must name nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused registered requires resolved resume retur revalidation role row sale sales scoped server session set sinkronisasi specta status still stock stok store stored table tauri tenant token toko trashed update user variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
