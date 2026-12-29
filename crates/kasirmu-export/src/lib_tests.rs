@@ -206,6 +206,25 @@ fn csv_cell_quotes_bare_carriage_return() {
 }
 
 #[test]
+fn csv_cell_padding_scan_and_delimiter_contract() {
+    // The trigger scan skips whitespace AND control padding in any
+    // order: a control char after a space must not hide the trigger
+    // (mutation survivor: trimming whitespace only).
+    assert_eq!(csv_cell(" \u{1}=2+5"), "' \u{1}=2+5");
+    assert_eq!(csv_cell(" \t @SUM(A1)"), "' \t @SUM(A1)");
+    // Any leading control char neutralises, not only TAB/CR.
+    assert_eq!(csv_cell("\u{1}foo"), "'\u{1}foo");
+    // Non-breaking space is whitespace padding too.
+    assert_eq!(csv_cell("\u{a0}=2+5"), "'\u{a0}=2+5");
+    // Padding without a trigger stays untouched.
+    assert_eq!(csv_cell(" \u{1}plain"), " \u{1}plain");
+    // Comma is the only delimiter: a semicolon neither quotes the
+    // cell nor splits it (mutation survivor: quoting on ';').
+    assert_eq!(csv_cell("a;b"), "a;b");
+    assert_eq!(csv_cell(";"), ";");
+}
+
+#[test]
 fn csv_row_joins_escaped_cells() {
     let row = csv_row(["plain".to_string(), "a,b".to_string(), "=x".to_string()].into_iter());
     assert_eq!(row, "plain,\"a,b\",'=x");
@@ -1195,6 +1214,82 @@ fn custom_report_limit_clamp_offset_and_truncation() {
     assert!(resp.rows.is_empty());
     assert!(resp.truncated);
     assert!(store.queries.borrow()[0].0.ends_with("LIMIT 1 OFFSET 0"));
+}
+
+#[test]
+fn custom_report_limit_boundary_and_refusal_precedence() {
+    // A limit exactly at the cap and one past it both fetch cap+1:
+    // the clamp boundary itself, not only the far side of it.
+    for limit in [1000, 1001] {
+        let store = FakeReportStore::default();
+        let mut req = report_req("inventory", &["sku"]);
+        req.limit = Some(limit);
+        build_custom_report(&store, req).unwrap();
+        assert!(
+            store.queries.borrow()[0]
+                .0
+                .ends_with("ORDER BY id LIMIT 1001 OFFSET 0"),
+            "limit {limit}: {}",
+            store.queries.borrow()[0].0
+        );
+    }
+
+    // A store over-returning past the probe row still yields exactly
+    // the page plus the flag (mutation survivor: truncated decided by
+    // equality with the fetch size instead of exceeding the limit).
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = (0..5).map(|i| vec![format!("r{i}")]).collect();
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(2);
+    let resp = build_custom_report(&store, req).unwrap();
+    assert_eq!(
+        resp.rows,
+        vec![vec!["r0".to_string()], vec!["r1".to_string()]]
+    );
+    assert!(resp.truncated);
+
+    // Only-unknown columns refuse; they do not read as the empty
+    // request. Whitespace-padded names are not trimmed into the
+    // whitelist (mutation survivor: trimming requested names).
+    for columns in [&["currency"][..], &[" id"][..], &["id "][..]] {
+        let store = FakeReportStore::default();
+        let err = build_custom_report(&store, report_req("sales", columns))
+            .expect_err("unknown-only columns must refuse");
+        assert!(
+            matches!(
+                err,
+                ExportError::Validation {
+                    field: "columns",
+                    ..
+                }
+            ),
+            "{columns:?}: got {err:?}"
+        );
+        assert!(
+            store.queries.borrow().is_empty(),
+            "{columns:?} must not query"
+        );
+    }
+
+    // The dataset key is not trimmed either, and it is validated
+    // before the empty-columns short-circuit (mutation survivor:
+    // trimming the dataset key).
+    for key in [" sales", "sales "] {
+        let store = FakeReportStore::default();
+        let err = build_custom_report(&store, report_req(key, &[]))
+            .expect_err("padded dataset key must refuse");
+        assert!(
+            matches!(
+                err,
+                ExportError::Validation {
+                    field: "dataset",
+                    ..
+                }
+            ),
+            "{key:?}: got {err:?}"
+        );
+        assert!(store.queries.borrow().is_empty(), "{key:?} must not query");
+    }
 }
 
 #[test]
