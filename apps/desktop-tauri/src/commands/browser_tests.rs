@@ -186,3 +186,31 @@ async fn exact_permission_holder_passes_the_gate_then_hits_not_found() {
         }
     }
 }
+
+// --- open_in_browser's own body (round 374) ---------------------------
+//
+// The cases above all stop BEFORE the opener: that is the shim's gate.
+// Its first half — the https-only validation — was never entered either,
+// because reaching it means asking the OS to open a browser. Validation
+// is safe to drive; the hand-off is NOT, and deliberately stays untested:
+// measured this round, handing it a valid https URL does not fail in a
+// test process, it really launches the default browser (the call came
+// back Ok while an https URL was passed). A test that opens a tab on
+// every run is not worth the line it would cover.
+
+#[tokio::test]
+async fn the_browser_gate_refuses_every_non_https_scheme_before_the_opener() {
+    for bad in [
+        "http://example.com/search?q=ok",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "not a url at all",
+        "",
+    ] {
+        let err = open_in_browser(bad).await.expect_err("must be refused");
+        assert!(
+            matches!(err, AppError::Internal(ref why) if why.contains("not plain https")),
+            "{bad:?} must be refused by the https gate, got {err:?}"
+        );
+    }
+}
