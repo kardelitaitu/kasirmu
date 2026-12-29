@@ -624,11 +624,25 @@ impl<'a> BridgeCtx<'a> {
         required: &str,
     ) -> Result<(), BridgeError> {
         self.require_session_permission(session, required).await?;
+        match self.require_holder_live(session).await {
+            Err(BridgeError::InvalidSession) => {
+                Err(BridgeError::PermissionDenied("account is not live".into()))
+            }
+            other => other,
+        }
+    }
+
+    /// Direct live-roster read for session-only doors (no permission
+    /// to gate on): `resolve_session` revalidation is windowed and
+    /// skips a token's first resolve, so a trashed-but-active or
+    /// deactivated holder would otherwise act until the window
+    /// elapsed. Refuses [`BridgeError::InvalidSession`], as the
+    /// own-preferences and avatar doors do for a dead holder.
+    pub async fn require_holder_live(&self, session: &SessionContext) -> Result<(), BridgeError> {
         let live: bool = self.lock_global().await.query_row(
             "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1)",
             rusqlite::params![session.user_id], |r| r.get(0))?;
-        live.then_some(())
-            .ok_or_else(|| BridgeError::PermissionDenied("account is not live".into()))
+        live.then_some(()).ok_or(BridgeError::InvalidSession)
     }
 
     /// Look up the user by `user_id`, load their role, and verify the role

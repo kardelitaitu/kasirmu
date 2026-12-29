@@ -6,17 +6,21 @@
 //! alongside `locations` and `terminals` — the same database the Legal Entity
 //! commands use. The staged tenant sentinel is `default`.
 //!
-//! Gate order is a verbatim port of the shell: resolve the session, enforce
-//! the permission (`memo:write` for authoring, `memo:stop` for a non-author
-//! early stop, none for the terminal-scoped consumption reads), then take the
+//! Gate order: resolve the session, enforce the permission (`memo:write`
+//! for authoring, `memo:stop` for a non-author early stop), re-read the
+//! holder on the live roster where no permission gate stands (consumption
+//! and the stop author short-circuit — session revalidation is windowed,
+//! so a trashed/deactivated holder must refuse directly), then take the
 //! global connection lock and read or write.
 //!
 //! Authorization split, deliberately:
 //! - Authoring (`create`, `publish`, `revise`) requires `memo:write`.
 //! - Consumption (`list_active`, `acknowledge`) is scoped to the caller's own
-//!   terminal via the session and requires no extra permission.
+//!   terminal via the session and requires no extra permission, only a
+//!   live holder.
 //! - Early stop (`stop`) is the 2026-09-07 A2 ruling: the AUTHOR of the memo
-//!   may always stop it; anyone else must hold `memo:stop`.
+//!   may always stop it; anyone else must hold `memo:stop`. Either way the
+//!   holder must be live.
 //!
 //! Terminal identity has one rule, not one per leg: sessions carry the DEVICE
 //! identity (the hostname) while every recipient row — local or cloud — keys on
@@ -424,6 +428,7 @@ pub async fn list_active_memos_local(
     ctx: &BridgeCtx<'_>,
     session: &SessionContext,
 ) -> Result<MemoDisplayDto, BridgeError> {
+    ctx.require_holder_live(session).await?;
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     // Translate the session's DEVICE identity into the terminal ROW id the
     // recipient table keys on before reading: the fan-out writes one
@@ -475,6 +480,7 @@ pub async fn acknowledge_memo_local(
     session: &SessionContext,
     memo_id: &str,
 ) -> Result<(), BridgeError> {
+    ctx.require_holder_live(session).await?;
     // The same device→row translation the display read performs, or the ack
     // would target a recipient row that cannot exist. An unresolved device has
     // nothing to acknowledge: report the store's own unknown-recipient error
@@ -664,6 +670,10 @@ pub async fn stop_memo_scoped(
     memo_id: &str,
 ) -> Result<MemoDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
+    // Live holder first: the author short-circuit below names no
+    // permission, so without this a trashed/deactivated author (or
+    // `memo:stop` holder) could stop a memo on first resolve.
+    ctx.require_holder_live(&session).await?;
     // Scope-checked read first so the author comparison below runs on the
     // tenant's own row. The lock guard and the `Store` borrow are dropped
     // BEFORE the permission gate, which re-locks the global connection —

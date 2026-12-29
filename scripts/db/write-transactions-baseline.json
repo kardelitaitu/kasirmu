@@ -396,17 +396,17 @@
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up.",
       "sql": "INSERT INTO receipt_barcodes (id, sale_id, barcode) VALUES (?1, ?2, ?3"
     },
-    "crates/kasirmu-core/src/db/staff.rs:1159:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:1191:.execute": {
       "fn": "fn purge_expired_users",
       "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
       "sql": "UPDATE users SET \\ username = 'deleted-' || id, display_name = 'Delete"
     },
-    "crates/kasirmu-core/src/db/staff.rs:763:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:795:.execute": {
       "fn": "fn create_user_in_tx",
       "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of create_user_in_tx either open the transaction before the call or hold it as a parameter - crates/kasirmu-core/src/db/profile/user.rs:147 (own-tx), crates/kasirmu-core/src/db/provisioning.rs:896 (param), crates/kasirmu-core/src/db/staff.rs:625 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "INSERT INTO users (id, username, pin_hash, display_name, role_id, crea"
     },
-    "crates/kasirmu-core/src/db/staff.rs:783:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:815:.execute": {
       "fn": "fn create_user_in_tx",
       "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of create_user_in_tx either open the transaction before the call or hold it as a parameter - crates/kasirmu-core/src/db/profile/user.rs:147 (own-tx), crates/kasirmu-core/src/db/provisioning.rs:896 (param), crates/kasirmu-core/src/db/staff.rs:625 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
@@ -416,17 +416,17 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/setup.rs:412), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO roles (id, name, description, permissions, created_at, upd"
     },
-    "crates/kasirmu-core/src/db/staff.rs:883:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:915:.execute": {
       "fn": "fn update_user_in_tx",
       "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of update_user_in_tx either open the transaction before the call or hold it as a parameter - apps/mobile-tauri/src/commands/staff.rs:429 (own-tx), crates/kasirmu-bridge/src/staff.rs:834 (own-tx), crates/kasirmu-core/src/db/staff.rs:777 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, is_ac"
     },
-    "crates/kasirmu-core/src/db/staff.rs:929:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:961:.execute": {
       "fn": "fn update_user_in_tx",
       "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of update_user_in_tx either open the transaction before the call or hold it as a parameter - apps/mobile-tauri/src/commands/staff.rs:429 (own-tx), crates/kasirmu-bridge/src/staff.rs:834 (own-tx), crates/kasirmu-core/src/db/staff.rs:777 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
     },
-    "crates/kasirmu-core/src/db/staff.rs:953:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:985:.execute": {
       "fn": "fn update_user_pin",
       "note": "caller-held, measured 2026-12-14: all 2 production call site(s) of update_user_pin either open the transaction before the call or hold it as a parameter - apps/mobile-tauri/src/commands/staff.rs:477 (own-tx), crates/kasirmu-bridge/src/staff.rs:853 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "UPDATE users SET pin_hash = ?1, updated_at = ?2 WHERE id = ?3"

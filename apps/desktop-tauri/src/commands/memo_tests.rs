@@ -168,6 +168,7 @@ fn seed_terminal(conn: &rusqlite::Connection, id: &str) {
 /// recipients, and the terminal-less identity DB is the case that refusal
 /// exists for. The seeded device is not the one any case logs in as.
 fn seed_published_memo(conn: &rusqlite::Connection) -> String {
+    seed_live_staff(conn);
     seed_terminal(conn, "term-seed-1");
     let store = Store::new(conn);
     let draft = store
@@ -182,6 +183,21 @@ fn seed_published_memo(conn: &rusqlite::Connection) -> String {
         })
         .unwrap();
     store.publish_memo("default", &draft.id).unwrap().id
+}
+
+/// The live roster row every tablet session in this file stands on:
+/// `tablet_session` names `user-staff`, and the session-only memo
+/// doors re-read that holder live, so the fixture must seed them.
+fn seed_live_staff(conn: &rusqlite::Connection) {
+    Store::new(conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, \
+         created_at, updated_at) VALUES ('user-staff', 'user-staff', 'hash', \
+         'user-staff', 'role-staff', 1, '2026-12-29T00:00:00.000Z', \
+         '2026-12-29T00:00:00.000Z') ON CONFLICT (id) DO NOTHING",
+        [],
+    )
+    .unwrap();
 }
 
 fn tablet_session(terminal_id: &str) -> SessionContext {
@@ -531,6 +547,7 @@ fn tablet_app_with_sync(
     server_url: &str,
     device: &str,
 ) -> tauri::App<tauri::test::MockRuntime> {
+    seed_live_staff(&conn);
     kasirmu_core::settings::Settings::set_sync_enabled(&conn, true).unwrap();
     kasirmu_core::settings::Settings::set_sync_server_url(&conn, server_url).unwrap();
     kasirmu_core::settings::Settings::set_sync_api_key(&conn, "jwt-test").unwrap();

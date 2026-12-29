@@ -191,7 +191,7 @@ fn seed_user(conn: &rusqlite::Connection, user_id: &str, role_id: &str) {
     let store = Store::new(conn);
     store.seed_default_roles().unwrap();
     conn.execute(
-        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+        "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
          VALUES (?1, ?1, 'hash', ?1, ?2, 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
         rusqlite::params![user_id, role_id],
     )
@@ -219,6 +219,10 @@ fn session_for(user_id: &str, role_id: &str) -> SessionContext {
 /// case that refusal exists for. The seeded device is deliberately NOT the
 /// device any case logs in as, so a read still has to resolve its own.
 fn seed_published_memo(conn: &rusqlite::Connection) -> String {
+    // The live author and the staff consumer the consumption sessions
+    // stand on: the session-only doors re-read the holder live.
+    seed_user(conn, "user-manager", "role-manager");
+    seed_user(conn, "user-staff", "role-staff");
     seed_terminal(conn, "term-seed-1", "SEEDED-DEVICE");
     let store = Store::new(conn);
     let draft = store
@@ -387,6 +391,7 @@ async fn read_of_a_location_memo_resolves_the_same_way() {
         [],
     )
     .unwrap();
+    seed_user(&conn, "user-staff", "role-staff");
     let memo_id = {
         let store = Store::new(&conn);
         let draft = store
@@ -1568,6 +1573,8 @@ async fn ack_unresolved_device_names_the_device_and_repeat_ack_keeps_the_first()
     let conn = crate::testing::temp_conn();
     seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
     let memo_id = seed_published_memo(&conn);
+    seed_user(&conn, "user-first", "role-staff");
+    seed_user(&conn, "user-second", "role-staff");
     let tb = TestBridge::new().with_conn(conn);
     tb.sessions().write().unwrap().insert(
         "unresolved-tok".into(),
@@ -2320,4 +2327,119 @@ fn s34d_registration_credentials_require_ok_and_both_fields() {
         None,
         "a refused registration hands out nothing, fields or not"
     );
+}
+
+// ── live-roster gate: session-only memo doors ──────────────────────
+
+/// Consumption (`list_active`, `acknowledge`) names no permission and
+/// the stop author short-circuit names none either, while
+/// `resolve_session` revalidation is windowed and skips a token's
+/// first resolve. A trashed-but-active or deactivated holder could
+/// therefore read memos, ack them, and stop their own (or, holding
+/// `memo:stop`, anyone's) on first use. Every one of those doors must
+/// refuse `InvalidSession` directly, persist nothing, and admit the
+/// same holders once restored live. Dead phases run first with fresh
+/// tokens so first-resolve revalidation cannot mask a missing gate.
+#[tokio::test]
+async fn memo_session_only_doors_refuse_trashed_and_deactivated_holders() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_user(&conn, "user-admin", "role-admin");
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let memo_id = seed_published_memo(&conn);
+    let tb = TestBridge::new().with_conn(conn);
+    let ctx = tb.ctx();
+
+    for (phase, update) in [
+        (
+            "trashed",
+            "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z', is_active = 1",
+        ),
+        (
+            "deactivated",
+            "UPDATE users SET deleted_at = NULL, is_active = 0",
+        ),
+    ] {
+        {
+            let global = ctx.lock_global().await;
+            global.execute(update, []).unwrap();
+        }
+        tb.sessions().write().unwrap().insert(
+            format!("author-{phase}"),
+            session_for_device("user-manager", "role-manager", "RESTAURANT-POS"),
+        );
+        tb.sessions().write().unwrap().insert(
+            format!("admin-{phase}"),
+            session_for_device("user-admin", "role-admin", "RESTAURANT-POS"),
+        );
+        let author = format!("author-{phase}");
+        let admin = format!("admin-{phase}");
+        assert!(
+            matches!(
+                list_active_memos_scoped(&ctx, &author).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "{phase} holder must not list memos"
+        );
+        assert!(
+            matches!(
+                acknowledge_memo_scoped(&ctx, &author, &memo_id).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "{phase} holder must not ack a memo"
+        );
+        assert!(
+            matches!(
+                stop_memo_scoped(&ctx, &author, &memo_id).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "{phase} author must not stop their own memo"
+        );
+        assert!(
+            matches!(
+                stop_memo_scoped(&ctx, &admin, &memo_id).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "{phase} memo:stop holder must not stop a memo"
+        );
+        let global = ctx.lock_global().await;
+        let (status, delivery): (String, String) = global
+            .query_row(
+                "SELECT m.status, r.delivery_status FROM memos m \
+                 JOIN memo_recipients r ON r.memo_id = m.id \
+                 WHERE m.id = ?1 AND r.terminal_id = 'term-uuid-1'",
+                [&memo_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (status.as_str(), delivery.as_str()),
+            ("published", "pending"),
+            "{phase} refusals must persist nothing"
+        );
+    }
+
+    // Live control: the same author lists, acks and stops.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute("UPDATE users SET deleted_at = NULL, is_active = 1", [])
+            .unwrap();
+    }
+    tb.sessions().write().unwrap().insert(
+        "author-live".into(),
+        session_for_device("user-manager", "role-manager", "RESTAURANT-POS"),
+    );
+    let listed = list_active_memos_scoped(&ctx, "author-live")
+        .await
+        .expect("live holder lists");
+    assert_eq!(listed.memos.len(), 1);
+    assert_eq!(listed.memos[0].memo.id, memo_id);
+    acknowledge_memo_scoped(&ctx, "author-live", &memo_id)
+        .await
+        .expect("live holder acks");
+    let stopped = stop_memo_scoped(&ctx, "author-live", &memo_id)
+        .await
+        .expect("live author stops");
+    assert_eq!(stopped.status, "stopped");
 }

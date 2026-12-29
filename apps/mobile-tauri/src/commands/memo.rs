@@ -6,8 +6,12 @@
 //!
 //! Only the consumer half is exposed here: `list_active_memos` and
 //! `acknowledge_memo` are scoped to the caller's own terminal via the session
-//! and require no extra permission — a staff member on a tablet must be able to
-//! see and acknowledge memos addressed to their terminal. Authoring
+//! and require no extra permission, only a live holder — re-read on the
+//! roster BEFORE any cloud contact, since session revalidation is
+//! windowed and gating the local fallback alone would leave the cloud
+//! leg open to a trashed/deactivated holder. A staff member on a tablet
+//! must be able to see and acknowledge memos addressed to their terminal.
+//! Authoring
 //! (`create`/`publish`) is a manager/admin surface and is not wired to the
 //! tablet shell yet; see the desktop module and the ipc-parity allowlist.
 //!
@@ -58,6 +62,8 @@ pub async fn list_active_memos_scoped(
     state: State<'_, AppState>,
 ) -> Result<MemoDisplayDto, AppError> {
     let session = state.resolve_session(&session_token)?;
+    let ctx = state.bridge_ctx();
+    ctx.require_holder_live(&session).await?;
 
     // Scoped block: the connection guard must never be held across the
     // HTTP await below (it is not `Send`).
@@ -66,7 +72,6 @@ pub async fn list_active_memos_scoped(
         let store = Store::new(&db);
         SyncConfig::from_settings(&store)?
     };
-    let ctx = state.bridge_ctx();
     // Only a configured terminal has a cloud to ask; an unconfigured one goes
     // straight to the local half, which resolves the identity for itself.
     let recipient = match config.as_ref() {
@@ -143,6 +148,8 @@ pub async fn acknowledge_memo_scoped(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let session = state.resolve_session(&session_token)?;
+    let ctx = state.bridge_ctx();
+    ctx.require_holder_live(&session).await?;
 
     // Scoped block: the connection guard must never be held across the
     // HTTP awaits below (they are not `Send`).
@@ -157,7 +164,6 @@ pub async fn acknowledge_memo_scoped(
         // recipient row the ack keys on; the api_key inside `config` is only a
         // fallback and is not mutated.
         let config = if config.api_key.is_some() {
-            let ctx = state.bridge_ctx();
             match kasirmu_bridge::memo::resolve_ack_client_credentials(
                 &ctx,
                 &session,
@@ -212,7 +218,6 @@ pub async fn acknowledge_memo_scoped(
         }
     }
 
-    let ctx = state.bridge_ctx();
     kasirmu_bridge::memo::acknowledge_memo_local(&ctx, &session, &memo_id)
         .await
         .map_err(Into::into)

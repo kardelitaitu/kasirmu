@@ -11,8 +11,9 @@
 //! maps [`BridgeError`](crate::error::BridgeError) back to `AppError` so the wire shape never moves.
 //! Note the deliberate asymmetry preserved from the shell: `open`/`close`
 //! authorize through the scope-aware global-identity gate, but
-//! [`get_active_shift_scoped`](crate::shifts::get_active_shift_scoped) does not gate at all (the session identity
-//! itself scopes the row), and the `get_shift`/`list`/`payout`/`report`
+//! [`get_active_shift_scoped`](crate::shifts::get_active_shift_scoped) names no permission (the session identity
+//! itself scopes the row, but the holder is re-read live), and the
+//! `get_shift`/`list`/`payout`/`report`
 //! family carries the shell's F-017 comments verbatim.
 
 use serde::{Deserialize, Serialize};
@@ -355,14 +356,17 @@ pub struct CreateCashPayoutArgs {
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`] and [`BridgeError::Core`] on store
-/// errors. Deliberately NOT permission-gated — preserved verbatim from the
-/// shell (the session identity scopes the row).
+/// [`BridgeError::InvalidSession`] for a dead holder and
+/// [`BridgeError::Core`] on store errors. Deliberately NOT
+/// permission-gated (the session identity scopes the row), but the
+/// holder is re-read on the live roster: session revalidation is
+/// windowed, so a trashed/deactivated holder must refuse directly.
 pub async fn get_active_shift_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Option<ShiftDto>, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_holder_live(&session).await?;
 
     let db = conn
         .lock()

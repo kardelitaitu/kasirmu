@@ -1306,3 +1306,76 @@ async fn shift_doors_refuse_trashed_but_active_and_deactivated_holders() {
     assert_eq!(closed.status, "closed");
     assert_eq!(counts(&bridge), (2, 1, "closed".to_string()));
 }
+
+/// `get_active_shift_scoped` names no permission (the session identity
+/// scopes the row), and `resolve_session` revalidation is windowed, so
+/// without a direct live-roster read a holder trashed or deactivated
+/// after opening a shift could still read its float and totals. The
+/// door must refuse `InvalidSession` in both dead states and admit
+/// the same holder once restored live.
+#[tokio::test]
+async fn get_active_shift_refuses_trashed_and_deactivated_holders() {
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SHIFTS_OPEN).await;
+    let ctx = bridge.ctx();
+    let opened = open_shift_scoped(
+        &ctx,
+        &token,
+        &OpenShiftScopedArgs {
+            terminal_id: None,
+            opening_balance_minor: 424_242,
+        },
+    )
+    .await
+    .expect("live holder opens");
+    assert_eq!(
+        get_active_shift_scoped(&ctx, &token)
+            .await
+            .expect("live holder reads")
+            .expect("shift is active")
+            .id,
+        opened.id
+    );
+
+    for (phase, update) in [
+        (
+            "trashed",
+            "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z', is_active = 1 \
+             WHERE id = ?1",
+        ),
+        (
+            "deactivated",
+            "UPDATE users SET deleted_at = NULL, is_active = 0 WHERE id = ?1",
+        ),
+    ] {
+        {
+            let global = ctx.lock_global().await;
+            global.execute(update, [&opened.user_id]).unwrap();
+        }
+        assert!(
+            matches!(
+                get_active_shift_scoped(&ctx, &token).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "{phase} holder must not read the active shift"
+        );
+    }
+
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET deleted_at = NULL, is_active = 1 WHERE id = ?1",
+                [&opened.user_id],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        get_active_shift_scoped(&ctx, &token)
+            .await
+            .expect("restored holder reads")
+            .expect("shift is still active")
+            .opening_balance_minor,
+        424_242
+    );
+}

@@ -167,6 +167,7 @@ fn seed_terminal(conn: &rusqlite::Connection, id: &str) {
 /// recipients, and the terminal-less identity DB is the case that refusal
 /// exists for. The seeded device is not the one any case logs in as.
 fn seed_published_memo(conn: &rusqlite::Connection) -> String {
+    seed_live_staff(conn);
     seed_terminal(conn, "term-seed-1");
     let store = Store::new(conn);
     let draft = store
@@ -289,6 +290,7 @@ async fn ack_goes_to_the_cloud_and_carries_the_wire_contract() {
     });
 
     let conn = kasirmu_core::migrations::fresh_db();
+    seed_live_staff(&conn);
     kasirmu_core::settings::Settings::set_sync_enabled(&conn, true).unwrap();
     kasirmu_core::settings::Settings::set_sync_server_url(&conn, &server_url).unwrap();
     kasirmu_core::settings::Settings::set_sync_api_key(&conn, "jwt-test").unwrap();
@@ -595,6 +597,7 @@ fn tablet_app_with_sync(
     server_url: &str,
     device: &str,
 ) -> tauri::App<tauri::test::MockRuntime> {
+    seed_live_staff(&conn);
     kasirmu_core::settings::Settings::set_sync_enabled(&conn, true).unwrap();
     kasirmu_core::settings::Settings::set_sync_server_url(&conn, server_url).unwrap();
     kasirmu_core::settings::Settings::set_sync_api_key(&conn, "jwt-test").unwrap();
@@ -828,4 +831,94 @@ async fn cloud_ack_pairs_with_the_resolved_row_id_and_mints_a_scoped_token() {
         1,
         "a stored pairing must be reused, not re-registered (re-registration rotates the secret)"
     );
+}
+
+// ── live-roster gate before the cloud ──────────────────────────────
+
+/// The tablet memo doors are session-only and cloud-first: gating
+/// only the bridge local halves would still let a trashed-but-active
+/// or deactivated holder read memos from, and ack memos to, the
+/// cloud. Both doors must refuse `InvalidSession` BEFORE any cloud
+/// contact (no fetch, no pairing, no ack request reaches the wire),
+/// in both dead states; a live holder keeps the local flow.
+#[tokio::test]
+async fn dead_holder_is_refused_before_any_cloud_contact() {
+    for (phase, update) in [
+        (
+            "trashed",
+            "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z', is_active = 1 \
+             WHERE id = 'user-staff'",
+        ),
+        (
+            "deactivated",
+            "UPDATE users SET deleted_at = NULL, is_active = 0 WHERE id = 'user-staff'",
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_url = format!("http://{}", listener.local_addr().unwrap());
+        let conn = kasirmu_core::migrations::fresh_db();
+        seed_live_staff(&conn);
+        seed_terminal(&conn, "terminal-1");
+        let memo_id = seed_published_memo(&conn);
+        kasirmu_core::settings::Settings::set_sync_enabled(&conn, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(&conn, &server_url).unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&conn, "jwt-test").unwrap();
+        conn.execute(update, []).unwrap();
+        let app = tauri::test::mock_builder()
+            .manage(AppState::for_test_with_conn(conn))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.state::<AppState>()
+            .session_store
+            .write()
+            .unwrap()
+            .insert("tok".into(), tablet_session("dev-terminal-1"));
+
+        assert!(
+            matches!(
+                list_active_memos_scoped("tok".into(), app.state()).await,
+                Err(AppError::InvalidSession)
+            ),
+            "{phase} holder must not list memos"
+        );
+        assert!(
+            matches!(
+                acknowledge_memo_scoped(memo_id.clone(), "tok".into(), app.state()).await,
+                Err(AppError::InvalidSession)
+            ),
+            "{phase} holder must not ack a memo"
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept(),)
+                .await
+                .is_err(),
+            "{phase} refusal must happen before any cloud contact"
+        );
+        let app_state = app.state::<AppState>();
+        let db = app_state.db.lock().await;
+        let delivery: String = db
+            .query_row(
+                "SELECT delivery_status FROM memo_recipients \
+                 WHERE memo_id = ?1 AND terminal_id = 'terminal-1'",
+                [&memo_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(delivery, "pending", "{phase} ack must persist nothing");
+    }
+}
+
+/// The live roster row every tablet session in this file stands on:
+/// `tablet_session` names `user-staff`, and the session-only memo
+/// doors re-read that holder live, so the fixture must seed them.
+fn seed_live_staff(conn: &rusqlite::Connection) {
+    Store::new(conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, \
+         created_at, updated_at) VALUES ('user-staff', 'user-staff', 'hash', \
+         'user-staff', 'role-staff', 1, '2026-12-29T00:00:00.000Z', \
+         '2026-12-29T00:00:00.000Z') ON CONFLICT (id) DO NOTHING",
+        [],
+    )
+    .unwrap();
 }
