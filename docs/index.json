@@ -2039,7 +2039,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1447,
+   "lines": 1449,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",

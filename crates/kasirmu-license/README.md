@@ -30,7 +30,7 @@ lives here; the SQLite cache/store functions
 | `attestation` | Prove an origin is really kasir.mu before credentials are sent. |
 | `service_health` | Shared health-state vocabulary and license-server classifier. |
 | `local_payload_verdict` | Fail-closed licence verdict: non-active/unknown status or malformed expiry/grace dates are inactive; grace bounded by expiry plus tier grace days. |
-| `crl_cache_decision` / `merge_crl_payloads` | CRL cache rule: same-instant lists union; future-dated (>300 s skew) or unparseable lists are enforced as the union but never stored as the freshness floor; older replay enforces the cache. |
+| `crl_cache_decision` / `merge_crl_payloads` | CRL cache rule: same-instant lists union; future-dated (>300 s skew) or unparseable lists are enforced as the union but never stored as the freshness floor; older replay enforces the cache. Legacy cleartext entries revoke and dedupe by the SHA-256 digest derived from `key` when `key_hash` is empty or omitted entirely — distinct legacy keys never collapse onto the empty string, and an omitted field never refuses the whole signed payload. |
 | `LicenseError` | `#[non_exhaustive]`; Display wire-identical to the former `CoreError` variants. |
 
 ## Invariants
