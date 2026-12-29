@@ -59,7 +59,7 @@ fn explicit_event_tag_classifies_both_kinds() {
 #[test]
 fn course_shape_without_tag_is_course_fired() {
     let value = assert_course_fired(
-        r#"{"sale_id":"s-1","course_id":"c-1","items":[{"name":"Soup","qty":1}]}"#,
+        r#"{"sale_id":"s-1","course_id":"c-1","items":[{"sku":"SKU-1","name":"Soup","qty":1}]}"#,
     );
     assert_eq!(value["course_id"], "c-1");
     assert_eq!(value["items"][0]["name"], "Soup");
@@ -70,7 +70,7 @@ fn course_shape_without_tag_is_course_fired() {
 #[test]
 fn sale_shape_without_tag_is_sale_completed() {
     assert_sale_completed(
-        r#"{"sale_id":"s-1","line_items":[{"name":"Soup"}],"total_minor":15000,"currency":"IDR"}"#,
+        r#"{"sale_id":"s-1","line_items":[{"sku":"SKU-1","qty":1,"unit_price_minor":15000}],"total_minor":15000,"currency":"IDR"}"#,
     );
 }
 
@@ -197,4 +197,79 @@ fn shape_with_control_char_identity_fields_is_other() {
     assert_other(r#"{"sale_id":"s-1","course_id":"ma\u001bin","items":[]}"#);
     assert_other(r#"{"sale_id":"s\n-1","line_items":[],"total_minor":1,"currency":"IDR"}"#);
     assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":1,"currency":"ID\u0007R"}"#);
+}
+
+/// Course items ride verbatim into the tablet UI, so each element must
+/// match the producer `CourseItem` shape (`sku` identity, positive
+/// `i64` qty, control-free name): a non-object element, a
+/// zero/negative/fractional/string qty, or a blank/padded/control-char
+/// sku or control-char name is a shape no producer emits. A padded
+/// display name stays tolerated -- names are not identities.
+#[test]
+fn course_shape_with_malformed_items_is_other() {
+    for items in [
+        "[42]",
+        "[\"Soup\"]",
+        "[null]",
+        "[{\"sku\":\"SKU-1\",\"qty\":0,\"name\":\"Soup\"}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":-1,\"name\":\"Soup\"}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1.5,\"name\":\"Soup\"}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":\"1\",\"name\":\"Soup\"}]",
+        "[{\"qty\":1,\"name\":\"Soup\"}]",
+        "[{\"sku\":\"SKU-1\",\"name\":\"Soup\"}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1}]",
+        "[{\"sku\":\" \",\"qty\":1,\"name\":\"Soup\"}]",
+        "[{\"sku\":\" SKU-1\",\"qty\":1,\"name\":\"Soup\"}]",
+        "[{\"sku\":\"SKU\\u0001-1\",\"qty\":1,\"name\":\"Soup\"}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1,\"name\":\"So\\u001bup\"}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1,\"name\":7}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1,\"name\":\"Soup\"},42]",
+    ] {
+        assert_other(&format!(
+            "{{\"sale_id\":\"s-1\",\"course_id\":\"main\",\"items\":{items}}}"
+        ));
+    }
+    assert_course_fired(
+        r#"{"sale_id":"s-1","course_id":"main","items":[{"sku":"SKU-1","qty":9223372036854775807,"name":" Soup "}]}"#,
+    );
+}
+
+/// Sale line items must match the producer `SaleCompletedLine` shape
+/// (`sku` identity, positive `i64` qty, non-negative `i64`
+/// `unit_price_minor`): anything else firing the refresh is a shape
+/// no sale emits. A zero unit price (free line) stays valid.
+#[test]
+fn sale_shape_with_malformed_line_items_is_other() {
+    for line_items in [
+        "[42]",
+        "[{\"sku\":\"SKU-1\",\"qty\":0,\"unit_price_minor\":100}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":-2,\"unit_price_minor\":100}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1.5,\"unit_price_minor\":100}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1,\"unit_price_minor\":-1}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1,\"unit_price_minor\":1.5}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1,\"unit_price_minor\":\"100\"}]",
+        "[{\"sku\":\"SKU-1\",\"qty\":1}]",
+        "[{\"qty\":1,\"unit_price_minor\":100}]",
+        "[{\"sku\":\"SKU-1 \",\"qty\":1,\"unit_price_minor\":100}]",
+        "[{\"sku\":\"SKU\\u0007-1\",\"qty\":1,\"unit_price_minor\":100}]",
+    ] {
+        assert_other(&format!(
+            "{{\"sale_id\":\"s-1\",\"line_items\":{line_items},\"total_minor\":100,\"currency\":\"IDR\"}}"
+        ));
+    }
+    assert_sale_completed(
+        r#"{"sale_id":"s-1","line_items":[{"sku":"SKU-1","qty":1,"unit_price_minor":0}],"total_minor":0,"currency":"IDR"}"#,
+    );
+}
+
+/// Shape identity fields are never padded by a producer (UUID/cart id,
+/// course id trimmed by `normalize_course`, ISO currency code), so a
+/// padded sale/course id or currency is not the genuine shape.
+#[test]
+fn shape_with_padded_identity_fields_is_other() {
+    assert_other(r#"{"sale_id":" s-1","course_id":"main","items":[]}"#);
+    assert_other(r#"{"sale_id":"s-1 ","course_id":"main","items":[]}"#);
+    assert_other(r#"{"sale_id":"s-1","course_id":" main","items":[]}"#);
+    assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":1,"currency":" IDR"}"#);
+    assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR "}"#);
 }
