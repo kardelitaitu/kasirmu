@@ -937,6 +937,22 @@ BEGIN
             ('api_keys', 'revoked_at', 'TEXT', NULL::text, false),
             ('api_keys', 'last_used_at', 'TEXT', NULL::text, false),
             ('api_keys', 'created_by', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'id', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'store_id', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'name', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'url', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'destination_class', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'event_types', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'secret_ciphertext', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'secret_prefix', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'active', 'BIGINT', '1', true),
+            ('webhook_endpoints_local', 'pause_reason', 'TEXT', NULL::text, false),
+            ('webhook_endpoints_local', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('webhook_endpoints_local', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('webhook_endpoints_local', 'created_by', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'last_success_at', 'TEXT', NULL::text, false),
+            ('webhook_endpoints_local', 'last_failure_at', 'TEXT', NULL::text, false),
+            ('webhook_endpoints_local', 'consecutive_dead_letters', 'BIGINT', '0', true),
             ('exchange_rates', 'id', 'TEXT', NULL::text, true),
             ('exchange_rates', 'from_currency', 'TEXT', NULL::text, true),
             ('exchange_rates', 'to_currency', 'TEXT', NULL::text, true),
@@ -2738,6 +2754,42 @@ BEGIN
 END
 $oz_bool_chk$;
 
+-- webhook_endpoints_local.active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.webhook_endpoints_local') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'webhook_endpoints_local'
+                      AND column_name = 'active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'webhook_endpoints_local'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
+                   FROM public.webhook_endpoints_local WHERE active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: webhook_endpoints_local.active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.webhook_endpoints_local SET active = 0 WHERE active NOT IN (0, 1);
+        ALTER TABLE public.webhook_endpoints_local
+            ADD CONSTRAINT chk_webhook_endpoints_local_active_boolean CHECK (active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
 -- workspace_inventory_locations.allow_negative_stock
 DO $oz_bool_chk$
 DECLARE
@@ -3523,6 +3575,30 @@ CREATE TABLE IF NOT EXISTS api_keys (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_key_hash
     ON api_keys(key_hash);
+
+CREATE TABLE IF NOT EXISTS webhook_endpoints_local (
+    id                       TEXT PRIMARY KEY,  -- UUID v4
+    store_id                 TEXT NOT NULL CHECK (length(store_id) > 0),
+    name                     TEXT NOT NULL CHECK (length(name) > 0),
+    url                      TEXT NOT NULL CHECK (length(url) > 0),
+    destination_class        TEXT NOT NULL
+        CHECK (destination_class IN ('public_https', 'private')),
+    -- JSON text array of v1 event types, store-validated.
+    event_types              TEXT NOT NULL,
+    -- Sealed signing secret (never the plaintext, never a hash).
+    secret_ciphertext        TEXT NOT NULL CHECK (length(secret_ciphertext) > 0),
+    -- First 12 characters of the plaintext: the display/audit handle.
+    secret_prefix            TEXT NOT NULL CHECK (length(secret_prefix) = 12),
+    active                   BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    pause_reason             TEXT,              -- NULL while active
+    created_at               TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at               TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    created_by               TEXT NOT NULL CHECK (length(created_by) > 0),
+    last_success_at          TEXT,              -- last 2xx delivery
+    last_failure_at          TEXT,              -- last failed attempt
+    consecutive_dead_letters BIGINT NOT NULL DEFAULT 0
+        CHECK (consecutive_dead_letters >= 0)
+);
 
 CREATE TABLE IF NOT EXISTS exchange_rates (
     id              TEXT PRIMARY KEY,
@@ -5160,6 +5236,12 @@ CREATE INDEX IF NOT EXISTS idx_users_trash
     WHERE deleted_at IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_local_store
+    ON webhook_endpoints_local(store_id);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_local_store_active
+    ON webhook_endpoints_local(store_id, active);
 
 CREATE INDEX IF NOT EXISTS idx_webhook_tenant
     ON webhook_endpoints(tenant_id, active);

@@ -699,6 +699,20 @@ pub const ALL: &[Migration] = &[
         id: "20261229_api_keys.sql",
         sql: include_str!("../migrations/20261229_api_keys.sql"),
     },
+    // ADR-89 D4 (2026-12-29): the local outbound-webhook endpoint
+    // registry. The shared registry runs it in every database file
+    // (global, each store, cloud SQLite); it is authoritative only
+    // in the global DB and stays empty where unused, and the cloud
+    // must not deliver from it. One table and two indexes: the
+    // schema surface pins move by exactly that. No tenant_id, so
+    // the PG twin regenerates empty with no RLS — DDL presence,
+    // not a cloud surface. Registry rows never travel or sync;
+    // database copies are stripped of them. Appended at the
+    // registry tail.
+    Migration {
+        id: "20261229_webhook_endpoints_local.sql",
+        sql: include_str!("../migrations/20261229_webhook_endpoints_local.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

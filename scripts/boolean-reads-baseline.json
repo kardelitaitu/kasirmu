@@ -182,6 +182,12 @@
       "reason": "CHECK (col IN (0, 1)) already in final SQLite DDL and PG twin"
     },
     {
+      "table": "webhook_endpoints_local",
+      "column": "active",
+      "class": "check",
+      "reason": "CHECK (active IN (0, 1)) in final SQLite DDL and PG twin (ADR-89 D4, 20261229_webhook_endpoints_local.sql; born checked, no repair needed)"
+    },
+    {
       "table": "workspace_inventory_locations",
       "column": "allow_negative_stock",
       "class": "check",
