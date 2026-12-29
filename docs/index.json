@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1042,
+ "count": 1043,
  "docs": [
   {
    "path": "docs/README.md",
@@ -4779,6 +4779,21 @@
    ],
    "keywords": "both census check citation crates door exit kasirmu kuota lanjutkan open opname pajak path pembayaran penjualan printing quota refund resume retur scripts self src stock stok struk transaction v0 v1 v2 v5 v7 verify write",
    "audited": "2026-12-09",
+   "token": "todo"
+  },
+  {
+   "path": "docs/plans/_active/todo-coverage-seams-kasirmu-app.md",
+   "class": "in-flight",
+   "title": "todo-coverage-seams-kasirmu-app",
+   "lines": 43,
+   "headings": [
+    "todo-coverage-seams-kasirmu-app",
+    "Why this file exists",
+    "The three seams, cheapest first",
+    "Acceptance",
+    "What I will NOT do without the owner saying so"
+   ],
+   "keywords": "apphandle appstate avatar behind blast bodies configure dir every lan lines radius setup tauri test unlocks",
    "token": "todo"
   },
   {
@@ -16377,7 +16392,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17923,
+   "lines": 17942,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16746,7 +16761,8 @@
     "Round 343 - the registration-gate red HEAD: gate the four local-api wrappers where the sweep can see it",
     "Round 344 - a real regression: a lapsed paid row could purge the audit log",
     "Round 345 - the state resolvers: four guards the shell never exercised",
-    "Round 346 - the restore-request parser's two unexercised refusals"
+    "Round 346 - the restore-request parser's two unexercised refusals",
+    "Round 347 - measurement audit: rounds 345 and 346 bought zero counted lines, and why"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk target tmp toko v1"
   },

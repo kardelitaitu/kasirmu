@@ -17920,3 +17920,22 @@ Goal round 83. recovery.rs sat at 89.3% (159 lines, 17 dark). Its suite already 
 recovery::tests 16 -> 19, all green (41.68s - the suite builds real migrated SQLite files, so it is slow).
 
 Process note for this round: the shared checkout's sweep was contaminated by foreign dirty files (a lane holds app_builder.rs, analytics.rs + an untracked analytics_tests.rs, local_api_command_tests.rs, sync_bootstrap.rs and its tests). Two unrelated failures appeared in that sweep - registration_gate drift_pin_registration_floor_is_met (497 floor vs 501 actual, from the lane's four uncommitted analytics registrations) and sync_bootstrap legacy_pairing_id_read_error_does_not_mint_and_overwrite - and the latter passes 19/19 in isolation. Neither is a HEAD defect; measurement now runs from a git-archive snapshot of HEAD instead.
+
+## Round 347 - measurement audit: rounds 345 and 346 bought zero counted lines, and why
+
+Goal round 83. I measured both rounds instead of assuming the tests moved the number, and they did not. This entry corrects the attribution rather than leaving two glowing paragraphs standing.
+
+Measurement method: a git-archive snapshot of HEAD (410801ae7) run twice with a module filter, and every per-line segment compared before/after.
+
+- state.rs (round 345): 368/515 = 71.5% before AND after. Dark set identical, 154 lines both sides. The four resolvers I drove (startup_device_id, store_db_dir, retry_bounded, resolve_app_data_dir/resolve_log_dir/resolve_media_cache_dir) were ALREADY covered - their segment counts read 6, 10, 20 and 1279 - because other suites reach them indirectly through AppState paths that llvm attributes to the inlined callee. The new tests are redundant coverage of an already-covered decision, not new coverage.
+- recovery.rs (round 346): 142/159 = 89.3% before AND after. The three new refusals DO execute their arms (19/19 green confirms it), but the lines they execute were already counted: the still-dark lines 192/194/196/202 and 216/219 are format-string continuation lines inside error paths that the existing suite already enters, and llvm attributes them no coverage regardless of how many times the error fires.
+
+The lesson is structural, not a mistake in either test: **at this point a new test can only move the percentage by reaching a line no test has ever entered**, and every such line in kasirmu-app is behind one of three walls:
+
+1. Wry runtime - configure(&mut tauri::App), AppState::new, app_setup, app_builder, setup_lan (291 dark), setup_daemons (209), setup_cloud, setup_local_api, state.rs internals.
+2. A concrete AppHandle - export_diagnostics, record_crash_report, pick_logo_file, open_in_browser, products_images, set_avatar (media_cache_dir), ipc_specta's emit_kds_orders_changed.
+3. #[tauri::command] decorator lines, which no test body can enter.
+
+Honest position at HEAD (410801ae7): app-lib 8349/10072 = **82.89%**, suite 857 passed | 0 failed | 1 ignored, full-sweep green. The remaining ~17% is not untested logic; it is instrumentation the mock runtime cannot reach.
+
+What would move it is a production change, and that needs the owner's decision, so I wrote it up as docs/plans/_active/todo-coverage-seams-kasirmu-app.md with the three seams and their blast radius, instead of quietly editing production signatures to make a number go up.
