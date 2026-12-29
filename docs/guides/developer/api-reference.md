@@ -400,7 +400,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 ### `commands::history` (7)
 
 - **`export_daily_summary_scoped`** [D+T] — Fetch the daily sales summary for the store resolved from a session token.
-- **`export_eod_report_scoped`** [D+T] — Fetch the full EOD report for the store resolved from a session token.
+- **`export_eod_report_scoped`** [D+T] — Fetch the full EOD report for the store resolved from a session token. Payment and receivable breakdowns fold to one row per tender (method trimmed and lowercased, blank filed under `other` for sales and `cash` for collections), ordered largest total first; a fold overflow refuses rather than wrapping.
 - **`export_sales_by_hour_scoped`** [D+T] — Fetch sales-by-hour breakdown for the store resolved from a session token.
 - **`get_sale_scoped`** [D+T] — Fetch a single sale by ID from the store resolved from a session token.
 - **`list_sales_scoped`** [D+T] — List all sales for the store resolved from a session token.
@@ -782,7 +782,7 @@ compiled cold-boot market profile.
 - **`get_inventory_trend_scoped`** [D+T] — Get daily units sold (the inventory trend line) for the session's store.
 - **`get_inventory_turnover_scoped`** [D+T] — Get a stock-turnover snapshot for the session's store at one location. Units sold are net of refunded units (returned units are back on the shelf), matching the inventory trend.
 - **`get_low_stock_alerts_scoped`** [D+T] — Get low stock alerts for the session's default store location.
-- **`get_menu_engineering_scoped`** [D+T] — Get menu engineering for the session's store. Rows group by (unit price, resolved unit cost); when a product sold at several price/cost points, the reported unit price/cost and margin per unit are those of the highest-revenue point, while totals aggregate every point.
+- **`get_menu_engineering_scoped`** [D+T] — Get menu engineering for the session's store. Rows group by (unit price, resolved unit cost); when a product sold at several price/cost points, the reported unit price/cost and margin per unit are those of the highest-revenue point, while totals aggregate every point. Both date bounds must be real zero-padded `YYYY-MM-DD` calendar days; a malformed or non-existent day refuses as validation naming the field.
 - **`get_monthly_revenue_scoped`** [D+T] — Get monthly revenue for the session's store. A range cutting a month counts revenue, refunds, COGS and refunded cost only for in-range rows, so the partial bucket conserves against the daily sum over the same range instead of importing out-of-range cost.
 - **`get_payment_method_breakdown_scoped`** [D+T] — Get revenue split by payment method for the session's store.
 - **`get_sale_line_margins_scoped`** [D+T] — Get per-line cost and margin for a single sale (HPP exposure).

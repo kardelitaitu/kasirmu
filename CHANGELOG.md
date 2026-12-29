@@ -98,6 +98,12 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Stored tax rates outside the authoring bound refuse**: the modules-tax repository refuses a stored `rate_bps` outside `0..=1_000_000` on get/list projection instead of vending a rate the authoring door rejects.
 - **Legacy CRL entries still revoke**: a revocation entry omitting `key_hash` entirely now revokes by the digest derived from its cleartext key instead of refusing the whole signed list, and CRL merging keeps every distinct legacy revocation instead of collapsing them onto the empty hash.
 - **LAN listener rotation no longer deadlocks on the settings lock**: restoring a LAN listener releases the settings lock first, so rotation completes instead of wedging on its own guard.
+- **Settings origin stamps are enforced canonical**: the stamped sync funnel refuses a non-canonical origin stamp (offset-spelled, second-precision, or impossible date) instead of storing a stamp whose text order is not its time order, and a previously planted non-canonical stamp no longer blocks future writes — the next canonical write heals the row. The dormant settings mirror's write door now asks the same canonical typed-value/bounds gate as the tracked funnel.
+- **Corrupt stored deadlines fail closed**: a memo or pending sale whose stored expiry is unparseable is now judged expired (hidden/swept; handed to the stale-pending reaper) instead of text-sorting as live forever, and offset-spelled expiries judge as the instant they name. Boundaries are unchanged: memos expire at their expiry instant, pending sales one tick after.
+- **EOD sheet folds duplicate tender rows**: payment and receivable breakdowns print one row per tender (case/trim variants and NULL-vs-literal duplicates merged, blank under `other`/`cash`), largest total first, with overflow refusing instead of wrapping.
+- **Menu-engineering date bounds refuse malformed days**: a bound that is not a real `YYYY-MM-DD` calendar day is a validation error naming the field, instead of a database error or a silent roll into the next month.
+- **Lua sandbox deadline-checks every size-scaled stdlib door** (string transforms/codecs, table range operations, `utf8` scans, `os.date` — the last also budgeted at 65,536 format directives per call), and failed-load rollback is linear in the existing global count instead of quadratic.
+- **Media transforms validate dimensions before decoding**: a degenerate crop target or thumbnail box refuses without decoding the untrusted bytes.
 
 ---
 

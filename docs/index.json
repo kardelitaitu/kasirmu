@@ -1829,7 +1829,7 @@
    "path": "docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md",
    "class": "claims",
    "title": "ADR #51: Sealed Settings Ingest Policy",
-   "lines": 212,
+   "lines": 214,
    "headings": [
     "ADR #51: Sealed Settings Ingest Policy",
     "Context",
@@ -1838,7 +1838,7 @@
     "Accepted losses",
     "What this does not do"
    ],
-   "keywords": "admits api bridge cli core crates device door every funnel kasirmu key lane lanes list local never package platform raw read refusal rows server set sinkronisasi src still sync tests typed value write",
+   "keywords": "admits amendment api bridge cli core crates device door funnel kasirmu key lane lanes list local never package platform raw read refusal rows server set sinkronisasi src still sync tests typed value write",
    "audited": "2026-10-11"
   },
   {

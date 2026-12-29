@@ -19,7 +19,7 @@
      (its absence is the point, so no path is cited); MSL-5's credential arm is now CLOSED —
      `set_refuses_every_deny_listed_credential_key`
      (`modules/settings/src/repository_tests.rs:74`) pins refusal on write and read; the funnel guard is
-     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:615`); every
+     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:689`); every
      §Currently Owns path resolves; manifest.json matches the table.
      · NOT re-measured: whether any caller reaches the mirror's setters at runtime. -->
 
@@ -67,6 +67,14 @@ credential keys before touching the table, asking platform-core's
 (`platform/core/src/settings/keys.rs`) is never copied here, and near-miss
 spellings fold onto it. The funnel's exact-spelling `smtp_config` cleartext
 exception is deliberately not replicated, so this door is stricter there.
+The write door also asks the canonical typed-value and bounds gate
+(`Settings::validated_value` through kasirmu-core, the same question the
+tracked funnel and the sync receiving door ask) and stores the
+canonicalised value it returns, so a planted `currency.default`, negative
+`credit.max_limit`, unknown `tax.rounding_mode`, or out-of-bounds
+key/value refuses here exactly as there; the synthetic terminal id names
+this door for the validation question only and stamps no delta. Pinned by
+`set_asks_the_canonical_typed_and_bounds_gate`.
 Pinned by `set_refuses_every_deny_listed_credential_key` and
 `get_refuses_deny_listed_credential_key_even_if_row_exists` in
 `src/repository_tests.rs`.
