@@ -88,6 +88,17 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Instance guard refuses wrong-volume measurement**: volume resolution no longer walks past symlink-loop or permission-denied ancestors, so a measurement that cannot name its volume fails instead of green-lighting the wrong one.
 - **Admin feature grants serialize per tenant**: the feature-grants handler now takes the per-tenant lock and re-reads the subscription under it, so a concurrent edit can no longer be overwritten or re-signed from a stale snapshot; a missing fresh record answers 404.
 
+- **Local webhooks bind and retain precisely**: every attempt carries `X-OZ-Store-Id` as the authoritative store binding, events captured while an endpoint is disabled never backfill on re-enable (classified against the recorded disabled intervals, even inside one poll window), and terminal deliveries (delivered, dead-letter, cancelled) prune after 30 days, bounding the dead-letter requeue window.
+- **Exchange-rate auto-sync refuses mismatched Frankfurter responses**: a response whose `amount` is not 1 or whose `base` does not match the configured base currency is refused whole — nothing stored, mismatch recorded in daemon status — instead of persisting scaled or wrong-base rates as per-unit rates.
+- **LAN table leases refuse stale replays**: a same-terminal claim or release stamped strictly before the live lease's `acquired_at` is refused/ignored, leaving holder, cart, and expiry untouched; equal stamps renew and newer stamps replace.
+- **Desktop table-lease tracker recovers from lock poisoning**: a prior panic under the tracker guard no longer refuses claims, drops releases, or empties the discovery lease snapshot — the guard is recovered with a warning and the current holder is preserved.
+- **QRIS zero-width-split reject phrases refused**: Android notifications splitting a reject/top-up/outgoing word with a zero-width character (e.g. `mem` + ZWSP + `bayar`) no longer auto-confirm; both parser twins scan spaced and stripped normalisations.
+- **Mobile updater resume cannot trap a complete download**: an advertised total past the download cap is replaced by the manifest size or unknown instead of looping resume→416→discard, and a checksum-proven complete `.part` is accepted without a request or storage check.
+- **Admin set-region and revoke-device serialize per tenant**: both now take the per-tenant lock (set-region re-reads the tenant row under it; revoke-device loads the machine row under it), so neither can rewind a concurrent revoke/grant or re-revoke a just-released device from a stale snapshot.
+- **Stored tax rates outside the authoring bound refuse**: the modules-tax repository refuses a stored `rate_bps` outside `0..=1_000_000` on get/list projection instead of vending a rate the authoring door rejects.
+- **Legacy CRL entries still revoke**: a revocation entry omitting `key_hash` entirely now revokes by the digest derived from its cleartext key instead of refusing the whole signed list, and CRL merging keeps every distinct legacy revocation instead of collapsing them onto the empty hash.
+- **LAN listener rotation no longer deadlocks on the settings lock**: restoring a LAN listener releases the settings lock first, so rotation completes instead of wedging on its own guard.
+
 ---
 
 ## [0.0.43] — 2026-12-22
