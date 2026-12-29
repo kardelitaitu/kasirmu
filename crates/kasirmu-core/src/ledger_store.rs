@@ -7,7 +7,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
-use crate::ledger::{Journal, LedgerError};
+use crate::ledger::{Account, Journal, LedgerError, validate_account};
 
 /// Outcome of attempting to post a source journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,12 +51,31 @@ pub enum LedgerStoreError {
     },
 }
 
+/// Validate and atomically create one chart-of-accounts entry.
+/// Parent accounts must share the tenant and currency; duplicate codes fail atomically.
+pub fn create_account(conn: &Connection, account: &Account) -> Result<(), LedgerStoreError> {
+    validate_account(account).map_err(LedgerStoreError::InvalidJournal)?;
+    let tx = conn.unchecked_transaction()?;
+    if let Some(parent_id) = &account.parent_id {
+        let matches: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3)",
+            params![parent_id, account.tenant_id, account.currency.trim()], |row| row.get(0),
+        )?;
+        if !matches {
+            return Err(LedgerStoreError::MissingAccount {
+                account_id: parent_id.clone(),
+                tenant_id: account.tenant_id.clone(),
+                currency: account.currency.clone(),
+            });
+        }
+    }
+    tx.execute("INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, parent_id, active) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![account.id, account.tenant_id, account.code, account.name, account.account_type.as_str(), account.currency.trim(), account.parent_id, account.active])?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Validate and atomically persist one general-ledger journal.
-///
-/// The operation is all-or-nothing: account checks, the journal header, and all
-/// journal lines share one SQLite transaction. A retry with the same source key
-/// and journal identifier returns AlreadyPosted without writing. A source key
-/// paired with a different journal identifier is rejected.
+/// Account checks and all inserts share one transaction; source keys are idempotent.
 pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {
     journal.validate()?;
     let currency = journal.lines[0].currency.trim();

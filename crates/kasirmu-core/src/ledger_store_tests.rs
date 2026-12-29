@@ -99,3 +99,92 @@ fn missing_account_leaves_database_unchanged() {
         0
     );
 }
+
+#[test]
+fn creates_account_and_preserves_parent_relationship() {
+    let conn = connection();
+    let parent = Account {
+        id: "receivables".into(),
+        tenant_id: "tenant-1".into(),
+        code: "1100".into(),
+        name: "Receivables".into(),
+        account_type: crate::ledger::AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    create_account(&conn, &parent).unwrap();
+    let child = Account {
+        id: "receivables-customer".into(),
+        tenant_id: "tenant-1".into(),
+        code: "1110".into(),
+        name: "Customer receivables".into(),
+        account_type: crate::ledger::AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: Some(parent.id.clone()),
+        active: true,
+    };
+    create_account(&conn, &child).unwrap();
+    let stored: (String, String, i64) = conn
+        .query_row(
+            "SELECT code, parent_id, active FROM ledger_accounts WHERE id = 'receivables-customer'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, ("1110".into(), "receivables".into(), 1));
+}
+
+#[test]
+fn rejects_parent_from_another_tenant_without_partial_write() {
+    let conn = connection();
+    let account = Account {
+        id: "foreign-child".into(),
+        tenant_id: "tenant-1".into(),
+        code: "1200".into(),
+        name: "Foreign child".into(),
+        account_type: crate::ledger::AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: Some("foreign-parent".into()),
+        active: true,
+    };
+    let error = create_account(&conn, &account).unwrap_err();
+    assert!(matches!(error, LedgerStoreError::MissingAccount { .. }));
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_accounts WHERE id = 'foreign-child'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn rejects_duplicate_account_code_without_partial_write() {
+    let conn = connection();
+    let account = Account {
+        id: "duplicate-cash".into(),
+        tenant_id: "tenant-1".into(),
+        code: "1000".into(),
+        name: "Duplicate cash".into(),
+        account_type: crate::ledger::AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    assert!(matches!(
+        create_account(&conn, &account),
+        Err(LedgerStoreError::Database(_))
+    ));
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_accounts WHERE id = 'duplicate-cash'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
