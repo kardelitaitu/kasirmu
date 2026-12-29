@@ -356,6 +356,58 @@ fn whole_ticket_recall_still_applies() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+fn recalled_event_to(recall_to: &str) -> crate::lan_server::KdsSyncEvent {
+    let crate::lan_server::KdsSyncEvent::Recalled(mut recalled) = recalled_event(None) else {
+        unreachable!("recalled_event builds a Recalled event")
+    };
+    recalled.recall_to = recall_to.to_string();
+    crate::lan_server::KdsSyncEvent::Recalled(recalled)
+}
+
+#[test]
+fn recall_with_an_implausible_target_status_moves_nothing() {
+    // Both producers publish Recalled only for a resulting status of
+    // preparing or pending (ready has its own OrderReady event;
+    // served/cancelled publish nothing). This arm passed recall_to
+    // straight to the core router, which routes a non-served ticket
+    // through the forward-only writer -- so a recall claiming
+    // cancelled cancelled a live ticket, one claiming served served
+    // a ready ticket, and one claiming ready un-served a served
+    // ticket through the recall writer under a spelling no producer
+    // emits. Implausible target statuses are wire drift, refused
+    // whole like the mobile placed/discovered plausibility gate.
+    for (seeded, recall_to) in [
+        ("preparing", "cancelled"),
+        ("ready", "served"),
+        ("served", "ready"),
+        ("preparing", "bogus"),
+        ("preparing", ""),
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        db.execute(
+            "UPDATE kds_orders SET status = ?1 WHERE id = 'kds-line-recall'",
+            [seeded],
+        )
+        .unwrap();
+        apply_uplink_kds_event(&db, &recalled_event_to(recall_to));
+        assert_eq!(
+            ticket_status(&db),
+            seeded,
+            "recall_to {recall_to:?} must not move a {seeded} ticket"
+        );
+    }
+    // The legitimate producer spellings still apply: pending ->
+    // preparing is published as Recalled, and pending -> pending is
+    // its no-op twin.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(&db, &recalled_event_to("pending"));
+    assert_eq!(ticket_status(&db), "pending");
+    apply_uplink_kds_event(&db, &recalled_event_to("preparing"));
+    assert_eq!(ticket_status(&db), "preparing");
+}
+
 fn seed_pending_line(db: &rusqlite::Connection) {
     seed_served_ticket(db);
     db.execute_batch(

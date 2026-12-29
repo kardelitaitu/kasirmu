@@ -558,6 +558,24 @@ fn apply_uplink_kds_event(db: &rusqlite::Connection, event: &crate::lan_server::
                 );
                 return;
             }
+            // Both producers publish Recalled only for a resulting
+            // status of preparing or pending (ready has its own
+            // OrderReady event; served/cancelled publish nothing).
+            // The core router sends a non-served ticket through the
+            // forward-only writer, so an implausible recall_to was
+            // not refused there: cancelled cancelled a live ticket,
+            // served served a ready one, and ready un-served a
+            // served ticket under a spelling no producer emits.
+            // Refuse wire drift whole, like the mobile
+            // placed/discovered status-plausibility gate.
+            if !matches!(recalled.recall_to.as_str(), "preparing" | "pending") {
+                tracing::warn!(
+                    order = %recalled.kds_order_id,
+                    recall_to = %recalled.recall_to,
+                    "refusing a KDS recall with an implausible target status"
+                );
+                return;
+            }
             // KDS-03: route a served ticket through the recall writer; the
             // forward-only writer silently rejected the backward move, so a
             // recall never reached a peer board.
