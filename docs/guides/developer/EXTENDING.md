@@ -943,10 +943,14 @@ does **not** rotate webhook secrets — unlike API keys, which it
 revokes; each endpoint has its own rotation, effective immediately
 with no dual-secret grace, so update the receiver first.
 
-**Events (v1).** `sale.completed`, `sale.voided`,
-`refund.created`, and `ping`. Stock/product events are v1.1.
-Capture is transactional and originator-only: sync-applied and
-imported writes never echo. Two semantics surprise people, so they
+**Events.** The vocabulary is eight types: the money events
+`sale.completed`, `sale.voided`, and `refund.created`; the v1.1
+stock/product events `stock.changed`, `stock.low`,
+`product.updated`, and `product.deleted`; and `ping` (a test
+action, not a subscription). There is no `product.created` — a
+new product with positive opening stock announces itself through
+`stock.changed`. Capture is transactional and originator-only:
+sync-applied and imported writes never echo. Two semantics surprise people, so they
 are contractual: `sale.completed` fires at settlement insert, so
 `data.status` can read `pending` and a `sale.voided` for the same
 sale can legitimately follow — it means "settled into the ledger",
@@ -969,7 +973,35 @@ back through the scoped API.
 `sale.voided` data is `{"id","from_status"}`; `refund.created` is
 `{"id","sale_id","total_minor","currency","created_at"}`;
 `ping` has `entity_id` = endpoint id and
-`data: {"endpoint_id": "…"}`. `store_id` is the capture-time store
+`data: {"endpoint_id": "…"}`. The v1.1 payloads are latest-state
+summaries, not change records: `stock.changed` has
+`entity_id` = `product_id:location_id` and data carrying the
+absolute `qty` for that product at that location, plus `sku`,
+`delta`, and `reason` — apply `qty`, do not sum deltas.
+`stock.low` is its threshold-crossing twin for the same entity:
+it fires only when a stock threshold is configured for the
+product (location-specific, else global; no threshold row, no
+event — there is no invented default), once when quantity crosses
+down to at or below the threshold, and re-arms only after rising
+above it. `product.updated` data is `{"id","sku","version",
+"changed_fields"}` — field **names** only, never values, and
+local-only fields (cost, default supplier, notes) are excluded
+entirely; read the product back through the scoped API for
+current values. One save can emit two `product.updated` events
+with disjoint `changed_fields` (the save spans more than one
+transaction), so do not dedupe by `version`; a tax-rate-only
+change emits no event in v1.1 — that gap is a known residual, so
+reconcile tax assignments by polling if you depend on them.
+`product.deleted` is its own type, never a flag on
+`product.updated`: read-back returns 404 after a delete, so its
+data is self-contained (product id and sku). Repeatable v1.1
+events **coalesce**: while a captured event has not fanned out to
+any endpoint yet, a newer capture for the same type and entity
+rewrites it in place (same event id, latest body and
+`occurred_at`) — a multi-line checkout collapses to one
+`stock.changed` per product, and delivery is at most one event
+per entity per poll window. Once fanned out, a body is never
+rewritten. `store_id` is the capture-time store
 stamp and can read `default` (the store database's local primary
 row) rather than the global store id the endpoint binds — do not
 route on it. The **`X-OZ-Store-Id` header is the authoritative
@@ -988,11 +1020,16 @@ re-signed per attempt. Verify in constant time over the **raw**
 body — never re-serialised JSON — and reject `t` outside ±300 s.
 Delivery is **at-least-once** and ordering is **not guaranteed**
 (a delivery in backoff does not block newer ones, so `sale.voided`
-can arrive before `sale.completed`): dedupe money events on
-`(type, entity_id)` from the body, with `X-OZ-Event-Id` as the
-transport-level twin — and dedupe `ping` on `X-OZ-Event-Id` alone,
-since distinct pings share `(ping, endpoint_id)` — and answer 2xx
-within 10 s.
+can arrive before `sale.completed`). Dedupe splits by class:
+money events are exactly-once per `(type, entity_id)`, so dedupe
+those on `(type, entity_id)` from the body, with `X-OZ-Event-Id`
+as the transport-level twin. The v1.1 types repeat per entity —
+the same product changes stock many times — so dedupe them (and
+`ping`, whose distinct sends share `(ping, endpoint_id)`) on
+`X-OZ-Event-Id` alone, and apply the latest `occurred_at` you
+have seen per entity: payloads are absolute latest state, so an
+older event arriving after a newer one must not roll you back.
+Answer 2xx within 10 s.
 
 **Retry and dead-letter.** Backoff from first failure: 1 m, 5 m,
 15 m, 1 h, then every 6 h with per-delivery jitter, until the
@@ -1045,7 +1082,7 @@ import hashlib, hmac, json, os, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SECRET = os.environ["WEBHOOK_SECRET"]  # whsec_… shown once at creation
-seen = set()  # persist this: dedupe key is (type, entity_id)
+seen = set()  # persist: money dedupes on (type, entity_id), v1.1/ping on event id
 
 def verify(raw_body, header):
     parts = dict(p.split("=", 1) for p in header.split(","))
@@ -1062,7 +1099,8 @@ class Receiver(BaseHTTPRequestHandler):
         if not verify(raw, self.headers.get("X-OZ-Signature", "")):
             return self.send_response(401) or self.end_headers()
         event = json.loads(raw)
-        key = (event["type"], event["entity_id"])
+        money = event["type"] in ("sale.completed", "sale.voided", "refund.created")
+        key = (event["type"], event["entity_id"]) if money else event["id"]
         if key not in seen:
             seen.add(key)
             print(event["type"], event["entity_id"], event["data"], flush=True)
@@ -1079,7 +1117,7 @@ import { createServer } from "node:http";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 const SECRET = process.env.WEBHOOK_SECRET; // whsec_… shown once
-const seen = new Set(); // persist this: dedupe (type, entity_id)
+const seen = new Set(); // persist: money (type, entity_id), v1.1/ping event id
 
 function verify(rawBody, header) {
   const parts = Object.fromEntries(
@@ -1101,7 +1139,8 @@ createServer((req, res) => {
       return;
     }
     const event = JSON.parse(raw);
-    const key = `${event.type}:${event.entity_id}`;
+    const money = ["sale.completed", "sale.voided", "refund.created"].includes(event.type);
+    const key = money ? `${event.type}:${event.entity_id}` : event.id;
     if (!seen.has(key)) {
       seen.add(key);
       console.log(event.type, event.entity_id, event.data);

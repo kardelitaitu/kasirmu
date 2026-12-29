@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1560,
+   "lines": 1599,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answer any app attempt audit auth back below bind body boot both bound cannot carries cashier certificate check class client closed contract crates created credential cursor dashboard days default delivery document door enable entered envelope error events every exactly exchange expired fails fields fingerprint fix full gate gated grantable handler header host http identity images install invalid json kasirmu keep legacy limit list listener live loopback may memos missing mode must name naming needs never nothing openapi operations operator opname order panel payment pem pembayaran penjualan permissions ping plan poll port pos post primary private pro produk push put rates receiver reference refund refused register reports required retry retur revision revoked router row sales scope scripts secret served settings signed sinkronisasi src start still stok store tenant tls toko topology unknown v1 v7 validation verify view writes",
+   "keywords": "above address against amplop answer any app attempt audit auth back below bind body boot both bound cannot capture carries cashier certificate changed check class client closed contract crates created credential cursor dashboard data days default delete delivery document door enable entity envelope error event every exactly exchange expired fails fields fingerprint full gated grantable host http identity images install invalid json kasirmu keep legacy limit list listener live loopback may memos missing mode must name needs never nothing openapi operations operator opname panel payment pem pembayaran penjualan permissions ping plan poll port pos post produk push put rates receiver reference refund refused register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signed sinkronisasi sku src start state still stok store tenant tls toko topology type unknown updated v1 v7 validation verify view writes",
    "audited": "2026-12-09"
   },
   {
