@@ -123,7 +123,7 @@ describe('localApi.ts IPC contract', () => {
 
   it('mintLocalApiTokenScoped with expiryHours → local_api_mint_token_scoped with null scope fields', async () => {
     mockInvoke.mockResolvedValue(TOKEN_DTO);
-    const result = await mintLocalApiTokenScoped('tok_api', 'reporting cron', 720);
+    const result = await mintLocalApiTokenScoped('tok_api', 'reporting cron', { expiryHours: 720 });
     expect(mockInvoke).toHaveBeenCalledWith('local_api_mint_token_scoped', {
       sessionToken: 'tok_api',
       label: 'reporting cron',
@@ -149,7 +149,7 @@ describe('localApi.ts IPC contract', () => {
 
   it('mintLocalApiTokenScoped keeps expiryHours 0 (an explicit value, not "absent")', async () => {
     mockInvoke.mockResolvedValue(TOKEN_DTO);
-    await mintLocalApiTokenScoped('tok_api', 'session only', 0);
+    await mintLocalApiTokenScoped('tok_api', 'session only', { expiryHours: 0 });
     expect(mockInvoke).toHaveBeenCalledWith('local_api_mint_token_scoped', {
       sessionToken: 'tok_api',
       label: 'session only',
@@ -159,9 +159,33 @@ describe('localApi.ts IPC contract', () => {
     });
   });
 
+  it('mintLocalApiTokenScoped with preset → preset passes, fullAccess null', async () => {
+    mockInvoke.mockResolvedValue(TOKEN_DTO);
+    await mintLocalApiTokenScoped('tok_api', 'accounting sync', { preset: 'accounting' });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_mint_token_scoped', {
+      sessionToken: 'tok_api',
+      label: 'accounting sync',
+      expiryHours: null,
+      preset: 'accounting',
+      fullAccess: null,
+    });
+  });
+
+  it('mintLocalApiTokenScoped with fullAccess → explicit legacy opt-in passes', async () => {
+    mockInvoke.mockResolvedValue(TOKEN_DTO);
+    await mintLocalApiTokenScoped('tok_api', 'legacy script', { fullAccess: true, expiryHours: 12 });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_mint_token_scoped', {
+      sessionToken: 'tok_api',
+      label: 'legacy script',
+      expiryHours: 12,
+      preset: null,
+      fullAccess: true,
+    });
+  });
+
   it('passes the snake_case token dto through unchanged', async () => {
     mockInvoke.mockResolvedValue(TOKEN_DTO);
-    const result = await mintLocalApiTokenScoped('tok_api', 'l', 1);
+    const result = await mintLocalApiTokenScoped('tok_api', 'l', { expiryHours: 1 });
     expect(result).toHaveProperty('expires_at');
     expect(result).toHaveProperty('token_id');
     expect(result).not.toHaveProperty('expiresAt');
@@ -182,6 +206,7 @@ describe('localApi.ts IPC contract', () => {
       preset: 'dashboard',
       permissions: null,
       neverExpires: false,
+      expiresInDays: null,
     });
     expect(result).toEqual(created);
   });
@@ -201,6 +226,26 @@ describe('localApi.ts IPC contract', () => {
       preset: null,
       permissions: ['sales:view'],
       neverExpires: true,
+      expiresInDays: null,
+    });
+  });
+
+  it('createLocalApiKeyScoped with expiresInDays 90 → wire shape carries it', async () => {
+    mockInvoke.mockResolvedValue({ key: { id: 'k3' }, plaintext: 'kasir_z' });
+    await createLocalApiKeyScoped('tok_api', {
+      name: 'quarterly',
+      storeId: 'store-1',
+      preset: 'accounting',
+      expiresInDays: 90,
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_create_key_scoped', {
+      sessionToken: 'tok_api',
+      name: 'quarterly',
+      storeId: 'store-1',
+      preset: 'accounting',
+      permissions: null,
+      neverExpires: false,
+      expiresInDays: 90,
     });
   });
 

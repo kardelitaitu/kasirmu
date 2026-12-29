@@ -1845,6 +1845,7 @@ async fn key_doors_permission_matrix() {
             Some("audit".into()),
             None,
             false,
+            None,
         )
         .await
         .map(|_| ()),
@@ -1878,7 +1879,8 @@ async fn key_doors_permission_matrix() {
             "store-1",
             Some("audit".into()),
             None,
-            false
+            false,
+            None
         )
         .await,
         Err(AppError::InvalidSession)
@@ -1898,6 +1900,7 @@ async fn key_create_list_revoke_roundtrip_with_audit() {
         Some("dashboard".into()),
         None,
         false,
+        None,
     )
     .await
     .unwrap();
@@ -1940,14 +1943,25 @@ async fn key_create_list_revoke_roundtrip_with_audit() {
 async fn key_create_refusals_create_nothing() {
     let app = key_app().await;
     let state = app.state::<crate::state::AppState>();
+    // `accounting` was the unknown-preset case until slice 5 made it
+    // a real preset; `superuser` keeps the refusal intent.
     for (store, preset, perms) in [
         ("store-1", None, Some(vec!["sales:void".to_string()])),
         ("ghost-store", Some("audit".to_string()), None),
-        ("store-1", Some("accounting".to_string()), None),
+        ("store-1", Some("superuser".to_string()), None),
         ("store-1", None, None),
     ] {
-        let result =
-            create_key_door(&state, "local-api-token", "k", store, preset, perms, false).await;
+        let result = create_key_door(
+            &state,
+            "local-api-token",
+            "k",
+            store,
+            preset,
+            perms,
+            false,
+            None,
+        )
+        .await;
         assert!(matches!(result, Err(AppError::Invalid(_))), "{result:?}");
     }
     assert!(
@@ -1971,6 +1985,7 @@ async fn key_doors_refuse_store_outside_assignment_branches() {
         Some("audit".into()),
         None,
         false,
+        None,
     )
     .await
     .unwrap();
@@ -1983,7 +1998,8 @@ async fn key_doors_refuse_store_outside_assignment_branches() {
             "store-b",
             Some("audit".into()),
             None,
-            false
+            false,
+            None
         )
         .await,
         Err(AppError::PermissionDenied(_))
@@ -2009,6 +2025,7 @@ async fn key_doors_refuse_store_outside_assignment_branches() {
         Some("audit".into()),
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -2032,6 +2049,7 @@ async fn revoke_all_keys_door_counts_and_audits() {
             Some("audit".into()),
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2067,6 +2085,7 @@ async fn rotate_secret_door_returns_revoked_key_count() {
             Some("audit".into()),
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2080,4 +2099,64 @@ async fn rotate_secret_door_returns_revoked_key_count() {
         .await
         .unwrap();
     assert!(listed.iter().all(|k| k.revoked_at.is_some()));
+}
+
+/// ADR-87 slice 6: `expires_in_days` threads through the desktop
+/// door — a 90-day choice lands ~90 days out, and the
+/// never-expire + days conflict refuses as `Invalid` creating
+/// nothing (the bounds themselves are pinned at the service
+/// layer in `api_key_doors_tests.rs`).
+#[tokio::test]
+async fn key_create_expiry_choice_threaded_through_door() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let before = chrono::Utc::now();
+    let created = create_key_door(
+        &state,
+        "local-api-token",
+        "ninety",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        false,
+        Some(90),
+    )
+    .await
+    .unwrap();
+    let expires_at = chrono::DateTime::parse_from_rfc3339(
+        created.key.expires_at.as_deref().expect("90-day expiry"),
+    )
+    .unwrap()
+    .with_timezone(&chrono::Utc);
+    let lifetime = expires_at - before;
+    assert!(
+        lifetime >= chrono::Duration::days(90)
+            && lifetime < chrono::Duration::days(90) + chrono::Duration::minutes(5),
+        "lifetime {lifetime}"
+    );
+
+    let conflict = create_key_door(
+        &state,
+        "local-api-token",
+        "conflict",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        true,
+        Some(90),
+    )
+    .await;
+    assert!(
+        matches!(conflict, Err(AppError::Invalid(_))),
+        "{conflict:?}"
+    );
+    assert_eq!(
+        list_keys_door(&state, "local-api-token", "store-1")
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the refused conflict created nothing"
+    );
 }

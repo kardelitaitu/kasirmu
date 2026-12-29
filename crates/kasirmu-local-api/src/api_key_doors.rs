@@ -23,7 +23,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rusqlite::Connection;
 use serde::Serialize;
 
@@ -177,10 +177,42 @@ fn resolve_permissions(
     }
 }
 
+/// Longest operator-chosen key lifetime, in days (ADR-87 slice
+/// 6): ten years. Longer than that is never-expire with extra
+/// steps — the explicit opt-out stays the only way there.
+pub const MAX_EXPIRY_DAYS: u32 = 3650;
+
+/// Resolve the door's expiry choice: `never_expires` alone is the
+/// explicit opt-out, `expires_in_days` alone is a chosen lifetime
+/// of 1..=[`MAX_EXPIRY_DAYS`] days, neither is the 365-day
+/// default, and both together is a caller error — silently
+/// preferring one would mint a credential that lives longer (or
+/// shorter) than the operator asked for.
+fn resolve_expiry(
+    never_expires: bool,
+    expires_in_days: Option<u32>,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, KeyDoorError> {
+    match (never_expires, expires_in_days) {
+        (true, Some(_)) => Err(KeyDoorError::Invalid(
+            "choose never-expire or an expiry in days, not both".into(),
+        )),
+        (true, None) => Ok(None),
+        (false, Some(days)) if (1..=MAX_EXPIRY_DAYS).contains(&days) => {
+            Ok(Some(now + Duration::days(i64::from(days))))
+        }
+        (false, Some(days)) => Err(KeyDoorError::Invalid(format!(
+            "expires_in_days must be between 1 and {MAX_EXPIRY_DAYS}, got {days}"
+        ))),
+        (false, None) => Ok(Some(api_keys::default_expires_at(now))),
+    }
+}
+
 /// Mint a key bound to `store_id`. Expiry defaults to 365 days;
-/// `never_expires` is the explicit opt-out (D4, warning copy is
-/// the UI slice's). `created_by` is the session user, supplied by
-/// the shell — never caller input.
+/// `expires_in_days` chooses a lifetime and `never_expires` is
+/// the explicit opt-out (D4, warning copy is the UI slice's).
+/// `created_by` is the session user, supplied by the shell —
+/// never caller input.
 #[allow(clippy::too_many_arguments)]
 pub fn create_key(
     global: &Connection,
@@ -189,17 +221,19 @@ pub fn create_key(
     preset: Option<&str>,
     permissions: Option<Vec<String>>,
     never_expires: bool,
+    expires_in_days: Option<u32>,
     created_by: &str,
     now: DateTime<Utc>,
 ) -> Result<CreatedApiKeyDto, KeyDoorError> {
     let permissions = resolve_permissions(preset, permissions)?;
+    let expires_at = resolve_expiry(never_expires, expires_in_days, now)?;
     let created = api_keys::create_on(
         global,
         CreateApiKey {
             name: name.to_string(),
             store_id: store_id.to_string(),
             permissions,
-            expires_at: (!never_expires).then(|| api_keys::default_expires_at(now)),
+            expires_at,
             created_by: created_by.to_string(),
             now,
         },

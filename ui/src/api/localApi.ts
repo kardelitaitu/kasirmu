@@ -59,24 +59,33 @@ export const rotateLocalApiSecretScoped = (
 
 /**
  * Mint a long-lived API token signed with the per-install secret.
- * No scope choice is offered here yet (ADR-87 slice 6 owns the
- * picker), so preset/fullAccess pass null and the door defaults
- * to the dashboard read preset (Stage A).
+ * Scope (ADR-87 slice 6 picker): `preset` names a PRESET_NAMES
+ * entry, `fullAccess: true` alone is the explicit legacy opt-in,
+ * and neither defaults to the dashboard read preset (Stage A).
+ * `expiryHours` is clamped to 1..=24 by the door.
  */
 export const mintLocalApiTokenScoped = (
   sessionToken: string,
   label: string,
-  expiryHours?: number,
+  options?: { preset?: string; fullAccess?: boolean; expiryHours?: number },
 ): Promise<LocalApiTokenDto> =>
-  commands.localApiMintTokenScoped(sessionToken, label, expiryHours ?? null, null, null);
+  commands.localApiMintTokenScoped(
+    sessionToken,
+    label,
+    options?.expiryHours ?? null,
+    options?.preset ?? null,
+    options?.fullAccess ?? null,
+  );
 
 /**
  * Mint a named API key bound to one store (ADR-87 D4, IPC-only).
  * Exactly one of `preset` (a PRESET_NAMES entry: 'terminal',
  * 'dashboard', 'audit', 'accounting' — PII-bearing —,
  * 'inventory-sync', 'catalog-sync', 'ecommerce-sync') or an
- * explicit `permissions` list; expiry defaults to 365 days unless
- * `neverExpires`. The plaintext comes back exactly once.
+ * explicit `permissions` list; expiry defaults to 365 days,
+ * `expiresInDays` (1..=3650) chooses a lifetime, and
+ * `neverExpires` is the explicit opt-out — never both. The
+ * plaintext comes back exactly once.
  */
 export const createLocalApiKeyScoped = (
   sessionToken: string,
@@ -86,6 +95,7 @@ export const createLocalApiKeyScoped = (
     preset?: string;
     permissions?: string[];
     neverExpires?: boolean;
+    expiresInDays?: number;
   },
 ): Promise<CreatedApiKeyDto> =>
   commands.localApiCreateKeyScoped(
@@ -95,6 +105,7 @@ export const createLocalApiKeyScoped = (
     input.preset ?? null,
     input.permissions ?? null,
     input.neverExpires ?? false,
+    input.expiresInDays ?? null,
   );
 
 /** List named API keys bound to one store (metadata/prefix only). */

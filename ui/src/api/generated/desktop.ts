@@ -1889,12 +1889,14 @@ export const commands = {
 	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null, preset: string | null, fullAccess: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours, preset, fullAccess }, options),
 	/**
 	 *  Mint a named API key bound to one store (ADR-87 D4). Exactly
-	 *  one of `preset` (`terminal`/`dashboard`/`audit`) or an explicit
+	 *  one of `preset` (a `PRESET_NAMES` entry) or an explicit
 	 *  `permissions` list from the mint allowlist; expiry defaults to
-	 *  365 days unless `never_expires`. The plaintext is returned
-	 *  exactly once — lists never carry it or the hash.
+	 *  365 days, `expires_in_days` (1..=3650) chooses a lifetime, and
+	 *  `never_expires` is the explicit opt-out — never both. The
+	 *  plaintext is returned exactly once — lists never carry it or
+	 *  the hash.
 	 */
-	localApiCreateKeyScoped: (sessionToken: string, name: string, storeId: string, preset: string | null, permissions: string[] | null, neverExpires: boolean, options?: InvokeOptions) => __TAURI_INVOKE<CreatedApiKeyDto_Serialize>("local_api_create_key_scoped", { sessionToken, name, storeId, preset, permissions, neverExpires }, options),
+	localApiCreateKeyScoped: (sessionToken: string, name: string, storeId: string, preset: string | null, permissions: string[] | null, neverExpires: boolean, expiresInDays: number | null, options?: InvokeOptions) => __TAURI_INVOKE<CreatedApiKeyDto_Serialize>("local_api_create_key_scoped", { sessionToken, name, storeId, preset, permissions, neverExpires, expiresInDays }, options),
 	/**  List named API keys bound to one store (metadata/prefix only). */
 	localApiListKeysScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiKeyDto_Serialize[]>("local_api_list_keys_scoped", { sessionToken, storeId }, options),
 	/**

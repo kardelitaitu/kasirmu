@@ -22,6 +22,25 @@ fn create(
         preset,
         permissions,
         never_expires,
+        None,
+        "user-owner",
+        now(),
+    )
+}
+
+fn create_expiring(
+    global: &rusqlite::Connection,
+    never_expires: bool,
+    expires_in_days: Option<u32>,
+) -> Result<CreatedApiKeyDto, KeyDoorError> {
+    create_key(
+        global,
+        "expiry choice",
+        "store-1",
+        Some("dashboard"),
+        None,
+        never_expires,
+        expires_in_days,
         "user-owner",
         now(),
     )
@@ -253,4 +272,45 @@ fn create_accepts_every_preset_including_accounting() {
         accounting.key.permissions,
         ["sales:view", "inventory:view", "reports:view"]
     );
+}
+
+/// ADR-87 slice 6: the operator picks the key lifetime in days.
+/// `Some(90)` expires exactly 90 days after creation; the 365-day
+/// default (pinned above) applies only when no choice is made.
+#[test]
+fn create_with_expires_in_days_90() {
+    let global = kasirmu_core::migrations::fresh_db();
+    let created = create_expiring(&global, false, Some(90)).unwrap();
+    // 2026-12-29 + 90 days.
+    assert_eq!(
+        created.key.expires_at.as_deref(),
+        Some("2027-03-29T12:00:00.000Z")
+    );
+}
+
+#[test]
+fn create_refuses_never_expires_with_expires_in_days() {
+    let global = kasirmu_core::migrations::fresh_db();
+    let result = create_expiring(&global, true, Some(90));
+    assert!(
+        matches!(result, Err(KeyDoorError::Invalid(_))),
+        "{result:?}"
+    );
+    assert!(list_keys(&global, "store-1").unwrap().is_empty());
+}
+
+#[test]
+fn create_refuses_expires_in_days_outside_1_to_3650() {
+    let global = kasirmu_core::migrations::fresh_db();
+    for days in [0, 3651] {
+        let result = create_expiring(&global, false, Some(days));
+        assert!(
+            matches!(result, Err(KeyDoorError::Invalid(_))),
+            "days {days}: {result:?}"
+        );
+    }
+    assert!(list_keys(&global, "store-1").unwrap().is_empty());
+    // The bounds themselves are accepted.
+    assert!(create_expiring(&global, false, Some(1)).is_ok());
+    assert!(create_expiring(&global, false, Some(3650)).is_ok());
 }

@@ -742,6 +742,7 @@ async fn create_key_door(
     preset: Option<String>,
     permissions: Option<Vec<String>>,
     never_expires: bool,
+    expires_in_days: Option<u32>,
 ) -> Result<CreatedApiKeyDto, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
@@ -758,6 +759,7 @@ async fn create_key_door(
             preset.as_deref(),
             permissions,
             never_expires,
+            expires_in_days,
             &session.user_id,
             chrono::Utc::now(),
         )
@@ -853,10 +855,12 @@ async fn revoke_all_keys_door(
 }
 
 /// Mint a named API key bound to one store (ADR-87 D4). Exactly
-/// one of `preset` (`terminal`/`dashboard`/`audit`) or an explicit
+/// one of `preset` (a `PRESET_NAMES` entry) or an explicit
 /// `permissions` list from the mint allowlist; expiry defaults to
-/// 365 days unless `never_expires`. The plaintext is returned
-/// exactly once — lists never carry it or the hash.
+/// 365 days, `expires_in_days` (1..=3650) chooses a lifetime, and
+/// `never_expires` is the explicit opt-out — never both. The
+/// plaintext is returned exactly once — lists never carry it or
+/// the hash.
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
@@ -867,6 +871,7 @@ pub async fn local_api_create_key_scoped(
     preset: Option<String>,
     permissions: Option<Vec<String>>,
     never_expires: bool,
+    expires_in_days: Option<u32>,
     state: tauri::State<'_, AppState>,
 ) -> Result<CreatedApiKeyDto, AppError> {
     // Visible gate in the wrapper (see local_api_set_enabled_scoped).
@@ -882,6 +887,7 @@ pub async fn local_api_create_key_scoped(
         preset,
         permissions,
         never_expires,
+        expires_in_days,
     )
     .await
 }
