@@ -196,21 +196,23 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 <!-- regenerate: parse generate_handler! in both lib.rs for the surface, and the /// doc comments in commands/*.rs for the summaries -->
 ### `commands::analytics` (7)
 
-- **`create_receivable_scoped`** [D+T] — Raise a receivable (a customer debt). ADR #7. A new receivable for an erased customer is refused `Validation` on `customer_id`; an already-existing receivable stays returnable by its idempotency key.
-- **`get_ap_aging_report_scoped`** [D] — Generate the accounts payable aging report. ADR #7.
-- **`get_ar_aging_report_scoped`** [D+T] — Generate the accounts receivable aging report. ADR #7.
-- **`get_customer_receivables_summary_scoped`** [D+T] — Get a customer's outstanding kasbon summary. ADR #7.
-- **`get_receivable_scoped`** [D+T] — Fetch one receivable by ID. ADR #7.
+- **`create_receivable_scoped`** [D+T] — Raise a receivable (a customer debt). ADR #7. A new receivable for an erased customer is refused `Validation` on `customer_id`; an already-existing receivable stays returnable by its idempotency key. Requires `receivables:create`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`get_ap_aging_report_scoped`** [D] — Generate the accounts payable aging report. ADR #7. Requires `payables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_ar_aging_report_scoped`** [D+T] — Generate the accounts receivable aging report. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_customer_receivables_summary_scoped`** [D+T] — Get a customer's outstanding kasbon summary. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_receivable_scoped`** [D+T] — Fetch one receivable by ID. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
 - **`get_staff_analytics_daily_scoped`** [D+T] — Per-day shift + sales series for one staff member over `[from, to]`.
 - **`get_staff_analytics_scoped`** [D+T] — Per-staff shift + sales summary for the session's store over `[from, to]`.
 
 ### `commands::audit` (8)
 
+The audit doors enforce the Premium+ audit tier, then `audit:view` (list/security-list/review-status/mark-reviewed) or `audit:export` (both CSV exports), before any read or write.
+
 - **`export_audit_log_scoped`** [D+T] — Export the session store's audit log to CSV (AUD-09).
 - **`get_audit_review_status_scoped`** [D+T] — Fetch the session store's latest review checkpoint + unreviewed count
 - **`list_audit_log_scoped`** [D+T] — Fetch audit log entries scoped to the session's store (AUD-01).
-- **`list_customer_receivables_scoped`** [D+T] — List receivables for a specific customer. ADR #7.
-- **`list_receivables_scoped`** [D+T] — List receivables, newest first; `status` optionally filters to one lifecycle state. ADR #7.
+- **`list_customer_receivables_scoped`** [D+T] — List receivables for a specific customer. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`list_receivables_scoped`** [D+T] — List receivables, newest first; `status` optionally filters to one lifecycle state. ADR #7. Requires `receivables:view`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the status filter is parsed, before any read — session revalidation is windowed, so the door re-reads the live account directly.
 - **`list_security_events_scoped`** [D+T] — Read the ORGANIZATION-level security trail — logins, logouts and staff account changes — from the GLOBAL identity database.
 - **`mark_audit_reviewed_scoped`** [D+T] — Persist a server-side review checkpoint for the session's store (AUD-04).
 
@@ -223,7 +225,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`has_users`** [D+T] — Check whether any staff accounts exist in the database.
 - **`impersonate_user_scoped`** [D+T] — Begin an operator impersonation session for support. The caller must present a valid operator session that holds the `operator:impersonate` capability. Both accounts must be live: a missing, trashed, or deactivated target is refused `Invalid` ("no such user: {id}") — dead reads as missing — and a non-live operator (the trashed-but-active shape; a deactivated operator already fails the capability gate) is refused `PermissionDenied` ("operator not live"), target checked before operator, both before the tenant-scope check, the `impersonate.start` audit event, and the mint, so a refused impersonation records nothing and mints nothing.
 - **`print_kasbon_settlement_slip_scoped`** [D+T] — Print a Kasbon (receivable) settlement slip. ADR #7.
-- **`record_receivable_payment_scoped`** [D+T] — Record a payment collected toward a receivable. ADR #7.
+- **`record_receivable_payment_scoped`** [D+T] — Record a payment collected toward a receivable. ADR #7. Requires `receivables:collect`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 - **`refresh_picker_ticket`** [D+T] — Mint a fresh picker ticket for a caller who already holds a valid session token.
 - **`session_keepalive`** [D+T] — Refresh the current session's TTL so long-lived screens stay signed in. Session resolution on both shells re-checks expiry under the write lock, so a session refreshed between a resolver's fast-path check and its slow path is honoured rather than rejected; a still-expired session is removed and rejected with `InvalidSession`, as is an unknown token. The holder is re-read live before extension: a trashed or deactivated holder is refused `InvalidSession` and evicted, so a dead account cannot ping its token forever (a busy identity DB fails open, the same backstop posture as picker-ticket refresh).
 - **`staff_check_username`** [D+T] — Check a username before the PIN step (STAFF-06).
@@ -237,7 +239,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 
 - **`clear_avatar_scoped`** [D+T] — Clear `user_id`'s avatar back to the initials fallback. Writing your own avatar needs no grant; writing another user's requires scope-aware `staff:update` plus H3 staff reach over the target (the `update_staff_scoped` rule), refused `PermissionDenied` before any image ingest, without disclosing out-of-reach existence. On both arms the target must be on the live roster: an absent or trashed (`deleted_at`) target answers `NotFound` for the user before any ingest or write, so a pre-trash session cannot set a photo that surfaces on restore or clear the hash restore should keep; a merely deactivated target stays writable, as through `update_staff_scoped`. The holder must be live too: a deactivated self-holder, and a trashed-but-active cross-user holder who passes the `staff:update`/H3 gates, are refused `InvalidSession` before any ingest or write — session revalidation is windowed, so the gate re-reads the live roster directly; an absent or trashed target still answers `NotFound` first.
 - **`get_own_avatar_scoped`** [D+T] — Read the SESSION user's own avatar hash, or null when none is set. The holder must be live: a missing, deactivated, or trashed (`deleted_at` set) account is refused `InvalidSession` before any read — session revalidation is windowed, so the door re-reads the live roster directly; no permission gate applies.
-- **`set_avatar_scoped`** [D+T] — Set `user_id`'s avatar from the image at `source_path`. Same self-vs-cross-user and live-holder gate as `clear_avatar_scoped`.
+- **`set_avatar_scoped`** [D+T] — Set `user_id`'s avatar from the image at `source_path`. Same self-vs-cross-user and live-holder gate as `clear_avatar_scoped`. When the media root cannot be resolved the shim refuses `Internal` ("resolving app cache dir: media root unavailable") before any ingest, persisting nothing.
 
 ### `commands::branding` (6)
 
@@ -255,14 +257,16 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 
 ### `commands::bundles` (6)
 
-- **`create_bundle_scoped`** [D+T] — Create a new bundle (scoped).
-- **`delete_bundle_scoped`** [D+T] — Scoped variant of `delete_bundle` (ADR #7).
-- **`get_bundle_scoped`** [D+T] — Scoped variant of `get_bundle` (ADR #7).
-- **`list_bundles_scoped`** [D+T] — Scoped variant of `list_bundles` (ADR #7).
-- **`lookup_bundle_by_sku_scoped`** [D+T] — Scoped variant of `lookup_bundle_by_sku` (ADR #7).
-- **`update_bundle_scoped`** [D+T] — Scoped variant of `update_bundle` (ADR #7).
+- **`create_bundle_scoped`** [D+T] — Create a new bundle (scoped). Requires `products:create`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`delete_bundle_scoped`** [D+T] — Scoped variant of `delete_bundle` (ADR #7). Requires `products:delete`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`get_bundle_scoped`** [D+T] — Scoped variant of `get_bundle` (ADR #7). Requires `products:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`list_bundles_scoped`** [D+T] — Scoped variant of `list_bundles` (ADR #7). Requires `products:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`lookup_bundle_by_sku_scoped`** [D+T] — Scoped variant of `lookup_bundle_by_sku` (ADR #7). Requires `products:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`update_bundle_scoped`** [D+T] — Scoped variant of `update_bundle` (ADR #7). Requires `products:update`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 ### `commands::categories` (4)
+
+Category doors are gated on `products:read`/`products:create`/`products:update`/`products:delete` respectively.
 
 - **`create_category_scoped`** [D+T] — Create category in the store resolved from a session token (CAT-01).
 - **`delete_category_scoped`** [D+T] — Delete a category in the store resolved from a session token (CAT-01/02).
@@ -288,6 +292,8 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`update_customer_scoped`** [D+T] — Update a customer in the store resolved from a session token. ADR #7.
 
 ### `commands::data` (10)
+
+`export_data`/`import_preview`/`import_data` require `settings:edit`; `create_backup_to` requires `data:export`.
 
 - **`create_backup_scoped`** [D] — Create backup, resolved from a session token (the ungated `create_backup` was deleted 2026-12-26).
 - **`export_data`** [D+T] — Export data.
@@ -468,6 +474,8 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 
 ### `commands::kds_device` (6)
 
+KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deactivate/ack; ack returns `false` (not an error) when another device already acked or the ticket is unknown; deactivate is a soft-delete.
+
 - **`ack_kds_order_scoped`** [D] — Acknowledge a KDS order — the device accepted the ticket and started
 - **`deactivate_kds_device_scoped`** [D] — Deactivate a KDS device (soft-delete).
 - **`get_kds_device_scoped`** [D] — Get a single KDS device by ID.
@@ -593,10 +601,10 @@ The terminal memo board. Authoring and publishing are desktop-side; acknowledgem
 
 Supplier debts raised outside a purchase order. Desktop-only for now.
 
-- **`create_payable_scoped`** [D] — Raise a payable (a supplier debt). Requires `payables:create`.
-- **`list_payables_scoped`** [D] — List payables, newest first. `status` optionally filters to one lifecycle state. Requires `payables:view`.
-- **`record_payable_payment_scoped`** [D] — Record a payment against a payable (partial or full settlement). Requires `payables:settle`. Returns the updated payable; the payment history is a.
-- **`write_off_payable_scoped`** [D] — Write off a payable (forgive the remaining balance). Requires `payables:writeoff` — a money-destruction action, terminal and audited.
+- **`create_payable_scoped`** [D] — Raise a payable (a supplier debt). Requires `payables:create`. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`list_payables_scoped`** [D] — List payables, newest first. `status` optionally filters to one lifecycle state. Requires `payables:view`. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the status filter is parsed, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`record_payable_payment_scoped`** [D] — Record a payment against a payable (partial or full settlement). Requires `payables:settle`. Returns the updated payable; the payment history is a. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`write_off_payable_scoped`** [D] — Write off a payable (forgive the remaining balance). Requires `payables:writeoff` — a money-destruction action, terminal and audited. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 ### `commands::pos` (18)
 
@@ -621,6 +629,8 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`set_line_course_scoped`** [D+T] — Assign (or clear) the restaurant course on an active cart line (ADR #7).
 
 ### `commands::product_variants` (5)
+
+Variant doors are gated on `products:read` (list/get), `products:create`, `products:update`, `products:delete`; blank sku/name/barcode and invalid currency refuse `Invalid` before any write.
 
 - **`create_product_variant_scoped`** [D+T] — Create a product variant (scoped).
 - **`delete_product_variant_scoped`** [D+T] — Scoped variant of `delete_product_variant` (ADR #7).
@@ -984,7 +994,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 - **`set_user_workspace_instances_scoped`** [D] — Replace all instance assignments for a user. Caller permission from session. ADR #7. Every named instance must belong to the session store and sit inside the caller's assignment scope, refused `PermissionDenied` ("instance outside session scope") before any membership row is touched, so a caller cannot grant membership outside their own scope; a missing instance keeps its named `Invalid` ("unknown workspace instance: {id}") refusal, also before the prior assignment is replaced. A missing, deactivated, or trashed caller account is refused `PermissionDenied` ("account is not live").
 - **`suspend_surplus_workspace_instances_scoped`** [D] — Suspend surplus workspace instances after a tier downgrade. ADR #5 Phase 3c. A missing, deactivated, or trashed caller account is refused `PermissionDenied` ("account is not live") before the permission and target-scope checks.
 - **`update_workspace_instance_scoped`** [D] — Update the editable fields of a workspace instance (admin). ADR #7. The named row must belong to the session store and sit inside the caller's assignment scope, refused `PermissionDenied` ("instance outside session scope"); a missing row still answers `NotFound`, and an in-scope archived row keeps its existing update behaviour. The caller must be live: a missing, deactivated, or trashed session account is refused `PermissionDenied` ("account is not live") before the row-scope check and any write.
-- **`write_off_receivable_scoped`** [D+T] — Write off a receivable (forgive the remaining balance) — a money-destruction action, terminal and audited. ADR #7.
+- **`write_off_receivable_scoped`** [D+T] — Write off a receivable (forgive the remaining balance) — a money-destruction action, terminal and audited. ADR #7. Requires `receivables:writeoff`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 
 

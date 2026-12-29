@@ -94,7 +94,7 @@ the shape of the workspace rather than its third-party surface.
 | `crates/kasirmu-local-api` | `kasirmu-local-api` | Headless loopback REST API server for the register: embeds the kasirmu-api router on 127.0.0.1 with settings-driven enable/port/secret and per-store audit sink. | `kasirmu-api`, `kasirmu-core`, `platform-core` | yes |
 | `crates/kasirmu-logging` | `kasirmu-logging` | Structured logging facade for kasir.mu — context-tagged log records, rolling file or stdout output, log rotation. | - | yes |
 | `crates/kasirmu-lua` | `kasirmu-lua` | mlua runtime and script bindings for kasir.mu — sandboxed Lua plugins and extension scripts. | - | yes |
-| `crates/kasirmu-media` | `kasirmu-media` | Image processing for kasir.mu — thumbnails, compression, auto-crop. PLANNED (stubs). | - | yes |
+| `crates/kasirmu-media` | `kasirmu-media` | Image processing for kasir.mu — thumbnails, compression, auto-crop. Implemented; not yet wired into runtime paths. | - | yes |
 | `crates/kasirmu-notification` | `kasirmu-notification` | WhatsApp Cloud API notification client for kasir.mu — template messaging, media support, webhook verification, and mock driver for testing. | `foundation`, `kasirmu-core` | yes |
 | `crates/kasirmu-payment` | `kasirmu-payment` | Payment processor abstraction for kasir.mu — Stripe, Square, EMV terminals behind a single trait. | `foundation`, `kasirmu-core`, `kasirmu-hal` | yes |
 | `crates/kasirmu-plugin` | `kasirmu-plugin` | Plugin discovery, loading, and sandboxing for kasir.mu. | `kasirmu-lua` | yes |
