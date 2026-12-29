@@ -966,7 +966,7 @@ settings-local-api-token-label-placeholder =
     .placeholder = my-integration
 settings-local-api-generate = Generate Token
 settings-local-api-token = API token
-settings-local-api-token-hint = The token grants read access to all local data for 30 days. Master-data writes additionally require the operator key — see docs/guides/developer/EXTENDING.md.
+settings-local-api-token-hint = Tokens last at most 24 hours and are limited to the access you choose. Master-data writes need a write scope (for example catalog sync), not the operator key. For a longer-lived integration, create an API key below.
 settings-local-api-token-expires = Expires { $expires }
 settings-local-api-copy-url = Copy URL
 settings-local-api-copy-token = Copy
@@ -975,11 +975,74 @@ settings-local-api-token-copied = Token copied.
 settings-local-api-copy-failed = Copy failed — select the text manually.
 settings-local-api-mint-failed = Could not generate a token.
 settings-local-api-rotate = Rotate secret
-settings-local-api-rotate-warning = Rotating invalidates every minted token immediately and changes the operator key. Scripts will need freshly minted tokens.
+settings-local-api-rotate-warning = Rotating invalidates every minted token immediately, revokes ALL API keys for every store, and changes the operator key. Scripts will need freshly minted tokens and new API keys.
 settings-local-api-rotate-confirm = Confirm rotate
 settings-local-api-rotate-cancel = Cancel
-settings-local-api-rotate-done = Signing secret rotated — mint a new token for your scripts.
 settings-local-api-rotate-failed = Could not rotate the signing secret.
+settings-local-api-rotate-done-keys =
+    { $count ->
+        [one] Signing secret rotated. { $count } API key was revoked.
+       *[other] Signing secret rotated. { $count } API keys were revoked.
+    }
+settings-local-api-token-preset = Token access
+settings-local-api-token-full-access = Full access
+settings-local-api-token-full-access-warning = Full access can read and write everything on this machine. Prefer a scoped preset or an API key unless you truly need it.
+settings-local-api-token-full-access-ack = I understand this token can read and write everything on this machine.
+settings-local-api-secret-shown-once = Copy this secret now — it is shown only once and cannot be shown again.
+settings-local-api-secret-dismiss = Dismiss
+settings-local-api-preset-accounting = Accounting
+settings-local-api-preset-accounting-desc = Read sales including customer references, stock levels and reports. Cannot change anything.
+settings-local-api-preset-inventory-sync = Inventory sync
+settings-local-api-preset-inventory-sync-desc = Read products and stock, and adjust stock levels. Can change stock; cannot read sales.
+settings-local-api-preset-catalog-sync = Catalog sync
+settings-local-api-preset-catalog-sync-desc = Read products, categories and reference data; create products and upload product images. Cannot read sales or change stock.
+settings-local-api-preset-ecommerce-sync = E-commerce sync
+settings-local-api-preset-ecommerce-sync-desc = Read products and stock, adjust stock, create products and update sale status. Cannot read sales.
+settings-local-api-preset-dashboard = Dashboard
+settings-local-api-preset-dashboard-desc = Read products, stock, reports and analytics. Cannot change anything.
+settings-local-api-preset-audit = Audit
+settings-local-api-preset-audit-desc = Read the audit log and reports. Cannot change anything.
+settings-local-api-preset-terminal = Terminal
+settings-local-api-preset-terminal-desc = Read products, categories, reference data and plan info, and upload product images. For paired terminals.
+settings-local-api-keys-title = API keys
+settings-local-api-keys-intro = Named keys for integrations. Each key works for one store, can be revoked on its own, and its secret is shown only once when created.
+settings-local-api-keys-store = Keys for { $store }
+settings-local-api-keys-empty = No API keys for this store yet.
+settings-local-api-keys-load-failed = Could not load API keys.
+settings-local-api-keys-name = Key name
+settings-local-api-keys-name-placeholder =
+    .placeholder = accounting-export
+settings-local-api-keys-preset = Access preset
+settings-local-api-keys-preset-choose = Choose a preset…
+settings-local-api-keys-expiry = Expires
+settings-local-api-keys-expiry-90 = After 90 days
+settings-local-api-keys-expiry-365 = After 365 days
+settings-local-api-keys-expiry-never = Never expires
+settings-local-api-keys-expiry-never-warning = A key that never expires stays valid until you revoke it. Prefer an expiry unless the integration cannot be updated.
+settings-local-api-keys-create = Create API key
+settings-local-api-keys-create-failed = Could not create the API key.
+settings-local-api-keys-copy = Copy key
+settings-local-api-keys-copied = API key copied.
+settings-local-api-keys-revoke = Revoke
+settings-local-api-keys-revoke-warning = Revoke this key? Integrations using it will stop working immediately.
+settings-local-api-keys-revoke-confirm = Confirm revoke
+settings-local-api-keys-cancel = Cancel
+settings-local-api-keys-revoked = Revoked
+settings-local-api-keys-revoke-done = API key revoked.
+settings-local-api-keys-revoke-failed = Could not revoke the API key.
+settings-local-api-keys-revoke-all = Revoke all keys
+settings-local-api-keys-revoke-all-warning = Revoke every live API key for this store? Integrations using them will stop working immediately.
+settings-local-api-keys-revoke-all-confirm = Confirm revoke all
+settings-local-api-keys-revoke-all-done =
+    { $count ->
+        [one] { $count } API key revoked.
+       *[other] { $count } API keys revoked.
+    }
+settings-local-api-keys-revoke-all-failed = Could not revoke all API keys.
+settings-local-api-keys-created = Created { $date }
+settings-local-api-keys-expires = Expires { $date }
+settings-local-api-keys-last-used = Last used { $date }
+settings-local-api-keys-never-used = Never used
 
 # Settings section scope badges (todo-global-saas-1.md §H)
 settings-scope-organization = Organization

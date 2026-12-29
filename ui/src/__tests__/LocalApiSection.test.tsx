@@ -21,6 +21,10 @@ const localApiMocks = vi.hoisted(() => ({
   setLocalApiStoreScoped: vi.fn(),
   rotateLocalApiSecretScoped: vi.fn(),
   mintLocalApiTokenScoped: vi.fn(),
+  createLocalApiKeyScoped: vi.fn(),
+  listLocalApiKeysScoped: vi.fn(),
+  revokeLocalApiKeyScoped: vi.fn(),
+  revokeAllLocalApiKeysScoped: vi.fn(),
 }));
 vi.mock('@/api/localApi', () => localApiMocks);
 
@@ -95,7 +99,7 @@ const testL10n = {
       'settings-local-api-token-label-placeholder': 'my-integration',
       'settings-local-api-generate': 'Generate Token',
       'settings-local-api-token': 'API token',
-      'settings-local-api-token-hint': 'The token grants read access.',
+      'settings-local-api-token-hint': 'Tokens last at most 24 hours and are limited to the access you choose.',
       'settings-local-api-token-expires': 'Expires {expires}',
       'settings-local-api-copy-url': 'Copy URL',
       'settings-local-api-copy-token': 'Copy',
@@ -104,11 +108,66 @@ const testL10n = {
       'settings-local-api-copy-failed': 'Copy failed.',
       'settings-local-api-mint-failed': 'Could not generate a token.',
       'settings-local-api-rotate': 'Rotate secret',
-      'settings-local-api-rotate-warning': 'Rotating invalidates every minted token.',
+      'settings-local-api-rotate-warning': 'Rotating invalidates every minted token, revokes ALL API keys, and changes the operator key.',
       'settings-local-api-rotate-confirm': 'Confirm rotate',
       'settings-local-api-rotate-cancel': 'Cancel',
       'settings-local-api-rotate-done': 'Signing secret rotated.',
       'settings-local-api-rotate-failed': 'Could not rotate the signing secret.',
+      'settings-local-api-token-preset': 'Token access',
+      'settings-local-api-token-full-access': 'Full access',
+      'settings-local-api-token-full-access-warning': 'Full access can read and write everything on this machine. Prefer a scoped preset or an API key.',
+      'settings-local-api-token-full-access-ack': 'I understand this token can read and write everything on this machine.',
+      'settings-local-api-secret-shown-once': 'Copy this secret now — it is shown only once and cannot be shown again.',
+      'settings-local-api-secret-dismiss': 'Dismiss',
+      'settings-local-api-rotate-done-keys': 'Signing secret rotated. {count} API keys were revoked.',
+      'settings-local-api-keys-title': 'API keys',
+      'settings-local-api-keys-intro': 'Named keys for integrations.',
+      'settings-local-api-keys-store': 'Keys for {store}',
+      'settings-local-api-keys-empty': 'No API keys for this store yet.',
+      'settings-local-api-keys-load-failed': 'Could not load API keys.',
+      'settings-local-api-keys-name': 'Key name',
+      'settings-local-api-keys-name-placeholder': 'accounting-export',
+      'settings-local-api-keys-preset': 'Access preset',
+      'settings-local-api-keys-preset-choose': 'Choose a preset…',
+      'settings-local-api-keys-expiry': 'Expires',
+      'settings-local-api-keys-expiry-90': 'After 90 days',
+      'settings-local-api-keys-expiry-365': 'After 365 days',
+      'settings-local-api-keys-expiry-never': 'Never expires',
+      'settings-local-api-keys-expiry-never-warning': 'A key that never expires stays valid until you revoke it.',
+      'settings-local-api-keys-create': 'Create API key',
+      'settings-local-api-keys-create-failed': 'Could not create the API key.',
+      'settings-local-api-keys-copy': 'Copy key',
+      'settings-local-api-keys-copied': 'API key copied.',
+      'settings-local-api-keys-revoke': 'Revoke',
+      'settings-local-api-keys-revoke-warning': 'Revoke this key? Integrations using it will stop working immediately.',
+      'settings-local-api-keys-revoke-confirm': 'Confirm revoke',
+      'settings-local-api-keys-cancel': 'Cancel',
+      'settings-local-api-keys-revoked': 'Revoked',
+      'settings-local-api-keys-revoke-done': 'API key revoked.',
+      'settings-local-api-keys-revoke-failed': 'Could not revoke the API key.',
+      'settings-local-api-keys-revoke-all': 'Revoke all keys',
+      'settings-local-api-keys-revoke-all-warning': 'Revoke every live API key for this store?',
+      'settings-local-api-keys-revoke-all-confirm': 'Confirm revoke all',
+      'settings-local-api-keys-revoke-all-done': '{count} API keys revoked.',
+      'settings-local-api-keys-revoke-all-failed': 'Could not revoke all API keys.',
+      'settings-local-api-keys-created': 'Created {date}',
+      'settings-local-api-keys-expires': 'Expires {date}',
+      'settings-local-api-keys-last-used': 'Last used {date}',
+      'settings-local-api-keys-never-used': 'Never used',
+      'settings-local-api-preset-accounting': 'Accounting',
+      'settings-local-api-preset-accounting-desc': 'Read sales including customer references, stock and reports.',
+      'settings-local-api-preset-inventory-sync': 'Inventory sync',
+      'settings-local-api-preset-inventory-sync-desc': 'Read products and stock, and adjust stock. Can change stock.',
+      'settings-local-api-preset-catalog-sync': 'Catalog sync',
+      'settings-local-api-preset-catalog-sync-desc': 'Read products, categories and reference data; create products and upload images.',
+      'settings-local-api-preset-ecommerce-sync': 'E-commerce sync',
+      'settings-local-api-preset-ecommerce-sync-desc': 'Read products and stock, adjust stock, create products, update sale status. Cannot read sales.',
+      'settings-local-api-preset-dashboard': 'Dashboard',
+      'settings-local-api-preset-dashboard-desc': 'Read products, stock, reports and analytics.',
+      'settings-local-api-preset-audit': 'Audit',
+      'settings-local-api-preset-audit-desc': 'Read the audit log and reports.',
+      'settings-local-api-preset-terminal': 'Terminal',
+      'settings-local-api-preset-terminal-desc': 'Read products, categories, reference data and plan info; upload product images.',
       'toggle': 'Toggle',
       // settings.ftl:997. Hole-free, so the FTL text is also this stub's brace form.
       'settings-local-api-desktop-only': 'The Local API server runs on the desktop app.',
@@ -160,6 +219,23 @@ const STORE_B = {
   timezone: 'UTC', is_primary: false, created_at: '', updated_at: '',
 };
 
+const KEY_ACCOUNTING = {
+  id: 'key-1', name: 'accounting-export', storeId: 'default', keyPrefix: 'kasir_ab12',
+  permissions: ['sales:view', 'inventory:view', 'reports:view'],
+  createdAt: '2026-01-15T10:00:00Z', expiresAt: '2027-01-15T10:00:00Z',
+  revokedAt: null, lastUsedAt: '2026-02-01T10:00:00Z', createdBy: 'owner-1',
+};
+const KEY_CUSTOM_REVOKED = {
+  id: 'key-2', name: 'legacy-thing', storeId: 'default', keyPrefix: 'kasir_cd34',
+  permissions: ['products:read', 'sales:view'],
+  createdAt: '2025-06-01T10:00:00Z', expiresAt: null,
+  revokedAt: '2026-03-01T10:00:00Z', lastUsedAt: null, createdBy: 'owner-1',
+};
+const CREATED_KEY = {
+  key: { ...KEY_ACCOUNTING, id: 'key-9', name: 'new-key', keyPrefix: 'kasir_zz99' },
+  plaintext: 'kasir_zz99supersecretplaintext',
+};
+
 beforeEach(() => {
   wsBox.token = 'test-token';
   shellBox.tablet = false;
@@ -174,6 +250,10 @@ beforeEach(() => {
     token_id: 'tid-1',
   });
   storesApi.listLocationsScoped.mockResolvedValue([STORE_DEFAULT]);
+  localApiMocks.listLocalApiKeysScoped.mockResolvedValue([]);
+  localApiMocks.createLocalApiKeyScoped.mockResolvedValue(CREATED_KEY);
+  localApiMocks.revokeLocalApiKeyScoped.mockResolvedValue(true);
+  localApiMocks.revokeAllLocalApiKeysScoped.mockResolvedValue(2);
 });
 
 afterEach(() => {
@@ -249,7 +329,7 @@ describe('LocalApiSection', () => {
     fireEvent.change(screen.getByLabelText('Script name'), { target: { value: 'stock-sync' } });
     fireEvent.click(screen.getByText('Generate Token'));
     await waitFor(() =>
-      expect(localApiMocks.mintLocalApiTokenScoped).toHaveBeenCalledWith('test-token', 'stock-sync'),
+      expect(localApiMocks.mintLocalApiTokenScoped).toHaveBeenCalledWith('test-token', 'stock-sync', { preset: 'dashboard' }),
     );
     await waitFor(() => expect(screen.getByTestId('local-api-token-row')).toBeInTheDocument());
     expect(screen.getByDisplayValue('jwt.abc.def')).toBeInTheDocument();
@@ -401,6 +481,8 @@ describe('LocalApiSection', () => {
       expect(await screen.findByTestId('settings-local-api-desktop-only')).toBeInTheDocument();
       expect(screen.queryByRole('switch')).toBeNull();
       expect(localApiMocks.getLocalApiStatusScoped).not.toHaveBeenCalled();
+      expect(localApiMocks.listLocalApiKeysScoped).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('local-api-keys-panel')).not.toBeInTheDocument();
     } finally {
       shellBox.tablet = false;
     }
@@ -510,6 +592,9 @@ describe('LocalApiSection', () => {
     expect(localApiMocks.setLocalApiStoreScoped).not.toHaveBeenCalled();
     expect(localApiMocks.mintLocalApiTokenScoped).not.toHaveBeenCalled();
     expect(localApiMocks.rotateLocalApiSecretScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.createLocalApiKeyScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.revokeLocalApiKeyScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.revokeAllLocalApiKeysScoped).not.toHaveBeenCalled();
     expect(addToast).not.toHaveBeenCalled();
   });
 
@@ -521,5 +606,286 @@ describe('LocalApiSection', () => {
     expect(toggle.checked).toBe(false);
     expect(screen.queryByTestId('local-api-status-row')).toBeNull();
     expect(screen.getByTestId('local-api-stopped-hint')).toBeInTheDocument();
+  });
+
+  // ── API keys panel (ADR-87 slice 6) ──────────────────────────────
+
+  it('shows the keys panel while stopped, with empty state and store name', async () => {
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument());
+    expect(localApiMocks.listLocalApiKeysScoped).toHaveBeenCalledWith('test-token', 'default');
+    expect(screen.getByText('No API keys for this store yet.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Keys for Main')).toBeInTheDocument());
+    // No live keys → no revoke-all.
+    expect(screen.queryByRole('button', { name: 'Revoke all keys' })).not.toBeInTheDocument();
+  });
+
+  it('lists keys with preset summary, custom permissions, dates and revoked state', async () => {
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([KEY_ACCOUNTING, KEY_CUSTOM_REVOKED]);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByText('accounting-export')).toBeInTheDocument());
+    expect(screen.getByText(/kasir_ab12…/)).toBeInTheDocument();
+    // Exact preset set → preset name, not the raw permission list.
+    expect(screen.getAllByTestId('local-api-key-row')[0]?.textContent).toContain('Accounting');
+    expect(screen.queryByText(/sales:view, inventory:view/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Created 2026-01-15/)).toBeInTheDocument();
+    expect(screen.getByText(/Expires 2027-01-15/)).toBeInTheDocument();
+    expect(screen.getByText(/Last used 2026-02-01/)).toBeInTheDocument();
+    // Custom set → raw permissions; never-expire + never-used + revoked badge.
+    expect(screen.getByText('legacy-thing')).toBeInTheDocument();
+    expect(screen.getByText(/products:read, sales:view/)).toBeInTheDocument();
+    const revokedRow = screen.getAllByTestId('local-api-key-row')[1]?.textContent ?? '';
+    expect(revokedRow).toContain('Never expires');
+    expect(revokedRow).toContain('Never used');
+    expect(screen.getByText('Revoked')).toBeInTheDocument();
+    // Only the live key offers revoke.
+    expect(screen.getAllByRole('button', { name: 'Revoke' })).toHaveLength(1);
+  });
+
+  it('keys load failure toasts generically and keeps the panel', async () => {
+    localApiMocks.listLocalApiKeysScoped.mockRejectedValueOnce(new Error('db exploded internals'));
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Could not load API keys.', type: 'error' }),
+      ),
+    );
+    expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument();
+    expect(screen.queryByText(/db exploded/)).not.toBeInTheDocument();
+  });
+
+  it('create requires an explicit name and preset, then shows the secret once', async () => {
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument());
+    const create = screen.getByRole('button', { name: 'Create API key' });
+    expect(create).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Key name'), { target: { value: '  new-key  ' } });
+    expect(create).toBeDisabled(); // preset still unselected (ADR D9)
+    fireEvent.change(screen.getByLabelText('Access preset'), { target: { value: 'accounting' } });
+    // PII-bearing description is visible before creating.
+    expect(screen.getByText(/customer references/)).toBeInTheDocument();
+    expect(create).not.toBeDisabled();
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([CREATED_KEY.key]);
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(localApiMocks.createLocalApiKeyScoped).toHaveBeenCalledWith('test-token', {
+        name: 'new-key', storeId: 'default', preset: 'accounting', expiresInDays: 365,
+      }),
+    );
+    const secret = await screen.findByDisplayValue('kasir_zz99supersecretplaintext');
+    expect(screen.getByText(/Copy this secret now/)).toBeInTheDocument();
+    expect(document.activeElement).toBe(secret);
+    // List refreshed and shows prefix only.
+    await waitFor(() => expect(screen.getByText(/kasir_zz99…/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByDisplayValue('kasir_zz99supersecretplaintext')).not.toBeInTheDocument();
+    expect(screen.getByText(/kasir_zz99…/)).toBeInTheDocument();
+  });
+
+  it('create honours 90-day and never-expire choices, warning on never', async () => {
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'k90' } });
+    fireEvent.change(screen.getByLabelText('Access preset'), { target: { value: 'dashboard' } });
+    fireEvent.change(screen.getByLabelText('Expires'), { target: { value: '90' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await waitFor(() =>
+      expect(localApiMocks.createLocalApiKeyScoped).toHaveBeenCalledWith('test-token', {
+        name: 'k90', storeId: 'default', preset: 'dashboard', expiresInDays: 90,
+      }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }));
+    fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'knever' } });
+    fireEvent.change(screen.getByLabelText('Access preset'), { target: { value: 'audit' } });
+    fireEvent.change(screen.getByLabelText('Expires'), { target: { value: 'never' } });
+    expect(screen.getByText(/stays valid until you revoke it/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await waitFor(() =>
+      expect(localApiMocks.createLocalApiKeyScoped).toHaveBeenLastCalledWith('test-token', {
+        name: 'knever', storeId: 'default', preset: 'audit', neverExpires: true,
+      }),
+    );
+  });
+
+  it('create failure toasts generically without leaking internals', async () => {
+    localApiMocks.createLocalApiKeyScoped.mockRejectedValueOnce(new Error('sqlx: constraint xyz'));
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'x' } });
+    fireEvent.change(screen.getByLabelText('Access preset'), { target: { value: 'terminal' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Could not create the API key.', type: 'error' }),
+      ),
+    );
+    expect(screen.queryByText(/sqlx/)).not.toBeInTheDocument();
+  });
+
+  it('Escape dismisses the shown-once key secret', async () => {
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'esc-key' } });
+    fireEvent.change(screen.getByLabelText('Access preset'), { target: { value: 'dashboard' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    const secret = await screen.findByDisplayValue('kasir_zz99supersecretplaintext');
+    fireEvent.keyDown(secret, { key: 'Escape' });
+    expect(screen.queryByDisplayValue('kasir_zz99supersecretplaintext')).not.toBeInTheDocument();
+  });
+
+  it('revoke needs inline confirm, then refreshes and toasts', async () => {
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([KEY_ACCOUNTING]);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByText('accounting-export')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(screen.getByText(/Integrations using it will stop working/)).toBeInTheDocument();
+    expect(localApiMocks.revokeLocalApiKeyScoped).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(localApiMocks.revokeLocalApiKeyScoped).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([
+      { ...KEY_ACCOUNTING, revokedAt: '2026-04-01T10:00:00Z' },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke' }));
+    await waitFor(() =>
+      expect(localApiMocks.revokeLocalApiKeyScoped).toHaveBeenCalledWith('test-token', 'key-1'),
+    );
+    await waitFor(() => expect(screen.getByText('Revoked')).toBeInTheDocument());
+    expect(addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'API key revoked.', type: 'success' }),
+    );
+  });
+
+  it('revoke failure toasts generically and keeps the key listed', async () => {
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([KEY_ACCOUNTING]);
+    localApiMocks.revokeLocalApiKeyScoped.mockRejectedValueOnce(new Error('internal door detail'));
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByText('accounting-export')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke' }));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Could not revoke the API key.', type: 'error' }),
+      ),
+    );
+    expect(screen.getByText('accounting-export')).toBeInTheDocument();
+    expect(screen.queryByText(/internal door/)).not.toBeInTheDocument();
+  });
+
+  it('revoke-all confirms, toasts the count and refreshes', async () => {
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([KEY_ACCOUNTING, KEY_CUSTOM_REVOKED]);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByText('accounting-export')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke all keys' }));
+    expect(localApiMocks.revokeAllLocalApiKeysScoped).not.toHaveBeenCalled();
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([
+      { ...KEY_ACCOUNTING, revokedAt: '2026-04-01T10:00:00Z' }, KEY_CUSTOM_REVOKED,
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke all' }));
+    await waitFor(() =>
+      expect(localApiMocks.revokeAllLocalApiKeysScoped).toHaveBeenCalledWith('test-token', 'default'),
+    );
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '2 API keys revoked.', type: 'success' }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Revoke all keys' })).not.toBeInTheDocument(),
+    );
+  });
+
+  it('token preset picker defaults to dashboard and mints scoped', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
+    const picker = screen.getByLabelText('Token access') as HTMLSelectElement;
+    expect(picker.value).toBe('dashboard');
+    expect(screen.getByText(/at most 24 hours/)).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'inventory-sync' } });
+    expect(screen.getByText(/Can change stock/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Generate Token'));
+    await waitFor(() =>
+      expect(localApiMocks.mintLocalApiTokenScoped).toHaveBeenCalledWith(
+        'test-token', 'local-script', { preset: 'inventory-sync' },
+      ),
+    );
+    const secret = await screen.findByDisplayValue('jwt.abc.def');
+    expect(screen.getByText(/Copy this secret now/)).toBeInTheDocument();
+    expect(document.activeElement).toBe(secret);
+    fireEvent.keyDown(secret, { key: 'Escape' });
+    expect(screen.queryByDisplayValue('jwt.abc.def')).not.toBeInTheDocument();
+  });
+
+  it('full-access token needs the acknowledgement before Generate enables', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Token access'), { target: { value: 'full-access' } });
+    expect(screen.getByText(/Full access can read and write everything/)).toBeInTheDocument();
+    const generate = screen.getByText('Generate Token').closest('button') as HTMLButtonElement;
+    expect(generate).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/I understand this token/));
+    expect(generate).not.toBeDisabled();
+    fireEvent.click(generate);
+    await waitFor(() =>
+      expect(localApiMocks.mintLocalApiTokenScoped).toHaveBeenCalledWith(
+        'test-token', 'local-script', { fullAccess: true },
+      ),
+    );
+  });
+
+  it('rotate reports revoked key count, refreshes keys and clears both secrets', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.rotateLocalApiSecretScoped.mockResolvedValue({ status: RUNNING, revokedApiKeys: 3 });
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([KEY_ACCOUNTING]);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
+    // Mint a token and create a key so both secrets are on screen.
+    fireEvent.click(screen.getByText('Generate Token'));
+    await screen.findByDisplayValue('jwt.abc.def');
+    fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'rotate-key' } });
+    fireEvent.change(screen.getByLabelText('Access preset'), { target: { value: 'dashboard' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await screen.findByDisplayValue('kasir_zz99supersecretplaintext');
+    const listCalls = localApiMocks.listLocalApiKeysScoped.mock.calls.length;
+    localApiMocks.listLocalApiKeysScoped.mockResolvedValue([
+      { ...KEY_ACCOUNTING, revokedAt: '2026-04-01T10:00:00Z' },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate secret' }));
+    expect(screen.getByText(/revokes ALL API keys/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm rotate' }));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Signing secret rotated. 3 API keys were revoked.', type: 'success',
+        }),
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.queryByDisplayValue('jwt.abc.def')).not.toBeInTheDocument();
+      expect(screen.queryByDisplayValue('kasir_zz99supersecretplaintext')).not.toBeInTheDocument();
+    });
+    await waitFor(() =>
+      expect(localApiMocks.listLocalApiKeysScoped.mock.calls.length).toBeGreaterThan(listCalls),
+    );
+    await waitFor(() => expect(screen.getByText('Revoked')).toBeInTheDocument());
+  });
+
+  it('disabling the server clears a shown-once key secret too', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.setLocalApiEnabledScoped.mockResolvedValue(STOPPED);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'disable-key' } });
+    fireEvent.change(screen.getByLabelText('Access preset'), { target: { value: 'dashboard' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await screen.findByDisplayValue('kasir_zz99supersecretplaintext');
+    fireEvent.click(screen.getByRole('switch', { name: /toggle/i }));
+    await waitFor(() =>
+      expect(screen.queryByDisplayValue('kasir_zz99supersecretplaintext')).not.toBeInTheDocument(),
+    );
+    // Panel survives the stop: revoking must not need the server on.
+    expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument();
   });
 });

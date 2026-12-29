@@ -925,7 +925,7 @@ settings-local-api-token-label-placeholder =
     .placeholder = integrasi-saya
 settings-local-api-generate = Buat Token
 settings-local-api-token = Token API
-settings-local-api-token-hint = Token memberikan akses baca ke semua data lokal selama 30 hari. Penulisan data master memerlukan kunci operator tambahan — lihat docs/guides/developer/EXTENDING.md.
+settings-local-api-token-hint = Token berlaku paling lama 24 jam dan terbatas pada akses yang Anda pilih. Penulisan data master memerlukan cakupan tulis (misalnya sinkronisasi katalog), bukan kunci operator. Untuk integrasi yang lebih lama, buat kunci API di bawah.
 settings-local-api-token-expires = Kedaluwarsa { $expires }
 settings-local-api-copy-url = Salin URL
 settings-local-api-copy-token = Salin
@@ -934,11 +934,74 @@ settings-local-api-token-copied = Token disalin.
 settings-local-api-copy-failed = Gagal menyalin — pilih teksnya secara manual.
 settings-local-api-mint-failed = Gagal membuat token.
 settings-local-api-rotate = Ganti rahasia
-settings-local-api-rotate-warning = Mengganti rahasia langsung membuat semua token yang dibuat tidak berlaku dan mengubah kunci operator. Skrip memerlukan token baru.
+settings-local-api-rotate-warning = Mengganti rahasia langsung membuat semua token tidak berlaku, mencabut SEMUA kunci API untuk setiap toko, dan mengubah kunci operator. Skrip memerlukan token baru dan kunci API baru.
 settings-local-api-rotate-confirm = Konfirmasi penggantian
 settings-local-api-rotate-cancel = Batal
-settings-local-api-rotate-done = Rahasia penanda tangan diganti — buat token baru untuk skrip Anda.
 settings-local-api-rotate-failed = Gagal mengganti rahasia penanda tangan.
+settings-local-api-rotate-done-keys =
+    { $count ->
+        [one] Rahasia penanda tangan diganti. { $count } kunci API dicabut.
+       *[other] Rahasia penanda tangan diganti. { $count } kunci API dicabut.
+    }
+settings-local-api-token-preset = Akses token
+settings-local-api-token-full-access = Akses penuh
+settings-local-api-token-full-access-warning = Akses penuh dapat membaca dan menulis semuanya di komputer ini. Utamakan preset terbatas atau kunci API kecuali benar-benar diperlukan.
+settings-local-api-token-full-access-ack = Saya memahami token ini dapat membaca dan menulis semuanya di komputer ini.
+settings-local-api-secret-shown-once = Salin rahasia ini sekarang — hanya ditampilkan sekali dan tidak dapat ditampilkan lagi.
+settings-local-api-secret-dismiss = Tutup
+settings-local-api-preset-accounting = Akuntansi
+settings-local-api-preset-accounting-desc = Membaca penjualan termasuk referensi pelanggan, stok, dan laporan. Tidak dapat mengubah apa pun.
+settings-local-api-preset-inventory-sync = Sinkronisasi inventaris
+settings-local-api-preset-inventory-sync-desc = Membaca produk dan stok, serta menyesuaikan stok. Dapat mengubah stok; tidak dapat membaca penjualan.
+settings-local-api-preset-catalog-sync = Sinkronisasi katalog
+settings-local-api-preset-catalog-sync-desc = Membaca produk, kategori, dan data referensi; membuat produk dan mengunggah gambar produk. Tidak dapat membaca penjualan atau mengubah stok.
+settings-local-api-preset-ecommerce-sync = Sinkronisasi e-commerce
+settings-local-api-preset-ecommerce-sync-desc = Membaca produk dan stok, menyesuaikan stok, membuat produk, dan memperbarui status penjualan. Tidak dapat membaca penjualan.
+settings-local-api-preset-dashboard = Dasbor
+settings-local-api-preset-dashboard-desc = Membaca produk, stok, laporan, dan analitik. Tidak dapat mengubah apa pun.
+settings-local-api-preset-audit = Audit
+settings-local-api-preset-audit-desc = Membaca log audit dan laporan. Tidak dapat mengubah apa pun.
+settings-local-api-preset-terminal = Terminal
+settings-local-api-preset-terminal-desc = Membaca produk, kategori, data referensi, dan info paket, serta mengunggah gambar produk. Untuk terminal terpasang.
+settings-local-api-keys-title = Kunci API
+settings-local-api-keys-intro = Kunci bernama untuk integrasi. Setiap kunci berlaku untuk satu toko, dapat dicabut sendiri, dan rahasianya hanya ditampilkan sekali saat dibuat.
+settings-local-api-keys-store = Kunci untuk { $store }
+settings-local-api-keys-empty = Belum ada kunci API untuk toko ini.
+settings-local-api-keys-load-failed = Gagal memuat kunci API.
+settings-local-api-keys-name = Nama kunci
+settings-local-api-keys-name-placeholder =
+    .placeholder = ekspor-akuntansi
+settings-local-api-keys-preset = Preset akses
+settings-local-api-keys-preset-choose = Pilih preset…
+settings-local-api-keys-expiry = Kedaluwarsa
+settings-local-api-keys-expiry-90 = Setelah 90 hari
+settings-local-api-keys-expiry-365 = Setelah 365 hari
+settings-local-api-keys-expiry-never = Tidak pernah kedaluwarsa
+settings-local-api-keys-expiry-never-warning = Kunci yang tidak pernah kedaluwarsa tetap berlaku sampai Anda mencabutnya. Utamakan masa berlaku kecuali integrasi tidak dapat diperbarui.
+settings-local-api-keys-create = Buat kunci API
+settings-local-api-keys-create-failed = Gagal membuat kunci API.
+settings-local-api-keys-copy = Salin kunci
+settings-local-api-keys-copied = Kunci API disalin.
+settings-local-api-keys-revoke = Cabut
+settings-local-api-keys-revoke-warning = Cabut kunci ini? Integrasi yang menggunakannya akan langsung berhenti bekerja.
+settings-local-api-keys-revoke-confirm = Konfirmasi pencabutan
+settings-local-api-keys-cancel = Batal
+settings-local-api-keys-revoked = Dicabut
+settings-local-api-keys-revoke-done = Kunci API dicabut.
+settings-local-api-keys-revoke-failed = Gagal mencabut kunci API.
+settings-local-api-keys-revoke-all = Cabut semua kunci
+settings-local-api-keys-revoke-all-warning = Cabut setiap kunci API aktif untuk toko ini? Integrasi yang menggunakannya akan langsung berhenti bekerja.
+settings-local-api-keys-revoke-all-confirm = Konfirmasi cabut semua
+settings-local-api-keys-revoke-all-done =
+    { $count ->
+        [one] { $count } kunci API dicabut.
+       *[other] { $count } kunci API dicabut.
+    }
+settings-local-api-keys-revoke-all-failed = Gagal mencabut semua kunci API.
+settings-local-api-keys-created = Dibuat { $date }
+settings-local-api-keys-expires = Kedaluwarsa { $date }
+settings-local-api-keys-last-used = Terakhir digunakan { $date }
+settings-local-api-keys-never-used = Belum pernah digunakan
 
 # Settings section scope badges (todo-global-saas-1.md §H)
 settings-scope-organization = Organisasi

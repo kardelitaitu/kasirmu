@@ -17,6 +17,11 @@ import {
 } from '@/api/localApi';
 import { listLocationsScoped, type LocationProfile } from '@/api/locations';
 import { isTabletShell } from '@/utils/shellKind';
+import LocalApiKeysPanel, { ShownOnceSecret } from './LocalApiKeysPanel';
+import { LOCAL_API_PRESETS, localApiPresetByName } from './localApiPresets';
+
+/** Token-picker sentinel for the explicit full-access choice (not a preset). */
+const FULL_ACCESS = 'full-access';
 
 /** Copy text to the clipboard, reporting success for the toast. */
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -30,7 +35,8 @@ async function copyToClipboard(text: string): Promise<boolean> {
 
 /**
  * Settings → Local API: toggle the embedded loopback REST server,
- * change its port, and mint long-lived tokens for local scripts.
+ * change its port, mint scoped short-lived tokens for local scripts,
+ * and manage named store-bound API keys.
  * Self-contained: fetches its own status (the server state lives in
  * the Rust process, not in the shared dirty-save form state).
  */
@@ -44,7 +50,14 @@ export default function LocalApiSection() {
   const [portDraft, setPortDraft] = useState('');
   const [token, setToken] = useState<LocalApiTokenDto | null>(null);
   const [tokenLabel, setTokenLabel] = useState('');
+  // Scoped by default (ADR-87 D9): dashboard read preset unless the
+  // operator picks another preset or explicitly chooses full access.
+  const [tokenPreset, setTokenPreset] = useState('dashboard');
+  const [fullAccessAck, setFullAccessAck] = useState(false);
   const [minting, setMinting] = useState(false);
+  // Bumped on disable/rotate so the keys panel drops any shown-once
+  // plaintext and re-reads its list (rotation revokes every key).
+  const [keysInvalidateNonce, setKeysInvalidateNonce] = useState(0);
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [rotating, setRotating] = useState(false);
   // Store selector: only meaningful on multi-store installs, so the
@@ -139,8 +152,12 @@ export default function LocalApiSection() {
 
   // Store profiles for the selector (advisory — a failed fetch just
   // hides the row, the server keeps serving the resolved store).
+  const statusLoaded = status !== null;
   useEffect(() => {
-    if (!sessionToken || !status?.enabled) return;
+    // Fetched once the status is known, not only while enabled: the
+    // keys panel names the served store even while stopped. On the
+    // tablet the status never loads, so this stays desktop-only.
+    if (!sessionToken || !statusLoaded) return;
     let cancelled = false;
     listLocationsScoped(sessionToken)
       .then((s) => {
@@ -152,7 +169,7 @@ export default function LocalApiSection() {
     return () => {
       cancelled = true;
     };
-  }, [sessionToken, status?.enabled]);
+  }, [sessionToken, statusLoaded]);
 
   // While the setting says on but no server is listening (boot
   // auto-start still in flight, or a bind failure), poll so the panel
@@ -180,7 +197,10 @@ export default function LocalApiSection() {
       // A stopped server must not leave a stale token on screen — the
       // next enable may run on a different port, and disable-then-
       // rotate would otherwise show a token the server no longer accepts.
-      if (!checked) setToken(null);
+      if (!checked) {
+        setToken(null);
+        setKeysInvalidateNonce((n) => n + 1);
+      }
       if (checked && !s.running) {
         addToast({ message: l10n.getString('settings-local-api-start-failed'), type: 'error' });
       }
@@ -256,11 +276,20 @@ export default function LocalApiSection() {
     if (!sessionToken) return;
     setRotating(true);
     try {
-      setStatus((await rotateLocalApiSecretScoped(sessionToken)).status);
-      // Every old token is dead the moment the key changes.
+      const result = await rotateLocalApiSecretScoped(sessionToken);
+      setStatus(result.status);
+      // Every old token is dead the moment the key changes, and the
+      // rotation revoked every API key: clear both shown secrets and
+      // have the keys panel re-read its list.
       setToken(null);
+      setKeysInvalidateNonce((n) => n + 1);
       setConfirmRotate(false);
-      addToast({ message: l10n.getString('settings-local-api-rotate-done'), type: 'success' });
+      addToast({
+        message: l10n.getString('settings-local-api-rotate-done-keys', {
+          count: result.revokedApiKeys,
+        }),
+        type: 'success',
+      });
     } catch {
       addToast({ message: l10n.getString('settings-local-api-rotate-failed'), type: 'error' });
       void refresh();
@@ -282,7 +311,13 @@ export default function LocalApiSection() {
     if (!sessionToken) return;
     setMinting(true);
     try {
-      setToken(await mintLocalApiTokenScoped(sessionToken, tokenLabel || 'local-script'));
+      setToken(
+        await mintLocalApiTokenScoped(
+          sessionToken,
+          tokenLabel || 'local-script',
+          tokenPreset === FULL_ACCESS ? { fullAccess: true } : { preset: tokenPreset },
+        ),
+      );
     } catch {
       addToast({ message: l10n.getString('settings-local-api-mint-failed'), type: 'error' });
     } finally {
@@ -300,6 +335,12 @@ export default function LocalApiSection() {
   };
 
   const portDirty = status !== null && portDraft !== String(status.port);
+  const selectedTokenPreset =
+    tokenPreset === FULL_ACCESS ? undefined : localApiPresetByName(tokenPreset);
+  const mintDisabled = tokenPreset === FULL_ACCESS && !fullAccessAck;
+  const servedStoreName = status
+    ? (stores.find((store) => store.id === status.storeId)?.name ?? null)
+    : null;
   // Local const so TypeScript keeps the narrowing inside JSX callbacks.
   const baseUrl = status?.running ? status.baseUrl : null;
 
@@ -446,8 +487,9 @@ export default function LocalApiSection() {
                   <p className="settings-hint" data-testid="local-api-rotate-warning">
                     <Localized id="settings-local-api-rotate-warning">
                       <span>
-                        Rotating invalidates every minted token immediately and changes the
-                        operator key. Scripts will need freshly minted tokens.
+                        Rotating invalidates every minted token immediately, revokes ALL API
+                        keys for every store, and changes the operator key. Scripts will need
+                        freshly minted tokens and new API keys.
                       </span>
                     </Localized>
                   </p>
@@ -503,17 +545,73 @@ export default function LocalApiSection() {
                       onChange={(e) => setTokenLabel(e.target.value)}
                     />
                   </Localized>
-                  <Button variant="ghost" loading={minting} onClick={() => void onMint()}>
+                  <Button
+                    variant="ghost"
+                    loading={minting}
+                    disabled={mintDisabled}
+                    onClick={() => void onMint()}
+                  >
                     <Localized id="settings-local-api-generate">
                       <span>Generate Token</span>
                     </Localized>
                   </Button>
                 </div>
+                <div
+                  className="settings-input-wrap"
+                  style={{ display: 'flex', gap: 8, alignItems: 'center' }}
+                >
+                  <label htmlFor="local-api-token-preset" className="settings-label">
+                    {l10n.getString('settings-local-api-token-preset')}
+                  </label>
+                  <select
+                    id="local-api-token-preset"
+                    className="settings-input"
+                    value={tokenPreset}
+                    aria-describedby="local-api-token-preset-desc"
+                    onChange={(e) => {
+                      setTokenPreset(e.target.value);
+                      setFullAccessAck(false);
+                    }}
+                  >
+                    {LOCAL_API_PRESETS.map((preset) => (
+                      <option key={preset.name} value={preset.name}>
+                        {l10n.getString(preset.labelId)}
+                      </option>
+                    ))}
+                    <option value={FULL_ACCESS}>
+                      {l10n.getString('settings-local-api-token-full-access')}
+                    </option>
+                  </select>
+                </div>
+                <p className="settings-hint" id="local-api-token-preset-desc">
+                  {tokenPreset === FULL_ACCESS
+                    ? l10n.getString('settings-local-api-token-full-access-warning')
+                    : selectedTokenPreset
+                      ? l10n.getString(selectedTokenPreset.descriptionId)
+                      : ''}
+                </p>
+                {tokenPreset === FULL_ACCESS && (
+                  <label
+                    htmlFor="local-api-token-full-access-ack"
+                    style={{ display: 'flex', gap: 8, alignItems: 'center' }}
+                  >
+                    <input
+                      id="local-api-token-full-access-ack"
+                      type="checkbox"
+                      checked={fullAccessAck}
+                      onChange={(e) => setFullAccessAck(e.target.checked)}
+                    />
+                    <span>
+                      {l10n.getString('settings-local-api-token-full-access-ack')}
+                    </span>
+                  </label>
+                )}
                 <p className="settings-hint">
                   <Localized id="settings-local-api-token-hint">
                     <span>
-                      The token grants read access to all local data for 30 days. Master-data
-                      writes additionally require the operator key — see docs/guides/developer/EXTENDING.md.
+                      Tokens last at most 24 hours and are limited to the access you choose.
+                      Master-data writes need a write scope (for example catalog sync), not the
+                      operator key. For a longer-lived integration, create an API key below.
                     </span>
                   </Localized>
                 </p>
@@ -521,35 +619,21 @@ export default function LocalApiSection() {
             </div>
 
             {token && (
-              <div className="settings-field settings-field--horizontal" data-testid="local-api-token-row">
-                <span className="settings-label">
-                  <Localized id="settings-local-api-token">
-                    <span>API token</span>
+              <ShownOnceSecret
+                testId="local-api-token-row"
+                labelId="settings-local-api-token"
+                copyId="settings-local-api-copy-token"
+                copiedId="settings-local-api-token-copied"
+                value={token.token}
+                onCopy={(text, okKey) => void onCopy(text, okKey)}
+                onDismiss={() => setToken(null)}
+              >
+                <p className="settings-hint">
+                  <Localized id="settings-local-api-token-expires" vars={{ expires: token.expires_at }}>
+                    <span>Expires {token.expires_at}</span>
                   </Localized>
-                </span>
-                <span className="settings-field-input-wrap">
-                  <div className="settings-input-wrap" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <input
-                      className="settings-input"
-                      type="text"
-                      readOnly
-                      value={token.token}
-                      aria-label={l10n.getString('settings-local-api-token')}
-                      onFocus={(e) => e.target.select()}
-                    />
-                    <Button variant="ghost" onClick={() => void onCopy(token.token, 'settings-local-api-token-copied')}>
-                      <Localized id="settings-local-api-copy-token">
-                        <span>Copy</span>
-                      </Localized>
-                    </Button>
-                  </div>
-                  <p className="settings-hint">
-                    <Localized id="settings-local-api-token-expires" vars={{ expires: token.expires_at }}>
-                      <span>Expires {token.expires_at}</span>
-                    </Localized>
-                  </p>
-                </span>
-              </div>
+                </p>
+              </ShownOnceSecret>
             )}
           </>
         )}
@@ -563,6 +647,16 @@ export default function LocalApiSection() {
               </span>
             </Localized>
           </p>
+        )}
+
+        {status && (
+          <LocalApiKeysPanel
+            sessionToken={sessionToken}
+            storeId={status.storeId}
+            storeName={servedStoreName}
+            invalidateNonce={keysInvalidateNonce}
+            onCopy={(text, okKey) => void onCopy(text, okKey)}
+          />
         )}
       </div>
     </Card>
