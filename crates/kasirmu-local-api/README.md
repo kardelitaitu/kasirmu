@@ -18,8 +18,10 @@ It has no Tauri dependency, so a headless binary can drive it.
 | Item | What it does |
 |---|---|
 | `start` / `start_with_audit` / `start_with_audit_and_keys` | Start the server (the last also mounts named-API-key verification against the global DB, bound to the served store); yield a `LocalApiHandle` that can be signalled to stop. |
-| `api_keys` (`ApiKeyStore`) | Named API keys (ADR-87 D4): `kasir_` + 64 hex, SHA-256 only stored, 365-day default expiry, scoped permissions; no mint IPC/UI door yet. |
-| `mint_token` | Mint an API token signed by the install secret. |
+| `api_keys` (`ApiKeyStore`) | Named API keys (ADR-87 D4): `kasir_` + 64 hex, SHA-256 only stored, 365-day default expiry (chosen 1–3650 days or never-expire), scoped permissions. |
+| `api_key_doors` | IPC-door logic for keys: create/list/revoke/revoke-all, preset xor explicit permissions, store-scoped, audited (create is audit-fail-closed); the desktop shell gates them `settings:edit`/`settings:read` and the Settings panel is the UI. |
+| `mint_token` / `mint_token_scoped` / `resolve_mint_permissions` | Mint an API token signed by the install secret. `mint_token` is the legacy wrapper (no scope claim); the desktop door resolves scope through `resolve_mint_permissions` — preset xor `full_access: true`, scopeless defaults to the `dashboard` preset. |
+| `LocalApiRotateResult` | Rotation outcome returned over IPC: status plus the revoked-key count. |
 | `rotate_secret` / `load_or_create_secret` | Manage the per-install signing secret. |
 | `StoreAuditSink` | Writes request auditing into the served store's `audit_log`. |
 | `SETTINGS_*` constants | Keys listed below. |
