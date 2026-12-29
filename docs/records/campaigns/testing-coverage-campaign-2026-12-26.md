@@ -17177,3 +17177,28 @@ The five dark setup lines (27, 44, 75, 91, 105) are #[tauri::command] decorators
 /Volumes/External/kasirmu-tmp/setup51.json, setup51b.json and si51.json.
 
 Commit: test(coverage): drive the setup doors and the reachable product-image doors.
+
+## Round 316 - the branding doors, and the line count that was not a gap
+
+Goal round 53. Before choosing a target the desktop-lib report was refreshed (the previous ranking still named setup_lan.rs 289 dark and setup_daemons.rs 206, but a "dark" count summed SEGMENTS, not lines, so it over-read every file with multi-segment expressions by 2-3x). The honest measure is count - covered. branding.rs was 5/99 dark-line, nearly untouched behind a 37-line suite that only drove the app-data seam.
+
+### What landed: branding.rs 5/99 -> 60/99 (60.6%), 5/5 green
+
+Three door cases:
+1. scoped round trip: setBrandPrimaryColour then setBrandStoreName then getBrandSettingsScoped returns both, and logo_path stays None.
+2. pre-auth read: get_brand_settings (no session) resolves the primary location through the global db and reads THAT store's settings; the assertion is equality against the same store read directly (Settings::get_brand_* on the opened store db), not a guess at a default colour - a fresh provisioned store's colour is the empty string, which the first draft got wrong.
+3. gates and the handle wall: a sales:view-only role is PermissionDenied on get/setColour/setName/setLogo; an unknown token is InvalidSession; a NON-EMPTY logo path is refused with "cannot be validated" because the shim derives app_data from state.app and a mock runtime has no AppHandle, while the empty path is the documented clear and succeeds.
+
+Remaining 39 lines are the two pick_logo_file fns (concrete tauri::AppHandle + tauri_plugin_dialog) and the #[tauri::command] decorators - a boundary, not a gap.
+
+### Traps
+
+- A fresh store's brand colour is EMPTY, not a default hex: assert the round trip, never an assumed default.
+- The pre-auth door reads the PRIMARY LOCATION's store db, not the session store; in a mock-runtime fixture the two can be different databases, so compare against the same opened store.
+- Segment counts overstate uncovered LINES; rank by summary.lines.count - covered.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/brand53.json. Desktop lib total at refresh: 7306/9932 instrumented lines (73.6%) across 83 app files.
+
+Commit: test(coverage): drive the branding doors and the pre-auth read.
