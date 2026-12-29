@@ -60,12 +60,12 @@ EXIT CODES
   * 2  a runtime error occurred, or the walk found no candidate .rs file in a root it
        was asked to police — a clean verdict read off an empty corpus, which proves
        nothing about the tree and is therefore not a verdict.
-  * --self-test exits 0 only when all three of its cases behaved as written; 1 otherwise.
+  * --self-test exits 0 only when all four of its cases behaved as written; 1 otherwise.
 
 SELF-TEST
 =========
 
-    --self-test builds three synthetic trees under the system temp dir and runs THIS FILE
+    --self-test builds four synthetic trees under the system temp dir and runs THIS FILE
     against each as a child process launched inside that tree — so what the cases assert is
     the real CLI path: argv, root resolution, the walk, the exit code an operator sees. The
     fixtures are created with tempfile.mkdtemp() and removed again; nothing is written
@@ -79,10 +79,16 @@ SELF-TEST
          rather than print PASS over the part it happened to see. Pinned deliberately: exit
          2 whenever ANY policed root yields zero candidates is this gate's declared new
          behaviour, so the case written for it is a case that expects the refusal.
+      4. all five present, one planted positional-format finding
+         (`format!("{}.{:02}", major, cents)`) -> must report that finding, exit 1.
+         Case 1 plants only the division pattern, so dropping the positional-format
+         entry from PATTERNS used to leave every case green while the gate's second
+         headline pattern policed nothing (measured 2026-12-29: that mutant passed
+         3/3 + ladder and printed PASS over a tree carrying exactly that finding).
 
-    All three cases expect the gate to fail, so the tally's CLEAN half is 0 by construction.
-    A fourth case — "full tree, nothing to find, exit 0" — was considered and NOT kept. It is
-    the one verdict no case here watches, but it also reddens under none of the three
+    All four cases expect the gate to fail, so the tally's CLEAN half is 0 by construction.
+    A clean-tree case — "full tree, nothing to find, exit 0" — was considered and NOT kept. It is
+    the one verdict no case here watches, but it also reddens under none of the
     mutations named beside the cases below: deleting the refusal, weakening its starved arm
     and dropping a pattern all still leave a clean synthetic tree at exit 0, and a broken
     walk already reddens case 1. A case that cannot fail watches nothing, so it stays out of
@@ -362,10 +368,15 @@ _FIXTURE_PLANTED = (
     "//! self-test fixture\npub fn rate(minor_units: i64) -> f64 {\n"
     "    minor_units / 100.0\n}\n"
 )
+_FIXTURE_PLANTED_POSITIONAL = (
+    "//! self-test fixture\npub fn render(major: i64, cents: i64) -> String {\n"
+    '    format!("{}.{:02}", major, cents)\n}\n'
+)
 _PLANTED_NAME = "planted_money.rs"
 
 
-def _build_tree(root: Path, dirs: dict[str, int], plant: str | None = None) -> Path:
+def _build_tree(root: Path, dirs: dict[str, int], plant: str | None = None,
+                plant_text: str = _FIXTURE_PLANTED) -> Path:
     """Materialise a synthetic checkout: dirs maps a policed root to its .rs count."""
     for rel, count in dirs.items():
         src = root / rel / "src"
@@ -375,7 +386,7 @@ def _build_tree(root: Path, dirs: dict[str, int], plant: str | None = None) -> P
     if plant is not None:
         src = root / plant / "src"
         src.mkdir(parents=True, exist_ok=True)
-        (src / _PLANTED_NAME).write_text(_FIXTURE_PLANTED, encoding="utf-8")
+        (src / _PLANTED_NAME).write_text(plant_text, encoding="utf-8")
     return root
 
 
@@ -399,7 +410,7 @@ def _run_gate(cwd: Path) -> tuple[int, str]:
 
 
 def self_test() -> int:
-    """Pin the three verdicts this gate can give in temp trees, and print the split.
+    """Pin the four cases this gate must catch in temp trees, and print the split.
 
     CAUGHT = the gate was expected to fail and did.  CLEAN = expected to pass and did.
     Each case names above itself the mutation it was written for and the assertion that
@@ -486,6 +497,30 @@ def self_test() -> int:
             "exit 2, the partial-tree refusal naming every starved root as directory absent",
             f"exit {rc}: {first}",
         )
+
+        # (4) Full coverage plus one planted positional-format finding.
+        #     Mutation: drop the ("{}.{:02} format string", POSITIONAL_FMT_RE) entry
+        #     from PATTERNS. Reddens rc == 1 -- case 1 plants only the division
+        #     pattern, so without this case that mutation leaves every case green
+        #     while the gate's second headline pattern polices nothing.
+        tree = _build_tree(
+            tmp / "full-with-positional-finding",
+            {r: 1 for r in ROOTS},
+            plant="crates",
+            plant_text=_FIXTURE_PLANTED_POSITIONAL,
+        )
+        rc, out = _run_gate(tree)
+        folded = out.replace("\\", "/")
+        named = f"{_PLANTED_NAME}:3" in folded
+        labelled = "[{}.{:02} format string]" in out
+        first = out.strip().splitlines()[-1][:76] if out.strip() else "no output"
+        verdict(
+            rc == 1 and named and labelled,
+            f"planted positional format reported, exit 1 (rc={rc}, file named={named}, "
+            f"pattern labelled={labelled})",
+            "exit 1 plus the planted file at line 3 and its pattern label",
+            f"exit {rc}: {first}",
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -493,7 +528,7 @@ def self_test() -> int:
     print(f"  tally: {caught + clean} green = {caught} CAUGHT + {clean} CLEAN; {red} red; "
           f"exit {rc_out}")
     print(
-        "  CLEAN is 0 by construction: all three cases pin a verdict this gate must NOT "
+        "  CLEAN is 0 by construction: all four cases pin a verdict this gate must NOT "
         "print. The real-tree run is the clean half of the evidence (exit 0, printing its "
         "own .rs count), outside this flag."
     )
@@ -610,9 +645,9 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="build three synthetic trees under the system temp dir (planted finding / "
+        help="build four synthetic trees under the system temp dir (planted findings / "
              "empty corpus / partial coverage), run this gate against each, and print the "
-             "CAUGHT+CLEAN tally; exits 0 only if all three behaved. Nothing is written "
+             "CAUGHT+CLEAN tally; exits 0 only if all four behaved. Nothing is written "
              "inside a repository.",
     )
     args = parser.parse_args(argv)
