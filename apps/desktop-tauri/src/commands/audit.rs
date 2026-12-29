@@ -117,3 +117,7 @@ pub async fn export_security_events_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "audit_tests.rs"]
+mod tests;

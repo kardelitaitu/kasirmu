@@ -16340,7 +16340,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17122,
+   "lines": 17151,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16676,7 +16676,8 @@
     "Round 310 - the seven memo doors, driven through the authoring lifecycle",
     "Round 311 - the subscription shim, its four doors and the shared release vocabulary",
     "Round 312 - the exchange-rate shim: global door, scoped lifecycle, gates",
-    "Round 313 - the six KDS-device doors"
+    "Round 313 - the six KDS-device doors",
+    "Round 314 - three 0% shims ported: audit, categories, product variants"
    ],
    "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

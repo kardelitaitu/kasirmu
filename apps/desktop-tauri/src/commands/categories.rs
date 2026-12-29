@@ -108,3 +108,7 @@ pub async fn delete_category_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "categories_tests.rs"]
+mod tests;

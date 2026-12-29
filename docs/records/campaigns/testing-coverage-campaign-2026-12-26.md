@@ -17119,3 +17119,32 @@ Four cases. The fixture resolves the SESSION STORE (not the global db): it opens
 apps/desktop-tauri/src/commands/kds_device.rs 0/73 (0.0%) -> 67/73 (91.8%), 4/4 green. The six dark lines are the per-door decorator/signature lines 25, 39, 52, 69, 87, 105. Report /Volumes/External/kasirmu-tmp/kds49.json.
 
 Commit: test(coverage): drive the six KDS-device doors.
+
+## Round 314 - three 0% shims ported: audit, categories, product variants
+
+Goal round 51. Three command shims were still 0% after the singles: audit.rs 71 lines, categories.rs 50, product_variants.rs 60. All three had tablet suites (audit_tests, categories_tests, product_variants_tests) and none had a desktop mount.
+
+### What landed
+
+- audit.rs 0/71 -> 65/71 (91.5%), 19/19 green.
+- categories.rs 0/50 -> 46/50 (92.0%), 10/10 green.
+- product_variants.rs 0/60 -> 55/60 (91.7%), 23/23 green.
+
+The three dark lines left in each file are the #[tauri::command] decorators - the mock runtime cannot execute an attribute macro.
+
+Port adaptations:
+1. AUDIT: two tablet cases assert a Free-tier Premium refusal, which the DESKTOP dev promotion turns into an allowed read. They were rewritten to pin BOTH directions against the build's own policy (testing::seeded_row_reaches_a_paid_tier()): a served page proves the upgrade ran, a PermissionDenied naming Premium proves it did not. Added mark_audit_reviewed_scoped, which the tablet suite never drove: checkpoint fields (store_id default, reviewer user, high-water id and timestamp, server-issued reviewed_at), a lite session refused, an unknown session InvalidSession.
+2. CATEGORIES: the tablet suite drives create/list only. Added the update/delete lifecycle against a real store-a (create, update name/colour/icon, run_list_categories adapter read-back, delete with affected_products 0 and the row gone) plus the lite gates on both write doors and an InvalidSession case.
+3. PRODUCT VARIANTS: the desktop doors take the PAYLOAD FIRST and the session token SECOND, the reverse of the tablet's argument order, so every call had to be swapped. The identical String types on both sides mean the compiler never catches a missed swap for the list/get/delete doors - it only caught the create/update ones on type mismatch.
+
+### Traps
+
+- Rewriting the same call order twice (an earlier partial swap plus a second regex pass) silently undid the first swap: a token-first argument position must be normalized from the FIRST argument being a known token variable (t, v, VA_TOKEN), not from "is an identifier".
+- audit tests seed the provisioned baseline and default roles, so role-lite/user-lite can be inserted into the already-built app's global db through state.db.lock().await; a StoreDatabaseManager pointed at a tempdir supplies the store db the mark door writes its checkpoint into.
+- MarkAuditReviewedArgs derives no Clone in foundation: build it through a closure in a test that needs it more than once.
+
+### Measured
+
+Reports /Volumes/External/kasirmu-tmp/three50.json (before) and three50b.json (after).
+
+Commit: test(coverage): port the audit, category and product-variant door suites.
