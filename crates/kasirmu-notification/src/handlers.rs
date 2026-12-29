@@ -137,35 +137,55 @@ pub const DEDUPE_WINDOW: Duration = Duration::from_secs(600);
 /// and payment-receipt handlers on the same sale both still send.
 #[derive(Debug, Default)]
 struct EventDedupe {
-    seen: Mutex<VecDeque<(String, Instant)>>,
+    state: Mutex<DedupeState>,
+}
+
+#[derive(Debug, Default)]
+struct DedupeState {
+    seen: VecDeque<(String, Instant, u64)>,
+    next_claim: u64,
 }
 
 impl EventDedupe {
-    /// Claim `key`; `false` means this handler already claimed it
-    /// inside the window and the delivery is a duplicate.
-    fn claim(&self, key: &str) -> bool {
+    /// Claim `key`; `None` means this handler already claimed it
+    /// inside the window and the delivery is a duplicate. The
+    /// returned token identifies this claim for [`Self::release`].
+    fn claim(&self, key: &str) -> Option<u64> {
         self.claim_at(key, Instant::now())
     }
 
-    fn claim_at(&self, key: &str, now: Instant) -> bool {
+    fn claim_at(&self, key: &str, now: Instant) -> Option<u64> {
         // INVARIANT: lock poison is a bug in this crate, not input.
-        let mut seen = self.seen.lock().unwrap();
-        seen.retain(|(_, at)| now.duration_since(*at) < DEDUPE_WINDOW);
-        if seen.iter().any(|(k, _)| k == key) {
-            return false;
+        let mut state = self.state.lock().unwrap();
+        state
+            .seen
+            .retain(|(_, at, _)| now.duration_since(*at) < DEDUPE_WINDOW);
+        if state.seen.iter().any(|(k, _, _)| k == key) {
+            return None;
         }
-        seen.push_back((key.to_string(), now));
-        while seen.len() > DEDUPE_CAPACITY {
-            seen.pop_front();
+        state.next_claim += 1;
+        let claim = state.next_claim;
+        state.seen.push_back((key.to_string(), now, claim));
+        while state.seen.len() > DEDUPE_CAPACITY {
+            state.seen.pop_front();
         }
-        true
+        Some(claim)
     }
 
-    /// Release a claim whose send failed or was not accepted, so a
-    /// redelivery can retry instead of being suppressed forever.
-    fn release(&self, key: &str) {
+    /// Release the claim identified by `claim` whose send failed or
+    /// was not accepted, so a redelivery can retry instead of being
+    /// suppressed forever. Token-scoped: a send that outlives its
+    /// claim (window expiry or capacity eviction, then a redelivery
+    /// re-claims the key) must not delete the newer claim when it
+    /// finally fails, or a third delivery would duplicate the
+    /// message the redelivery already sent.
+    fn release(&self, key: &str, claim: u64) {
         // INVARIANT: lock poison is a bug in this crate, not input.
-        self.seen.lock().unwrap().retain(|(k, _)| k != key);
+        self.state
+            .lock()
+            .unwrap()
+            .seen
+            .retain(|(k, _, c)| !(k == key && *c == claim));
     }
 }
 
@@ -378,10 +398,10 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             event.currency,
             event.line_items.len()
         );
-        if !self.dedupe.claim(&key) {
+        let Some(claim) = self.dedupe.claim(&key) else {
             info!(sale_id = %event.sale_id, "duplicate sale event; order confirmation already sent");
             return Ok(());
-        }
+        };
         let dedupe = Arc::clone(&self.dedupe);
         let client = Arc::clone(&self.client);
         let total = event.total_minor;
@@ -411,12 +431,12 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             {
                 Ok(status) => {
                     if !status.accepted {
-                        dedupe.release(&key);
+                        dedupe.release(&key, claim);
                     }
                     log_send_outcome(&format!("order_confirmation sale={sale_id}"), &status)
                 }
                 Err(e) => {
-                    dedupe.release(&key);
+                    dedupe.release(&key, claim);
                     error!(
                         sale_id = %sale_id,
                         error = %e,
@@ -429,7 +449,7 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             // The send was dropped (queue full / no runtime) and will
             // never run: release the claim so redelivery can retry
             // instead of being suppressed for the dedupe window.
-            self.dedupe.release(&release_key);
+            self.dedupe.release(&release_key, claim);
         }
 
         Ok(())
@@ -511,10 +531,10 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             "stock\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
             event.sku, event.delta, event.new_qty, event.reason, self.threshold
         );
-        if !self.dedupe.claim(&key) {
+        let Some(claim) = self.dedupe.claim(&key) else {
             info!(sku = %event.sku, "duplicate stock event; low-stock alert already sent");
             return Ok(());
-        }
+        };
         let dedupe = Arc::clone(&self.dedupe);
         let client = Arc::clone(&self.client);
         let sku = event.sku.clone();
@@ -550,12 +570,12 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             {
                 Ok(status) => {
                     if !status.accepted {
-                        dedupe.release(&key);
+                        dedupe.release(&key, claim);
                     }
                     log_send_outcome(&format!("low_stock_alert sku={sku} qty={new_qty}"), &status)
                 }
                 Err(e) => {
-                    dedupe.release(&key);
+                    dedupe.release(&key, claim);
                     error!(
                         sku = %sku,
                         error = %e,
@@ -568,7 +588,7 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             // The send was dropped (queue full / no runtime) and will
             // never run: release the claim so redelivery can retry
             // instead of being suppressed for the dedupe window.
-            self.dedupe.release(&release_key);
+            self.dedupe.release(&release_key, claim);
         }
 
         Ok(())
@@ -628,10 +648,10 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             "receipt\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}",
             event.sale_id, event.total_minor, event.currency
         );
-        if !self.dedupe.claim(&key) {
+        let Some(claim) = self.dedupe.claim(&key) else {
             info!(sale_id = %event.sale_id, "duplicate sale event; payment receipt already sent");
             return Ok(());
-        }
+        };
         let dedupe = Arc::clone(&self.dedupe);
         let client = Arc::clone(&self.client);
         let sale_id = event.sale_id.clone();
@@ -659,12 +679,12 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             {
                 Ok(status) => {
                     if !status.accepted {
-                        dedupe.release(&key);
+                        dedupe.release(&key, claim);
                     }
                     log_send_outcome(&format!("payment_receipt sale={sale_id}"), &status)
                 }
                 Err(e) => {
-                    dedupe.release(&key);
+                    dedupe.release(&key, claim);
                     error!(
                         sale_id = %sale_id,
                         error = %e,
@@ -677,7 +697,7 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             // The send was dropped (queue full / no runtime) and will
             // never run: release the claim so redelivery can retry
             // instead of being suppressed for the dedupe window.
-            self.dedupe.release(&release_key);
+            self.dedupe.release(&release_key, claim);
         }
 
         Ok(())

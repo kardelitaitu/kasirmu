@@ -956,14 +956,28 @@ async fn not_accepted_send_releases_dedupe_claim_for_all_handlers() {
 fn dedupe_claim_expires_at_window_boundary() {
     let dedupe = EventDedupe::default();
     let t0 = Instant::now();
-    assert!(dedupe.claim_at("key", t0));
-    assert!(!dedupe.claim_at("key", t0 + DEDUPE_WINDOW - Duration::from_secs(1)));
+    assert!(dedupe.claim_at("key", t0).is_some());
+    assert!(
+        dedupe
+            .claim_at("key", t0 + DEDUPE_WINDOW - Duration::from_secs(1))
+            .is_none()
+    );
     // At the boundary the fingerprint has expired: a genuinely
     // repeated identical event alerts again.
-    assert!(dedupe.claim_at("key", t0 + DEDUPE_WINDOW));
-    assert!(!dedupe.claim_at("key", t0 + DEDUPE_WINDOW + Duration::from_secs(1)));
-    dedupe.release("key");
-    assert!(dedupe.claim_at("key", t0 + DEDUPE_WINDOW + Duration::from_secs(1)));
+    let claim = dedupe
+        .claim_at("key", t0 + DEDUPE_WINDOW)
+        .expect("expired claim re-claims");
+    assert!(
+        dedupe
+            .claim_at("key", t0 + DEDUPE_WINDOW + Duration::from_secs(1))
+            .is_none()
+    );
+    dedupe.release("key", claim);
+    assert!(
+        dedupe
+            .claim_at("key", t0 + DEDUPE_WINDOW + Duration::from_secs(1))
+            .is_some()
+    );
 }
 
 #[test]
@@ -971,14 +985,14 @@ fn dedupe_capacity_evicts_oldest_claim_first() {
     let dedupe = EventDedupe::default();
     let t0 = Instant::now();
     for i in 0..DEDUPE_CAPACITY {
-        assert!(dedupe.claim_at(&format!("key-{i}"), t0));
+        assert!(dedupe.claim_at(&format!("key-{i}"), t0).is_some());
     }
-    assert!(!dedupe.claim_at("key-0", t0));
+    assert!(dedupe.claim_at("key-0", t0).is_none());
     // One past capacity evicts the oldest claim, not a recent one.
-    assert!(dedupe.claim_at("key-overflow", t0));
-    assert!(dedupe.claim_at("key-0", t0));
-    assert!(!dedupe.claim_at("key-2", t0));
-    assert!(!dedupe.claim_at("key-overflow", t0));
+    assert!(dedupe.claim_at("key-overflow", t0).is_some());
+    assert!(dedupe.claim_at("key-0", t0).is_some());
+    assert!(dedupe.claim_at("key-2", t0).is_none());
+    assert!(dedupe.claim_at("key-overflow", t0).is_none());
 }
 
 #[tokio::test]
@@ -1292,4 +1306,28 @@ async fn duplicate_is_suppressed_while_first_send_is_in_flight() {
     limiter.semaphore.add_permits(1);
     wait_queued(&limiter, 0).await;
     assert_eq!(client.attempt_count(), 1);
+}
+
+#[test]
+fn stale_release_must_not_clobber_a_newer_claim() {
+    // A send can outlive its dedupe claim: the window expires (or
+    // capacity evicts the fingerprint), a redelivery claims the key
+    // again and sends, and only then does the first send fail and
+    // release. Releasing by key alone would delete the newer claim
+    // and let a third delivery duplicate the message.
+    let dedupe = EventDedupe::default();
+    let t0 = Instant::now();
+    let stale = dedupe.claim_at("key", t0).expect("first claim");
+    let newer = dedupe
+        .claim_at("key", t0 + DEDUPE_WINDOW)
+        .expect("re-claim after expiry");
+    assert_ne!(stale, newer);
+    dedupe.release("key", stale);
+    assert!(
+        dedupe.claim_at("key", t0 + DEDUPE_WINDOW).is_none(),
+        "stale release deleted the newer claim"
+    );
+    // The newer claim's own release still frees the key.
+    dedupe.release("key", newer);
+    assert!(dedupe.claim_at("key", t0 + DEDUPE_WINDOW).is_some());
 }
