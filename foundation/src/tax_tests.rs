@@ -543,3 +543,24 @@ fn truncate_divide_never_refuses_near_i64_max() {
         Some(-4_611_686_018_427_387_904)
     );
 }
+
+#[test]
+fn tax_rate_default_and_inclusive_compose_in_either_order() {
+    // The two flags are independent: marking a rate the store default
+    // must not clear tax-inclusive pricing, and marking it inclusive
+    // must not clear the default. Clearing inclusive here would flip
+    // checkout from extracting tax out of the displayed price to
+    // adding it on top, overstating every total priced on the rate.
+    // The existing single-flag tests start from both-false, so a
+    // builder that resets the other flag survives them; only the
+    // composed orders expose it.
+    let inclusive_first = TaxRate::new("VAT", 1100).with_inclusive().with_default();
+    assert!(inclusive_first.is_default);
+    assert!(inclusive_first.is_inclusive);
+    assert_eq!(inclusive_first.rate_bps, 1100);
+
+    let default_first = TaxRate::new("VAT", 1100).with_default().with_inclusive();
+    assert!(default_first.is_default);
+    assert!(default_first.is_inclusive);
+    assert_eq!(default_first.rate_bps, 1100);
+}
