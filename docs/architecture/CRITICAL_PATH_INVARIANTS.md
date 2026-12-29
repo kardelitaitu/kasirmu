@@ -160,6 +160,7 @@ is promised.
 - `platform/sync/tests/convergence_replay.rs` — `replaying_every_item_a_second_time_changes_nothing`
 - `platform/sync/src/conflict_proptests.rs` — `sale_resolution_is_symmetric_in_outcome_rank` and `version_resolution_is_symmetric_in_outcome_version` (property: swapping the arguments cannot change the surviving rank)
 - `platform/sync/src/conflict_proptests.rs` — `a_more_advanced_status_always_wins_over_a_less_advanced_one` (a completed sale is never reverted by a stale `active` copy)
+- `platform/sync/src/crdt/version_vector_proptests.rs` — zero counters are absent from the representation: deserialisation normalises explicit `{"a":0}` entries away and `record(terminal, 0)` is a no-op, so causally identical vectors are equal, serialise identically, and present the same terminal-key set to the cloud LWW tie-break; a no-event entry cannot flip the winner
 - `platform/sync/src/crdt/lamport_tests.rs:50` — `tie_break_is_deterministic_across_argument_order`, and `:62` — `ordering_is_transitive_over_a_scrambled_set` (the two order-independence properties; no test named "commutativity" exists)
 
 **Two ways this is NOT stronger than it reads**, stated so nobody over-trusts it:

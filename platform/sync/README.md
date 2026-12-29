@@ -123,6 +123,16 @@ as an unknown action. The conflict resolver likewise refuses a tenant
 mismatch on its own, so no strategy can let a foreign item win or merge
 its delta into a winner stamped with the local tenant.
 
+The same preserve-and-quarantine shape covers the server item's stamp:
+`apply_push_conflict` gates `created_at` before dispatch, whichever
+strategy would have decided. A stamp that is not a producer timestamp
+(garbage, empty, month-99 spellings) or lies beyond the 24h future bound
+(`OZ_SYNC_MAX_FUTURE_SKEW_HOURS`) never resolves — the local item stays
+pending and the server item dead-letters on first failure with its payload
+retained, recoverable by operator requeue once the producer clock or
+tolerance is fixed. A far-future local stamp is deliberately ungated; it
+is this terminal's own clock.
+
 A remote-won conflict winner is receipt-checked before it applies, exactly
 as on the pull lane: if the winner's item id or effect key is already in
 `sync_applied_items` — pulled earlier under another item id, or the same
