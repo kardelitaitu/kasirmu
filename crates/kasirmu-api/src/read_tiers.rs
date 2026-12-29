@@ -10,8 +10,9 @@
 //! multi-tenant mount its non-GETs are refused (ADR-75).
 //!
 //! Presets are named key lists used at mint time: terminal client-credential
-//! tokens bind the `terminal` preset unconditionally; admin-key mints
-//! accept an optional `read_preset` or `read_permissions` field.
+//! tokens bind the `terminal` preset unconditionally; admin-key mints and
+//! named API keys accept a preset name (see [`PRESET_NAMES`]) or an
+//! explicit permission list.
 
 use axum::{
     Json,
@@ -414,6 +415,57 @@ pub const DASHBOARD_PRESET: &[&str] = &[
 /// `audit` preset — auditor/accountant reads.
 pub const AUDIT_PRESET: &[&str] = &["audit:view", "reports:view"];
 
+/// `accounting` preset — sales/refunds/stock/daily reads for an
+/// accounting sync (ADR-87 D8). PII-BEARING: `sales:view` opens the
+/// sales and refunds lists (customer references, cashier free text),
+/// so this preset is labelled PII wherever it is offered and is
+/// never a default.
+pub const ACCOUNTING_PRESET: &[&str] = &["sales:view", "inventory:view", "reports:view"];
+
+/// `inventory-sync` preset — read the catalogue and per-location
+/// stock, adjust stock levels. No sales data, no catalogue writes.
+pub const INVENTORY_SYNC_PRESET: &[&str] = &["products:read", "inventory:view", "inventory:adjust"];
+
+/// `catalog-sync` preset — read and create products, read reference
+/// data, push product images. `reference:write` is deliberately in
+/// no preset (ADR-87 D7/D8): tax/exchange-rate writes need an
+/// explicit grant.
+pub const CATALOG_SYNC_PRESET: &[&str] = &[
+    "products:read",
+    "products:create",
+    "categories:read",
+    "reference:read",
+    "products:upload_images",
+];
+
+/// `ecommerce-sync` preset — catalogue/stock sync plus sale-status
+/// flips for an order-push integration. Deliberately WITHOUT
+/// `sales:view` (ADR-87 D8), so the credential cannot bulk-read
+/// customer data, and without `sales:process` /
+/// `sales:override_price`: booking sales at client-supplied prices
+/// needs that explicit pair granted on top of this preset.
+pub const ECOMMERCE_SYNC_PRESET: &[&str] = &[
+    "products:read",
+    "inventory:view",
+    "inventory:adjust",
+    "products:create",
+    "sales:status_update",
+];
+
+/// Every preset name the mint doors accept, in offer order: the
+/// three read presets, then the four ADR-87 D8 integration presets.
+/// One list for every door (token mint, named API keys, desktop IPC)
+/// so a preset cannot exist at one door and be unknown at another.
+pub const PRESET_NAMES: [&str; 7] = [
+    "terminal",
+    "dashboard",
+    "audit",
+    "accounting",
+    "inventory-sync",
+    "catalog-sync",
+    "ecommerce-sync",
+];
+
 /// Pending-read exceptions to the mint allowlist (ADR-87 D8): read
 /// keys the `dashboard`/`audit` presets already carry whose routes
 /// land in Phase 1 (sales/refunds/stock/daily reads), so explicit
@@ -465,6 +517,10 @@ pub fn resolve_preset(name: &str) -> Option<&'static [&'static str]> {
         "terminal" => Some(TERMINAL_PRESET),
         "dashboard" => Some(DASHBOARD_PRESET),
         "audit" => Some(AUDIT_PRESET),
+        "accounting" => Some(ACCOUNTING_PRESET),
+        "inventory-sync" => Some(INVENTORY_SYNC_PRESET),
+        "catalog-sync" => Some(CATALOG_SYNC_PRESET),
+        "ecommerce-sync" => Some(ECOMMERCE_SYNC_PRESET),
         _ => None,
     }
 }

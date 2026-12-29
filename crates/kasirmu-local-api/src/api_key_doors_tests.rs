@@ -79,7 +79,7 @@ fn create_refuses_both_neither_unknown_preset_and_ungrantable_key() {
             false,
         ),
         create(&global, "store-1", None, None, false),
-        create(&global, "store-1", Some("accounting"), None, false),
+        create(&global, "store-1", Some("superuser"), None, false),
         create(
             &global,
             "store-1",
@@ -219,4 +219,38 @@ fn created_dto_debug_redacts_plaintext() {
     let created = create(&global, "store-1", Some("audit"), None, false).unwrap();
     let debug = format!("{created:?}");
     assert!(!debug.contains(&created.plaintext), "{debug}");
+}
+
+/// ADR-87 D8/D9: the key door accepts all seven presets, including
+/// the PII-bearing `accounting` preset with its exact key list —
+/// before slice 5B naming it was refused as unknown.
+#[test]
+fn create_accepts_every_preset_including_accounting() {
+    let global = kasirmu_core::migrations::fresh_db();
+    for name in [
+        "terminal",
+        "dashboard",
+        "audit",
+        "accounting",
+        "inventory-sync",
+        "catalog-sync",
+        "ecommerce-sync",
+    ] {
+        let created = create(&global, "store-1", Some(name), None, false)
+            .unwrap_or_else(|e| panic!("preset {name} must create a key: {e}"));
+        assert_eq!(
+            created.key.permissions,
+            kasirmu_api::read_tiers::resolve_preset(name)
+                .unwrap()
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+            "preset {name}"
+        );
+    }
+    let accounting = create(&global, "store-1", Some("accounting"), None, false).unwrap();
+    assert_eq!(
+        accounting.key.permissions,
+        ["sales:view", "inventory:view", "reports:view"]
+    );
 }

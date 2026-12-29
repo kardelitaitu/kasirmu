@@ -67,7 +67,9 @@ export const mintLocalApiTokenScoped = (
 
 /**
  * Mint a named API key bound to one store (ADR-87 D4, IPC-only).
- * Exactly one of `preset` ('terminal' | 'dashboard' | 'audit') or an
+ * Exactly one of `preset` (a PRESET_NAMES entry: 'terminal',
+ * 'dashboard', 'audit', 'accounting' — PII-bearing —,
+ * 'inventory-sync', 'catalog-sync', 'ecommerce-sync') or an
  * explicit `permissions` list; expiry defaults to 365 days unless
  * `neverExpires`. The plaintext comes back exactly once.
  */

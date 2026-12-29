@@ -198,7 +198,15 @@ fn validate_keys_names_only_the_rejected_entries() {
 /// pending-read keys included).
 #[test]
 fn validate_keys_accepts_every_preset_key_list() {
-    for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+    for preset in [
+        TERMINAL_PRESET,
+        DASHBOARD_PRESET,
+        AUDIT_PRESET,
+        ACCOUNTING_PRESET,
+        INVENTORY_SYNC_PRESET,
+        CATALOG_SYNC_PRESET,
+        ECOMMERCE_SYNC_PRESET,
+    ] {
         let owned: Vec<String> = preset.iter().map(|k| k.to_string()).collect();
         assert!(
             validate_keys(&owned).is_ok(),
@@ -746,7 +754,8 @@ fn preset_keys_that_gate_no_route_are_pinned_explicitly() {
     const NOT_YET_ROUTED: &[&str] = &["analytics:view", "audit:view"];
 
     let mut dead: Vec<&str> = Vec::new();
-    for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+    for name in PRESET_NAMES {
+        let preset = resolve_preset(name).unwrap();
         for key in preset {
             if READ_KEY_MAP.iter().any(|e| e.key == *key) {
                 continue;
@@ -1528,7 +1537,8 @@ fn every_mutating_route_is_classified() {
             kasirmu_core::permission_registry::is_registered(key),
             "never-grantable list names unregistered key {key} — update the list"
         );
-        for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+        for name in PRESET_NAMES {
+            let preset = resolve_preset(name).unwrap();
             assert!(
                 !preset.contains(key),
                 "preset {preset:?} carries never-grantable key {key}"
@@ -1553,21 +1563,113 @@ fn every_mutating_route_is_classified() {
             "pending-read exception {key} is routed now — remove the exception"
         );
         assert!(
-            [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET]
+            PRESET_NAMES
                 .iter()
-                .any(|preset| preset.contains(key)),
+                .any(|name| resolve_preset(name).unwrap().contains(key)),
             "pending-read exception {key} is carried by no preset — remove it"
         );
     }
     // Every preset key passes the same mint validation an explicit
     // list faces — one allowlist, graded here against the presets so
     // explicit mint can never be stricter than preset mint.
-    for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+    for name in PRESET_NAMES {
+        let preset = resolve_preset(name).unwrap();
         for key in preset {
             assert!(
                 validate_keys(&[key.to_string()]).is_ok(),
                 "preset {preset:?} key {key} is outside the mint allowlist \
                  (read map + grantable writes + named pending-read exceptions)"
+            );
+        }
+    }
+}
+
+// ── Integration presets (ADR-87 D8, slice 5B) ───────────────────────
+
+/// Exact contents of the four integration presets. `accounting` is
+/// PII-bearing (sales/refunds reads); `ecommerce-sync` deliberately
+/// lacks `sales:view` so an order-push credential cannot bulk-read
+/// customer data, and carries neither half of the order-push pair
+/// (`sales:process` + `sales:override_price` need an explicit grant).
+#[test]
+fn integration_presets_have_exact_contents() {
+    assert_eq!(
+        resolve_preset("accounting"),
+        Some(&["sales:view", "inventory:view", "reports:view"][..])
+    );
+    assert_eq!(
+        resolve_preset("inventory-sync"),
+        Some(&["products:read", "inventory:view", "inventory:adjust"][..])
+    );
+    assert_eq!(
+        resolve_preset("catalog-sync"),
+        Some(
+            &[
+                "products:read",
+                "products:create",
+                "categories:read",
+                "reference:read",
+                "products:upload_images",
+            ][..]
+        )
+    );
+    assert_eq!(
+        resolve_preset("ecommerce-sync"),
+        Some(
+            &[
+                "products:read",
+                "inventory:view",
+                "inventory:adjust",
+                "products:create",
+                "sales:status_update",
+            ][..]
+        )
+    );
+    let ecommerce = resolve_preset("ecommerce-sync").unwrap();
+    for absent in ["sales:view", "sales:process", "sales:override_price"] {
+        assert!(
+            !ecommerce.contains(&absent),
+            "ecommerce-sync must not carry {absent} (ADR-87 D8)"
+        );
+    }
+}
+
+/// Every preset the mint doors name — the three read presets and the
+/// four integration presets — resolves and passes the same mint
+/// allowlist an explicit list faces; and the keys ruled into no
+/// integration preset (`reference:write` is explicit-grant only,
+/// `sales:override_price` pairs only with an explicit
+/// `sales:process`, `topology:write` is never an API scope) appear
+/// in none of them.
+#[test]
+fn every_named_preset_is_mint_allowlisted() {
+    for name in [
+        "terminal",
+        "dashboard",
+        "audit",
+        "accounting",
+        "inventory-sync",
+        "catalog-sync",
+        "ecommerce-sync",
+    ] {
+        let keys = resolve_preset(name).unwrap_or_else(|| panic!("preset {name} must resolve"));
+        let owned: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        assert!(
+            validate_keys(&owned).is_ok(),
+            "preset {name} {keys:?} must pass mint validation"
+        );
+    }
+    for name in [
+        "accounting",
+        "inventory-sync",
+        "catalog-sync",
+        "ecommerce-sync",
+    ] {
+        let keys = resolve_preset(name).unwrap();
+        for forbidden in ["reference:write", "sales:override_price", "topology:write"] {
+            assert!(
+                !keys.contains(&forbidden),
+                "integration preset {name} must not carry {forbidden}"
             );
         }
     }

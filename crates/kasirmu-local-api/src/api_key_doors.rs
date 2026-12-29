@@ -36,11 +36,12 @@ pub const ACTION_KEY_REVOKE: &str = "local_api.key.revoke";
 /// Audit action for store-scoped revoke-all.
 pub const ACTION_KEY_REVOKE_ALL: &str = "local_api.key.revoke_all";
 
-/// Presets the key door accepts today. Integration presets
-/// (accounting/inventory-sync/catalog-sync/ecommerce-sync) are
-/// ADR-87 Phase 2 and join this list when they land — naming one
-/// now is refused, not silently mapped.
-const KEY_PRESETS: [&str; 3] = ["terminal", "dashboard", "audit"];
+/// Presets the key door accepts: every name in
+/// [`kasirmu_api::read_tiers::PRESET_NAMES`] — the three read
+/// presets plus the four ADR-87 D8 integration presets
+/// (`accounting` is PII-bearing). Derived, not restated, so the key
+/// door and the token mint can never disagree on the vocabulary.
+const KEY_PRESETS: [&str; 7] = kasirmu_api::read_tiers::PRESET_NAMES;
 
 /// Why a key-door operation was refused or failed. `Invalid` is
 /// the caller's argument (mapped to the IPC `Invalid` kind);
