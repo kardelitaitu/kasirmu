@@ -1602,3 +1602,75 @@ fn subtract_refunds_refuses_overflowing_margin_delta() {
         other => panic!("expected a validation refusal, got {other:?}"),
     }
 }
+
+/// Rows are documented as sorted by total revenue descending, and that
+/// revenue is the NET figure after refund netting: a product whose
+/// refunds drop it below another product must move below it, or the
+/// sheet (and any top-N read of it) ranks refunded money as sold.
+#[test]
+fn menu_engineering_orders_rows_by_net_revenue_after_refund_netting() {
+    let conn = fresh();
+    seed_product(&conn, "NET-A", 1000, 300);
+    seed_product(&conn, "NET-B", 1000, 300);
+    let sale_a = complete_sale(&conn, "NET-A", 10, 1000);
+    complete_sale(&conn, "NET-B", 5, 1000);
+    let line_a: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            params![sale_a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by) \
+         VALUES ('rf-net-order', ?1, 9000, 'USD', 'damaged', 'u1')",
+        params![sale_a],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) \
+         VALUES ('rfl-net-order', 'rf-net-order', ?1, 'NET-A', 9, 1000, 9000, 'USD')",
+        params![line_a],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    let skus: Vec<&str> = result.rows.iter().map(|r| r.sku.as_str()).collect();
+    assert_eq!(
+        skus,
+        ["NET-B", "NET-A"],
+        "net revenue 5000 must rank above net revenue 1000: {:?}",
+        result
+            .rows
+            .iter()
+            .map(|r| (r.sku.as_str(), r.total_revenue_minor))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Equal-revenue rows must come out in one deterministic order (sku,
+/// then product id, then currency), not in hash-map iteration order:
+/// the same day queried twice must print the same sheet.
+#[test]
+fn merge_same_product_rows_orders_revenue_ties_deterministically() {
+    let rows: Vec<MenuEngineeringRow> = [
+        "TIE-H", "TIE-A", "TIE-F", "TIE-C", "TIE-G", "TIE-B", "TIE-E", "TIE-D",
+    ]
+    .iter()
+    .map(|sku| {
+        let mut row = merge_probe_row(1, 100, 1000);
+        row.product_id = format!("id-{sku}");
+        row.sku = (*sku).to_string();
+        row
+    })
+    .collect();
+
+    let merged = merge_same_product_rows(rows).unwrap();
+    let skus: Vec<&str> = merged.iter().map(|r| r.sku.as_str()).collect();
+    assert_eq!(
+        skus,
+        [
+            "TIE-A", "TIE-B", "TIE-C", "TIE-D", "TIE-E", "TIE-F", "TIE-G", "TIE-H"
+        ]
+    );
+}
