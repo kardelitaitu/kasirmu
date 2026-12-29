@@ -228,3 +228,52 @@ fn malformed_language_code_is_refused() {
     }
     validate_template_request("order_confirmed", &[], None).unwrap();
 }
+
+/// Mutation pins (2026-12-29 slice): three validation boundaries
+/// survived manual mutation — a zero currency amount refused
+/// (`<= 0`), uppercase template names allowed, and tab characters
+/// allowed in template text parameters. Meta template names are
+/// lowercase/digits/underscore only, and template parameters may
+/// carry neither newlines nor tabs; a zero-total sale is still a
+/// legitimate currency parameter.
+#[test]
+fn template_request_validation_boundaries_are_exact() {
+    // Zero amount is legitimate; only negative amounts refuse.
+    validate_template_request(
+        "order_confirmed",
+        &[TemplateParameter::currency("IDR", 0)],
+        Some("id"),
+    )
+    .expect("zero currency amount must be accepted");
+
+    // Uppercase (and hyphenated) template names refuse locally.
+    for name in ["Order_Confirmed", "order-confirmed", "order confirmed"] {
+        let err = validate_template_request(name, &[], Some("id")).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "{name:?}: {err:?}"
+        );
+    }
+    validate_template_request("order_confirmed_2", &[], Some("id"))
+        .expect("lowercase/digit/underscore name must be accepted");
+
+    // Tab is refused exactly like newline in a text parameter.
+    for text in ["a\tb", "a\nb"] {
+        let err = validate_template_request(
+            "order_confirmed",
+            &[TemplateParameter::text(text)],
+            Some("id"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "{text:?}: {err:?}"
+        );
+    }
+    validate_template_request(
+        "order_confirmed",
+        &[TemplateParameter::text("a b")],
+        Some("id"),
+    )
+    .expect("plain spaced text must be accepted");
+}

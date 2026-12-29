@@ -1331,3 +1331,100 @@ fn stale_release_must_not_clobber_a_newer_claim() {
     dedupe.release("key", newer);
     assert!(dedupe.claim_at("key", t0 + DEDUPE_WINDOW).is_some());
 }
+
+/// Mutation pins (2026-12-29 slice): the order-confirmation send used
+/// to be asserted only by template name and recipient, so swapping
+/// the language to "en" or rendering the sale total as the item
+/// count both survived the suite. A padded configured phone must
+/// also reach the client trimmed, or strict E.164 validation in
+/// the real client refuses every confirmation.
+#[tokio::test]
+async fn order_confirmation_params_language_and_padded_phone_are_exact() {
+    let mock = Arc::new(MockNotificationClient::new());
+    let handler = order_handler(mock.clone(), Some("  +6281234567890  "));
+    let mut event = sale_event("sale-exact-1", 12_345);
+    event.line_items = vec![
+        SaleCompletedLine {
+            sku: "COFFEE".into(),
+            qty: 1,
+            unit_price_minor: 6_000,
+            tax_minor: 0,
+            tax_rate_id: None,
+        },
+        SaleCompletedLine {
+            sku: "TEA".into(),
+            qty: 1,
+            unit_price_minor: 6_345,
+            tax_minor: 0,
+            tax_rate_id: None,
+        },
+    ];
+
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+
+    let msgs = mock.sent_messages();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].to, "+6281234567890", "configured phone is trimmed");
+    assert_eq!(msgs[0].language.as_deref(), Some("id"));
+    let params: serde_json::Value = serde_json::from_str(&msgs[0].parameters_json).unwrap();
+    assert_eq!(params[0]["text"], "#sale-exact-1");
+    assert_eq!(params[1]["text"], "2 item(s)", "item count, not the total");
+    assert_eq!(params[2]["type"], "currency");
+    assert_eq!(params[2]["currency_code"], "IDR");
+    assert_eq!(params[2]["amount_1000"], 12_345_000);
+}
+
+/// Mutation pins: swapping qty/threshold in the rendered alert text
+/// and sending to the untrimmed manager phone both survived; the
+/// language was likewise unasserted for this handler.
+#[tokio::test]
+async fn stock_low_alert_params_language_and_padded_phone_are_exact() {
+    let mock = Arc::new(MockNotificationClient::new());
+    let handler = stock_handler(mock.clone(), 5, "  +6289876543210  ");
+    let event = StockAdjusted {
+        sku: "COFFEE".into(),
+        delta: -2,
+        new_qty: 3,
+        reason: "sale".into(),
+    };
+
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+
+    let msgs = mock.sent_messages();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].to, "+6289876543210", "manager phone is trimmed");
+    assert_eq!(msgs[0].language.as_deref(), Some("id"));
+    let params: serde_json::Value = serde_json::from_str(&msgs[0].parameters_json).unwrap();
+    assert_eq!(params[0]["text"], "COFFEE");
+    assert_eq!(params[1]["text"], "3 remaining (threshold: 5)");
+    assert_eq!(params[2]["text"], "sale");
+    assert_eq!(params[3]["text"], "Low Stock");
+}
+
+/// Mutation pins: sending the receipt to the untrimmed configured
+/// phone survived (a padded config value would then be refused by
+/// strict E.164 validation in the real client and no receipt would
+/// ever arrive); language and currency amount were unasserted.
+#[tokio::test]
+async fn payment_receipt_params_language_and_padded_phone_are_exact() {
+    let mock = Arc::new(MockNotificationClient::new());
+    let handler = receipt_handler(mock.clone(), "  +6281234567890  ");
+
+    handler
+        .handle(&sale_event("sale-receipt-1", 50_000))
+        .unwrap();
+    wait_for_messages(&mock, 1).await;
+
+    let msgs = mock.sent_messages();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].to, "+6281234567890", "recipient phone is trimmed");
+    assert_eq!(msgs[0].template_name, "payment_receipt");
+    assert_eq!(msgs[0].language.as_deref(), Some("id"));
+    let params: serde_json::Value = serde_json::from_str(&msgs[0].parameters_json).unwrap();
+    assert_eq!(params[0]["text"], "#sale-receipt-1");
+    assert_eq!(params[1]["type"], "currency");
+    assert_eq!(params[1]["currency_code"], "IDR");
+    assert_eq!(params[1]["amount_1000"], 50_000_000);
+}

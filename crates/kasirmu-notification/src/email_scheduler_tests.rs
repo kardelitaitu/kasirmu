@@ -1349,3 +1349,47 @@ async fn scheduler_loop_polls_every_sixty_seconds_and_repeats() {
 
     handle.abort();
 }
+
+/// Mutation pin (2026-12-29 slice): swapping the multipart parts
+/// (HTML before plain text) survived — the captured mail was only
+/// asserted to contain both bodies. In multipart/alternative the
+/// LAST part is the preferred rendering, so plain text must come
+/// first and HTML last or mail clients show the text part and the
+/// HTML report is effectively lost.
+#[tokio::test]
+async fn send_email_via_smtp_multipart_orders_text_before_html() {
+    let stub = SmtpStub::start();
+    let recipients = parse_recipients(&["owner@example.com".to_string()]).unwrap();
+
+    let sent = send_email_via_smtp(
+        &stub.config(),
+        &report_email(),
+        recipients,
+        |_email| async { Ok(()) },
+    )
+    .await
+    .expect("stub accepts the recipient");
+    assert_eq!(sent, 1);
+
+    let captured = stub.captured();
+    assert_eq!(captured.len(), 1);
+    let data = &captured[0].data;
+    let text_at = data.find("plain body line").expect("text body present");
+    let html_at = data.find("<p>html body</p>").expect("html body present");
+    assert!(
+        text_at < html_at,
+        "multipart/alternative must order text before html: {data}"
+    );
+    let plain_type_at = data
+        .to_ascii_lowercase()
+        .find("text/plain")
+        .expect("text/plain part present");
+    let html_type_at = data
+        .to_ascii_lowercase()
+        .find("text/html")
+        .expect("text/html part present");
+    assert!(
+        plain_type_at < html_type_at,
+        "text/plain part must precede text/html part: {data}"
+    );
+}
