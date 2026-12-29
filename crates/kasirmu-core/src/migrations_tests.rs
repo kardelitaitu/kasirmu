@@ -1485,14 +1485,16 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
     // from 20261003, plus midtrans_transactions from 20261004, plus
     // kds_routing_rules from 20261005, plus entity_index_cursors,
     // entity_index_tombstones and receipt_number_counters from
-    // 20261006, plus provisioning from 20261007 — each recorded once,
+    // 20261006, plus provisioning from 20261007, plus receivables and
+    // receivable_payments from 20261021, plus boolean_repair_log from
+    // 20261229_boolean_check_constraints — each recorded once,
     // idempotently).
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        129,
+        130,
         "table surface must be unchanged after upgrade"
     );
 }
