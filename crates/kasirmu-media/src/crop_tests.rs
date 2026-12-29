@@ -370,3 +370,133 @@ fn auto_crop_output_is_jpeg() {
     assert_eq!(&out[0..2], &[0xFF, 0xD8]);
     assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Jpeg);
 }
+
+// ── Alpha-aware trim ────────────────────────────────────────────────
+// Trim scanned an RGB conversion, so alpha never entered the
+// background comparison: a transparent border around opaque content
+// of the same RGB read as one solid frame (no trim), an opaque edge
+// sharing the transparent corner's RGB was cut away as border, and
+// fully-transparent pixels carrying arbitrary RGB blocked trimming.
+
+#[test]
+fn trim_borders_trims_transparent_border_around_same_rgb_opaque_content() {
+    use image::{Rgba, RgbaImage};
+
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([0, 0, 0, 0]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [0, 0, 0, 255]);
+}
+
+#[test]
+fn trim_borders_keeps_opaque_edge_sharing_transparent_corner_rgb() {
+    use image::{Rgba, RgbaImage};
+
+    // Transparent black border, opaque black product edge, red centre:
+    // the visible black edge is content, not border, even though its
+    // RGB equals the corner's.
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([0, 0, 0, 0]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+    }
+    for x in 30..70 {
+        for y in 30..70 {
+            img.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    let rgba = cropped.to_rgba8();
+    assert_eq!(rgba.get_pixel(0, 0).0, [0, 0, 0, 255]);
+    assert_eq!(rgba.get_pixel(40, 40).0, [255, 0, 0, 255]);
+}
+
+#[test]
+fn trim_borders_treats_fully_transparent_pixels_as_background_whatever_their_rgb() {
+    use image::{Rgba, RgbaImage};
+
+    // Invisible pixels have no colour: a transparent border whose
+    // stored RGB varies (encoders leave arbitrary values there) is
+    // still one uniform background.
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([255, 255, 255, 0]));
+    for x in 0..100 {
+        for y in 0..100 {
+            if (10..90).contains(&x) && (10..90).contains(&y) {
+                img.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+            } else if (x + y) % 2 == 0 {
+                img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+            }
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [255, 0, 0, 255]);
+}
+
+#[test]
+fn trim_borders_keeps_semi_transparent_ring_inside_opaque_border() {
+    use image::{Rgba, RgbaImage};
+
+    // Same RGB, different alpha is a different colour: only the
+    // opaque white border trims; the semi-transparent white ring is
+    // visible content and stays.
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([255, 255, 255, 255]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgba([255, 255, 255, 128]));
+        }
+    }
+    for x in 30..70 {
+        for y in 30..70 {
+            img.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 128]);
+}
+
+#[test]
+fn trim_borders_fully_transparent_image_returns_original_with_alpha() {
+    use image::{Rgba, RgbaImage};
+
+    // No visible content: the solid-frame guard returns the frame
+    // whole, alpha included, instead of an opaque RGB conversion.
+    let img = RgbaImage::from_fn(40, 30, |x, y| Rgba([x as u8, y as u8, 0, 0]));
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (40, 30));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0[3], 0);
+    assert_eq!(cropped.to_rgba8().get_pixel(39, 29).0[3], 0);
+}

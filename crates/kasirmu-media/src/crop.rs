@@ -165,16 +165,26 @@ fn center_crop(
 
 /// Trim uniform borders by scanning from each edge for the corner colour.
 ///
+/// The comparison is alpha-aware: it scans the RGBA frame, not an RGB
+/// conversion. A pixel is background only when it equals the corner
+/// pixel exactly, alpha included — an opaque edge sharing a
+/// transparent corner's RGB is visible content, not border — or when
+/// both it and the corner are fully transparent, since invisible
+/// pixels have no colour and encoders leave arbitrary RGB under
+/// alpha 0. For opaque sources this reduces to the old RGB comparison.
+///
 /// O-M56: Walks raw image byte buffers directly, avoiding repeated bounds-checked
 /// `get_pixel` invocations, and short-circuits on solid-colour images.
 fn trim_borders(img: &image::DynamicImage, w: u32, h: u32) -> image::DynamicImage {
-    let rgb = img.to_rgb8();
-    let raw = rgb.as_raw();
-    if raw.len() < 3 || w == 0 || h == 0 {
-        return image::DynamicImage::ImageRgb8(rgb);
+    let rgba = img.to_rgba8();
+    let raw = rgba.as_raw();
+    if raw.len() < 4 || w == 0 || h == 0 {
+        return img.clone();
     }
-    let corner: [u8; 3] = [raw[0], raw[1], raw[2]];
-    let stride = (w as usize) * 3;
+    let corner: [u8; 4] = [raw[0], raw[1], raw[2], raw[3]];
+    let is_background =
+        |pixel: &[u8]| pixel == corner.as_slice() || (corner[3] == 0 && pixel[3] == 0);
+    let stride = (w as usize) * 4;
 
     // Scan top rows
     let mut top = 0u32;
@@ -182,13 +192,13 @@ fn trim_borders(img: &image::DynamicImage, w: u32, h: u32) -> image::DynamicImag
         let offset = (row as usize) * stride;
         let row_bytes = &raw[offset..offset + stride];
         // `as_chunks` rather than `chunks_exact` (clippy 1.98's
-        // chunks_exact_to_as_chunks): the row is exactly `w * 3` bytes, so the tail is
+        // chunks_exact_to_as_chunks): the row is exactly `w * 4` bytes, so the tail is
         // empty and the two spellings agree on every pixel. `.0` is the aligned part.
         if row_bytes
-            .as_chunks::<3>()
+            .as_chunks::<4>()
             .0
             .iter()
-            .any(|pixel| pixel != &corner)
+            .any(|pixel| !is_background(pixel.as_slice()))
         {
             break;
         }
@@ -197,7 +207,7 @@ fn trim_borders(img: &image::DynamicImage, w: u32, h: u32) -> image::DynamicImag
 
     // If all rows are the corner colour, image is solid; return without scanning remaining edges.
     if top >= h {
-        return image::DynamicImage::ImageRgb8(rgb);
+        return img.clone();
     }
 
     // Scan bottom rows
@@ -206,13 +216,13 @@ fn trim_borders(img: &image::DynamicImage, w: u32, h: u32) -> image::DynamicImag
         let offset = (row as usize) * stride;
         let row_bytes = &raw[offset..offset + stride];
         // `as_chunks` rather than `chunks_exact` (clippy 1.98's
-        // chunks_exact_to_as_chunks): the row is exactly `w * 3` bytes, so the tail is
+        // chunks_exact_to_as_chunks): the row is exactly `w * 4` bytes, so the tail is
         // empty and the two spellings agree on every pixel. `.0` is the aligned part.
         if row_bytes
-            .as_chunks::<3>()
+            .as_chunks::<4>()
             .0
             .iter()
-            .any(|pixel| pixel != &corner)
+            .any(|pixel| !is_background(pixel.as_slice()))
         {
             break;
         }
@@ -220,15 +230,15 @@ fn trim_borders(img: &image::DynamicImage, w: u32, h: u32) -> image::DynamicImag
     }
 
     if bottom <= top {
-        return image::DynamicImage::ImageRgb8(rgb);
+        return img.clone();
     }
 
     // Scan left columns (only checking between row top and bottom)
     let mut left = 0u32;
     'left_scan: for col in 0..w {
         for row in top..bottom {
-            let idx = (row as usize * w as usize + col as usize) * 3;
-            if raw[idx..idx + 3] != corner {
+            let idx = (row as usize * w as usize + col as usize) * 4;
+            if !is_background(&raw[idx..idx + 4]) {
                 break 'left_scan;
             }
         }
@@ -239,8 +249,8 @@ fn trim_borders(img: &image::DynamicImage, w: u32, h: u32) -> image::DynamicImag
     let mut right = w;
     'right_scan: for col in (left..w).rev() {
         for row in top..bottom {
-            let idx = (row as usize * w as usize + col as usize) * 3;
-            if raw[idx..idx + 3] != corner {
+            let idx = (row as usize * w as usize + col as usize) * 4;
+            if !is_background(&raw[idx..idx + 4]) {
                 break 'right_scan;
             }
         }
@@ -249,7 +259,7 @@ fn trim_borders(img: &image::DynamicImage, w: u32, h: u32) -> image::DynamicImag
 
     // Guard against trimming everything (a solid-colour image).
     if top >= bottom || left >= right {
-        return image::DynamicImage::ImageRgb8(rgb);
+        return img.clone();
     }
 
     let cw = right - left;
