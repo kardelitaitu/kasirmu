@@ -38,7 +38,7 @@
       "module": "legal_entities",
       "doc": ["Tauri commands for Organization/Tenant Legal Entity management.", "", "Legal Entities are Organization-level resources, so these commands read and", "write the global identity database rather than a per-Location database.", "Bodies live in kasirmu_bridge::legal_entities; generated shims delegate verbatim."],
       "reexports": ["CreateLegalEntityArgs", "DEFAULT_TENANT_ID", "LegalEntityDto", "UpdateLegalEntityArgs"],
-      "test_modules": {"mobile": "legal_entities_tests"},
+      "test_modules": {"desktop": "legal_entities_tests", "mobile": "legal_entities_tests"},
       "commands": [
         {"command": "list_legal_entities_scoped", "bridge_path": "kasirmu_bridge::legal_entities::list_legal_entities_scoped", "doc": "List Legal Entities for the authenticated Organization/Tenant.", "args": [{"name": "session_token", "type": "String"}], "call": ["&ctx", "&session_token"], "returns": "Vec<LegalEntityDto>", "permission": "SETTINGS_READ", "specta": true},
         {"command": "get_legal_entity_scoped", "bridge_path": "kasirmu_bridge::legal_entities::get_legal_entity_scoped", "doc": "Get one Legal Entity for the authenticated Organization/Tenant.", "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}], "call": ["&ctx", "&session_token", "&id"], "returns": "Option<LegalEntityDto>", "permission": "SETTINGS_READ", "specta": true},
