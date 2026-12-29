@@ -74,8 +74,23 @@ a `CloudServerConfig`.
   COMPLETED at gross, is acknowledged `ignored`/`amount_currency_mismatch`
   and enqueues no `finalize_sale`. Unreadable refund state (`refunded=true`
   with no positive integer amount, a negative/non-integer amount, or a
-  Square refund in another currency) fails closed the same way; an explicit
-  zero refund finalizes normally (`src/webhooks/refund_gate.rs`).
+  Square refund in another currency) fails closed the same way — including Square `refund_ids` naming
+  refunds with no positive `refunded_money`, or a non-array
+  `refund_ids`. Refund evidence is **terminal per payment**: a Stripe
+  `charge.refunded`, a Square `refund.created`/`refund.updated`
+  (payment named in `object.refund.payment_id`; explicitly
+  `FAILED`/`REJECTED` refunds record nothing, partial refunds count),
+  or a paid/completed event blocked by the net gate while carrying a
+  positive or unreadable refund state records a
+  `stripe-refunded-payment:<id>` / `square-refunded-payment:<id>`
+  marker in `processed_webhooks`, never cleared. A later
+  paid/completed delivery for that payment — e.g. a delayed gross
+  event created before the refund — is acknowledged `ignored` with
+  `reason:"refunded"` before sale lookup and enqueues no
+  `finalize_sale`; the first evidence-bearing delivery still answers
+  `amount_currency_mismatch`. An explicit zero refund with no
+  `refund_ids` and no marker finalizes normally
+  (`src/webhooks/refund_gate.rs`).
 - **Stale Stripe subscription events never move the plan.** Plan-changing
   events carry an applied-event watermark per tenant (the event `created`
   second); an older redelivery is accepted as `stale_event` with the plan
