@@ -207,7 +207,7 @@ fn create_refusals_name_the_problem_without_the_query() {
         (
             "public_https",
             "https://example.com/x",
-            vec!["stock.changed".to_string()],
+            vec!["order.created".to_string()],
         ),
         ("public_https", "https://example.com/x", vec![]),
         (
