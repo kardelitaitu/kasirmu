@@ -133,3 +133,7 @@ pub async fn get_ar_aging_report_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "receivables_tests.rs"]
+mod tests;

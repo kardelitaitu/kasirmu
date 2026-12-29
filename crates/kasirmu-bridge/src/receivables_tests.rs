@@ -738,3 +738,110 @@ async fn s33c_create_without_source_reference_or_note_defaults_to_pos() {
         .unwrap();
     assert_eq!(created.source, "pos", "a blank source defaults to pos");
 }
+
+/// A holder trashed after login (deleted_at set, is_active still 1)
+/// must not keep acting on a live session: session revalidation is
+/// windowed and skips the first resolve, so each door gate itself has
+/// to read the live roster, not just `is_active`. Write-off destroys
+/// money owed and collect records money in, so both refused calls
+/// must persist nothing.
+#[tokio::test]
+async fn every_receivable_door_refuses_a_trashed_but_active_holder() {
+    let conn = seeded_conn();
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_user(&conn, "user-trashed", "role-owner");
+    seed_customer(&conn, "cust-1");
+    conn.execute(
+        "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z' WHERE id = 'user-trashed'",
+        [],
+    )
+    .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+    bridge.sessions().write().unwrap().insert(
+        "tok-trashed".into(),
+        session_for("user-trashed", "role-owner"),
+    );
+
+    let created = create_receivable_scoped(&bridge.ctx(), create_args("cust-1", 1000), "tok")
+        .await
+        .unwrap();
+
+    let refused: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "list",
+            list_receivables_scoped(&bridge.ctx(), None, "tok-trashed")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_customer",
+            list_customer_receivables_scoped(&bridge.ctx(), "cust-1", None, "tok-trashed")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get",
+            get_receivable_scoped(&bridge.ctx(), &created.id, "tok-trashed")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "summary",
+            get_customer_receivables_summary_scoped(&bridge.ctx(), "cust-1", "tok-trashed")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_receivable_scoped(&bridge.ctx(), create_args("cust-1", 500), "tok-trashed")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "collect",
+            record_receivable_payment_scoped(
+                &bridge.ctx(),
+                RecordReceivablePaymentArgs {
+                    receivable_id: created.id.clone(),
+                    amount: MoneyDto {
+                        minor_units: 400,
+                        currency: "IDR".into(),
+                    },
+                    method: "cash".into(),
+                    note: None,
+                },
+                "tok-trashed",
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "write_off",
+            write_off_receivable_scoped(&bridge.ctx(), &created.id, "tok-trashed")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "aging",
+            get_ar_aging_report_scoped(&bridge.ctx(), None, "tok-trashed")
+                .await
+                .map(|_| ()),
+        ),
+    ];
+    for (door, result) in refused {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door} for a trashed-but-active holder: {result:?}"
+        );
+    }
+
+    // Nothing persisted: no second debt, no collection, no write-off.
+    let all = list_receivables_scoped(&bridge.ctx(), None, "tok")
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 1, "the refused create persisted nothing");
+    assert_eq!(all[0].status, "open");
+    assert_eq!(all[0].paid.minor_units, 0);
+    assert_eq!(all[0].balance.minor_units, 1000);
+}
