@@ -401,6 +401,10 @@ pub mod permissions {
     pub const SALES_SPLIT: &str = "sales:split";
     /// Override the unit price of a line in an active cart.
     pub const SALES_OVERRIDE_PRICE: &str = "sales:override_price";
+    /// Update the status of an existing sale. ADR-87 D7 integration write
+    /// scope — granted to no staff preset; the Local API WRITE_KEY_MAP
+    /// gate is its enforcement consumer.
+    pub const SALES_STATUS_UPDATE: &str = "sales:status_update";
 
     // ── Products ──────────────────────────────────────────────────
     /// Create a new product.
@@ -422,6 +426,10 @@ pub mod permissions {
     /// local-only and sensitive (ADR #36 D7); staff can create/update
     /// products without ever touching cost.
     pub const PRODUCTS_EDIT_COST: &str = "products:edit_cost";
+    /// Upload product images. ADR-87 D7 integration write scope — granted
+    /// to no staff preset; the Local API WRITE_KEY_MAP gate is its
+    /// enforcement consumer.
+    pub const PRODUCTS_UPLOAD_IMAGES: &str = "products:upload_images";
 
     // ── Inventory ─────────────────────────────────────────────────
     /// View stock levels.
@@ -620,6 +628,10 @@ pub mod permissions {
     // ── Reference (global read-tier data, spec 0047) ─────────────
     /// Read global reference data (tax rates, exchange rates, categories).
     pub const REFERENCE_READ: &str = "reference:read";
+    /// Write global reference data (tax rates, exchange rates). ADR-87 D7
+    /// integration write scope — granted to no staff preset; the Local
+    /// API WRITE_KEY_MAP gate is its enforcement consumer.
+    pub const REFERENCE_WRITE: &str = "reference:write";
 
     // ── Plan ─────────────────────────────────────────────────────
     /// Read tier plan information.
