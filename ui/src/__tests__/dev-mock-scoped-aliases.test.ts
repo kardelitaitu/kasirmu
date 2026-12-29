@@ -829,7 +829,11 @@ describe('dev-mock scoped command aliasing', () => {
     await expect(invoke('local_api_list_webhooks_scoped', { sessionToken: 'tok', storeId: 'store-nope' })).rejects.toThrow(/unknown store/);
     await expect(create({ storeId: 'store-nope' })).rejects.toThrow(/unknown store/);
     await expect(create({ url: 'http://example.com/h' })).rejects.toThrow();
-    await expect(create({ eventTypes: ['stock.changed'] })).rejects.toThrow();
+    // ADR-89 section 9 v1.1 types are subscribable; unknown types still refuse.
+    await expect(
+      create({ eventTypes: ['stock.changed', 'stock.low', 'product.updated', 'product.deleted'] }),
+    ).resolves.toBeTruthy();
+    await expect(create({ eventTypes: ['order.created'] })).rejects.toThrow(/webhook vocabulary/);
 
     const ping = await invoke<{ validated: boolean; delivered: boolean; reason: string }>(
       'local_api_ping_webhook_scoped', { sessionToken: 'tok', endpointId: id });

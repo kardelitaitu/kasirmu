@@ -16944,7 +16944,7 @@ export type WebhookEndpointDto_Deserialize = {
 	host: string,
 	/**  Stored destination-class spelling (`public_https`/`private`). */
 	destinationClass: string,
-	/**  Subscribed v1 event types. */
+	/**  Subscribed event types (the ADR-89 vocabulary). */
 	eventTypes: string[],
 	/**  First characters of the secret, for telling endpoints apart. */
 	secretPrefix: string,
@@ -16986,7 +16986,7 @@ export type WebhookEndpointDto_Serialize = {
 	host: string,
 	/**  Stored destination-class spelling (`public_https`/`private`). */
 	destinationClass: string,
-	/**  Subscribed v1 event types. */
+	/**  Subscribed event types (the ADR-89 vocabulary). */
 	eventTypes: string[],
 	/**  First characters of the secret, for telling endpoints apart. */
 	secretPrefix: string,
