@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 689,
+   "lines": 693,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2679,7 +2679,7 @@
     "6. Slice sequence",
     "7. Supersession notes"
    ],
-   "keywords": "address already amplop apps attempt audit body cancel cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every exactly failure http inventory jeda kasirmu key lan lanjutkan log loopback must never operator opname outbox path pause payload pending penjualan read receiver record refund registry resume retry retur rows sale sales seats secret section send shared sinkronisasi src stock stok store surface sync table toko transaction v1 v2 void"
+   "keywords": "address already amplop apps attempt audit body cancel cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every exactly failure http inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox path pause payload pending penjualan read receiver record refund registry resume retry retur rows sale sales seats secret section send shared sinkronisasi src stock stok store surface sync toko transaction v1 v2 void"
   },
   {
    "path": "docs/decisions/README.md",
@@ -2749,7 +2749,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 982,
+   "lines": 1178,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2779,11 +2779,12 @@
     "7.6.2 Inventory-sync stock adjust (inventory-sync preset)",
     "7.6.3 Catalog-sync product create + image batch (catalog-sync preset)",
     "7.6.4 Ecommerce sale-status update (ecommerce-sync preset)",
+    "7.7 Local outbound webhooks (desktop surface, ADR-89)",
     "8. Lua plugins (in-process scripting)",
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against amplop answers app audit auth bind both cannot carries cashier crates created credential dashboard days default delivery desktop envelope events every exchange full grantable images invalid kasirmu lan legacy limit list live memos missing must never openapi operations opname payment pembayaran penjualan permissions plan pos post produk push rates reference refund register reports required retur revision revoked router sales scope scripts secret served settings sinkronisasi src stok store tenant toko topology v1 v7 view writes yet",
+   "keywords": "against amplop answers any app audit auth body both cannot carries cashier class contract crates created credential days default delivery envelope event every exchange full grantable http images invalid jeda kasirmu lan lanjutkan legacy list live memos missing must never openapi opname pause payment pembayaran penjualan permissions plan pos post produk rates receiver reference refund refused register reports required resume retur revoked router sales scope scripts secret served settings sinkronisasi src stok store tenant toko topology v1 v7 view writes yet",
    "audited": "2026-12-09"
   },
   {

@@ -70,12 +70,17 @@ deployment, by design:
   and for **legacy** (unscoped) master-data writes — a scoped token or
   named API key needs no admin key on grantable writes (§5.2). It lives
   in the settings table and is deliberately not shown in the UI;
-- **LAN exposure and outbound webhooks are not available on the local
-  API.** Both are ADR-87 Phase 3 (ADR-88/89): internal groundwork has
-  landed (TLS identity, keys-only LAN listener with per-peer rate limiting, tier gate and peer/surface audit, webhook registry/destination validation, desktop IPC registry doors and transactional event capture — captured events are not pushed anywhere yet), but
-  there is no documented LAN bind to build against and nothing pushes
-  events to your scripts today (poll instead, §7.6.1). Webhooks you can
-  register against exist only on the cloud surface (§7.4);
+- **LAN exposure is not available on the local API yet, and local
+  outbound webhooks are contract-first.** Both are ADR-87 Phase 3
+  (ADR-88/89): the LAN groundwork has landed (TLS identity, keys-only
+  listener, rate limiting, audit) but no app path starts that listener
+  yet, so there is no documented LAN bind to build against. For
+  webhooks, the registry, transactional capture, and delivery engine
+  have landed and §7.7 documents the receiver contract, but the
+  desktop daemon spawn and Settings UI wiring land next — until then
+  captured events accumulate undelivered and the IPC ping door still
+  answers `delivery_engine_not_yet`. Poll (§7.6.1) remains the live
+  local integration shape today; cloud webhooks are §7.4;
 - no `/api/sync/*` and no Swagger/Scalar UI pages — those
   are cloud-server extras. `GET /api/openapi.json` **is** served: the
   machine-readable contract for exactly this surface, operations
@@ -631,8 +636,11 @@ curl -sX POST $HOST/api/v1/tokens -H 'Content-Type: application/json' \
 ### 7.4 Outbound webhooks (cloud surface)
 
 The cloud server pushes events to your scripts — no polling. The
-**desktop local API does not deliver webhooks** (a loopback POS gains no
-unsolicited outbound path); scripts against §2.2 poll instead.
+desktop local surface has its own, different webhook contract
+(§7.7, ADR-89): dotted event names, timestamped signing, and
+destination classes. Do not confuse the two — a receiver serving
+both implements each scheme deliberately, distinguished by header
+shape (`sha256=…` here, `t=…,v1=…` in §7.7).
 
 **Register an endpoint** (admin key, like token minting):
 
@@ -693,9 +701,10 @@ compare.
 
 ### 7.5 Polling fallback
 
-For surfaces without webhooks (desktop §2.2), poll
-`POST /api/sync/pull` with a `since` cursor (cloud) to observe other
-terminals' writes, or re-`GET /api/v1/sales/{id}` for a sale you track.
+Polling remains the reconciliation contract on every surface: on
+cloud, `POST /api/sync/pull` with a `since` cursor observes other
+terminals' writes; locally, the §7.6.1 sales/refunds cursor feeds
+are how a webhook receiver catches up after any gap (§7.7).
 
 ### 7.6 Integration recipes (ADR-87 presets)
 
@@ -898,6 +907,190 @@ print(set_status("active"))
 print(set_status("completed"))
 ```
 
+### 7.7 Local outbound webhooks (desktop surface, ADR-89)
+
+> **Availability, honestly:** the endpoint registry, transactional
+> event capture, destination validation, and delivery engine have
+> landed. The desktop daemon spawn and Settings UI wiring land
+> next; until then captured events accumulate undelivered, endpoints
+> cannot yet be managed from the shipped UI, and the IPC ping door
+> still returns `delivery_engine_not_yet` (the service-layer ping is
+> real). This section is the contract to build a receiver against —
+> it is not a claim that a stock install pushes today.
+
+Local webhooks are **default-off, per-endpoint consent**: no
+endpoint exists until an operator creates one in the desktop app
+(IPC-only management — there is no HTTP door, so a script holding
+an API key or the install secret cannot plant a destination).
+Creating an endpoint is the consent act; the secret (`whsec_…`) is
+shown exactly once, stored only sealed, and never travels in
+backups, exports, or restores. Creating or enabling endpoints
+requires **Pro or above**, capped per store at **Pro 5,
+Premium/Enterprise 20** active endpoints (a commercial default the
+owner may still veto; pricing pages are not yet updated). On
+licence lapse endpoints pause, never delete, and resume inside
+their delivery window on re-upgrade. Rotating the install secret
+does **not** rotate webhook secrets — unlike API keys, which it
+revokes; each endpoint has its own rotation, effective immediately
+with no dual-secret grace, so update the receiver first.
+
+**Events (v1).** `sale.completed`, `sale.voided`,
+`refund.created`, and `ping`. Stock/product events are v1.1.
+Capture is transactional and originator-only: sync-applied and
+imported writes never echo. Two semantics surprise people, so they
+are contractual: `sale.completed` fires at settlement insert, so
+`data.status` can read `pending` and a `sale.voided` for the same
+sale can legitimately follow — it means "settled into the ledger",
+not final status; and an endpoint receives only events captured
+while it exists and is enabled — **no backfill** on creation or
+re-enable. Reconcile gaps through the §7.6.1 cursors.
+
+**Envelope.** The body is byte-identical on every attempt; only
+the signature timestamp changes. `data` is a minimised summary —
+no customer identity, no lines, no tender references. Read detail
+back through the scoped API.
+
+```json
+{"id":"evt_01…","type":"sale.completed","occurred_at":"2026-12-30T02:00:00.000Z",
+ "store_id":"…","entity_id":"<sale id>",
+ "data":{"id":"<sale id>","status":"pending","total_minor":150000,
+         "currency":"IDR","line_count":3,"created_at":"…"}}
+```
+
+`sale.voided` data is `{"id","from_status"}`; `refund.created` is
+`{"id","sale_id","total_minor","currency","created_at"}`;
+`ping` has `entity_id` = endpoint id and
+`data: {"endpoint_id": "…"}`.
+
+**Headers and signing.** `X-OZ-Event` (type), `X-OZ-Event-Id`
+(stable across attempts), `X-OZ-Delivery-Id` (per endpoint), and
+`X-OZ-Signature: t=<unix seconds>,v1=<hex>` where `v1` is
+HMAC-SHA256 over `"<t>.<raw body>"` with the endpoint secret,
+re-signed per attempt. Verify in constant time over the **raw**
+body — never re-serialised JSON — and reject `t` outside ±300 s.
+Delivery is **at-least-once** and ordering is **not guaranteed**
+(a delivery in backoff does not block newer ones, so `sale.voided`
+can arrive before `sale.completed`): dedupe on
+`(type, entity_id)` from the body, with `X-OZ-Event-Id` as the
+transport-level twin, and answer 2xx within 10 s.
+
+**Retry and dead-letter.** Backoff from first failure: 1 m, 5 m,
+15 m, 1 h, then every 6 h with per-delivery jitter, until the
+event is **7 days old** — the clock runs while the app is closed,
+because nothing sends while the desktop app is closed; the queue
+is durable and drains on boot. `429`/`503` honour `Retry-After`
+capped at 1 h. `410 Gone` disables the endpoint immediately
+(audited) — only answer it when the subscription is truly over.
+Dead letters keep a stable-code error and can be manually
+requeued by an operator, opening a fresh 7-day window. Disable
+parks pending deliveries (no backfill for the disabled period);
+delete cancels them outright, including in-flight retries.
+
+**Destination classes.** Every endpoint is created in exactly one
+class. **Public HTTPS** (default): `https` only, every resolved
+address must be public unicast. **Private / LAN** (explicit
+opt-in): may resolve to RFC 1918 / ULA / loopback / `.local`;
+plain `http` only to a private or loopback IP literal,
+`localhost`/`*.localhost`, or a `.local` name — a public hostname
+over http is refused even if it currently resolves privately.
+Always blocked in both classes, no opt-in admits them: link-local
+(including `169.254.169.254` metadata), multicast, CGNAT,
+documentation/benchmark, reserved, unspecified, `0.0.0.0/8`,
+`192.0.0.0/24`, and transition prefixes judged by the IPv4 they
+embed. Userinfo and fragments are refused; query strings are
+allowed but never logged. Loopback destinations on the desktop's
+own listener ports are refused. Enforcement is **per send, every
+attempt**: resolve fresh, classify every answer (mixed answers
+refuse), pin the vetted addresses, follow no redirects (3xx is a
+failure), use no proxy, 10 s timeout, response capped at 64 KiB
+and discarded. Registration checks what is decidable without DNS,
+so a typo fails early — but DNS can change, and the per-send
+check is the authority. There is no accept-invalid-certificates
+switch: an `https` private endpoint with an untrusted certificate
+fails loudly; use a real certificate or the http private class.
+
+**Receiver — Python (standard library only):**
+
+```python
+import hashlib, hmac, json, os, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SECRET = os.environ["WEBHOOK_SECRET"]  # whsec_… shown once at creation
+seen = set()  # persist this: dedupe key is (type, entity_id)
+
+def verify(raw_body, header):
+    parts = dict(p.split("=", 1) for p in header.split(","))
+    t, v1 = parts.get("t", ""), parts.get("v1", "")
+    if abs(time.time() - int(t)) > 300:
+        return False
+    expected = hmac.new(SECRET.encode(), t.encode() + b"." + raw_body,
+                        hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, v1)
+
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if not verify(raw, self.headers.get("X-OZ-Signature", "")):
+            return self.send_response(401) or self.end_headers()
+        event = json.loads(raw)
+        key = (event["type"], event["entity_id"])
+        if key not in seen:
+            seen.add(key)
+            print(event["type"], event["entity_id"], event["data"], flush=True)
+        self.send_response(200)
+        self.end_headers()
+
+HTTPServer(("127.0.0.1", 8787), Receiver).serve_forever()
+```
+
+**Receiver — Node (no dependencies):**
+
+```js
+import { createServer } from "node:http";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+const SECRET = process.env.WEBHOOK_SECRET; // whsec_… shown once
+const seen = new Set(); // persist this: dedupe (type, entity_id)
+
+function verify(rawBody, header) {
+  const parts = Object.fromEntries(
+    header.split(",").map((p) => p.split(/=(.*)/s).slice(0, 2)));
+  if (Math.abs(Date.now() / 1000 - Number(parts.t)) > 300) return false;
+  const expected = createHmac("sha256", SECRET)
+    .update(`${parts.t}.`).update(rawBody).digest("hex");
+  const a = Buffer.from(expected), b = Buffer.from(parts.v1 ?? "");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
+  req.on("end", () => {
+    const raw = Buffer.concat(chunks); // raw bytes, never re-serialised
+    if (!verify(raw, req.headers["x-oz-signature"] ?? "")) {
+      res.writeHead(401).end();
+      return;
+    }
+    const event = JSON.parse(raw);
+    const key = `${event.type}:${event.entity_id}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      console.log(event.type, event.entity_id, event.data);
+    }
+    res.writeHead(200).end();
+  });
+}).listen(8787, "127.0.0.1");
+```
+
+**Reconciliation.** Webhooks are a notification, not a ledger. On
+boot, after any gap, and periodically, run the §7.6.1 cursor sync
+(sales and refunds as separate feeds, overlap before the
+watermark, upsert by `id`) and treat it as authoritative; use
+events only to learn *that* something changed, sooner. A merchant
+running both cloud (§7.4) and local endpoints for one store gets
+each event twice under different type names and ids — run one
+surface per receiver, or dedupe on entity id across both.
+
 ## 8. Lua plugins (in-process scripting)
 
 For rules that must run **inside** the sale flow (discounts, per-line tax,
@@ -940,10 +1133,13 @@ Documented so scripts don't build on sand:
    the push commits (a crash in that window loses the fan-out, not the
    data); no per-endpoint delivery history UI yet (outbox rows are the
    record).
-4. **LAN mode and local webhooks are not available yet** (ADR-88/89
-   groundwork landed incl. listener/rate-limit/tier/capture; no documented LAN bind, no local delivery) —
-   loopback polling (§7.6) is the local integration shape today; do not
-   build against a LAN bind or a local event push.
+4. **LAN mode is not available yet, and local webhooks are not
+   delivering yet** (ADR-88/89: listener/rate-limit/tier, registry,
+   capture, and delivery engine landed; desktop daemon spawn and
+   Settings UI wiring land next, and the IPC ping door still answers
+   `delivery_engine_not_yet`) — loopback polling (§7.6) is the live
+   local integration shape today; §7.7 is the receiver contract to
+   build against, but do not build against a LAN bind.
 5. **utoipa migration** (generating the spec from handler code) is recorded
    in spec 0047 as the eventual permanent fix; deliberately not done yet.
 
