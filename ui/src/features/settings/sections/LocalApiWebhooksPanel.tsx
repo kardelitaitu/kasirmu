@@ -164,7 +164,13 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      // REPORT, not a silent return: the session can lapse while this
+      // panel is open, and a click that does nothing reads as a broken
+      // button (the LanPeersSection shape).
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       const trimmedName = name.trim();
       const trimmedUrl = url.trim();
       if (!trimmedName || !trimmedUrl || eventTypes.length === 0) return;
@@ -223,7 +229,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`active:${endpoint.id}`);
       setError(null);
       try {
@@ -246,7 +255,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`rotate:${endpoint.id}`);
       setError(null);
       try {
@@ -270,7 +282,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`delete:${endpoint.id}`);
       setError(null);
       try {
@@ -300,7 +315,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`ping:${endpoint.id}`);
       setError(null);
       try {
@@ -325,7 +343,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`requeue:${delivery.id}`);
       setError(null);
       try {

@@ -186,7 +186,13 @@ export default function LocalApiKeysPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      // REPORT, not a silent return: the session can lapse while this
+      // panel is open, and a click that does nothing reads as a broken
+      // button (the LanPeersSection shape).
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       const trimmed = name.trim();
       if (!trimmed || !preset) return;
       setCreating(true);
@@ -218,7 +224,10 @@ export default function LocalApiKeysPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setRevoking(true);
       try {
         await revokeLocalApiKeyScoped(sessionToken, keyId);
@@ -243,7 +252,10 @@ export default function LocalApiKeysPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setRevoking(true);
       try {
         const count = await revokeAllLocalApiKeysScoped(sessionToken, storeId);

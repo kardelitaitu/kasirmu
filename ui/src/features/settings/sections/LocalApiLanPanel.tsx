@@ -158,7 +158,14 @@ export default function LocalApiLanPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken || !status) return;
+      // REPORT, not a silent return: the session can lapse while this
+      // panel is open, and a click that does nothing reads as a broken
+      // button (the LanPeersSection shape).
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
+      if (!status) return;
       const bind =
         discoveryEnabled !== null ? (status.bind ?? '') : bindDraft.trim();
       const port =
@@ -205,7 +212,10 @@ export default function LocalApiLanPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setRotating(true);
       setError(null);
       try {
@@ -234,7 +244,10 @@ export default function LocalApiLanPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(true);
       setError(null);
       try {
