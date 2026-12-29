@@ -1323,7 +1323,7 @@ async fn set_store_rollback_restore_failure_restarts_with_persisted_store() {
 async fn local_api_app() -> tauri::App<tauri::test::MockRuntime> {
     let state = crate::state::AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
     {
-        let mut conn = state.db.lock().await;
+        let conn = state.db.lock().await;
         conn.execute_batch(
             "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
                 ('role-local-api', 'Local API', 'Settings grant', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
