@@ -522,19 +522,20 @@ func TestSliceQ_StatusRefusalsAndFaultFallbacks(t *testing.T) {
 		t.Errorf("suspended tenant response leaks the reason: %s", rec.Body.String())
 	}
 
-	// Subscription query failure degrades to the honest free-tier
-	// answer (active=false), not a 500 and not a paid tier.
+	// Subscription query failure fails closed with a generic 500:
+	// inventing a free/inactive verdict would let clients cache a
+	// lifecycle answer the server never actually read.
 	seedTenant(t, app, "statqactive0001", "statq-active-key-01", "active")
 	seedSubscription(t, app, "statqactive0001", "pro", "active")
 	subFault := &sliceQFaultApp{App: app, failFilter: "subscriptions"}
 	e, rec = sliceQEvent(subFault, http.MethodPost, "/api/v1/license/status",
 		"Bearer statq-active-key-01", strings.NewReader(`{}`))
 	_ = handleStatus(subFault)(e)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("subscription fault: got %d, want 200 fallback: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("subscription fault: got %d, want 500 fail-closed: %s", rec.Code, rec.Body.String())
 	}
-	if body := sliceQDecode(t, rec); body["tier"] != "free" || body["active"] != false {
-		t.Errorf("subscription fault body = %v, want free/inactive", body)
+	if body := sliceQDecode(t, rec); body["error"] != "subscription lookup failed" || body["tier"] != nil {
+		t.Errorf("subscription fault body = %v, want generic error with no tier verdict", body)
 	}
 
 	// A revoke whose save fails must report device_revoked=false and
