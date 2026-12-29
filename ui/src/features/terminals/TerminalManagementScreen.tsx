@@ -580,7 +580,11 @@ export default function TerminalManagementScreen() {
           name,
           deviceId,
           isActive: form.isActive,
-          metadata: form.metadata || null,
+          // Explicit string, never null: the update DTO reads null as
+          // "leave unchanged", so clearing the textarea used to report
+          // success while the old metadata came back on reopen. The
+          // trimmed empty string is the clear the backend applies.
+          metadata: form.metadata.trim(),
         });
       } else {
         await registerTerminalScoped(sessionToken, {

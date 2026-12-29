@@ -590,3 +590,30 @@ describe('TerminalManagementScreen store switch to a store without the instance'
     await waitFor(() => expect(update.disabled).toBe(false));
   });
 });
+
+describe('TerminalManagementScreen clearing metadata on edit', () => {
+  it('sends an explicit empty metadata instead of null so the clear lands', async () => {
+    // The update DTO reads a null metadata as "leave unchanged" (the
+    // bridge only writes Some(meta)), so clearing the textarea and
+    // sending null reported success while the old metadata silently
+    // came back on reopen. An explicit empty string is the clear the
+    // backend actually applies.
+    api.list.mockResolvedValue([
+      terminal({ metadata: '{"drawer":"cash-a"}' }),
+    ]);
+    renderScreen();
+    await openEdit();
+    const metadata = document.querySelector(
+      '#terminal-field-metadata',
+    ) as HTMLTextAreaElement;
+    expect(metadata.value).toBe('{"drawer":"cash-a"}');
+    fireEvent.change(metadata, { target: { value: '' } });
+    await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() =>
+      expect(api.update).toHaveBeenCalledWith(
+        'tok-1',
+        expect.objectContaining({ id: 't-1', metadata: '' }),
+      ),
+    );
+  });
+});
