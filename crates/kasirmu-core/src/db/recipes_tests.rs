@@ -659,7 +659,7 @@ fn set_recipe_rejects_a_nested_restaurant_ingredient() {
         "got {err:?}"
     );
     // The refused write leaves no partial recipe behind.
-    assert!(store.get_recipe_ingredients("burger").unwrap().is_empty());
+    assert_eq!(store.get_recipe_ingredients("burger").unwrap(), Vec::new());
 }
 
 #[test]
@@ -689,7 +689,7 @@ fn set_recipe_rejects_a_service_ingredient() {
         matches!(err, CoreError::Validation { field, .. } if field == "ingredient_product_id"),
         "got {err:?}"
     );
-    assert!(store.get_recipe_ingredients("burger").unwrap().is_empty());
+    assert_eq!(store.get_recipe_ingredients("burger").unwrap(), Vec::new());
 }
 
 #[test]
@@ -757,7 +757,7 @@ fn set_recipe_rejects_a_transitive_retail_cycle() {
         matches!(err, CoreError::Validation { field, .. } if field == "ingredient_product_id"),
         "got {err:?}"
     );
-    assert!(store.get_recipe_ingredients("patty").unwrap().is_empty());
+    assert_eq!(store.get_recipe_ingredients("patty").unwrap(), Vec::new());
     assert_eq!(store.get_recipe_ingredients("cheese").unwrap().len(), 1);
     assert_eq!(store.get_recipe_ingredients("bun").unwrap().len(), 1);
 }
