@@ -189,6 +189,14 @@ pub async fn create_rate(
     ) {
         return e.into_response();
     }
+    // Canonicalize once: the repository/PG layers store zero-padded
+    // dates, so the duplicate pre-check below must compare the same
+    // form or a non-padded spelling of an existing date slips past
+    // it and surfaces as a 500 from the unique constraint.
+    let effective = match pg::canonical_effective_date(&effective) {
+        Ok(d) => d,
+        Err(e) => return e.into_response(),
+    };
     let source = if body.source.trim().is_empty() {
         "manual"
     } else {

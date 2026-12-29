@@ -1852,6 +1852,20 @@ fn validate_rate_request_boundaries() {
     assert!(validate_exchange_rate_request("USD", "IDR", 1, Some("2026-01-00")).is_err());
     assert!(validate_exchange_rate_request("USD", "IDR", 1, Some("20260101")).is_err());
     assert!(validate_exchange_rate_request("USD", "IDR", 1, Some("")).is_err());
+    // Accepted spellings canonicalize to one stored form; impossible
+    // dates refuse as Validation (never stored, never sorted).
+    assert_eq!(
+        canonical_effective_date("2026-8-1").expect("non-padded"),
+        "2026-08-01"
+    );
+    assert_eq!(
+        canonical_effective_date("2026-12-01").expect("padded"),
+        "2026-12-01"
+    );
+    assert!(matches!(
+        canonical_effective_date("2026-02-30"),
+        Err(PgError::Validation(_))
+    ));
     // Empty / blank codes name the missing side instead of failing
     // later as an unparseable currency — and a blank code must never
     // reach storage, where it would price conversions against "".
@@ -1909,6 +1923,39 @@ async fn pg_exchange_rates_roundtrip() {
     // Duplicate (pair, date) → Conflict (unique violation mapping).
     let dup = create_exchange_rate_pg(&pool, "USD", "IDR", 17_000_000, "pgtest", &d1).await;
     assert!(matches!(dup, Err(PgError::Conflict)), "dup: {dup:?}");
+
+    // Non-padded effective dates are stored canonically (twin of the
+    // modules-currency fix): verbatim "2020-8-1" sorts after
+    // "2020-12-01" lexicographically, resurrecting the stale August
+    // rate as current, and evades UNIQUE(pair, effective_date)
+    // against its padded twin.
+    let aug = create_exchange_rate_pg(&pool, "USD", "IDR", 14_000_000, "pgtest", "2020-8-1")
+        .await
+        .expect("create non-padded aug");
+    assert_eq!(aug.effective_date, "2020-08-01", "stored canonically");
+    let dup_padded =
+        create_exchange_rate_pg(&pool, "USD", "IDR", 14_100_000, "pgtest", "2020-08-01").await;
+    assert!(
+        matches!(dup_padded, Err(PgError::Conflict)),
+        "padded twin of a non-padded date is the same row: {dup_padded:?}"
+    );
+    let dec = create_exchange_rate_pg(&pool, "USD", "IDR", 14_500_000, "pgtest", "2020-12-01")
+        .await
+        .expect("create dec");
+    let history = list_exchange_rates_pg(&pool).await.expect("history");
+    let pos = |id: &str| {
+        history
+            .iter()
+            .position(|r| r.id == id)
+            .expect("row in history")
+    };
+    assert!(
+        pos(&dec.id) < pos(&aug.id),
+        "December rate orders before August within the pair"
+    );
+    for id in [&aug.id, &dec.id] {
+        delete_exchange_rate_pg(&pool, id).await.expect("delete");
+    }
 
     // Unseeded currency → Validation (FK on currencies.code).
     let fk = create_exchange_rate_pg(&pool, "USD", "ZZZ", 1, "pgtest", &d1).await;

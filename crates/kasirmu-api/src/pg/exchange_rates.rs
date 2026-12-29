@@ -57,6 +57,25 @@ fn row_to_exchange_rate(row: &tokio_postgres::Row) -> ExchangeRateDto {
     }
 }
 
+/// Canonical stored form of an effective date: zero-padded
+/// `YYYY-MM-DD`, or a validation refusal.
+///
+/// Every ordering over `exchange_rates` is lexicographic on the
+/// stored string (`ORDER BY effective_date DESC`), which is
+/// chronological only for the zero-padded form. The validator below
+/// accepts non-padded spellings like `"2026-8-1"` (chrono
+/// `"%Y-%m-%d"`, CUR-05 parity with the command layer) — stored
+/// verbatim that string sorts after `"2026-12-01"`, resurrecting a
+/// stale rate as current, and evades `UNIQUE(pair, effective_date)`
+/// against its padded twin. Canonicalizing at storage keeps those
+/// spellings accepted while storing exactly one form per date,
+/// mirroring the SQLite repository (`modules-currency`).
+pub fn canonical_effective_date(raw: &str) -> Result<String, PgError> {
+    chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .map_err(|_| PgError::Validation(format!("effective_date must be YYYY-MM-DD, got {raw}")))
+}
+
 /// Validate a create-rate request exactly like the desktop/tablet
 /// command layer (`validate_create_rate_args`, CUR-05) so the REST and
 /// IPC surfaces cannot drift: ISO-4217 codes, distinct pair, strictly
@@ -98,10 +117,9 @@ pub fn validate_exchange_rate_request(
     if let Some(d) = effective_date {
         // Same parser as the command layer (CUR-05): chrono's %Y-%m-%d,
         // which accepts non-zero-padded forms like "2026-8-1" — REST and
-        // IPC must not disagree on what a valid date is.
-        chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| {
-            PgError::Validation(format!("effective_date must be YYYY-MM-DD, got {d}"))
-        })?;
+        // IPC must not disagree on what a valid date is. Storage
+        // canonicalizes the spelling (see `canonical_effective_date`).
+        canonical_effective_date(d)?;
     }
     Ok(())
 }
@@ -183,8 +201,10 @@ pub async fn get_latest_exchange_rate_pg(
 }
 
 /// Create a rate. Callers must run [`validate_exchange_rate_request`]
-/// first; a duplicate `(from, to, effective_date)` maps to 409 and an
-/// unseeded currency (FK on `currencies.code`) to 400.
+/// first; the effective date is canonicalized here regardless, so a
+/// non-padded spelling can never reach storage verbatim. A duplicate
+/// `(from, to, effective_date)` maps to 409 and an unseeded currency
+/// (FK on `currencies.code`) to 400.
 pub async fn create_exchange_rate_pg(
     pool: &Pool,
     from_currency: &str,
@@ -207,7 +227,7 @@ pub async fn create_exchange_rate_pg(
     .to_string();
     let from = from_currency.trim().to_uppercase();
     let to = to_currency.trim().to_uppercase();
-    let date = effective_date.to_string();
+    let date = canonical_effective_date(effective_date)?;
     if let Err(e) = client
         .execute(
             "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date, created_at)
