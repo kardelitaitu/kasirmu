@@ -29,6 +29,15 @@ const localApiMocks = vi.hoisted(() => ({
   updateLocalApiLanConfigScoped: vi.fn(),
   rotateLocalApiLanIdentityScoped: vi.fn(),
   exportLocalApiLanCertScoped: vi.fn(),
+  createLocalApiWebhookScoped: vi.fn(),
+  listLocalApiWebhooksScoped: vi.fn(),
+  updateLocalApiWebhookScoped: vi.fn(),
+  setLocalApiWebhookActiveScoped: vi.fn(),
+  rotateLocalApiWebhookSecretScoped: vi.fn(),
+  deleteLocalApiWebhookScoped: vi.fn(),
+  pingLocalApiWebhookScoped: vi.fn(),
+  listLocalApiWebhookDeliveriesScoped: vi.fn(),
+  requeueLocalApiWebhookDeliveryScoped: vi.fn(),
 }));
 vi.mock('@/api/localApi', () => localApiMocks);
 
@@ -214,6 +223,26 @@ const testL10n = {
       'settings-local-api-lan-firewall-windows': 'Windows: allow this app on private networks in the firewall prompt.',
       'settings-local-api-lan-firewall-macos': 'macOS: allow Local Network access for this app in system settings.',
       'settings-local-api-lan-firewall-linux': 'Linux: no prompt is expected; check your firewall allows the LAN port.',
+      'settings-local-api-webhooks-title': 'Webhooks',
+      'settings-local-api-webhooks-intro': 'Send sale and refund events to your own server.',
+      'settings-local-api-webhooks-store': 'Webhooks for {store}',
+      'settings-local-api-webhooks-empty': 'No webhook endpoints for this store yet.',
+      'settings-local-api-webhooks-tier-note': 'Webhooks need Pro or above.',
+      'settings-local-api-webhooks-install-rotate-note': 'Rotating the install secret does not rotate webhook secrets.',
+      'settings-local-api-webhooks-name': 'Endpoint name',
+      'settings-local-api-webhooks-url': 'Destination URL',
+      'settings-local-api-webhooks-class': 'Destination class',
+      'settings-local-api-webhooks-class-public': 'Public HTTPS',
+      'settings-local-api-webhooks-class-private': 'Private network (LAN)',
+      'settings-local-api-webhooks-consent': 'Creating this endpoint sends the selected events ({class}) as a minimised summary.',
+      'settings-local-api-webhooks-events': 'Events',
+      'settings-local-api-webhooks-event-sale-completed': 'Sale completed (sale.completed)',
+      'settings-local-api-webhooks-event-sale-voided': 'Sale voided (sale.voided)',
+      'settings-local-api-webhooks-event-refund-created': 'Refund created (refund.created)',
+      'settings-local-api-webhooks-create': 'Create webhook',
+      'settings-local-api-webhooks-deliveries-title': 'Delivery log',
+      'settings-local-api-webhooks-deliveries-empty': 'No deliveries yet.',
+      'settings-local-api-webhooks-deliveries-refresh': 'Refresh deliveries',
       'toggle': 'Toggle',
       'permission-denied-title': 'Access Denied',
       'settings-load-failed': 'Failed to load settings',
@@ -316,6 +345,8 @@ beforeEach(() => {
   });
   storesApi.listLocationsScoped.mockResolvedValue([STORE_DEFAULT]);
   localApiMocks.listLocalApiKeysScoped.mockResolvedValue([]);
+  localApiMocks.listLocalApiWebhooksScoped.mockResolvedValue([]);
+  localApiMocks.listLocalApiWebhookDeliveriesScoped.mockResolvedValue([]);
   localApiMocks.createLocalApiKeyScoped.mockResolvedValue(CREATED_KEY);
   localApiMocks.revokeLocalApiKeyScoped.mockResolvedValue(true);
   localApiMocks.revokeAllLocalApiKeysScoped.mockResolvedValue(2);
