@@ -54,10 +54,33 @@ pub enum CausalOrder {
 /// detector skipped every item, and the whole feature silently detected
 /// nothing — a failure no unit test could see, because each side's tests used
 /// its own shape.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct VersionVector {
     #[serde(flatten)]
     counters: BTreeMap<String, Counter>,
+}
+
+/// Deserialisation normalises zero counters away. A missing terminal
+/// already reads as 0, so an explicit `{"a":0}` entry (a stamp minted
+/// before the first tick, a relayed peer vector) is causally absent;
+/// retaining it made two causally identical vectors persist as
+/// different representations, with different terminal-key sets for
+/// the cloud LWW tie-break to read — a no-event entry could flip
+/// the winner. Normalising at the boundary keeps equality,
+/// serialisation, `is_empty` and `compare` in agreement.
+impl<'de> Deserialize<'de> for VersionVector {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let counters = BTreeMap::<String, Counter>::deserialize(deserializer)?;
+        Ok(Self {
+            counters: counters
+                .into_iter()
+                .filter(|(_, counter)| *counter > 0)
+                .collect(),
+        })
+    }
 }
 
 impl VersionVector {
@@ -95,6 +118,12 @@ impl VersionVector {
     /// Never lowers a counter: a replayed or reordered old update cannot pull
     /// the vector backwards.
     pub fn record(&mut self, terminal_id: &str, counter: Counter) {
+        // Zero is the absent reading, never a stored entry (see the
+        // Deserialize impl): recording it must not mint a terminal
+        // key the tie-break can see.
+        if counter == 0 {
+            return;
+        }
         let entry = self.counters.entry(terminal_id.to_owned()).or_insert(0);
         if counter > *entry {
             *entry = counter;
@@ -145,3 +174,7 @@ impl VersionVector {
 #[cfg(test)]
 #[path = "version_vector_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "version_vector_proptests.rs"]
+mod proptests;
