@@ -429,6 +429,38 @@ fn cart_total_and_discount_fail_closed_on_negative_price_line() {
 }
 
 #[test]
+fn cart_totals_fail_closed_on_currency_mismatch_from_serde() {
+    // add_line and set_overridden_price refuse a foreign currency, but a
+    // persisted cart deserializes past both doors. The totals must fail
+    // closed (None) in every profile -- not panic on a debug_assert, and
+    // not total plausibly when the override happens to match the cart
+    // currency while the unit price does not (that launders a foreign
+    // base price into a payable total).
+    let json_line = r#"{"id":"00000000-0000-0000-0000-000000000021","currency":"IDR","lines":[{"id":"00000000-0000-0000-0000-000000000022","sku":"TEA","qty":1,"unit_price":{"minor_units":500,"currency":"USD"},"overridden_price":null}],"discount_percent":0,"discount_label":null,"fixed_discount_minor":0}"#;
+    let cart: Cart = serde_json::from_str(json_line).unwrap();
+    assert!(
+        cart.total().is_none(),
+        "foreign-currency line must fail closed"
+    );
+    assert!(
+        cart.discount_amount().is_none(),
+        "foreign-currency line must fail closed in discount_amount too"
+    );
+
+    let json_laundered = r#"{"id":"00000000-0000-0000-0000-000000000023","currency":"IDR","lines":[{"id":"00000000-0000-0000-0000-000000000024","sku":"TEA","qty":2,"unit_price":{"minor_units":500,"currency":"USD"},"overridden_price":{"minor_units":50,"currency":"IDR"}}],"discount_percent":0,"discount_label":null,"fixed_discount_minor":0}"#;
+    let cart: Cart = serde_json::from_str(json_laundered).unwrap();
+    assert!(
+        cart.total().is_none(),
+        "override matching the cart must not launder a foreign unit price"
+    );
+    assert!(cart.discount_amount().is_none());
+    assert!(
+        cart.lines()[0].total().is_none(),
+        "line total must fail closed when override and unit currencies differ"
+    );
+}
+
+#[test]
 fn zero_price_is_a_legitimate_comped_line() {
     let mut cart = Cart::new(usd());
     cart.add_line(CartLine::new(
@@ -609,10 +641,9 @@ fn cartline_set_overridden_price_currency_mismatch_returns_error() {
     assert!(line.overridden_price.is_none());
 }
 #[test]
-fn cartline_total_debug_assert_currency_mismatch_on_direct_mutation() {
-    // set_overridden_price now validates currency, but the fields are pub
-    // so a caller could bypass it with direct mutation. The debug_assert!
-    // in total() catches this in debug/test builds.
+fn cartline_total_fails_closed_on_currency_mismatch_direct_mutation() {
+    // set_overridden_price validates currency, but the fields are pub
+    // so a caller (or serde) could bypass it; total() fails closed.
     let mut line = CartLine::new(
         Sku::new("TEA"),
         1,
@@ -626,18 +657,14 @@ fn cartline_total_debug_assert_currency_mismatch_on_direct_mutation() {
         minor_units: 90,
         currency: eur(),
     });
-    // debug_assert! should fire — verify with catch_unwind
-    let result = std::panic::catch_unwind(|| {
-        let _ = line.total();
-    });
     assert!(
-        result.is_err(),
-        "debug_assert! should have panicked on currency mismatch from direct field mutation"
+        line.total().is_none(),
+        "currency mismatch must fail closed, not panic"
     );
 }
 
 #[test]
-fn cart_total_debug_assert_on_line_currency_mismatch() {
+fn cart_total_fails_closed_on_line_currency_mismatch() {
     // Cart::total() checks every line's unit_price.currency matches the cart.
     let mut cart = Cart::new(usd());
     cart.add_line(CartLine::new(
@@ -651,17 +678,14 @@ fn cart_total_debug_assert_on_line_currency_mismatch() {
     .unwrap();
     // Direct mutation: change unit_price currency via pub field
     cart.lines_mut()[0].unit_price.currency = eur();
-    let result = std::panic::catch_unwind(|| {
-        let _ = cart.total();
-    });
     assert!(
-        result.is_err(),
-        "debug_assert! should have panicked on line currency mismatch in Cart::total()"
+        cart.total().is_none(),
+        "currency mismatch must fail closed, not panic"
     );
 }
 
 #[test]
-fn cart_discount_amount_debug_assert_on_line_currency_mismatch() {
+fn cart_discount_amount_fails_closed_on_line_currency_mismatch() {
     let mut cart = Cart::new(usd());
     cart.add_line(CartLine::new(
         Sku::new("ITEM"),
@@ -675,12 +699,9 @@ fn cart_discount_amount_debug_assert_on_line_currency_mismatch() {
     cart.set_discount(Percentage::new(10).unwrap(), None);
     // Direct mutation
     cart.lines_mut()[0].unit_price.currency = eur();
-    let result = std::panic::catch_unwind(|| {
-        let _ = cart.discount_amount();
-    });
     assert!(
-        result.is_err(),
-        "debug_assert! should have panicked on line currency mismatch in Cart::discount_amount()"
+        cart.discount_amount().is_none(),
+        "currency mismatch must fail closed, not panic"
     );
 }
 
