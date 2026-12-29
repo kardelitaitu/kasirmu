@@ -150,15 +150,15 @@ async fn own_ports(state: &AppState) -> Vec<u16> {
                 .unwrap_or(local_api::DEFAULT_LAN_PORT),
         ]
     };
-    if let Some(handle) = state.local_api.lock().await.as_ref() {
-        if !ports.contains(&handle.port) {
-            ports.push(handle.port);
-        }
+    if let Some(handle) = state.local_api.lock().await.as_ref()
+        && !ports.contains(&handle.port)
+    {
+        ports.push(handle.port);
     }
-    if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
-        if !ports.contains(&handle.port) {
-            ports.push(handle.port);
-        }
+    if let Some(handle) = state.local_api_lan.lock().await.as_ref()
+        && !ports.contains(&handle.port)
+    {
+        ports.push(handle.port);
     }
     ports
 }
