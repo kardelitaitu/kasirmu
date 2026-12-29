@@ -17,7 +17,7 @@ fn schedule_config_defaults() {
     let cfg = ReportScheduleConfig::default();
     assert!(!cfg.enabled);
     assert_eq!(cfg.cadence, "daily");
-    assert_eq!(cfg.report_types.len(), 2);
+    assert_eq!(cfg.report_types, vec!["daily_revenue", "top_products"]);
     assert!(cfg.recipients.is_empty());
     assert_eq!(cfg.send_at_time, "08:00");
     assert_eq!(cfg.timezone, "UTC");
@@ -518,6 +518,38 @@ fn bundle_csv_writes_every_section_exactly() {
         read_exported(&files, "category_forecast.csv"),
         "category_id,category_name,forecast_units,trend_per_period,recent_avg_units\n\
          c1,Minuman,42,'-1.50,40.25\n,,0,0.00,0.00\n"
+    );
+}
+
+#[test]
+fn bundle_csv_popularity_unnamed_category_writes_empty_name_cell() {
+    // Mutation survivor: the full-bundle fixture's unnamed category
+    // has no top products, so it emits no row and the name fallback
+    // was never exercised. An unnamed category WITH a ranked product
+    // must write an empty name cell, not an invented label a reader
+    // would take for a real category.
+    let mut bundle = empty_bundle();
+    bundle.category_popularity.push(CategoryPopularityRow {
+        category_id: "c-none".to_string(),
+        category_name: None,
+        product_count: 1,
+        mean_score: 0.25,
+        catalog_ratio: 0.5,
+        top_products: vec![CategoryTopProduct {
+            sku: "SKU-1".to_string(),
+            name: "Widget".to_string(),
+            popularity_score: 0.75,
+            rank: 1,
+            percentile: 0.5,
+        }],
+    });
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-pop-unnamed");
+    let files = write_analytics_bundle_csv(&bundle, scratch.path().to_str().unwrap()).unwrap();
+    assert_eq!(
+        read_exported(&files, "category_popularity.csv"),
+        "category_id,category_name,product_count,mean_score,catalog_ratio,rank,sku,\
+         product_name,popularity_score,percentile\n\
+         c-none,,1,0.2500,0.5000,1,SKU-1,Widget,0.7500,0.5000\n"
     );
 }
 
