@@ -448,3 +448,110 @@ async fn hardware_settings_round_trip_and_reload_the_registry() {
         "the writer persists the connection it was handed"
     );
 }
+
+/// Live-reload arm pin: an accepted hardware write rebinds the registry
+/// immediately, and a refused write rebinds nothing.
+///
+/// The round-trip test above names the reload in its title but asserts only
+/// persistence, so deleting the `register_hardware` call from
+/// `set_hardware_settings_scoped` would have left the whole suite green
+/// while test prints and the cash-drawer kick kept resolving whatever
+/// printer startup bound. This drives the real command and reads the
+/// registry back: the configured address rides in `device_info().serial`
+/// (see `configured_info` in platform-startup), so each assertion names
+/// WHICH printer is bound, not merely that one is.
+///
+/// The refusal half is the security edge of the same arm: the reload sits
+/// after the bridge call's `?`, so a caller whose session does not resolve
+/// must not be able to repoint the register's printer (and its companion
+/// drawer) at an address of their choosing by handing the command a
+/// profile it then refuses to persist.
+///
+/// Deliberately NOT asserted: switching a printer to "none"/"disabled".
+/// `apply_config` only adds and overwrites, and the registry exposes no
+/// unregister for printers or drawers, so a stale `default` binding
+/// survives a disable until restart. That is a defect to fix in the
+/// HAL/startup layer, not behaviour to pin as desired here.
+#[tokio::test]
+async fn hardware_live_reload_registers_only_on_an_accepted_write() {
+    use kasirmu_hal::ReceiptPrinter as _;
+
+    let (state, _temp_dir) = settings_state();
+    let app = settings_mock_app(state);
+    let t = SETTINGS_TOKEN.to_string();
+
+    let bound_serial = |id: &'static str| {
+        let registry = app.state::<AppState>().registry.clone();
+        async move {
+            registry
+                .printer(id)
+                .await
+                .map(|printer| printer.device_info().serial)
+        }
+    };
+
+    assert_eq!(
+        bound_serial("default").await,
+        None,
+        "premise: nothing is bound before the first accepted write"
+    );
+
+    let mut hardware = settings_ok(
+        "get_hardware_settings_scoped",
+        get_hardware_settings_scoped(t.clone(), app.state()).await,
+    );
+    hardware.printer_connection = "network".into();
+    hardware.printer_device_path = "192.0.2.10:9100".into();
+    hardware.kitchen_printer_connection = "network".into();
+    hardware.kitchen_printer_device_path = "192.0.2.11:9100".into();
+    settings_ok(
+        "set_hardware_settings_scoped",
+        set_hardware_settings_scoped(t.clone(), hardware.clone(), app.state()).await,
+    );
+    assert_eq!(
+        bound_serial("default").await.as_deref(),
+        Some("192.0.2.10:9100"),
+        "the accepted write must bind the configured printer under `default` \
+         without a restart"
+    );
+    assert_eq!(
+        bound_serial("kitchen").await.as_deref(),
+        Some("192.0.2.11:9100"),
+        "the kitchen printer reloads in the same arm"
+    );
+    assert!(
+        app.state::<AppState>()
+            .registry
+            .cash_drawer("default")
+            .await
+            .is_some(),
+        "the companion drawer kick rides the reloaded printer"
+    );
+
+    // Refused write: an unresolvable session must not repoint anything.
+    let mut hostile = hardware.clone();
+    hostile.printer_device_path = "192.0.2.99:9100".into();
+    assert!(
+        set_hardware_settings_scoped("bogus-token".into(), hostile, app.state())
+            .await
+            .is_err(),
+        "an unresolvable session must refuse the write"
+    );
+    assert_eq!(
+        bound_serial("default").await.as_deref(),
+        Some("192.0.2.10:9100"),
+        "a refused write must leave the bound printer where it was"
+    );
+
+    // Accepted repoint: the new address overwrites the old binding.
+    hardware.printer_device_path = "192.0.2.12:9100".into();
+    settings_ok(
+        "set_hardware_settings_scoped (repoint)",
+        set_hardware_settings_scoped(t, hardware, app.state()).await,
+    );
+    assert_eq!(
+        bound_serial("default").await.as_deref(),
+        Some("192.0.2.12:9100"),
+        "an accepted repoint must overwrite the previous binding"
+    );
+}
