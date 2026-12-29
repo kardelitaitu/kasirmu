@@ -54,6 +54,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 pub mod api_key_doors;
 pub mod api_keys;
 mod audit;
+pub mod lan;
 pub mod tls_identity;
 pub mod webhook_destination;
 pub mod webhook_doors;
@@ -62,6 +63,10 @@ pub mod webhooks;
 #[cfg(test)]
 pub(crate) use audit::{AlwaysFails, AuditTarget};
 pub use audit::{StoreAuditSink, await_audit_writers};
+pub use lan::{
+    DEFAULT_LAN_PORT, LanApiHandle, LanConfig, LanSettings, LocalApiServers, read_lan_settings,
+    start_lan, suggested_bind, validate_lan_config, validate_lan_save,
+};
 
 /// Settings key: "1" enables the local API (default off).
 pub const SETTINGS_ENABLED: &str = "local_api.enabled";
