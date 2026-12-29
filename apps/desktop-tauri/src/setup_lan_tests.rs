@@ -1203,3 +1203,34 @@ fn table_status_applied_by_one_store_is_announced_despite_other_stores() {
         Applied
     ]));
 }
+
+#[test]
+fn poisoned_lease_tracker_still_serves_its_active_leases() {
+    // The discovery provider mapped a poisoned tracker read to an empty
+    // lease list, indistinguishable from "no table is held": a
+    // reconnecting peer then acquired a table another terminal still
+    // held. Recovery must serve the real holder, while a genuinely
+    // expired lease still reads as empty.
+    let tracker = lease_tracker();
+    let now_ms = 1_800_000_000_000;
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &table_lock_event("terminal-a"), now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = tracker.write().unwrap();
+        panic!("poison the tracker on purpose");
+    }));
+    assert!(
+        tracker.read().is_err(),
+        "the fixture must poison the tracker"
+    );
+
+    let leases = active_table_leases(&tracker, now_ms + 1_000);
+    assert_eq!(leases.len(), 1, "a poisoned tracker must not serve empty");
+    assert_eq!(leases[0].terminal_id, "terminal-a");
+    assert!(
+        active_table_leases(&tracker, now_ms + 300_001).is_empty(),
+        "an expired lease still reads as genuinely empty after recovery"
+    );
+}

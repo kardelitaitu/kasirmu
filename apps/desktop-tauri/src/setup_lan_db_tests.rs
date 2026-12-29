@@ -313,13 +313,35 @@ fn an_unreadable_loopback_passphrase_refuses_lan_peers() {
 
 // ── The remaining refusals: unreadable settings, blocked writes, a full list ──
 
-/// A replicated lease event against an unusable tracker is dropped, and an
-/// event that is not a lease at all answers None: the uplink announces only
-/// what it actually applied.
+/// A poisoned lease tracker must recover, not drop every lease event
+/// for the rest of the session. The tracker is a plain map of whole
+/// leases (single insert/remove/retain per event), so a panic under the
+/// write guard cannot leave a lease half-written; the worst case is a
+/// transition that did not land, which event ordering already allows.
+/// Dropping instead made this terminal lease-blind forever: replicated
+/// acquires/releases were silently discarded while the discovery
+/// provider served an empty lease list, inviting a reconnecting peer to
+/// acquire a table another terminal still held. Recovery must preserve
+/// the pre-poison holder, so a conflicting acquire is still refused.
 #[test]
-fn a_poisoned_lease_tracker_drops_the_replicated_event() {
+fn a_poisoned_lease_tracker_recovers_instead_of_dropping_lease_events() {
     use std::sync::RwLock;
     let tracker = RwLock::new(crate::lan_server::TableLeaseTracker::new());
+    let now_ms = 1_800_000_000_000;
+    let lock = |terminal: &str| {
+        kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
+            table_id: "Table 4".into(),
+            terminal_id: terminal.into(),
+            terminal_label: None,
+            held_cart_id: Some("sale-1".into()),
+            lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+            acquired_at: now(),
+        })
+    };
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &lock("terminal-a"), now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _guard = tracker.write().unwrap();
         panic!("poison the tracker on purpose");
@@ -329,22 +351,30 @@ fn a_poisoned_lease_tracker_drops_the_replicated_event() {
         "the fixture must poison the tracker"
     );
 
-    let lock = kasirmu_lan::TableLockAcquired {
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &lock("terminal-b"), now_ms + 1_000),
+        None,
+        "the pre-poison holder must survive recovery: a conflicting \
+         acquire is still refused, not granted into an emptied tracker"
+    );
+    let release = kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
         table_id: "Table 4".into(),
-        terminal_id: "terminal-ipad".into(),
-        terminal_label: Some("iPad".into()),
-        held_cart_id: Some("sale-1".into()),
-        lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
-        acquired_at: now(),
-    };
+        terminal_id: "terminal-a".into(),
+        released_at: now(),
+    });
     assert!(
-        apply_uplink_table_lease(
-            &tracker,
-            &kasirmu_lan::TableSyncEvent::LockAcquired(lock),
-            1_700_000_000
-        )
-        .is_none(),
-        "a lease event must not be announced when it cannot be applied"
+        matches!(
+            apply_uplink_table_lease(&tracker, &release, now_ms + 2_000),
+            Some(TableLeaseAnnouncement::Released(_))
+        ),
+        "the holder's release after poison must be applied and announced"
+    );
+    assert!(
+        matches!(
+            apply_uplink_table_lease(&tracker, &lock("terminal-b"), now_ms + 3_000),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ),
+        "a fresh acquire after poison must be applied and announced"
     );
 
     let status = kasirmu_lan::TableStatusChanged {
@@ -371,7 +401,7 @@ fn a_poisoned_lease_tracker_drops_the_replicated_event() {
         apply_uplink_table_lease(
             &tracker,
             &kasirmu_lan::TableSyncEvent::StatusChanged(status),
-            1_700_000_000
+            now_ms + 4_000
         )
         .is_none(),
         "a non-lease event announces nothing"

@@ -139,10 +139,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as u64;
-                lease_tracker
-                    .read()
-                    .map(|t| t.active_leases(now_ms))
-                    .unwrap_or_default()
+                active_table_leases(&lease_tracker, now_ms)
             });
         (json, provider, table_provider, table_lease_provider)
     };
@@ -513,6 +510,28 @@ enum TableLeaseAnnouncement {
     Released(crate::lan_server::TableLockReleased),
 }
 
+/// Active leases for the discovery payload, recovering a poisoned
+/// tracker guard for the same reason `apply_uplink_table_lease` does.
+/// The provider used to map a poisoned read to an empty list, which a
+/// reconnecting peer cannot tell from "no table is held": it then
+/// acquired a table another terminal still held, and this terminal
+/// dropped the conflicting frame it could no longer judge. An empty
+/// answer must mean genuinely no live lease.
+fn active_table_leases(
+    tracker: &std::sync::RwLock<crate::lan_server::TableLeaseTracker>,
+    now_ms: u64,
+) -> Vec<crate::lan_server::TableLease> {
+    match tracker.read() {
+        Ok(trk) => trk.active_leases(now_ms),
+        Err(poisoned) => {
+            tracing::warn!(
+                "table lease tracker lock poisoned; recovering guard to serve active leases"
+            );
+            poisoned.into_inner().active_leases(now_ms)
+        }
+    }
+}
+
 /// Apply one replicated table-lease event to the lease tracker.
 ///
 /// Extracted from the uplink closure so the receive arms are testable
@@ -527,11 +546,20 @@ fn apply_uplink_table_lease(
     event: &crate::lan_server::TableSyncEvent,
     now_ms: u64,
 ) -> Option<TableLeaseAnnouncement> {
+    // Recover a poisoned guard instead of dropping the event: the
+    // tracker is a plain map of whole leases mutated by single
+    // insert/remove/retain steps, so a panic under the guard cannot
+    // leave a lease half-written -- at worst a transition did not land,
+    // which event ordering already allows. Dropping made this terminal
+    // lease-blind for the rest of the session (every later acquire and
+    // release discarded) while peers kept acting on their holders.
     let mut trk = match tracker.write() {
         Ok(trk) => trk,
-        Err(e) => {
-            tracing::warn!(error = %e, "table lease tracker lock poisoned; lease event dropped");
-            return None;
+        Err(poisoned) => {
+            tracing::warn!(
+                "table lease tracker lock poisoned; recovering guard to apply lease event"
+            );
+            poisoned.into_inner()
         }
     };
     match event {
