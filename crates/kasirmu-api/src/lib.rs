@@ -626,7 +626,10 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     // claims from request extensions.
     let protected = match audit {
         Some(sink) => protected.layer(middleware::from_fn_with_state(
-            sink,
+            // ADR-88 D7: the middleware also needs the surface it audits
+            // (it records the socket peer and the tenancy posture the
+            // mount declared), so the state is the tuple the tests mount.
+            (sink, surface),
             api_audit::audit_middleware,
         )),
         None => protected,
