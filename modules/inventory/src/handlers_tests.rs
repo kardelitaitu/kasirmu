@@ -1974,3 +1974,37 @@ fn handler_refuses_when_canonical_summary_cannot_absorb_the_deduction() {
         assert_eq!(stock_summary_qty_at(&db, item_id, BRANCH_LOC), 41);
     }
 }
+
+/// An empty `SaleCompleted` names no deduction, so it must not
+/// settle — and above all must not be receipted. Receipting it
+/// poisons the sale_id: the real delivery of that sale (the one
+/// carrying lines) then reads as a replay and is ignored, so the
+/// stock is never deducted while every delivery reports success.
+/// Refuse the empty event like the other incoherent identities,
+/// leaving the sale_id free to settle when its lines arrive.
+#[test]
+fn handler_refuses_an_empty_sale_without_receipting_it() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, inventory 10, summary 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut empty = sale_event("COFFEE", 2);
+    empty.sale_id = "sale-empty-1".into();
+    empty.line_items.clear();
+    assert!(
+        handler.handle(&empty).is_err(),
+        "a SaleCompleted with no line items must refuse, not settle"
+    );
+    assert_eq!(inventory_qty(&db, "p1"), 10, "nothing may deduct");
+    assert_eq!(stock_summary_qty(&db, "p1"), 10);
+
+    // The same sale_id carrying its lines still settles: the
+    // refused empty delivery receipted nothing.
+    let mut real = sale_event("COFFEE", 2);
+    real.sale_id = "sale-empty-1".into();
+    handler.handle(&real).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+}

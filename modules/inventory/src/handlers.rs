@@ -368,6 +368,16 @@ impl EventHandler<SaleCompleted> for InventoryStockHandler {
                 "inventory handler: sale_id must not be empty, whitespace-padded, or contain control characters"
             ));
         }
+        // An empty line list names no deduction: settling it would
+        // receipt the sale_id (below) and the real delivery carrying
+        // the lines would then read as a replay and deduct nothing,
+        // with every delivery reporting success. Refuse before any
+        // receipt so the sale_id stays free to settle.
+        if event.line_items.is_empty() {
+            return Err(anyhow::anyhow!(
+                "inventory handler: SaleCompleted for {sale_id} carries no line items"
+            ));
+        }
         let mut conn = self
             .db
             .lock()
