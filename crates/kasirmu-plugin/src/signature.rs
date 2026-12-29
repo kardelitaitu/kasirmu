@@ -53,6 +53,7 @@ use rsa::PublicKey;
 use rsa::pkcs1v15::Signature;
 use rsa::pkcs8::DecodePublicKey;
 use rsa::signature::Verifier;
+use rsa::traits::PublicKeyParts as _;
 use sha2::{Digest, Sha256};
 
 use crate::error::PluginError;
@@ -83,6 +84,15 @@ pub enum SigningPolicy {
 /// Domain-separation prefix, so a signature over a plugin digest cannot be
 /// replayed as a signature over anything else this codebase signs.
 const PLUGIN_SIGNATURE_PREFIX: &str = "ozpos-plugin-v1:";
+
+/// Smallest RSA modulus verification accepts, in bits.
+///
+/// The documented algorithm is RSA-2048 and the signing helper generates
+/// 2048-bit keys, but the configured public key arrives from the
+/// environment: without this floor an operator pasting an old 1024-bit
+/// key would get signatures that verify yet are forgeable by factoring,
+/// silently downgrading every plugin check on the install.
+const MIN_RSA_KEY_BITS: usize = 2048;
 
 /// Compute the SHA-256 digest a plugin's signature must cover.
 ///
@@ -153,6 +163,13 @@ pub fn verify_plugin_signature(
 ) -> Result<(), PluginError> {
     let public_key = PublicKey::from_public_key_pem(public_pem)
         .map_err(|e| PluginError::Signature(format!("plugin public key is unusable: {e}")))?;
+
+    if public_key.size() * 8 < MIN_RSA_KEY_BITS {
+        return Err(PluginError::Signature(format!(
+            "plugin public key is {} bits, below the {MIN_RSA_KEY_BITS}-bit minimum — refusing to verify against a factorable key",
+            public_key.size() * 8
+        )));
+    }
 
     let signature_bytes = base64::engine::general_purpose::STANDARD
         .decode(signature_base64.trim())
