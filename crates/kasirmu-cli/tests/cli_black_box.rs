@@ -1629,6 +1629,41 @@ fn sale_list_pages_and_notes_truncation() {
     assert!(!stderr(&all).contains("truncated"));
 }
 
+/// An exactly-full page is not a truncated page: with precisely `--limit`
+/// rows in the store there is nothing behind the cap, so no truncation note
+/// may print. (Mutation pin: `>=` in place of `>` on the probe comparison
+/// printed the note here, telling the operator to page past the end.)
+#[test]
+fn sale_list_exactly_full_page_is_not_reported_truncated() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let conn = rusqlite::Connection::open(&store.db).unwrap();
+    for (id, created) in [
+        ("sale-1", "2026-12-24T10:00:00.000Z"),
+        ("sale-2", "2026-12-24T11:00:00.000Z"),
+    ] {
+        conn.execute(
+            "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                                line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES (?1, 'u1', 'completed', 100, 'cash', 'USD', 1, 100, 0, ?2, ?2)",
+            rusqlite::params![id, created],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let page = store.run(&["sale", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
+    let rows: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(
+        !stderr(&page).contains("truncated"),
+        "exactly --limit rows exist, so nothing is truncated: {}",
+        stderr(&page)
+    );
+}
+
 /// A full 1000-row page must still learn that more rows exist; the core's
 /// probe clamp has one row of headroom for exactly this.
 #[test]
