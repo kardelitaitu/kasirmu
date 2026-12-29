@@ -3013,7 +3013,7 @@
    "path": "docs/guides/platform/android-install-test.md",
    "class": "claims",
    "title": "Android APK Install Test — kasir.mu",
-   "lines": 699,
+   "lines": 701,
    "headings": [
     "Android APK Install Test — kasir.mu",
     "Prerequisites",
@@ -3051,7 +3051,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "action appears attempts back button camera card cargo cashier check code correctly criteria data debugging devices digits enter exists expected external feedback field file ftl gen gradle guide item karyawan keystore kts landscape lanjutkan line list load locales locked lookup mobile mode ndk opens orientation outputs pass path pembayaran pin play product produk resume returns scanner shows sideload sideloading split src staff studio swipe tap tauri ticket tsx version visual webview works",
+   "keywords": "action appears attempts back button camera card cargo cashier check code correctly criteria data debugging devices digits enter exists expected external feedback field file ftl gen gradle guide item karyawan keystore kts landscape lanjutkan line list load locales locked lookup mobile mode ndk number opens orientation pass path pembayaran pin product produk resume returns scanner shows sideload sideloading split src staff status studio swipe tap tauri ticket tsx version visual webview works",
    "audited": "2026-12-08"
   },
   {
