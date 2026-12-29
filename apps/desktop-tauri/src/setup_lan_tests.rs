@@ -1016,3 +1016,46 @@ fn refused_lease_transition_has_no_rebroadcast_to_make() {
         Some(TableLeaseAnnouncement::Released(_))
     ));
 }
+
+#[test]
+fn crdt_delta_is_announced_only_after_a_store_applies_it() {
+    // The DeltaBroadcast arm used to emit "sync:crdt-delta-received"
+    // unconditionally after the per-store loop, so batches that landed
+    // nowhere -- another tenant's, refused by every store's apply, or
+    // received with no store open -- were announced as replicated.
+    use CrdtStoreOutcome::{Applied, ApplyFailed, ForeignTenant};
+    assert!(
+        !crdt_delta_should_announce([]),
+        "no store attempted the batch: nothing landed, no announcement"
+    );
+    assert!(
+        !crdt_delta_should_announce([ForeignTenant]),
+        "a foreign-tenant batch must not be announced as replicated"
+    );
+    assert!(
+        !crdt_delta_should_announce([ApplyFailed]),
+        "a batch that failed to apply must not be announced as replicated"
+    );
+    assert!(
+        !crdt_delta_should_announce([ForeignTenant, ApplyFailed]),
+        "skipped plus failed still means nothing landed"
+    );
+    assert!(
+        crdt_delta_should_announce([Applied]),
+        "an applied batch is announced"
+    );
+}
+
+#[test]
+fn crdt_delta_applied_by_one_store_is_announced_despite_other_stores() {
+    // Multi-store installs: one store landing the batch is enough to
+    // announce, even when another store skips it as foreign or fails.
+    use CrdtStoreOutcome::{Applied, ApplyFailed, ForeignTenant};
+    assert!(crdt_delta_should_announce([ForeignTenant, Applied]));
+    assert!(crdt_delta_should_announce([ApplyFailed, Applied]));
+    assert!(crdt_delta_should_announce([
+        ForeignTenant,
+        ApplyFailed,
+        Applied
+    ]));
+}

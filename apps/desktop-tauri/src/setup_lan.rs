@@ -243,6 +243,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // into the store's outbox, so a batch led by this
                             // store's item (or a blank one) smuggled another
                             // tenant's mutations in behind it.
+                            let mut outcomes = Vec::new();
                             for store_id in uplink_db_manager.open_store_ids() {
                                 if let Ok(conn) = uplink_db_manager.open_store(&store_id)
                                     && let Ok(db) = conn.lock()
@@ -260,24 +261,36 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                             store = %store_id,
                                             "skipping a replicated CRDT delta for another tenant"
                                         );
+                                        outcomes.push(CrdtStoreOutcome::ForeignTenant);
                                         continue;
                                     }
                                     // One transaction per store, integer priority tier,
                                     // and a failed write is reported rather than dropped.
                                     let store = kasirmu_core::db::Store::new(&db);
-                                    if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
-                                        tracing::warn!(
-                                            error = %e,
-                                            store = %store_id,
-                                            "failed to apply a replicated CRDT delta batch"
-                                        );
+                                    match store.apply_crdt_delta_batch(&delta.batch) {
+                                        Ok(_) => outcomes.push(CrdtStoreOutcome::Applied),
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                store = %store_id,
+                                                "failed to apply a replicated CRDT delta batch"
+                                            );
+                                            outcomes.push(CrdtStoreOutcome::ApplyFailed);
+                                        }
                                     }
                                 }
                             }
-                            let _ = uplink_app_handle.emit(
-                                "sync:crdt-delta-received",
-                                serde_json::to_value(&delta).unwrap_or_default(),
-                            );
+                            // Announce only what landed. The emit used to be
+                            // unconditional, so a foreign-tenant batch, a batch
+                            // every store failed to apply, and a batch received
+                            // with no store open were all announced to the UI as
+                            // replicated though nothing was written.
+                            if crdt_delta_should_announce(outcomes) {
+                                let _ = uplink_app_handle.emit(
+                                    "sync:crdt-delta-received",
+                                    serde_json::to_value(&delta).unwrap_or_default(),
+                                );
+                            }
                         }
                     }
                 }
@@ -427,6 +440,27 @@ fn uplink_rebroadcast_deferred(raw_msg: &str) -> bool {
             Ok(crate::lan_server::TableSyncEvent::LockAcquired(_)
                 | crate::lan_server::TableSyncEvent::LockReleased(_))
         )
+}
+
+/// What one open store did with a replicated CRDT delta batch. A store
+/// that could not be opened or locked contributes no outcome, so an
+/// empty outcome list means nothing was even attempted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrdtStoreOutcome {
+    Applied,
+    ForeignTenant,
+    ApplyFailed,
+}
+
+/// Whether a replicated CRDT delta batch may be announced to the UI as
+/// received: only when at least one store actually applied it. A batch
+/// every store skipped as another tenant's, failed to apply, or never
+/// saw (no store open / lock unavailable) landed nowhere and must not
+/// be announced as replicated.
+fn crdt_delta_should_announce(outcomes: impl IntoIterator<Item = CrdtStoreOutcome>) -> bool {
+    outcomes
+        .into_iter()
+        .any(|outcome| outcome == CrdtStoreOutcome::Applied)
 }
 
 /// A table-lease transition the tracker accepted, to announce to the UI.
