@@ -1429,3 +1429,245 @@ fn product_list_and_get_render_stocked_and_stockless_rows() {
         "rendering must not mutate the catalog"
     );
 }
+
+// ── Mutation pins (product.rs): dispatch arms and error variants ─────
+// Manual mutation of `commands/product.rs` found the create/update arms
+// well pinned but the get/delete/list dispatch, the validation `field`
+// names, the empty product-type spelling, and the create-conflict
+// mapping unasserted. Each pin below kills a surviving mutant by
+// asserting the observable state or the exact error variant/field.
+
+/// The dispatcher must hand each arm the operator's own SKU and page
+/// bounds: `get`/`delete` with an empty SKU, or `list` with limit and
+/// offset swapped (limit 0 is a validation refusal), all survived.
+#[test]
+fn product_dispatch_get_delete_and_list_use_the_named_sku_and_bounds() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_product_create(&store, "SKU-DISP", "Widget", 1000, "USD", None, None, None).unwrap();
+    run_product_create(&store, "SKU-KEEP", "Gadget", 2000, "USD", None, None, None).unwrap();
+
+    let dispatch = |argv: &[&str]| {
+        let cli = Cli::try_parse_from(argv).expect("product argv parses");
+        match cli.command {
+            Some(Command::Product(args)) => run_product(&conn, args),
+            other => panic!("expected product args, got {other:?}"),
+        }
+    };
+
+    dispatch(&["kasir", "product", "get", "SKU-DISP"]).expect("get finds the named SKU");
+    dispatch(&["kasir", "product", "list", "--limit", "1", "--offset", "0"])
+        .expect("list honours limit/offset in that order");
+    dispatch(&["kasir", "product", "delete", "SKU-DISP"]).expect("delete removes the named SKU");
+
+    assert!(
+        store.get_product("SKU-DISP").unwrap().is_none(),
+        "the named SKU is gone"
+    );
+    let kept = store.get_product("SKU-KEEP").unwrap().unwrap();
+    assert_eq!(kept.product.name, "Gadget", "no other row was deleted");
+    assert_eq!(kept.product.price.minor_units, 2000);
+}
+
+/// A refused create names the exact field a JSON consumer branches on
+/// (`currency` / `product_type`, exit 4) and writes no row; renaming
+/// either field survived mutation.
+#[test]
+fn product_create_refusals_name_the_field_and_write_nothing() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    let err = run_product_create(
+        &store,
+        "SKU-BADCUR",
+        "Widget",
+        1000,
+        "NOPE",
+        None,
+        None,
+        None,
+    )
+    .expect_err("an invalid create currency must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(
+        matches!(
+            cli,
+            CliError::Validation {
+                field: "currency",
+                ..
+            }
+        ),
+        "the refusal must name the currency field, got {cli:?}"
+    );
+    assert_eq!(cli.exit_code(), 4);
+    assert!(store.get_product("SKU-BADCUR").unwrap().is_none());
+
+    let err = run_product_create(
+        &store,
+        "SKU-BADTYPE",
+        "Widget",
+        1000,
+        "USD",
+        None,
+        None,
+        Some("bogus"),
+    )
+    .expect_err("an unknown create product type must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(
+        matches!(
+            cli,
+            CliError::Validation {
+                field: "product_type",
+                ..
+            }
+        ),
+        "the refusal must name the product_type field, got {cli:?}"
+    );
+    assert_eq!(cli.exit_code(), 4);
+    assert!(store.get_product("SKU-BADTYPE").unwrap().is_none());
+}
+
+/// An empty `--product-type` is the clear/no-value spelling: create
+/// falls back to the retail default and update leaves the stored type
+/// alone, instead of refusing the empty string as an unknown type.
+#[test]
+fn product_create_and_update_treat_empty_product_type_as_omitted() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    run_product_create(
+        &store,
+        "SKU-EMPTYTYPE",
+        "Widget",
+        1000,
+        "USD",
+        None,
+        None,
+        Some(""),
+    )
+    .expect("an empty product type on create means omitted");
+    let p = store.get_product("SKU-EMPTYTYPE").unwrap().unwrap();
+    assert_eq!(p.product.product_type, ProductType::Retail);
+    assert_eq!(p.stock_qty, Some(0), "retail rows carry a quantity");
+
+    run_product_create(
+        &store,
+        "SKU-MENU",
+        "Nasi Goreng",
+        25000,
+        "IDR",
+        None,
+        None,
+        Some("restaurant"),
+    )
+    .unwrap();
+    run_product_update(
+        &store,
+        "SKU-MENU",
+        "Nasi Goreng Spesial",
+        27000,
+        None,
+        None,
+        None,
+        Some(""),
+    )
+    .expect("an empty product type on update means omitted");
+    let p = store.get_product("SKU-MENU").unwrap().unwrap();
+    assert_eq!(p.product.name, "Nasi Goreng Spesial");
+    assert_eq!(p.product.price.minor_units, 27000);
+    assert_eq!(
+        p.product.product_type,
+        ProductType::Restaurant,
+        "an empty --product-type must not reset the stored type"
+    );
+}
+
+/// A duplicate SKU or barcode on create is a conflict (exit 5), never
+/// a not-found, and the original row is untouched; remapping every
+/// create error to not-found survived mutation.
+#[test]
+fn product_create_duplicate_is_a_conflict_not_not_found() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_product_create(
+        &store,
+        "SKU-DUP",
+        "Widget",
+        1000,
+        "USD",
+        None,
+        Some("BC-DUP"),
+        None,
+    )
+    .unwrap();
+
+    let err = run_product_create(&store, "SKU-DUP", "Impostor", 9999, "USD", None, None, None)
+        .expect_err("a duplicate SKU must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(
+        matches!(cli, CliError::Conflict { .. }),
+        "a duplicate SKU is a conflict, got {cli:?}"
+    );
+    assert_eq!(cli.exit_code(), 5);
+
+    let err = run_product_create(
+        &store,
+        "SKU-OTHER",
+        "Gadget",
+        2000,
+        "USD",
+        None,
+        Some("BC-DUP"),
+        None,
+    )
+    .expect_err("a duplicate barcode must be refused");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    assert!(
+        matches!(cli, CliError::Conflict { .. }),
+        "a duplicate barcode is a conflict, got {cli:?}"
+    );
+    assert_eq!(cli.exit_code(), 5);
+    assert!(store.get_product("SKU-OTHER").unwrap().is_none());
+
+    let p = store.get_product("SKU-DUP").unwrap().unwrap();
+    assert_eq!(p.product.name, "Widget", "the original row is untouched");
+    assert_eq!(p.product.price.minor_units, 1000);
+    assert_eq!(
+        p.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("BC-DUP")
+    );
+}
+
+/// Deleting or updating (currency omitted) a missing SKU reports the
+/// typed not-found naming entity and SKU at exit 3.
+#[test]
+fn product_delete_and_update_missing_sku_report_typed_not_found() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    let err = run_product_delete(&store, "NOPE").expect_err("deleting a missing SKU must fail");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    match &cli {
+        CliError::NotFound { entity, id } => {
+            assert_eq!(*entity, "product");
+            assert_eq!(id, "NOPE");
+        }
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert_eq!(cli.exit_code(), 3);
+
+    let err = run_product_update(&store, "NOPE", "X", 100, None, None, None, None)
+        .expect_err("updating a missing SKU must fail");
+    let cli = err.downcast::<CliError>().expect("typed CliError");
+    match &cli {
+        CliError::NotFound { entity, id } => {
+            assert_eq!(*entity, "product");
+            assert_eq!(id, "NOPE");
+        }
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert_eq!(cli.exit_code(), 3);
+}
