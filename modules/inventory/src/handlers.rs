@@ -400,8 +400,8 @@ impl EventHandler<SaleCompleted> for InventoryStockHandler {
         // exists for this sale_id; whether it settles as a replay
         // depends on the lines it names (below).
         let effect_key = format!("inventory-handler:sale:{sale_id}:deduct");
-        // The receipt names the exact deduction it settled — every
-        // line's SKU and quantity, length-prefixed so no SKU spelling
+        // The receipt names the exact deduction it settled — the
+        // total per SKU, length-prefixed so no SKU spelling
         // can alias another line set — in the ledger's action column.
         // A later delivery under the same sale_id is a replay only if
         // it carries the same lines; different lines under one
@@ -412,9 +412,21 @@ impl EventHandler<SaleCompleted> for InventoryStockHandler {
         // appliers refuse the same shape as a conflict. Price/tax
         // fields are not part of the deduction, so a redelivery that
         // only reprices still reads as a replay.
-        let mut receipt_action = String::from("inventory.sale_completed");
+        // Canonicalise by per-SKU total before naming the receipt:
+        // the deduction a sale settles is its total per SKU, so a
+        // redelivery whose lines arrive reordered, or with one SKU
+        // split across lines differently (a producer rebuilding the
+        // event on retry), is the same deduction and must read as a
+        // replay, not as different lines. Totals accumulate in i128
+        // so a line set whose per-SKU sum overflows i64 still names
+        // itself exactly instead of wrapping into another total.
+        let mut totals: std::collections::BTreeMap<&str, i128> = std::collections::BTreeMap::new();
         for line in &event.line_items {
-            receipt_action.push_str(&format!("|{}:{}={}", line.sku.len(), line.sku, line.qty));
+            *totals.entry(line.sku.as_str()).or_insert(0) += i128::from(line.qty);
+        }
+        let mut receipt_action = String::from("inventory.sale_completed");
+        for (sku, total) in totals {
+            receipt_action.push_str(&format!("|{}:{}={}", sku.len(), sku, total));
         }
         let inserted = tx.execute(
             "INSERT OR IGNORE INTO sync_applied_items (item_id, action, effect_key) \

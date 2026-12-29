@@ -2057,3 +2057,66 @@ fn handler_refuses_a_redelivery_with_different_lines() {
     assert_eq!(inventory_qty(&db, "p1"), 8);
     assert_eq!(stock_summary_qty(&db, "p1"), 8);
 }
+
+/// Replay identity is the DEDUCTION, not the line spelling: the same
+/// sale redelivered with its lines reordered, or with one SKU's
+/// quantity split across lines differently, deducts exactly the same
+/// stock per SKU. A producer rebuilding the event on retry (lines
+/// re-queried without an ORDER BY, split lines merged) must still
+/// settle as a replay no-op. The receipt named lines in delivery
+/// order, so such a redelivery refused as "different lines" forever,
+/// even though stock was already correctly deducted. A redelivery
+/// whose per-SKU totals really differ must still refuse.
+#[test]
+fn handler_replay_with_reordered_or_resplit_lines_deducts_once() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, inventory 10, summary 10
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p2', 'TEA', 'Tea', 200, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 10, '2025-01-01T00:00:00.000Z');
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+             VALUES ('p2', '01926b3a-0000-7000-8000-000000000001', 10, '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let line = |sku: &str, qty: i64| kasirmu_core::events::SaleCompletedLine {
+        sku: sku.into(),
+        qty,
+        unit_price_minor: 100,
+        tax_minor: 0,
+        tax_rate_id: None,
+    };
+    let mut event = sale_event("COFFEE", 2);
+    event.sale_id = "sale-replay-resplit".into();
+    event.line_items = vec![line("COFFEE", 2), line("TEA", 1), line("COFFEE", 1)];
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 7);
+    assert_eq!(inventory_qty(&db, "p2"), 9);
+
+    // Same per-SKU totals, reordered and re-split: a replay, not a
+    // conflict, and no second deduction on either surface.
+    let mut redelivery = event.clone();
+    redelivery.line_items = vec![line("TEA", 1), line("COFFEE", 3)];
+    handler
+        .handle(&redelivery)
+        .expect("a redelivery with the same per-SKU totals must settle as a replay");
+    assert_eq!(inventory_qty(&db, "p1"), 7);
+    assert_eq!(stock_summary_qty(&db, "p1"), 7);
+    assert_eq!(inventory_qty(&db, "p2"), 9);
+    assert_eq!(stock_summary_qty(&db, "p2"), 9);
+
+    // A genuinely different total under the same identity still
+    // refuses and moves nothing.
+    let mut different = event.clone();
+    different.line_items = vec![line("TEA", 1), line("COFFEE", 4)];
+    assert!(
+        handler.handle(&different).is_err(),
+        "a redelivery with different per-SKU totals must refuse"
+    );
+    assert_eq!(inventory_qty(&db, "p1"), 7);
+    assert_eq!(inventory_qty(&db, "p2"), 9);
+}
