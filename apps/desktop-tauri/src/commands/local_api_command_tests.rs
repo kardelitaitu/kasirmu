@@ -2963,3 +2963,48 @@ async fn lan_hook_set_store_failure_surfaces_and_stops_lan() {
         "the persisted switch stands"
     );
 }
+
+#[tokio::test]
+async fn key_create_revokes_the_minted_key_when_its_store_audit_fails() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // The audit row lands in the BOUND store, so blocking inserts there leaves
+    // the mint in the global db to succeed first — and then stranded.
+    {
+        let (conn, _path) =
+            local_api::open_api_store_connection(&state.db_manager, "store-1").unwrap();
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER block_key_audit BEFORE INSERT ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'audit blocked'); END;",
+        )
+        .unwrap();
+    }
+    let err = create_key_door(
+        &state,
+        "local-api-token",
+        "unaudited",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref m) if m.contains("key revoked")),
+        "{err:?}"
+    );
+    // Fail closed: an audit that cannot be written must not leave a live credential.
+    let live: i64 = {
+        let db = state.db.lock().await;
+        db.query_row(
+            "SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(live, 0, "the unauditable key must be revoked");
+}

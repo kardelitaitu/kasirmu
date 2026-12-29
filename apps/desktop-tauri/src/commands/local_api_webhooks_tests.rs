@@ -1028,3 +1028,70 @@ async fn enable_audit_failure_leaves_an_already_active_endpoint_alone() {
     assert!(after[0].active, "an active endpoint stays active");
     assert_eq!(after[0].pause_reason, None);
 }
+
+#[tokio::test]
+async fn update_audit_failure_reports_the_restore_it_could_not_finish() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    {
+        // The endpoint rows live in the GLOBAL db (`create_webhook(&state.db, ..)`),
+        // not the bound store: the store holds the AUDIT row, and only that side is
+        // blocked by `block_audit` below. Abort the RESTORE alone — the forwarded
+        // update writes the NEW name, the restore writes the old one back, and this
+        // trigger fires on the old one.
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_webhook_restore BEFORE UPDATE ON webhook_endpoints_local
+             WHEN NEW.name = 'seeded hook'
+             BEGIN SELECT RAISE(ABORT, 'restore blocked'); END;",
+        )
+        .unwrap();
+    }
+    block_audit(&state, "store-1").await;
+    let err = update_webhook_door(
+        &state,
+        "editor-token",
+        &seeded.endpoint.id,
+        "hook-a2",
+        "https://example.com/hooks/kasir?token=query-secret",
+        "public_https",
+        vec!["sale.completed".into()],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref m)
+            if m.contains("restore failed") && m.contains("audit blocked")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn requeue_stands_when_its_audit_cannot_be_written() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-dead-unaudited",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    let before = audit_rows(&state, "store-1").await.len();
+    block_audit(&state, "store-1").await;
+    // Revocation asymmetry: the requeue is the operator's recovery act, so a
+    // broken audit log must not undo it — the failure is logged, not returned.
+    let requeued = requeue_webhook_delivery_door(&state, "editor-token", "del-dead-unaudited")
+        .await
+        .unwrap();
+    assert_eq!(requeued.status, "pending");
+    assert_eq!(
+        audit_rows(&state, "store-1").await.len(),
+        before,
+        "a blocked audit must not fabricate a row"
+    );
+}
