@@ -183,6 +183,31 @@ impl From<rusqlite::Error> for AppError {
     }
 }
 
+impl From<kasirmu_security::SecurityError> for AppError {
+    fn from(e: kasirmu_security::SecurityError) -> Self {
+        // Parity with the desktop door. Note the disposition this
+        // enshrines: SecurityError::PermissionDenied also lands here as
+        // Internal, losing its permission class. Whether it should cross
+        // as PermissionDenied instead is an open ruling for both shells;
+        // the sibling test pins the current shape so changing it is a
+        // deliberate act.
+        Self::Internal(e.to_string())
+    }
+}
+
+impl From<platform_core::error::PlatformError> for AppError {
+    fn from(e: platform_core::error::PlatformError) -> Self {
+        // Route through CoreError (as CurrencyError does above) so a
+        // platform Validation refusal keeps its validation subKind
+        // instead of being relabelled an internal fault, and other
+        // platform failures keep the platform subKind. Mirrors the
+        // desktop door (04a66b63d); the tablet previously had no
+        // conversion at all.
+        let core: kasirmu_core::CoreError = e.into();
+        core.into()
+    }
+}
+
 #[cfg(test)]
 #[path = "error_tests.rs"]
 mod tests;
