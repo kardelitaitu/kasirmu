@@ -193,3 +193,342 @@ async fn daemon_interval_after_period_delays_first_sweep() {
         .await
         .expect("first sweep must land after one period");
 }
+
+/// A data dir unique to one test, wiped before use: the manager
+/// caches open stores by id, and a leftover file from an earlier run
+/// would carry a different device set.
+fn daemon_store_manager(name: &str) -> (platform_core::StoreDatabaseManager, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("kasirmu-daemons-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the scratch data dir");
+    (
+        platform_core::StoreDatabaseManager::new(dir.clone(), kasirmu_core::migrations::ALL),
+        dir,
+    )
+}
+
+/// The two columns the KDS health sweep moves.
+fn device_health(db: &rusqlite::Connection, id: &str) -> (String, i64) {
+    db.query_row(
+        "SELECT connection_status, is_active FROM kds_devices WHERE id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .expect("the device row is seeded by the test")
+}
+
+fn session(expires_at: Option<i64>, created_at: i64) -> kasirmu_core::session::SessionContext {
+    kasirmu_core::session::SessionContext::new(
+        "user-1".into(),
+        "role-1".into(),
+        "terminal-1".into(),
+        "store-1".into(),
+        "instance-1".into(),
+        "store-pos".into(),
+        expires_at,
+        created_at,
+    )
+}
+
+#[test]
+fn sweep_expired_sessions_prunes_only_the_expired_ones() {
+    // The cleanup daemon's only judgement is the TTL: a timed-out
+    // session goes, a live one stays, and a session minted without a
+    // TTL ("until sign-out") is not silently expired by a sweep.
+    let now = chrono::Utc::now().timestamp();
+    let sessions = std::sync::RwLock::new(std::collections::HashMap::from([
+        ("expired".to_string(), session(Some(now - 5), now - 60)),
+        ("live".to_string(), session(Some(now + 60), now - 60)),
+        ("permanent".to_string(), session(None, now - 60)),
+    ]));
+
+    assert_eq!(sweep_expired_sessions(&sessions), 1);
+    let mut keys = sessions
+        .read()
+        .expect("the lock is never poisoned in this test")
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(keys, vec!["live".to_string(), "permanent".to_string()]);
+    // A second cycle over an already-clean store prunes nothing and
+    // must not report a phantom count.
+    assert_eq!(sweep_expired_sessions(&sessions), 0);
+}
+
+#[test]
+fn sweep_expired_sessions_treats_a_poisoned_store_as_a_skipped_cycle() {
+    // The daemon outlives one bad holder: a panicking writer leaves the
+    // lock poisoned, and the next cycle must log and skip rather than
+    // panic the task (or unwrap the guard and take the shell's cleanup
+    // out for the life of the process).
+    use std::sync::{Arc, RwLock};
+    let store: Arc<
+        RwLock<std::collections::HashMap<String, kasirmu_core::session::SessionContext>>,
+    > = Arc::new(RwLock::new(std::collections::HashMap::new()));
+    let writer = store.clone();
+    let handle = std::thread::spawn(move || {
+        let _guard = writer.write().expect("a fresh lock is unpoisoned");
+        panic!("poison the session store");
+    });
+    assert!(
+        handle.join().is_err(),
+        "the writer thread must have panicked"
+    );
+    assert!(
+        store.read().is_err(),
+        "a panic under the write guard must poison the lock"
+    );
+
+    assert_eq!(sweep_expired_sessions(&store), 0);
+}
+
+#[test]
+fn kds_health_marks_silent_devices_stale_then_deactivates_them() {
+    // One sweep is the whole 24-hour lifecycle: a device that stopped
+    // pinging goes connected -> stale, and a stale device that stays
+    // away past a day is deactivated so the bakery stops printing to a
+    // dead station. A device that never connected and one that is still
+    // pinging must both be left alone.
+    let (manager, _dir) = daemon_store_manager("kds-health");
+    {
+        let conn = manager.open_store("store-a").expect("open the store db");
+        let db = conn.lock().expect("fresh store lock");
+        db.execute_batch(
+            r#"INSERT OR IGNORE INTO sales (id, total_minor, currency, line_count, status)
+                   VALUES ('sale-1', 5000, 'IDR', 1, 'completed');
+               INSERT OR IGNORE INTO terminals (id, name, device_id, is_active)
+                   VALUES ('terminal-1', 'POS', 'dev-terminal-1', 1);
+               INSERT INTO kds_devices
+                   (id, name, restaurant_pos_id, station_ids, is_active,
+                    last_seen_at, connection_status, updated_at)
+               VALUES
+                 ('silent', 'Kitchen A', 'terminal-1', '[]', 1,
+                  '2020-01-01T00:00:00.000Z', 'connected', '2020-01-01T00:00:00.000Z'),
+                 ('fresh', 'Kitchen B', 'terminal-1', '[]', 1,
+                  strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'connected',
+                  strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                 ('never', 'Kitchen C', 'terminal-1', '[]', 1,
+                  NULL, 'connected', '2020-01-01T00:00:00.000Z');
+               INSERT INTO kds_orders
+                   (id, sale_id, store_id, target_instance_id, status,
+                    items_summary, item_count, display_number, kitchen_zone,
+                    priority, ticket_prefix, received_at)
+               VALUES ('old-served', 'sale-1', 'default', NULL, 'served',
+                       'Nasi x1', 1, 1, NULL, 0, '', '2020-01-01T00:00:00.000Z');
+               INSERT INTO kds_line_items
+                   (id, kds_order_id, sku, display_name, qty, course,
+                    line_position, item_status)
+               VALUES ('li-old', 'old-served', 'NASI', 'Nasi', 1, 'main', 0, 'served');"#,
+        )
+        .expect("seed the KDS rows");
+    }
+
+    sweep_kds_health(&manager);
+    {
+        let conn = manager.open_store("store-a").expect("re-open the store db");
+        let db = conn.lock().expect("store lock");
+        assert_eq!(
+            device_health(&db, "silent"),
+            ("stale".to_string(), 1),
+            "a device silent past 30s must be marked stale but stay active"
+        );
+        assert_eq!(
+            device_health(&db, "fresh"),
+            ("connected".to_string(), 1),
+            "a device that just pinged must stay connected"
+        );
+        assert_eq!(
+            device_health(&db, "never"),
+            ("connected".to_string(), 1),
+            "a device with no last_seen_at is not stale"
+        );
+        // Age the transitioned row so the next sweep sees a stale
+        // device that has been gone a day.
+        db.execute(
+            "UPDATE kds_devices SET updated_at = '2020-01-02T00:00:00.000Z' WHERE id = 'silent'",
+            [],
+        )
+        .expect("backdate the stale transition");
+    }
+
+    sweep_kds_health(&manager);
+    let conn = manager.open_store("store-a").expect("re-open the store db");
+    let db = conn.lock().expect("store lock");
+    assert_eq!(
+        device_health(&db, "silent"),
+        ("stale".to_string(), 0),
+        "a device stale for over 24h must be deactivated"
+    );
+    assert_eq!(
+        device_health(&db, "fresh"),
+        ("connected".to_string(), 1),
+        "the live device must survive both sweeps"
+    );
+}
+
+#[test]
+fn kds_health_prunes_only_terminal_orders_past_the_retention_window() {
+    // Retention is 30 days and terminal-status only: a three-month-old
+    // served ticket goes with its lines, while the same-aged pending
+    // ticket — still someone's work — and a fresh ready ticket stay.
+    let (manager, _dir) = daemon_store_manager("kds-retention");
+    {
+        let conn = manager.open_store("store-b").expect("open the store db");
+        let db = conn.lock().expect("fresh store lock");
+        db.execute_batch(
+            r#"INSERT OR IGNORE INTO sales (id, total_minor, currency, line_count, status)
+                   VALUES ('sale-1', 5000, 'IDR', 1, 'completed');
+               INSERT INTO kds_orders
+                   (id, sale_id, store_id, target_instance_id, status,
+                    items_summary, item_count, display_number, kitchen_zone,
+                    priority, ticket_prefix, received_at)
+               VALUES
+                 ('old-served', 'sale-1', 'default', NULL, 'served',
+                  'Nasi x1', 1, 1, NULL, 0, '', '2020-01-01T00:00:00.000Z'),
+                 ('old-pending', 'sale-1', 'default', NULL, 'pending',
+                  'Soup x1', 1, 2, NULL, 0, '', '2020-01-01T00:00:00.000Z'),
+                 ('new-ready', 'sale-1', 'default', NULL, 'ready',
+                  'Teh x1', 1, 3, NULL, 0, '',
+                  strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+               INSERT INTO kds_line_items
+                   (id, kds_order_id, sku, display_name, qty, course,
+                    line_position, item_status)
+               VALUES
+                 ('li-old', 'old-served', 'NASI', 'Nasi', 1, 'main', 0, 'served'),
+                 ('li-new', 'new-ready', 'TEH', 'Teh', 1, 'beverage', 0, 'ready');"#,
+        )
+        .expect("seed the KDS orders");
+    }
+
+    sweep_kds_health(&manager);
+    let conn = manager.open_store("store-b").expect("re-open the store db");
+    let db = conn.lock().expect("store lock");
+    let orders: Vec<String> = {
+        let mut stmt = db
+            .prepare("SELECT id FROM kds_orders ORDER BY id")
+            .expect("prepare the order read");
+        stmt.query_map([], |row| row.get(0))
+            .expect("run the order read")
+            .map(|row| row.expect("read one order id"))
+            .collect()
+    };
+    assert_eq!(
+        orders,
+        vec!["new-ready".to_string(), "old-pending".to_string()],
+        "only the served ticket past retention is pruned"
+    );
+    let lines: Vec<String> = {
+        let mut stmt = db
+            .prepare("SELECT id FROM kds_line_items ORDER BY id")
+            .expect("prepare the line read");
+        stmt.query_map([], |row| row.get(0))
+            .expect("run the line read")
+            .map(|row| row.expect("read one line id"))
+            .collect()
+    };
+    assert_eq!(
+        lines,
+        vec!["li-new".to_string()],
+        "the pruned ticket takes its lines with it"
+    );
+}
+
+#[test]
+fn kds_health_logs_a_store_whose_kds_tables_are_gone_and_sweeps_the_next() {
+    // A store database that lost its KDS tables (an interrupted
+    // migration, a hand-edited file) must not end the sweep: each of
+    // the three steps logs and the loop moves on to the next store,
+    // where the silent device is still marked stale.
+    let (manager, _dir) = daemon_store_manager("kds-broken");
+    {
+        let conn = manager
+            .open_store("store-c")
+            .expect("open the broken store");
+        let db = conn.lock().expect("fresh store lock");
+        db.execute_batch("DROP TABLE kds_devices; DROP TABLE kds_orders;")
+            .expect("drop the KDS tables");
+    }
+    {
+        let conn = manager
+            .open_store("store-d")
+            .expect("open the healthy store");
+        let db = conn.lock().expect("fresh store lock");
+        db.execute_batch(
+            r#"INSERT OR IGNORE INTO sales (id, total_minor, currency, line_count, status)
+                   VALUES ('sale-1', 5000, 'IDR', 1, 'completed');
+               INSERT OR IGNORE INTO terminals (id, name, device_id, is_active)
+                   VALUES ('terminal-1', 'POS', 'dev-terminal-1', 1);
+               INSERT INTO kds_devices
+                   (id, name, restaurant_pos_id, station_ids, is_active,
+                    last_seen_at, connection_status, updated_at)
+               VALUES ('silent', 'Kitchen A', 'terminal-1', '[]', 1,
+                       '2020-01-01T00:00:00.000Z', 'connected',
+                       '2020-01-01T00:00:00.000Z');"#,
+        )
+        .expect("seed the healthy store");
+    }
+
+    // No panic, no early return: the broken store is logged and the
+    // healthy one still transitioned.
+    sweep_kds_health(&manager);
+    let conn = manager
+        .open_store("store-d")
+        .expect("re-open the healthy store");
+    let db = conn.lock().expect("store lock");
+    assert_eq!(
+        device_health(&db, "silent"),
+        ("stale".to_string(), 1),
+        "the sweep must reach the store after the broken one"
+    );
+}
+
+#[test]
+fn kds_health_skips_a_store_whose_connection_lock_is_poisoned() {
+    // A previous panic under the store connection guard poisons that
+    // store for the rest of the process. The health daemon must log it
+    // and keep sweeping, never unwrap the lock and take the task down.
+    let (manager, _dir) = daemon_store_manager("kds-poisoned");
+    let poisoned = manager
+        .open_store("store-e")
+        .expect("open the poisoned store");
+    let writer = poisoned.clone();
+    let handle = std::thread::spawn(move || {
+        let _guard = writer.lock().expect("a fresh store lock is unpoisoned");
+        panic!("poison the store connection");
+    });
+    assert!(
+        handle.join().is_err(),
+        "the writer thread must have panicked"
+    );
+    {
+        let conn = manager
+            .open_store("store-f")
+            .expect("open the healthy store");
+        let db = conn.lock().expect("fresh store lock");
+        db.execute_batch(
+            r#"INSERT OR IGNORE INTO sales (id, total_minor, currency, line_count, status)
+                   VALUES ('sale-1', 5000, 'IDR', 1, 'completed');
+               INSERT OR IGNORE INTO terminals (id, name, device_id, is_active)
+                   VALUES ('terminal-1', 'POS', 'dev-terminal-1', 1);
+               INSERT INTO kds_devices
+                   (id, name, restaurant_pos_id, station_ids, is_active,
+                    last_seen_at, connection_status, updated_at)
+               VALUES ('silent', 'Kitchen A', 'terminal-1', '[]', 1,
+                       '2020-01-01T00:00:00.000Z', 'connected',
+                       '2020-01-01T00:00:00.000Z');"#,
+        )
+        .expect("seed the healthy store");
+    }
+
+    sweep_kds_health(&manager);
+    let conn = manager
+        .open_store("store-f")
+        .expect("re-open the healthy store");
+    let db = conn.lock().expect("store lock");
+    assert_eq!(
+        device_health(&db, "silent"),
+        ("stale".to_string(), 1),
+        "the poisoned store must not stop the sweep"
+    );
+}
