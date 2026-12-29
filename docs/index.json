@@ -2750,7 +2750,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1550,
+   "lines": 1551,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -4267,7 +4267,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 2000,
+   "lines": 2005,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4334,14 +4334,14 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dir directory dispatch docker drops edit either email empty envelope exactly false full function gate github grep holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform production push rather read records recovery refuses release reports resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dir directory dispatch docker drops edit either email empty envelope exactly false full function gate github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform production push rather read records recovery refuses release reports resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume web window without workflow written yml",
    "audited": "2026-12-17"
   },
   {
    "path": "docs/operations/upgrade-and-rollback-procedure.md",
    "class": "claims",
    "title": "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
-   "lines": 222,
+   "lines": 225,
    "headings": [
     "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
     "1. Cryptographic Signature & Manifest Verification",
@@ -4358,7 +4358,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "amplop app appdata boot build candidate cashier core data dir dmg envelope exits install installer json karyawan kasir lock migrations msi nsis path plugin pos read request run schema settings sqlite src staff tauri update updater v2 windows without",
+   "keywords": "amplop app boot build candidate cashier core data dir dmg envelope exits install installer json karyawan kasir lock migrations msi must nsis path plugin pos read request run schema settings sqlite src staff store tauri toko update updater v2 windows",
    "audited": "2026-12-18"
   },
   {

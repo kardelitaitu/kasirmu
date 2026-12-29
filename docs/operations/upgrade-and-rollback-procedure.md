@@ -199,7 +199,10 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
      hash of the snapshot being restored (compute it over the file, do
      not invent it). The mobile boot path verifies the same pin since
      `1851df0bb`, so the hand-written request needs the hash on both
-     shells.
+     shells. `confirmed_store_name` must likewise match the
+     candidate's carried store name exactly, including any surrounding
+     whitespace — it is never trimmed before comparison; blank means
+     none recorded and skips the check.
      On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`), creates `<db>.pre-restore.db` as a safety net, swaps the candidate in place, and archives the request as `<db>.restore-request.json.done`.
 3. No lock cleanup is needed. `<db>.restore-boot.lock` is claimed through an OS advisory
    lock held on an open handle, so the kernel releases it when the process exits and a lock

@@ -1243,8 +1243,9 @@ interval is safe; honour `Retry-After`, cap your wait, add jitter,
 and bound the attempts (the Python/Node recipes do this). A `403`
 or `401` is never a retry signal — fix the key, preset, or plan.
 Write-audit rows carry the key id, peer IP, and surface, and LAN
-security events (enable/disable, start failure, certificate
-rotation, auth-failure bursts in aggregated form) are audited, so
+security events (enable/disable, discovery toggle, start failure,
+certificate rotation, auth-failure bursts in aggregated form) are
+audited, so
 "which key, from where" is answerable after the fact.
 
 **Host header and `kasirmu.local`.** Clients must send `Host`

@@ -554,8 +554,8 @@ The loopback HTTP API. Desktop-only: there is no tablet handler for any of these
 
 LAN mode (ADR-88), desktop-only IPC: status requires `settings:read`, the three mutations `settings:edit`, all branch-scoped against the served store. Enabling refuses on Free/lapsed naming the paid-plan remedy (Plus read-only, Pro+ write, enforced per request by the mount); disabling or saving disabled is never tier-gated. Boot auto-starts LAN independent of the loopback toggle; failures surface as status `last_error` and never block boot. Integrator contract: EXTENDING §7.8.
 
-- **`local_api_lan_status_scoped`** [D] — Persisted intent, running state, bind/port, suggested bind (never auto-adopted), fingerprint/cert expiry (a status read never generates an identity), last start error, tier state/refusal.
-- **`local_api_lan_update_config_scoped`** [D] — Save `{enabled, bind, port}`: shape, then tier, then bind-test, validated before anything persists; starts/stops/restarts LAN only, rolling back to the previous listener on restart failure. Disabling emits `lan_disabled`.
+- **`local_api_lan_status_scoped`** [D] — Persisted intent (LAN and discovery), running state, discovery advertising state/error, bind/port, suggested bind (never auto-adopted), fingerprint/cert expiry (a status read never generates an identity), last start error, tier state/refusal.
+- **`local_api_lan_update_config_scoped`** [D] — Save `{enabled, bind, port, discoveryEnabled}`: shape, then tier, then bind-test, validated before anything persists; starts/stops/restarts LAN only, rolling back to the previous listener on restart failure. `discoveryEnabled: null` keeps the persisted discovery toggle, which is independent of `enabled` (ADR-88 D8); a same-config save reconciles the advertiser without restarting the listener, and a discovery-only save never starts the listener. Disabling emits `lan_disabled`; a persisted discovery toggle change emits `discovery_toggled`.
 - **`local_api_lan_rotate_identity_scoped`** [D] — Rotate the TLS identity; restarts LAN if running with rollback to the previous certificate/listener. Emits `cert_rotated`.
 - **`local_api_lan_export_cert_scoped`** [D] — Export anchor cert PEM + anchor fingerprint for pairing (the leaf carrying the SANs is presented by the listener, never exported); generates an identity only when a valid bind is stored; a corrupt identity refuses naming rotation.
 
@@ -618,7 +618,7 @@ The terminal memo board. Authoring and publishing are desktop-side; acknowledgem
 - **`enqueue_offline_scoped`** [D+T] — Enqueue a transaction for later sync (scoped).
 - **`list_all_offline_scoped`** [D+T] — List all offline queue items (scoped).
 - **`list_pending_offline_scoped`** [D+T] — List all pending (unsynced) offline queue items (scoped).
-- **`list_remote_failures_scoped`** [D+T] — List retained remote-application failures (scoped).
+- **`list_remote_failures_scoped`** [D+T] — List retained remote-application failures (scoped). The door gate re-reads the live roster: a holder trashed or deactivated after login is refused despite a live session, since the rows carry retained payloads.
 - **`offline_queue_status_summary_scoped`** [D+T] — Get a summary of the offline queue status (scoped). Requires any one of `sales:process`, `settings:read`, or `sync:manage` on both shells (StatusBar badge, settings screens and queue operators respectively; every preset holds at least one); the count/summary reads carry no payloads, so they are not `sync:manage`-only like the payload-bearing list doors.
 - **`pending_offline_count_scoped`** [D+T] — Get the count of pending offline items (scoped). Same any-of gate as the summary read.
 - **`requeue_remote_failure_scoped`** [D+T] — Requeue a dead-lettered remote item (scoped).

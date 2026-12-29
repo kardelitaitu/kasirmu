@@ -1628,7 +1628,12 @@ The request is a file beside the live database:
   candidate whose bytes changed since the restore was prepared, is
   refused rather than promoted. The mobile boot path verifies the
   same pin since `1851df0bb`, so an unpinned request is refused on
-  both shells.
+  both shells. `confirmed_store_name` is compared **exactly as
+  written**, never trimmed, on both shells: a store name may carry
+  surrounding whitespace and the writer copies it verbatim, so a
+  hand-written request must reproduce it byte-for-byte or the
+  candidate is refused at every boot. A blank `confirmed_store_name`
+  means none was recorded and skips the name check.
 
 ### 11.2 How a restore is requested
 
