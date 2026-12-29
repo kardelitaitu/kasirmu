@@ -208,7 +208,14 @@ func enforceTrialLock(app core.App, hardwareFingerprint, machineID, tenantID str
 	if tenant, terr := app.FindRecordById("tenants", tenantID); terr == nil {
 		tenantEmail = tenant.GetString("email")
 	}
-	if trialFraudBlocked(app, tenantEmail, fp) {
+	blocked, fraudErr := trialFraudBlocked(app, tenantEmail, fp)
+	if fraudErr != nil {
+		// Fail closed: propagate as a non-denial error so the handler
+		// renders its generic 500 and mints nothing, instead of a
+		// database error silently resetting the lock.
+		return fmt.Errorf("checking retained trial fraud hashes: %w", fraudErr)
+	}
+	if blocked {
 		return &trialLockDenied{
 			code:        "TRIAL_ALREADY_CLAIMED",
 			message:     "A trial has already been claimed for this device. Purchase a license to continue.",

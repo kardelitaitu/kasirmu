@@ -162,7 +162,17 @@ func handleTrial(app core.App) func(e *core.RequestEvent) error {
 		// ── Erasure retention gate: an erased tenant's retained
 		//    fraud-prevention hashes refuse a fresh trial for the same
 		//    email or device (trial_fraud.go). ──
-		if trialFraudBlocked(app, req.Email, fp) {
+		blocked, fraudErr := trialFraudBlocked(app, req.Email, fp)
+		if fraudErr != nil {
+			// Fail closed: a database error must not read as "not
+			// retained" and reset the lock. Generic 500, no internal
+			// detail, nothing registered.
+			log.Printf("trial: trial fraud check failed: %v", fraudErr)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to verify trial eligibility; try again shortly",
+			})
+		}
+		if blocked {
 			return e.JSON(http.StatusForbidden, map[string]any{
 				"code":                 "TRIAL_ALREADY_CLAIMED",
 				"message":              "A trial has already been claimed for this device. Purchase a license to continue.",

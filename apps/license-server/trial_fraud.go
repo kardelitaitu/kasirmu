@@ -22,6 +22,19 @@ package main
 // was lost and its hashes are orphaned — logs a loud WARNING with the
 // orphaned count. The lock still degrades to the pre-retention
 // behaviour rather than bricking claims, but never silently.
+//
+// The block check (trialFraudBlocked) splits its failure shapes the
+// same way: a database error reading the collection, salt, retained
+// count, or a retained entry fails closed (the caller answers a
+// generic 500 and mints/registers nothing), while a genuinely absent
+// collection or salt — boot ensure mints both, so absence at check
+// time is an anomaly or an unprovisioned deployment — degrades to
+// allow with a loud WARNING distinguishing unprovisioned from
+// orphaned retained rows. Degrading there is deliberate: bricking
+// every trial because the fraud collection was never provisioned
+// would punish legitimate claims for an operator-side gap, whereas a
+// database error is transient and retryable, so failing closed costs
+// a retry instead of silently resetting the lock.
 
 import (
 	"crypto/hmac"
@@ -288,6 +301,15 @@ func retainTrialFraudEntry(txApp core.App, coll *core.Collection, salt string, e
 // from its trial_registrations and trial_claims rows, captured by the
 // caller before those rows are deleted. Already-retained hashes are
 // skipped (unique index). Returns rows retained.
+//
+// Absent-collection asymmetry, deliberate: erasure is a privacy right
+// and must not fail because the fraud collection was never
+// provisioned, so a missing collection skips retention (loudly — the
+// lock for this erasure is dropped) and the erasure proceeds. A
+// present collection with an unusable salt is different: the
+// deployment is provisioned, so the failure is infrastructure, and
+// rolling the erasure back for a retry preserves both the erasure and
+// the lock instead of silently dropping one of them.
 func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int, error) {
 	// No claimed device = no trial was consumed; retaining the email
 	// hash would block a first trial after erasure for a tenant who
@@ -302,8 +324,16 @@ func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int
 	}
 	if !exists {
 		// Boot ensure creates it; a deployment without it retains
-		// nothing rather than failing the erasure.
-		log.Printf("trial fraud: %s collection absent, retention skipped", trialFraudCollection)
+		// nothing rather than failing the erasure (see the asymmetry
+		// note above). The dropped lock is loud and counted by kind,
+		// with no email or device values in the log.
+		counts := map[string]int{}
+		entries := trialFraudEntries(email, devices)
+		for _, e := range entries {
+			counts[e.kind]++
+		}
+		log.Printf("WARNING trial fraud: %s collection absent, retention skipped and trial lock dropped for this erasure: %d entries not retained (%d email, %d device, %d pair); erasure proceeds because it must not fail on an unprovisioned fraud collection",
+			trialFraudCollection, len(entries), counts["email"], counts["device"], counts["pair"])
 		return 0, nil
 	}
 	if err := ensureTrialFraudSalt(txApp); err != nil {
@@ -330,14 +360,58 @@ func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int
 	return retained, nil
 }
 
+// trialFraudSaltAbsentAllow is the degraded-allow disposition for a
+// present collection whose salt row is absent or blank at check time.
+// Boot ensure mints the salt, so this is an anomaly: retained rows, if
+// any, are orphaned and the lock is degraded; with none, the
+// deployment is simply unprovisioned. Either way the claim is allowed
+// (degrade rather than brick every trial) with a loud WARNING naming
+// the shape and the retained count — never an email, device, or hash.
+// A database error counting the retained rows fails closed instead of
+// guessing which shape this is.
+func trialFraudSaltAbsentAllow(app core.App, reason string) (bool, error) {
+	retained, err := app.FindRecordsByFilter(trialFraudCollection,
+		"kind != {:kind}", "", 0, 0, map[string]any{"kind": "salt"})
+	if err != nil && !isNoRowsError(err) {
+		return false, fmt.Errorf("counting retained trial fraud hashes: %w", err)
+	}
+	if len(retained) > 0 {
+		log.Printf("WARNING trial fraud: %s while %d retained hash row(s) exist; those retained hashes are orphaned, the trial lock is degraded, and this claim is allowed", reason, len(retained))
+	} else {
+		log.Printf("WARNING trial fraud: %s and no retained hash rows exist; retention is unprovisioned and this claim is allowed", reason)
+	}
+	return false, nil
+}
+
 // trialFraudBlocked reports whether an erased tenant's retained hashes
 // match this claim's email and/or device. Either matching refuses: the
-// email already consumed a trial, or the device already did. Absent
-// collection/salt (not provisioned) never blocks.
-func trialFraudBlocked(app core.App, email, device string) bool {
-	salt := trialFraudSalt(app)
-	if salt == "" {
-		return false
+// email already consumed a trial, or the device already did.
+//
+// Dispositions: an absent collection or salt allows with a loud
+// WARNING (see trialFraudSaltAbsentAllow; no retained rows can exist
+// without the collection). Any database error — collection lookup,
+// salt read, retained-row count, entry lookup — returns an error so
+// callers fail closed with a generic 500 instead of silently
+// resetting the lock. No-rows answers are absence, not failure.
+func trialFraudBlocked(app core.App, email, device string) (bool, error) {
+	exists, err := erasureCollectionExists(app, trialFraudCollection)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		log.Printf("WARNING trial fraud: %s collection absent at trial check; no retained hashes can exist, retention is unprovisioned, and this claim is allowed", trialFraudCollection)
+		return false, nil
+	}
+	saltRows, err := trialFraudSaltRows(app)
+	if err != nil && !isNoRowsError(err) {
+		return false, fmt.Errorf("reading trial fraud salt: %w", err)
+	}
+	if len(saltRows) == 0 {
+		return trialFraudSaltAbsentAllow(app, "salt row is absent")
+	}
+	salt := saltRows[0].GetString("hash")
+	if strings.TrimSpace(salt) == "" {
+		return trialFraudSaltAbsentAllow(app, "salt row has an empty hash")
 	}
 	entries := []trialFraudEntry{}
 	email = normalizeEmail(email)
@@ -353,8 +427,10 @@ func trialFraudBlocked(app core.App, email, device string) bool {
 	}
 	for _, e := range entries {
 		if _, err := app.FindFirstRecordByData(trialFraudCollection, "hash", trialFraudHash(salt, e.kind, e.value)); err == nil {
-			return true
+			return true, nil
+		} else if !isNoRowsError(err) {
+			return false, fmt.Errorf("checking retained trial fraud hash: %w", err)
 		}
 	}
-	return false
+	return false, nil
 }
