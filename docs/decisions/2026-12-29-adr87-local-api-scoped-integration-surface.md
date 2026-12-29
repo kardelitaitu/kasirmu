@@ -2,7 +2,7 @@
 num: 87
 area: api
 title: "ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network"
-status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist, D1 sales/refunds lists, D2 stock snapshot (see implementation note)
+status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL (see implementation note)
 ---
 
 # ADR-87: The local API becomes a scoped integration surface
@@ -16,8 +16,9 @@ read-class + 1 terminal channel + 10 admin-only (`4bdaeabe9`), D8 mint
 allowlist (`2f5b65908`), D1 sales/refunds lists with both-engine indexes
 (`b68abaf4a`, `c566d8078`, OpenAPI `4adc04705`), and D2 stock snapshot
 (`146a3f675`, OpenAPI `48d972d95`; `inventory:view`, carried by the
-`dashboard` preset and mintable). Not yet landed: D3 daily summary /
-`SCOPE_LOCAL`, D4/D5 named API keys, the remaining Phase-2 items (scope
+`dashboard` preset and mintable), and D3 daily summary (`f03c8095b`,
+OpenAPI `6aaa948ec`; `SCOPE_LOCAL`, local mount only, cloud 404). Not yet
+landed: D4/D5 named API keys, the remaining Phase-2 items (scope
 replacing the install-secret admin factor — master-data grantable routes
 still stack `X-Admin-Key` meanwhile — integration presets, image batch-path
 reconciliation, `x-required-permissions`), and Phase 3.

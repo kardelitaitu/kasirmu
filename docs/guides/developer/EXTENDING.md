@@ -92,7 +92,7 @@ mint. `OZ_PRODUCTION=1` refuses to boot unless both are set
 
 | URL | Cloud server | Desktop local API |
 |---|---|---|
-| `GET /api/openapi.json` | merged superset (both + cloud scopes) | base document only (all `x-oz-scope: "both"`) |
+| `GET /api/openapi.json` | merged superset (both + cloud scopes) | base document (`x-oz-scope: "both"` plus local-only `"local"`) |
 | `GET /api/docs` | Swagger UI | — |
 | `GET /api/docs/scalar` | Scalar API reference | — |
 
@@ -104,7 +104,8 @@ paths (sync, webhooks, docs UI, host health/metrics) on top. Every
 operation carries `x-oz-scope`:
 
 - `"both"` — served by the cloud server **and** the desktop local API;
-- `"cloud"` — cloud-server-only.
+- `"cloud"` — cloud-server-only;
+- `"local"` — desktop local API only (never served by the cloud; the route answers 404 there).
 
 Scripts can therefore discover from the running server which surface
 they are talking to. Drift-guard tests in `openapi_tests.rs` (spec 0047)
@@ -153,6 +154,7 @@ subset when it is wired):
 | GET | `/api/v1/refunds` | `sales:view` (PII-marked) | — keyset list, §6 |
 | PATCH | `/api/v1/sales/{id}/status` | — | scoped: `sales:status_update` (§5.2) |
 | GET | `/api/v1/inventory/stock` | `inventory:view` | — stock snapshot, §6 |
+| GET | `/api/v1/reports/daily?from=&to=` | `reports:view` | — **local mount only** (`SCOPE_LOCAL`; cloud answers 404) — daily summary, §6 |
 | PUT | `/api/v1/images` | — | scoped: `products:upload_images` (raw WebP ≤ 32 KB) |
 | POST | `/api/v1/images` | — | scoped: `products:upload_images` (batch: ≤ 16 files / 512 KB, length-prefixed frames) |
 | GET | `/api/v1/images:pack?hashes=…` | `products:read` | ≤ 64 files / 2 MB, binary frames |
@@ -309,8 +311,8 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
 
 - Default expiry **24 h**; there is **no revocation list** — a leaked token
   is valid until `exp`. Mint short-lived tokens and re-mint.
-- Validation cache TTL is 60 s: an expired token may pass up to 60 s past
-  `exp` (documented tradeoff, API-2).
+- Validation is exact at `exp` (zero leeway, `nbf` enforced); the 60 s
+  validation cache never extends a token past its own `exp`.
 
 ### 4.3 401 taxonomy (act on the code, not the message)
 
@@ -318,7 +320,7 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
 |---|---|---|
 | `missing_token` | no `Authorization: Bearer` header | fix config |
 | `invalid_token` | signature/claims rejected | fix config |
-| `token_expired` | past `exp` (± 60 s cache) | **re-mint** — the only refresh-worthy code |
+| `token_expired` | past `exp` | **re-mint** — the only refresh-worthy code |
 
 All 401s carry `WWW-Authenticate: Bearer`.
 
@@ -349,7 +351,8 @@ claim keeps full read (legacy).
 | `plan:read` | `GET /api/v1/tenants/me/plan` |
 | `sales:view` | `GET /api/v1/sales`, `GET /api/v1/sales/{id}`, `GET /api/v1/refunds` (PII-marked) |
 | `inventory:view` | `GET /api/v1/inventory/stock` |
-| `reports:view`, `analytics:view`, `audit:view` | registered keys used by the `dashboard`/`audit` presets — **no REST routes consume them yet** |
+| `reports:view` | `GET /api/v1/reports/daily?from=&to=` — **local mount only** (cloud 404, `SCOPE_LOCAL`); both store-local dates required, at most 366 days inclusive, else 400 with no clamping. The response carries `from`, `to`, `utc_offset`, activity-days only in `days[]` (a refund-only day nets negative), and `payment_methods[]` with split tenders decomposed per rail |
+| `analytics:view`, `audit:view` | registered keys used by the `dashboard`/`audit` presets — **no REST routes consume them yet** |
 
 Presets: `terminal` = products+categories+reference+plan reads plus
 `products:upload_images` · `dashboard` = products+inventory+reports+analytics ·

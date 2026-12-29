@@ -96,7 +96,7 @@ or drain the container.
 | `health_checks_total` / `health_check_failures_total` | counter | Health endpoint hits / DB-ping failures. A rising failure count = DB unreachable. |
 | `health_db_latency_micros` | histogram | DB ping latency. |
 | `sync_pushes_total{outcome}` | counter | Pushed items, by `accepted` / `conflict` / `rejected`. |
-| `sync_anchor_expired_total` | counter | 410 `anchor_expired` responses (client `since` older than the pruned window). |
+| `sync_anchor_expired_total` | counter | 410 `anchor_expired` responses (client `since` older than the pruned window, or a garbage, pre-2000, or more-than-300-seconds-future pull anchor/cursor — a recoverable re-anchor, not an empty page that silently skips the stream). |
 | `sync_pull_row_decode_failures_total` | counter | Rows that failed to decode during pull — **schema drift between server and store**. Any increase is a bug, not noise (SYNC-10). |
 | `sync_push_duration_ms` / `sync_pull_duration_ms` / `sync_batch_size_bytes` | histogram | Sync latency + payload size. |
 | `db_connection_contention_seconds{handler}` | histogram | DB lock acquisition time per handler. High p99 = pool starvation. |
@@ -374,6 +374,8 @@ data is exposed:
 | `/api/sync/status` | 300/min per tenant |
 | `/api/v1/tokens` | 30/min per client IP |
 | License activate/renew/status | 5/hr per IP (persisted to SQLite — survives restarts) |
+
+Sync timestamps are bounded and canonicalized at ingest: envelope, location, snapshot, and materialize stamps must parse as RFC 3339 at or after 2000-01-01 and at most 300 seconds in the future on cloud ingest (24 hours on snapshot import), and are stored as canonical UTC-millisecond `Z` so offset or second-precision spellings cannot misorder last-writer-wins. A settings item whose LWW envelope stamp is not believed is refused per item; a snapshot carrying an unbelieved stamp is refused whole.
 
 The sync limiter and snapshot cache are **per-process** (in-memory); scaling
 past one sync instance requires moving both to a shared store (Redis) — see
