@@ -696,7 +696,11 @@ fn resume_matches_requested_offset(content_range: Option<&str>, offset: u64) -> 
 /// the offset already on disk as the total: the card showed 100% and zero
 /// seconds remaining before a single new byte arrived. The total from
 /// `Content-Range` is authoritative for a 206; the content-length sum remains
-/// the fallback for a server that does not send the header.
+/// the fallback for a server that does not send the header. That sum saturates:
+/// a `Content-Length` near `u64::MAX` from a hostile or broken server must not
+/// panic in debug or wrap to a small total in release, where the partial on
+/// disk would read as already complete. `unwrap_or_else` also keeps the sum
+/// unevaluated when `Content-Range` carries a usable total.
 fn response_total_bytes(
     is_resumed: bool,
     initial_offset: u64,
@@ -706,7 +710,7 @@ fn response_total_bytes(
     if is_resumed {
         content_range
             .and_then(parse_content_range_total)
-            .unwrap_or(initial_offset + content_length.unwrap_or(0))
+            .unwrap_or_else(|| initial_offset.saturating_add(content_length.unwrap_or(0)))
     } else {
         content_length.unwrap_or(0)
     }

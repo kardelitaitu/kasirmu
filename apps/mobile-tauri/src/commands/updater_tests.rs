@@ -1607,6 +1607,60 @@ fn a_resumed_download_without_content_length_uses_the_content_range_total() {
 }
 
 #[test]
+fn a_resumed_total_saturates_instead_of_overflowing_on_an_absurd_content_length() {
+    // A hostile or broken server can answer a resume with a Content-Length
+    // near u64::MAX. Plain `initial_offset + content_length` then panics in
+    // debug builds and wraps to a small total in release, where
+    // download_ended_early reads the partial as already complete and the
+    // checksum path deletes the resumable .part file. Saturating keeps the
+    // total honestly huge: the stream can never be mistaken for finished.
+    assert_eq!(
+        response_total_bytes(true, 1_000, Some(u64::MAX), None),
+        u64::MAX
+    );
+    assert_eq!(
+        response_total_bytes(true, 1_000, Some(u64::MAX - 1_000), None),
+        u64::MAX,
+        "a sum landing exactly on u64::MAX is exact, not saturated"
+    );
+    assert_eq!(
+        response_total_bytes(true, 1_000, Some(u64::MAX - 1_001), None),
+        u64::MAX - 1,
+        "a sum one below u64::MAX must not be distorted"
+    );
+    assert_eq!(
+        response_total_bytes(true, u64::MAX, Some(1), None),
+        u64::MAX
+    );
+    // The fallback must also stay unevaluated when Content-Range carries a
+    // usable total: unwrap_or evaluated the overflowing sum eagerly, so a
+    // valid range header did not save the download from the panic/wrap.
+    assert_eq!(
+        response_total_bytes(true, 1_000, Some(u64::MAX), Some("bytes 1000-1999/2000")),
+        2_000,
+        "a valid Content-Range total wins without touching the fallback sum"
+    );
+    // A Content-Range total past u64::MAX does not parse; it falls back to
+    // the same saturating sum rather than wrapping or being guessed at.
+    assert_eq!(
+        parse_content_range_total("bytes 1000-1999/18446744073709551616"),
+        None
+    );
+    assert_eq!(
+        response_total_bytes(
+            true,
+            1_000,
+            Some(u64::MAX),
+            Some("bytes 1000-1999/18446744073709551616")
+        ),
+        u64::MAX
+    );
+    // And the saturated total can never read as a finished download.
+    let total = response_total_bytes(true, 1_000, Some(u64::MAX), None);
+    assert!(download_ended_early(1_000, total));
+}
+
+#[test]
 fn a_download_total_never_reports_above_the_known_total() {
     // A server that sends more bytes than its own Content-Range claimed must
     // not drive the rendered progress bar past 100%.
