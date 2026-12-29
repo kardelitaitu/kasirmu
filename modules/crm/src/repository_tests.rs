@@ -336,3 +336,240 @@ fn get_customer_surfaces_database_error_not_none() {
         "expected Err on missing table, got {result:?}"
     );
 }
+
+// ── Mutation slice 3 (Coding Agent #3, 2026-12-30): survivors + twin doors ──
+
+/// Twin parity with the kasirmu-core and bridge create doors, which refuse
+/// a blank customer name: this door must not plant an unnamed customer.
+#[test]
+fn create_refuses_blank_customer_name() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for (id, name) in [("cust-empty-name", ""), ("cust-blank-name", "   ")] {
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(id, name))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "name"),
+            "expected Validation on name for {name:?}, got {err:?}"
+        );
+        drop(tx);
+        assert!(repo.get_customer(id).unwrap().is_none());
+    }
+}
+
+/// The core door stores the trimmed name; a padded name must not create a
+/// second spelling of the same customer here.
+#[test]
+fn create_trims_customer_name_like_core_door() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-padded-name", "  Alice  "))
+        .unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-padded-name").unwrap().unwrap();
+    assert_eq!(loaded.name, "Alice");
+}
+
+/// The core door caps names at 255 characters; 255 is accepted, 256 refused.
+#[test]
+fn create_refuses_overlong_customer_name() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let at_cap = "a".repeat(255);
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-name-cap", &at_cap))
+        .unwrap();
+    tx.commit().unwrap();
+
+    let over_cap = "a".repeat(256);
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-name-over", &over_cap))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "name"),
+        "expected Validation on name, got {err:?}"
+    );
+    drop(tx);
+    assert!(repo.get_customer("cust-name-over").unwrap().is_none());
+}
+
+/// A blank or whitespace-padded id plants a row no canonical lookup can
+/// reach, or a second identity beside the unpadded one. Refuse both.
+#[test]
+fn create_refuses_blank_or_padded_customer_id() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for id in ["", "   ", " cust-padded", "cust-padded "] {
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(id, "Padded"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id for {id:?}, got {err:?}"
+        );
+        drop(tx);
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "no refused id may plant a row");
+}
+
+/// `currency` labels `total_spent_minor`: the core door stores the canonical
+/// uppercase code, so a lowercase or padded code canonicalises here and a
+/// blank or malformed code refuses instead of labelling money with garbage.
+#[test]
+fn create_canonicalises_currency_and_refuses_garbage() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let mut lower = make_customer("cust-idr", "Idr");
+    lower.currency = "idr".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &lower).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-idr").unwrap().unwrap().currency,
+        "IDR"
+    );
+
+    let mut padded = make_customer("cust-eur", "Eur");
+    padded.currency = " eur ".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &padded).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-eur").unwrap().unwrap().currency,
+        "EUR"
+    );
+
+    for (id, currency) in [
+        ("cust-cur-blank", ""),
+        ("cust-cur-space", "   "),
+        ("cust-cur-short", "US"),
+        ("cust-cur-long", "USDD"),
+        ("cust-cur-digit", "U1D"),
+    ] {
+        let mut c = make_customer(id, "BadCurrency");
+        c.currency = currency.into();
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &c).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "currency"),
+            "expected Validation on currency for {currency:?}, got {err:?}"
+        );
+        drop(tx);
+        assert!(repo.get_customer(id).unwrap().is_none());
+    }
+}
+
+/// A whitespace-only timestamp is an absent timestamp, not a value: it is
+/// stamped at insert like an empty one, never persisted as blanks that break
+/// timestamp ordering and parsing downstream.
+#[test]
+fn create_stamps_whitespace_only_timestamps() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let mut c = make_customer("cust-ws-stamp", "WsStamp");
+    c.created_at = " ".into();
+    c.updated_at = "\t".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &c).unwrap();
+    tx.commit().unwrap();
+
+    let loaded = repo.get_customer("cust-ws-stamp").unwrap().unwrap();
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&loaded.created_at).is_ok(),
+        "created_at must be a stamped timestamp, got {:?}",
+        loaded.created_at
+    );
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&loaded.updated_at).is_ok(),
+        "updated_at must be a stamped timestamp, got {:?}",
+        loaded.updated_at
+    );
+}
+
+/// Stamped timestamps use the canonical UTC millisecond form every other
+/// door writes (core create, schema default), so string ordering across
+/// rows stays chronological; both stamps of one insert are the same instant.
+#[test]
+fn stamped_timestamps_are_canonical_utc_millis() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-stamp-form", "StampForm"))
+        .unwrap();
+    tx.commit().unwrap();
+
+    let loaded = repo.get_customer("cust-stamp-form").unwrap().unwrap();
+    assert_eq!(loaded.created_at, loaded.updated_at);
+    for stamp in [&loaded.created_at, &loaded.updated_at] {
+        assert!(
+            stamp.ends_with('Z'),
+            "stamp must be UTC Z form, got {stamp}"
+        );
+        let fractional = stamp
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('Z');
+        assert_eq!(
+            fractional.len(),
+            3,
+            "stamp must carry millisecond precision, got {stamp}"
+        );
+        assert!(chrono::DateTime::parse_from_rfc3339(stamp).is_ok());
+    }
+}
+
+/// The insert belongs to the transaction the caller passed, not to whatever
+/// connection the repository handle was built on: rolling that transaction
+/// back leaves no row anywhere, and committing it writes only there.
+#[test]
+fn create_writes_inside_the_passed_transaction() {
+    let conn_a = fresh();
+    let conn_b = fresh();
+    let repo_a = CrmRepository::new(&conn_a);
+    let customer = make_customer("cust-tx-boundary", "TxBoundary");
+
+    let tx_b = conn_b.unchecked_transaction().unwrap();
+    repo_a.create_customer_tx(&tx_b, &customer).unwrap();
+    drop(tx_b);
+    assert!(
+        repo_a.get_customer("cust-tx-boundary").unwrap().is_none(),
+        "rolled-back insert must not appear on the repository connection"
+    );
+    let in_b: i64 = conn_b
+        .query_row(
+            "SELECT COUNT(*) FROM customers WHERE id = 'cust-tx-boundary'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(in_b, 0, "rolled-back insert must not persist");
+
+    let tx_b = conn_b.unchecked_transaction().unwrap();
+    repo_a.create_customer_tx(&tx_b, &customer).unwrap();
+    tx_b.commit().unwrap();
+    let in_b: i64 = conn_b
+        .query_row(
+            "SELECT COUNT(*) FROM customers WHERE id = 'cust-tx-boundary'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        in_b, 1,
+        "committed insert must land in the passed transaction"
+    );
+    assert!(
+        repo_a.get_customer("cust-tx-boundary").unwrap().is_none(),
+        "insert must not leak onto the repository connection"
+    );
+}
