@@ -189,6 +189,15 @@ pub struct AppState {
     /// read or write relative to the launch CWD.
     pub media_cache_dir: Option<PathBuf>,
 
+    /// Log directory resolved from the app handle at startup, and only when it
+    /// is absolute (see `resolve_log_dir`). Carried as a plain field so the
+    /// diagnostics doors do not need a concrete `AppHandle` parameter: a test
+    /// can inject a real directory the same way startup does, and `None` keeps
+    /// the bridge's "no log directory" path (crash telemetry is dropped, the
+    /// archive packs no log entries) instead of resolving against the launch
+    /// CWD.
+    pub log_dir: Option<PathBuf>,
+
     /// Path to the SQLite database file (for diagnostics + `kasirmu-cli` reuse).
     pub db_path: PathBuf,
 
@@ -556,6 +565,7 @@ impl AppState {
         // Resolved once, here, so every later `bridge_ctx` borrow is a clone
         // and no command path has to reach back into the handle.
         let media_cache_dir = resolve_media_cache_dir(Some(app.path().app_cache_dir()));
+        let log_dir = resolve_log_dir(app.path().app_log_dir()).ok();
 
         Ok(Self {
             db,
@@ -563,6 +573,7 @@ impl AppState {
             registry,
             app: Some(app.clone()),
             media_cache_dir,
+            log_dir,
             db_path,
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),
@@ -1219,6 +1230,7 @@ impl AppState {
             registry: Arc::new(DriverRegistry::default()),
             app: None,
             media_cache_dir: None,
+            log_dir: None,
             db_path: ":memory:".into(),
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),

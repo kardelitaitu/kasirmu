@@ -17977,3 +17977,18 @@ Two new cases in products_images_tests.rs (5 -> 7):
 products_images.rs 31/64 = 48.4% -> **52/63 = 82.5%** (+21 lines; the denominator shrank by one line because the removed parameter was itself instrumented). The 13 remaining dark lines are the six #[tauri::command] decorators and resolve_image_path (lines 131-137) - a dead_code AppHandle helper retained by the Wave-A extraction contract, i.e. the ceiling while it stays.
 
 Gate note: drift_pin_registration_floor_is_met is red in the WORKING TREE only (497 floor vs 501 registered), from another lane's uncommitted app_builder/analytics work; the clean HEAD snapshot passes it 1/1, so it is not part of this change.
+
+### Round 350 — the log-dir seam: both diagnostics doors become drivable
+
+Seam 2 of [the seams plan](../../plans/_active/todo-coverage-seams-kasirmu-app.md), and the cheapest of the two remaining walls: `export_diagnostics` and `record_crash_report` each took a concrete `tauri::AppHandle` only to evaluate `app.path().app_log_dir()`. `AppHandle<MockRuntime>` can never satisfy that parameter (E0308), so all 21 lines behind it were untestable and the shell carried the same expression twice.
+
+**Production:** `AppState` gains `pub log_dir: Option<PathBuf>`, resolved ONCE in `AppState::new` through the existing `resolve_log_dir` guard (absolute-only, refusal mapped to `None`), exactly as seam 1 did for the media root. Both doors drop their `app_handle` parameter and read `state.log_dir` — a parameter the renderer never sees (Tauri injects a handle only when a signature asks), so `verify-ipc-parity.py` still answers `IPC parity: OK`.
+
+**Tests (2 new, health::tests 9 -> 11):**
+
+- `export_diagnostics_packs_the_archive_from_the_state_log_dir` — an injected `logs/` directory contributes its files, the archive carries `system_info.json`, `sync_diagnostics.json` and `audit_summary.json`, and the result describes a real zip. The refusal half pins the ORDER: an unknown session is `InvalidSession` and leaves no `ghost.zip` behind, so the session gate runs before the output file is created.
+- `record_crash_report_appends_into_the_state_log_dir` — two reports append as two JSON lines to `crash_telemetry.log`, the kind survives, and the session token never appears in the file; a state with `log_dir: None` still answers `Ok` (the bridge's stderr fallback) and creates nothing, so a headless launch cannot fabricate a directory.
+
+**Measured (filtered llvm-cov, `commands::health::tests`):** health.rs 52/90 = 57.8% -> **85/89 = 95.5%** (+33 lines). The four remaining dark lines are decorator/signature lines — the file has no wall left.
+
+Lesson: the wall was never the dialog or the opener plugin; it was a **startup-resolved path expressed as a per-call Tauri lookup**. Any door that evaluates `app.path()` inside its body is a seam candidate of exactly this shape, and `resolve_log_dir` / `resolve_media_cache_dir` already carry the refusal logic a plain field can reuse.
