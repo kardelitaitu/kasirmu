@@ -47,6 +47,33 @@ const BACKOFF_JITTER = 0.3;
  */
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 
+/**
+ * OFF-07: tolerated future clock skew on the last-sync stamp. A stamp
+ * further ahead than this is untrustworthy (skewed writer clock), not
+ * fresh: its negative age would pass a one-sided `age > CACHE_TTL_MS`
+ * check until real time caught up past stamp + TTL, restoring stale
+ * orders as fresh indefinitely. Same 5-minute skew tolerance as the
+ * terminal heartbeat window (`terminalFreshness`), kept local because
+ * the retention window here is the 24h TTL, not the heartbeat threshold.
+ */
+export const CACHE_FUTURE_SKEW_MS = 5 * 60 * 1000; // 5m
+
+/**
+ * OFF-07: whether a cached snapshot's last-sync stamp proves it fresh.
+ * Expired when older than `CACHE_TTL_MS`, when stamped further than
+ * `CACHE_FUTURE_SKEW_MS` in the future, or when the stamp is present
+ * but unparseable (freshness unprovable). A missing stamp is legacy
+ * state and is not treated as expired here. Exported for testing.
+ */
+export function cacheSnapshotExpired(
+  lastSync: string | null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!lastSync) return false;
+  const ageMs = nowMs - new Date(lastSync).getTime();
+  return Number.isNaN(ageMs) || ageMs > CACHE_TTL_MS || ageMs < -CACHE_FUTURE_SKEW_MS;
+}
+
 /** Build the store-scoped localStorage key. */
 /** Build the store-scoped localStorage key. Exported for testing. */
 export function scopedKey(prefix: string, scope: string | undefined): string {
@@ -257,13 +284,11 @@ export function useKdsOffline(storeId?: string): UseKdsOfflineReturn {
 
   const [online, setOnline] = useState(true);
   const [cachedOrders, setCachedOrders] = useState<KdsOrder[] | null>(() => {
-    // OFF-07: expiry — an old snapshot is not returned as if it were fresh.
+    // OFF-07: expiry — an old (or untrustworthily future-stamped)
+    // snapshot is not returned as if it were fresh.
     const lastSync = readLS<string | null>(syncKey, null);
-    if (lastSync) {
-      const age = Date.now() - new Date(lastSync).getTime();
-      if (!Number.isNaN(age) && age > CACHE_TTL_MS) {
-        return null;
-      }
+    if (cacheSnapshotExpired(lastSync)) {
+      return null;
     }
     return readLS<KdsOrder[] | null>(cachedKey, null);
   });
