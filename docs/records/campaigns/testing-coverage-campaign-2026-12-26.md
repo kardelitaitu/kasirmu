@@ -17385,3 +17385,33 @@ The doors' happy path opens the real OS keychain, which a unit fixture must not 
 /Volumes/External/kasirmu-tmp/sec59.json.
 
 Commit: test(coverage): drive the security adapters and the key-rotation gate.
+
+## Round 324 - the Specta bindings guard, and an honest app-lib baseline
+
+Goal round 61. ipc_specta_export.rs was 0/39: the transform that keeps generated TS bindings off raw Tauri invoke had no test at all, on either shell.
+
+### What landed: 0/39 -> 36/39 (92.3%), 5/5 green
+
+1. A raw invoke import is rewritten to loggedInvoke, the raw import is dropped, the body survives, and the @generated header is prepended.
+2. A file with NO invoke import is refused ("had no Tauri invoke import to route"): routing nothing would silently keep a raw import elsewhere.
+3. A second, non-type reference to @tauri-apps/api/core is refused ("still reference raw Tauri invoke").
+4. A type-only InvokeOptions import is allowed through - types cannot call invoke.
+5. export_bindings writes a routed file, and a MISSING parent directory is CREATED rather than refused (the export provisions the generated tree on a fresh checkout).
+
+The 4 remaining dark lines are the read/write/map_err continuations of export_bindings itself.
+
+### Honest app-lib baseline at this point
+
+Full lib sweep: 7730/9922 lines = 77.9% over 83 files (74.4% at round 53). Ranked remainder: setup_lan.rs 289, setup_daemons.rs 206, state.rs 147, app_setup.rs 130 - all four dominated by &mut tauri::App / AppHandle plumbing rather than per-command doors - then commands/fiscal.rs (92) and legal_entities.rs (47), which read 0.0% in this sweep ONLY because another lane holds those two files (plus a new analytics suite) with uncommitted edits that unmount their test modules; their committed suites measure 85/92 and 43/47. The rest: local_api 55, setup_cloud 43, sync_bootstrap 41, setup_local_api 41, ipc_specta_export 39 (now 3), branding 39, health 38, sync 37, products_images 37, currencies 37.
+
+### Traps
+
+- ipc_specta_export.rs is mounted from ipc_specta.rs as "mod export" (path attr), so its test filter is ipc_specta::export, not ipc_specta_export.
+- cargo test ran 0 tests when the filter was wrong and still exited 0 - check the "0 passed" line, do not read exit status alone.
+- export_bindings creates missing parent directories (tauri-specta), so an unwritable-path assertion is the wrong contract.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/exp61.json (module), full61.json (baseline).
+
+Commit: test(coverage): pin the Specta bindings guard and its refusal arms.

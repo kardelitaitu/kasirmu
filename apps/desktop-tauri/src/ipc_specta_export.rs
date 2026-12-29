@@ -58,3 +58,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "ipc_specta_export_tests.rs"]
+mod tests;
