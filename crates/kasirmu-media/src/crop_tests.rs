@@ -276,3 +276,97 @@ fn auto_crop_refuses_empty_input() {
     let result = auto_crop(b"", CropMode::TrimBorders, None);
     assert!(matches!(result, Err(MediaError::InvalidImage(_))));
 }
+
+/// A `w`x`h` frame whose red channel is the column index, so a crop
+/// window's horizontal offset is readable from its left pixel.
+fn col_colour_image(w: u32, h: u32) -> RgbImage {
+    RgbImage::from_fn(w, h, |x, _y| Rgb([x as u8, 0, 0]))
+}
+
+#[test]
+fn centre_crop_centres_horizontally_with_floor_on_odd_slack() {
+    // Mutation survivor: x = 0 passed — only vertical offsets were
+    // pinned. 200x100 -> 1:1 window starts at column 50; 201 wide has
+    // 101px of slack and floors to the same start.
+    for w in [200, 201] {
+        let img = image::DynamicImage::ImageRgb8(col_colour_image(w, 100));
+        let cropped =
+            auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(1, 1))).unwrap();
+        assert_eq!((cropped.width(), cropped.height()), (100, 100), "{w} wide");
+        assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 50, "{w} wide");
+        assert_eq!(cropped.to_rgb8().get_pixel(99, 0).0[0], 149, "{w} wide");
+    }
+}
+
+#[test]
+fn centre_crop_rounds_half_pixel_window_sides_up() {
+    // Mutation survivor: truncating the height branch passed (every
+    // pinned case divided exactly). 101x200 -> 2:1 is 101x50.5, which
+    // rounds to 51, not 50; the width branch rounds the same way.
+    let img = image::DynamicImage::ImageRgb8(row_colour_image(101, 200));
+    let cropped =
+        auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(2, 1))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (101, 51));
+
+    let img = image::DynamicImage::ImageRgb8(col_colour_image(200, 101));
+    let cropped =
+        auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(1, 2))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (51, 101));
+}
+
+#[test]
+fn trim_borders_keeps_the_content_pixels_not_just_the_size() {
+    // Mutation survivor: cropping at (0,0) with the right size passed
+    // — only dimensions were asserted. The trimmed frame's corners
+    // must be the content, including a marker at its top-left.
+    let mut img = RgbImage::from_pixel(100, 100, Rgb([0, 0, 0]));
+    for x in 10..80 {
+        for y in 5..85 {
+            img.put_pixel(x, y, Rgb([200, 200, 200]));
+        }
+    }
+    img.put_pixel(10, 5, Rgb([0, 255, 0]));
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgb8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (70, 80));
+    let rgb = cropped.to_rgb8();
+    assert_eq!(rgb.get_pixel(0, 0).0, [0, 255, 0]);
+    assert_eq!(rgb.get_pixel(69, 79).0, [200, 200, 200]);
+}
+
+#[test]
+fn trim_borders_keys_on_the_top_left_corner_colour() {
+    // Mutation survivor: keying on the last pixel passed because every
+    // fixture's border was uniform all the way round. A lone blue
+    // corner pixel makes blue the background colour, so nothing is a
+    // uniform blue border and the frame survives whole.
+    let mut img = RgbImage::from_pixel(100, 100, Rgb([255, 255, 255]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgb([50, 50, 50]));
+        }
+    }
+    img.put_pixel(0, 0, Rgb([0, 0, 255]));
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgb8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (100, 100));
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0, [0, 0, 255]);
+}
+
+#[test]
+fn auto_crop_output_is_jpeg() {
+    // Mutation survivor: encoding PNG instead of JPEG passed (dims
+    // and non-empty only), while callers store the bytes as JPEG.
+    let src = bordered_image(Rgb([255, 255, 255]), Rgb([50, 50, 50]));
+    let (out, _dims) = auto_crop(&src, CropMode::TrimBorders, None).unwrap();
+    assert_eq!(&out[0..2], &[0xFF, 0xD8]);
+    assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Jpeg);
+}
