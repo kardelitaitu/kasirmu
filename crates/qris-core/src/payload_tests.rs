@@ -705,3 +705,136 @@ fn display_control_characters_are_refused_at_parse() {
         );
     }
 }
+
+#[test]
+fn fixed_fee_past_u64_max_is_refused_by_parser_builder_and_validator() {
+    // Tag 56 is money exactly like tag 54, and the amount rule already
+    // refuses a wire-digit value past u64::MAX because it re-parses to an
+    // error (or a truncated payer amount). The fixed fee only had the
+    // shape check, so "18446744073709551616" (u64::MAX + 1) parsed,
+    // built and validated clean while parse_amount(fee) downstream
+    // refused it -- the POS total and the payer total could disagree.
+    let overflow = "18446744073709551616";
+    let dynamic = QrisPayload::parse(&minimal_payload())
+        .unwrap()
+        .into_dynamic("50000")
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    let without_crc = &dynamic[..dynamic.len() - 8];
+    let forged = crc::append_crc(format!("{without_crc}5502025620{overflow}"));
+    let err = QrisPayload::parse(&forged).expect_err("overflowing fixed fee must refuse");
+    assert!(
+        matches!(err, QrisError::InvalidAmount(ref a) if a == overflow),
+        "got {err:?}"
+    );
+
+    // Builder twin: refuse to emit what the parser refuses.
+    let err = QrisBuilder::new()
+        .nmid("ID1020001234567")
+        .merchant_name("Test Merchant")
+        .merchant_city("Jakarta")
+        .merchant_category_code("5812")
+        .amount("50000")
+        .tip_fixed(overflow)
+        .build()
+        .expect_err("builder must refuse an overflowing fixed fee");
+    assert!(
+        matches!(err, QrisError::InvalidAmount(ref a) if a == overflow),
+        "got {err:?}"
+    );
+
+    // Validator twin: a code-constructed payload must not be blessed.
+    let mut p = QrisBuilder::new()
+        .nmid("ID1020001234567")
+        .merchant_name("Test Merchant")
+        .merchant_city("Jakarta")
+        .merchant_category_code("5812")
+        .amount("50000")
+        .tip_fixed("1000")
+        .build()
+        .unwrap();
+    p.tip = Some(Tip::Fixed {
+        amount: overflow.to_string(),
+    });
+    let err = p.validate().expect_err("validator must refuse the fee");
+    assert!(
+        matches!(err, QrisError::InvalidAmount(ref a) if a == overflow),
+        "got {err:?}"
+    );
+
+    // Boundary: u64::MAX itself is representable and stays legitimate,
+    // matching the tag-54 amount boundary.
+    let max = u64::MAX.to_string();
+    let forged = crc::append_crc(format!("{without_crc}5502025620{max}"));
+    let parsed = QrisPayload::parse(&forged).unwrap();
+    assert_eq!(
+        parsed.tip,
+        Some(Tip::Fixed { amount: max }),
+        "u64::MAX fixed fee must parse"
+    );
+}
+
+#[test]
+fn every_single_byte_corruption_of_a_dynamic_payload_refuses() {
+    // CRC-16 detects every single-byte burst, so no one-byte change to a
+    // valid payload -- amount digit, merchant letter, length, tag or the
+    // CRC digits themselves -- may parse, let alone parse to a different
+    // amount or merchant. This pins CRC verification actually gating
+    // parse: with the CRC check disabled, an amount-digit flip would
+    // sail through as a different charge.
+    let valid = QrisBuilder::new()
+        .nmid("ID1020001234567")
+        .merchant_name("Test Merchant")
+        .merchant_city("Jakarta")
+        .merchant_category_code("5812")
+        .amount("50000")
+        .tip_fixed("1000")
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    assert!(valid.is_ascii(), "fixture must stay single-byte per char");
+    let bytes = valid.as_bytes();
+    assert!(bytes.len() > 100, "loop must cover the whole payload");
+    for i in 0..bytes.len() {
+        let mut corrupted = bytes.to_vec();
+        corrupted[i] = match corrupted[i] {
+            b'0'..=b'9' => b'0' + (corrupted[i] - b'0' + 1) % 10,
+            b'X' => b'Y',
+            _ => b'X',
+        };
+        let corrupted = String::from_utf8(corrupted).unwrap();
+        assert!(
+            QrisPayload::parse(&corrupted).is_err(),
+            "single-byte corruption at {i} ({:?} -> {:?}) must refuse: {corrupted}",
+            bytes[i] as char,
+            corrupted.as_bytes()[i] as char,
+        );
+    }
+}
+
+#[test]
+fn every_truncation_of_a_dynamic_payload_refuses() {
+    // No proper prefix of a valid payload is itself a payload: a cut
+    // amount, a missing CRC tail or a length running past the end must
+    // refuse rather than parse to a shorter merchant or amount. One
+    // appended byte likewise breaks the CRC tail framing.
+    let valid = QrisBuilder::new()
+        .nmid("ID1020001234567")
+        .merchant_name("Test Merchant")
+        .merchant_city("Jakarta")
+        .merchant_category_code("5812")
+        .amount("50000")
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    for len in 0..valid.len() {
+        assert!(
+            QrisPayload::parse(&valid[..len]).is_err(),
+            "truncation to {len} bytes must refuse"
+        );
+    }
+    assert!(QrisPayload::parse(&format!("{valid}0")).is_err());
+}
