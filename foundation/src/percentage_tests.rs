@@ -302,3 +302,36 @@ fn complement_apply_to_negative_amount_truncates_toward_zero() {
     let result = Percentage::new(10).unwrap().complement_apply_to(m).unwrap();
     assert_eq!(result.minor_units, -139);
 }
+
+#[test]
+fn serde_accepts_boundaries_and_serializes_bare_integer() {
+    // Wire shape is a bare integer, boundaries included. The exact
+    // serialized form is pinned because a roundtrip alone cannot
+    // distinguish 42 from a transformed-but-invertible encoding.
+    let zero: Percentage = serde_json::from_str("0").unwrap();
+    assert_eq!(zero, Percentage::zero());
+    let hundred: Percentage = serde_json::from_str("100").unwrap();
+    assert_eq!(hundred, Percentage::hundred());
+    assert_eq!(serde_json::to_string(&Percentage::zero()).unwrap(), "0");
+    assert_eq!(
+        serde_json::to_string(&Percentage::new(42).unwrap()).unwrap(),
+        "42"
+    );
+    assert_eq!(
+        serde_json::to_string(&Percentage::hundred()).unwrap(),
+        "100"
+    );
+}
+
+#[test]
+fn serde_rejects_wrapping_fractional_and_negative_numbers() {
+    // Mutation survivors: deserializing through a wider integer with a
+    // truncating cast wraps 256 to 0% and 356 to 100%; deserializing
+    // through f64 truncates 75.5 to 75 and saturates -1 to 0%. A
+    // percentage on the wire is an integer in 0..=100 and nothing else
+    // may be silently reinterpreted into a valid discount/tax rate.
+    for json in ["256", "356", "75.5", "75.0", "-1", "\"75\""] {
+        let result: Result<Percentage, _> = serde_json::from_str(json);
+        assert!(result.is_err(), "expected {json} to be rejected");
+    }
+}
