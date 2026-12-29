@@ -73,6 +73,7 @@ For kitchen staff:
 - In arrange mode, if a table shape or size change cannot be saved, the floor plan returns to the previous shape/size instead of keeping the refused edit.
 - When merging tabs, discount, service-charge and tip compatibility is based on the rate each tab actually charges when resumed: stored rates are clamped to 0-100 and rounded to a whole percent, so a legacy negative, fractional or above-100 stored rate does not by itself block the merge. A stored service percentage on a tab with service disabled likewise does not block it.
 - A table claims an open bill only when the bill's label starts with that table (for example `Table 2 (Budi)` or a reservation label beginning `Table 1 · Res: …`). A number appearing later in the label — a reservation time, a party size, a bill number, or part of a customer name — never attaches the bill to that table, so seating one table cannot open another party's tab.
+- Resuming a tab restores its attached customer from the stored label (for example `Table VIP 1 (Budi)` resumes with customer Budi). A table-only label — including multi-word table names such as `Table VIP 1` or `Meja Patio 5` — attaches no customer; the table name's last fragment is never treated as a customer name.
 
 ## Tablet Usage
 
