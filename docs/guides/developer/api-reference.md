@@ -735,7 +735,7 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7, and both require 
 
 ### `commands::qris_listener` (3)
 
-- **`get_qris_listener_status_scoped`** [D+T] — Query status of the QRIS notification listener on Android.
+- **`get_qris_listener_status_scoped`** [D+T] — Query status of the QRIS notification listener on Android. Enabled means an exact, case-sensitive package component in the `enabled_notification_listeners` setting (`package/class` entries): a lookalike package, another app whose class name carries this package string, or a malformed entry without a class part never reads as enabled, so QRIS auto-confirm is never armed on a listener that cannot fire.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
 
@@ -942,14 +942,14 @@ compiled cold-boot market profile.
 ### `commands::tables` (11)
 
 - **`assign_table_order_scoped`** [D+T] — Assign an order to a table in the store resolved from a session token. ADR #7.
-- **`claim_table_lease_scoped`** [D+T] — Claim this terminal's real-time edit lease on a table, in the store resolved from a session token. Requires `TABLES_EDIT`; a blank, padded, or control-character `tab_id` (or a non-exact `table_number` when given) is refused at the door rather than broadcast as a phantom lease no peer can match. A second terminal's claim is answered with the holder instead of overwriting it. On the desktop, a poisoned lease-tracker lock (a prior panic under the guard) is recovered with a warning rather than refused: the tracker holds whole leases mutated by single insert/remove steps, so recovery preserves the current holder and a foreign claim still conflicts; the same recovery applies to release, replicated lease events, and the discovery lease snapshot, where an empty answer means genuinely no live lease.
+- **`claim_table_lease_scoped`** [D+T] — Claim this terminal's real-time edit lease on a table, in the store resolved from a session token. Requires `TABLES_EDIT`; a blank, padded, or control-character `tab_id` (or a non-exact `table_number` when given) is refused at the door rather than broadcast as a phantom lease no peer can match. A second terminal's claim is answered with the holder instead of overwriting it. On the desktop, a poisoned lease-tracker lock (a prior panic under the guard) is recovered with a warning rather than refused: the tracker holds whole leases mutated by single insert/remove steps, so recovery preserves the current holder and a foreign claim still conflicts; the same recovery applies to release, replicated lease events, and the discovery lease snapshot, where an empty answer means genuinely no live lease. On the tablet, which has no lease tracker, the claim additionally remembers the broadcast table key per terminal+tab in a process-global map (poison-recovering; cleared wholesale at 512 entries) so the release door, which carries only `tab_id`, can publish the key peers matched.
 - **`create_table_scoped`** [D+T] — Create a table in the store resolved from a session token. ADR #7.
 - **`delete_table_scoped`** [D+T] — Delete a table in the store resolved from a session token. ADR #7.
 - **`get_table_scoped`** [D+T] — Get a table from the store resolved from a session token. ADR #7. Requires `sales:process` or `sales:view` (both shells).
 - **`list_sections_scoped`** [D+T] — List sections for the store resolved from a session token. ADR #7. Requires `sales:process` or `sales:view` (both shells).
 - **`list_tables_scoped`** [D+T] — List tables for the store resolved from a session token. ADR #7. Requires `sales:process` or `sales:view` (both shells).
 - **`release_table_scoped`** [D+T] — Release a table in the store resolved from a session token. ADR #7.
-- **`release_table_lease_scoped`** [D+T] — Release this terminal's edit lease on a table, in the store resolved from a session token. Requires `TABLES_EDIT`; a blank, padded, or control-character `tab_id` is refused at the door.
+- **`release_table_lease_scoped`** [D+T] — Release this terminal's edit lease on a table, in the store resolved from a session token. Requires `TABLES_EDIT`; a blank, padded, or control-character `tab_id` is refused at the door. The release publishes the table key the claim broadcast under (on the tablet, the remembered key for this terminal+tab, falling back to `tab_id` when none is remembered — e.g. after a restart or a map clear), never a bare tab id a peer cannot match when a table number was claimed.
 - **`update_table_scoped`** [D+T] — Update a table in the store resolved from a session token. ADR #7.
 - **`update_table_status_scoped`** [D+T] — Update a table's status in the store resolved from a session token. ADR #7.
 
