@@ -206,9 +206,20 @@ fn fan_out(
     if endpoints.is_empty() {
         return Ok((0, 0));
     }
+    // The store file is per-store by construction, so its events
+    // are this store's events. Capture stamps them with the sale
+    // row's store_id or, sale rows carrying none, the store
+    // database's own primary location — which is the baseline
+    // 'default' row (name/timezone copied onto it, id kept), not
+    // the global location id the endpoint binds. Accept that
+    // store-local stamp for the drained store or money events
+    // silently never fan out while ping (stamped with the bound
+    // id) works. An event stamped with a different real store id
+    // stays foreign and is excluded.
     let mut stmt = store.prepare(
         "SELECT id, type, endpoint_id, occurred_at, body FROM webhook_events \
-         WHERE store_id = ?1 ORDER BY occurred_at ASC, id ASC",
+         WHERE store_id = ?1 OR store_id = 'default' \
+         ORDER BY occurred_at ASC, id ASC",
     )?;
     let events: Vec<EventRow> = stmt
         .query_map([store_id], |row| {

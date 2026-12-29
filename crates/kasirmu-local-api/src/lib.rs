@@ -1042,3 +1042,7 @@ mod tests;
 #[cfg(test)]
 #[path = "e2e_adr87_tests.rs"]
 mod e2e_adr87_tests;
+
+#[cfg(test)]
+#[path = "e2e_adr89_tests.rs"]
+mod e2e_adr89_tests;
