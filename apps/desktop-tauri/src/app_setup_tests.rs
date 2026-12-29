@@ -104,3 +104,77 @@ fn hardware_profile_terminal_id_path_shaped_id_registers_no_profile() {
         );
     }
 }
+
+#[test]
+fn a_generated_key_reports_this_boot_and_a_mint() {
+    // Nothing installed before: this boot generated the key, which is the
+    // one outcome that can strand rows if it is later replaced.
+    let notice = classify_at_rest_key_outcome(kasirmu_bridge::security::InstallKeyOutcome::Ready {
+        installed_now: true,
+        source: kasirmu_bridge::security::InstallKeySource::Generated,
+    });
+    assert_eq!(
+        notice,
+        AtRestKeyNotice::Installed {
+            installed_now: true,
+            generated: true
+        }
+    );
+}
+
+#[test]
+fn a_loaded_key_reports_a_prior_boot_and_no_mint() {
+    // A previous boot installed it: not an error, and not a new key.
+    let notice = classify_at_rest_key_outcome(kasirmu_bridge::security::InstallKeyOutcome::Ready {
+        installed_now: false,
+        source: kasirmu_bridge::security::InstallKeySource::Loaded,
+    });
+    assert_eq!(
+        notice,
+        AtRestKeyNotice::Installed {
+            installed_now: false,
+            generated: false
+        }
+    );
+}
+
+#[test]
+fn a_non_durable_keyring_is_a_refusal_not_a_fallback() {
+    // Hazard H3: generating a key the keychain cannot keep would orphan
+    // every row written under it, so this outcome must never be reported
+    // as an install.
+    let notice = classify_at_rest_key_outcome(
+        kasirmu_bridge::security::InstallKeyOutcome::RefusedNonDurableKeyring,
+    );
+    assert_eq!(notice, AtRestKeyNotice::KeyringNotDurable);
+}
+
+#[test]
+fn an_unreachable_keychain_carries_its_reason() {
+    // The reason reaches the log verbatim: on a boot with the at-rest
+    // derivation off, that string is the only diagnosis an operator has.
+    let notice =
+        classify_at_rest_key_outcome(kasirmu_bridge::security::InstallKeyOutcome::Unavailable(
+            "keychain locked during boot".to_string(),
+        ));
+    assert_eq!(
+        notice,
+        AtRestKeyNotice::KeychainUnavailable("keychain locked during boot".to_string())
+    );
+}
+
+#[test]
+fn every_notice_logs_without_panicking() {
+    // The logging half takes every verdict, including the arm for an
+    // outcome this build cannot name, and none of them may take the boot
+    // down — a machine with no usable keychain must still start.
+    log_at_rest_key_notice(AtRestKeyNotice::Installed {
+        installed_now: true,
+        generated: false,
+    });
+    log_at_rest_key_notice(AtRestKeyNotice::KeyringNotDurable);
+    log_at_rest_key_notice(AtRestKeyNotice::KeychainUnavailable(
+        "no secret service on this host".to_string(),
+    ));
+    log_at_rest_key_notice(AtRestKeyNotice::Unrecognised);
+}
