@@ -12977,8 +12977,10 @@ export type SessionKeepaliveResult = SessionKeepaliveResult_Serialize | SessionK
 /**  Result of session_keepalive — the refreshed expiry timestamp. */
 export type SessionKeepaliveResult_Deserialize = {
 	/**
-	 *  Refreshed unix expiry (seconds). None when sessions have no
-	 *  TTL (development mode) — the frontend can stop pinging then.
+	 *  Refreshed unix expiry (seconds). Always `Some`: no TTL value
+	 *  disables expiry (non-positive falls back to 24h), so a
+	 *  keepalive can never clear a session into immortality. The
+	 *  `Option` is the existing wire shape.
 	 */
 	expires_at?: number | null,
 };
@@ -12986,8 +12988,10 @@ export type SessionKeepaliveResult_Deserialize = {
 /**  Result of session_keepalive — the refreshed expiry timestamp. */
 export type SessionKeepaliveResult_Serialize = {
 	/**
-	 *  Refreshed unix expiry (seconds). None when sessions have no
-	 *  TTL (development mode) — the frontend can stop pinging then.
+	 *  Refreshed unix expiry (seconds). Always `Some`: no TTL value
+	 *  disables expiry (non-positive falls back to 24h), so a
+	 *  keepalive can never clear a session into immortality. The
+	 *  `Option` is the existing wire shape.
 	 */
 	expires_at: number | null,
 };

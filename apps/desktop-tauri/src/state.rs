@@ -116,11 +116,9 @@ fn startup_device_id(computername: Option<String>, hostname: Option<String>) -> 
 }
 
 /// Default session TTL when `session.ttl_seconds` is missing,
-/// unparseable, or negative: 24 hours. Missing must never mean
-/// "never expires" — that is an explicit operator choice (exactly
-/// 0, dev mode). A negative also reaches the mint sites as `<= 0`
-/// ("no expiry"), so it must not pass through: a typo'd or
-/// badly-synced negative falls back here instead of silently
+/// unparseable, or non-positive: 24 hours. No setting value means
+/// "never expires": a 0/negative (typo, bad sync payload, or a
+/// leftover dev-mode row) falls back here instead of silently
 /// making every session immortal.
 const DEFAULT_SESSION_TTL_SECONDS: i64 = 86_400;
 
@@ -134,12 +132,12 @@ const MAX_SESSION_TTL_SECONDS: i64 = 366 * 86_400;
 /// Parse the `session.ttl_seconds` setting into the effective TTL.
 ///
 /// Pure decision inner for [`AppState::new`]: missing/unparseable/
-/// negative falls back to [`DEFAULT_SESSION_TTL_SECONDS`], exactly 0
-/// is preserved as the documented no-expiry dev switch, and anything
-/// above [`MAX_SESSION_TTL_SECONDS`] is clamped (see that const).
+/// non-positive falls back to [`DEFAULT_SESSION_TTL_SECONDS`], and
+/// anything above [`MAX_SESSION_TTL_SECONDS`] is clamped (see that
+/// const). There is no no-expiry value.
 fn parse_session_ttl_seconds(raw: Option<&str>) -> i64 {
     raw.and_then(|v| v.trim().parse::<i64>().ok())
-        .filter(|ttl| *ttl >= 0)
+        .filter(|ttl| *ttl > 0)
         .unwrap_or(DEFAULT_SESSION_TTL_SECONDS)
         .min(MAX_SESSION_TTL_SECONDS)
 }
@@ -252,9 +250,8 @@ pub struct AppState {
     pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: session mint prunes expired entries (retain) and LRU-evicts by scanning created_at under one write lock; a sharded map cannot do whole-map prune/evict atomically
 
     /// Session TTL in seconds. Read from `session.ttl_seconds` setting
-    /// at startup; missing/unparseable/negative defaults to 86400
-    /// (24 hours), never to no-expiry. Set to exactly 0 to disable
-    /// session expiry (development mode); values above a year clamp.
+    /// at startup; missing/unparseable/non-positive defaults to 86400
+    /// (24 hours) — no value disables expiry; values above a year clamp.
     ///
     /// Used by `create_session` to stamp `expires_at` on new sessions,
     /// and by `resolve_session` / `prune_expired_sessions` to reject

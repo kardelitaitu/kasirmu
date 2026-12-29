@@ -98,3 +98,26 @@ fn bounded_stamps_judges_the_whole_set() {
         Some("2026-01-01T00:00:00.000Z")
     );
 }
+
+#[test]
+fn half_open_window_parses_offsets_and_refuses_garbage() {
+    let (start, end) = parse_half_open_window(
+        Some("2026-01-01T07:00:00+07:00"),
+        Some("2026-01-02T00:00:00Z"),
+    )
+    .unwrap();
+    assert_eq!(start.unwrap().to_rfc3339(), "2026-01-01T00:00:00+00:00");
+    assert!(end.is_some());
+    assert_eq!(parse_half_open_window(None, None).unwrap(), (None, None));
+    assert_eq!(parse_half_open_window(Some("zzzz"), None), Err("starts_at"));
+    assert_eq!(parse_half_open_window(None, Some("zzzz")), Err("ends_at"));
+    // Empty and inverted windows refuse on ends_at.
+    assert_eq!(
+        parse_half_open_window(Some("2026-01-01T00:00:00Z"), Some("2026-01-01T00:00:00Z")),
+        Err("ends_at")
+    );
+    assert_eq!(
+        parse_half_open_window(Some("2026-01-02T00:00:00Z"), Some("2026-01-01T00:00:00Z")),
+        Err("ends_at")
+    );
+}

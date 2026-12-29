@@ -161,6 +161,16 @@ pub struct BridgeCtx<'a> {
     pub sync_conflict_credentials: SyncConflictCredentials,
 }
 
+impl BridgeCtx<'_> {
+    /// Expiry instant for a session minted/refreshed at `now_ts`
+    /// under the configured TTL (always bounded; see
+    /// `foundation::constants::effective_session_ttl_seconds`).
+    #[must_use]
+    pub fn session_expiry_from(&self, now_ts: i64) -> i64 {
+        foundation::constants::session_expiry_from(self.session_ttl_seconds, now_ts)
+    }
+}
+
 /// Map a gate denial to the client's `permissionDenied` wire shape.
 ///
 /// `Store::require_permission_scoped` returns `CoreError::PermissionDenied`

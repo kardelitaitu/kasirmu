@@ -159,6 +159,28 @@ pub fn canonical_optional_stamp(stamp: Option<&str>) -> Option<String> {
         .and_then(normalize_stamp)
 }
 
+/// Parse an optional half-open window `[starts_at, ends_at)` to its
+/// instants. Either bound may be absent; a present bound must be
+/// RFC 3339 and the window non-empty. On refusal the error is the
+/// offending field name (`"starts_at"` / `"ends_at"`), so callers
+/// can name it in their own validation error. Comparing the parsed
+/// instants — never the stored text — is the point: offset spellings
+/// and garbage sort lexicographically on the wrong side of `now`.
+pub fn parse_half_open_window(
+    starts_at: Option<&str>,
+    ends_at: Option<&str>,
+) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), &'static str> {
+    let parse = |field: &'static str, raw: Option<&str>| {
+        raw.map(|raw| parse_stamp(raw).ok_or(field)).transpose()
+    };
+    let starts_at = parse("starts_at", starts_at)?;
+    let ends_at = parse("ends_at", ends_at)?;
+    if matches!((starts_at, ends_at), (Some(start), Some(end)) if start >= end) {
+        return Err("ends_at");
+    }
+    Ok((starts_at, ends_at))
+}
+
 #[cfg(test)]
 #[path = "timestamp_tests.rs"]
 mod tests;

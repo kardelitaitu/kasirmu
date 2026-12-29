@@ -274,7 +274,8 @@ pub fn record_security_event(store: &Store, event: &SecurityEvent, debug_upgrade
 /// Mint a session into the shell's shared session map and return its token.
 ///
 /// Verbatim port of the `create_session` store section: UUID v7 token, expiry
-/// from the cached TTL (0 or negative means no expiry), lazy prune at 200
+/// from the effective TTL (always bounded — non-positive config falls
+/// back to 24h, absurd values clamp; no immortal sessions), lazy prune at 200
 /// entries, a collision warning, deterministic LRU eviction at
 /// `MAX_SESSIONS` = 256 by oldest `created_at`, then the insert, then
 /// `invalidate_location_cache()` so no location binding from the previous
@@ -295,13 +296,9 @@ pub fn insert_session(
     type_key: &str,
     now_ts: i64,
 ) -> Result<String, BridgeError> {
-    // Compute session expiry from the cached TTL setting.
-    // 0 or negative means no expiry (development mode).
-    let expires_at = if ctx.session_ttl_seconds > 0 {
-        Some(now_ts + ctx.session_ttl_seconds)
-    } else {
-        None
-    };
+    // Compute session expiry from the effective TTL: always Some,
+    // always bounded (see foundation::constants::effective_session_ttl_seconds).
+    let expires_at = Some(ctx.session_expiry_from(now_ts));
     insert_session_at(
         ctx,
         user_id,

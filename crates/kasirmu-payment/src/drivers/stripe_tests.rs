@@ -1127,3 +1127,79 @@ fn stripe_error_without_message_names_the_error_type() {
     assert!(matches!(err, PaymentError::Network(_)), "got {err:?}");
     assert!(err.to_string().contains("rate_limit_error"), "{err}");
 }
+
+#[tokio::test]
+async fn stripe_over_ceiling_charge_and_refund_are_refused_before_any_request() {
+    // require_positive_amount alone let i64::MAX through to the gateway:
+    // an amount no ledger row may carry (house ingest ceiling) must be
+    // refused locally, for refunds as well as charges.
+    use wiremock::MockServer;
+    for minor in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX] {
+        let server = MockServer::start().await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let err = proc.authorize(&stripe_request(minor)).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "charge minor={minor}: got {err:?}"
+        );
+        let err = proc
+            .refund("pi_1", Some(stripe_request(minor).amount), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "refund minor={minor}: got {err:?}"
+        );
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "minor={minor}: no gateway request may be sent"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stripe_over_ceiling_or_negative_intent_response_is_not_success() {
+    // Capture/receipt carry no expected amount, so a succeeded intent
+    // echoing i64::MAX (or a negative amount) booked that figure.
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for amount in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX, -5, 0] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/payment_intents/pi_big/capture"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"id":"pi_big","amount":{amount},"amount_received":{amount},"currency":"usd","status":"succeeded"}}"#
+            )))
+            .mount(&server)
+            .await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let err = proc.capture("pi_big").await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "amount={amount}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stripe_over_ceiling_full_refund_response_is_not_booked() {
+    // A full refund (None) has no stated amount to echo, so the echoed
+    // figure is the booked one: it must still sit under the ceiling.
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+            r#"{{"id":"re_big","amount":{},"currency":"usd","status":"succeeded","payment_intent":"pi_1"}}"#,
+            i64::MAX
+        )))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let err = proc.refund("pi_1", None, None).await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}

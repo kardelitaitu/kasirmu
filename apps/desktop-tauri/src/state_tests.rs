@@ -998,11 +998,9 @@ fn parse_session_ttl_defaults_closed_and_clamps_absurd() {
     assert_eq!(parse_session_ttl_seconds(Some("not-a-number")), 86_400);
     assert_eq!(parse_session_ttl_seconds(Some("3600")), 3600);
     assert_eq!(parse_session_ttl_seconds(Some(" 3600 ")), 3600);
-    // Only the deliberate 0 disables expiry. A negative also reaches
-    // the mint sites as `<= 0` ("no expiry"), so it must not pass
-    // through: a typo'd/synced negative falls back to 24h instead of
-    // silently making every session immortal.
-    assert_eq!(parse_session_ttl_seconds(Some("0")), 0);
+    // No value disables expiry: 0 and negatives alike fall back to
+    // 24h instead of silently making every session immortal.
+    assert_eq!(parse_session_ttl_seconds(Some("0")), 86_400);
     assert_eq!(parse_session_ttl_seconds(Some("-5")), 86_400);
     assert_eq!(
         parse_session_ttl_seconds(Some("-9223372036854775808")),

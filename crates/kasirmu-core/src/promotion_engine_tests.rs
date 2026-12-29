@@ -194,6 +194,24 @@ fn promotion_after_end_is_rejected() {
 }
 
 #[test]
+fn promotion_at_exact_end_is_expired() {
+    // Half-open window [starts_at, ends_at): the SQL active-list already
+    // excluded ends_at == now while the engine still discounted at that
+    // instant. Both doors must agree, on the closed side.
+    let at = chrono::Utc::now();
+    let mut p = promo("percentage", 10);
+    p.starts_at = Some((at - chrono::Duration::hours(1)).to_rfc3339());
+    p.ends_at = Some(at.to_rfc3339());
+    let s = sale(10_000, vec![line("A", 1, 10_000)]);
+    let err = compute_discount_unscoped(&p, &s, at).unwrap_err();
+    assert!(err.to_string().contains("expired"), "got {err}");
+    // The start instant itself is inside the window.
+    let mut p = promo("percentage", 10);
+    p.starts_at = Some(at.to_rfc3339());
+    assert_eq!(compute_discount_unscoped(&p, &s, at).unwrap(), 1_000);
+}
+
+#[test]
 fn promotion_inside_window_applies() {
     let mut p = promo("percentage", 10);
     p.starts_at = Some("2020-01-01T00:00:00Z".into());

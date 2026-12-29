@@ -451,8 +451,16 @@ pub async fn validate_token_with_secret(
         None => {
             // Cache miss or expired — validate the token cryptographically.
             let decoding_key = DecodingKey::from_secret(secret_str.as_bytes())?;
+            // Zero leeway, nbf enforced: Validation::default() carries
+            // 60s of clock-skew grace and ignores nbf, so a token up to
+            // a minute past exp (or before its nbf) validated here even
+            // though the cache path above already refused it at exp.
+            // Expiry is the credential's death instant, not a suggestion
+            // with a grace window.
             let validation = Validation {
                 validate_exp: true,
+                validate_nbf: true,
+                leeway: 0,
                 ..Validation::default()
             };
             let claims = decode::<ApiTokenClaims>(token_str, &decoding_key, &validation)?.claims;

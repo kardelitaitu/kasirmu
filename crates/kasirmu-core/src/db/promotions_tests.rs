@@ -965,6 +965,11 @@ fn non_boolean_stored_active_refused_on_promotion_reads() {
     let store_db = migrations::fresh_db();
     let store = setup(&store_db);
     store.create_promotion(&test_promo("p-bool")).unwrap();
+    // The schema CHECK now refuses planting these values; bypass it to
+    // prove the read doors still refuse a tampered/restored row.
+    store_db
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2, -1] {
         store_db
             .execute(
@@ -983,4 +988,99 @@ fn non_boolean_stored_active_refused_on_promotion_reads() {
         }
         assert!(store.get_active_promotions().unwrap().is_empty());
     }
+}
+
+#[test]
+fn get_active_promotions_parses_offsets_instead_of_lexicographic_sql() {
+    // The window used to be a lexicographic TEXT comparison in SQL, so an
+    // offset spelling could sort on the wrong side of `now` while naming
+    // the opposite instant. Both rows below sorted as active in SQL.
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    let now = chrono::Utc::now();
+    // Starts in one hour (future), spelled at UTC-12 so the string reads
+    // ~13 hours behind UTC now and lex-sorted as already started.
+    let mut future = test_promo("offset-future");
+    future.starts_at = Some(
+        (now + chrono::Duration::hours(1))
+            .with_timezone(&chrono::FixedOffset::west_opt(12 * 3600).unwrap())
+            .to_rfc3339(),
+    );
+    store.create_promotion(&future).unwrap();
+    // Ended one hour ago, spelled at UTC+14 so the string reads ~13 hours
+    // ahead of UTC now and lex-sorted as still running.
+    let mut ended = test_promo("offset-ended");
+    ended.ends_at = Some(
+        (now - chrono::Duration::hours(1))
+            .with_timezone(&chrono::FixedOffset::east_opt(14 * 3600).unwrap())
+            .to_rfc3339(),
+    );
+    store.create_promotion(&ended).unwrap();
+    let active = store.get_active_promotions().unwrap();
+    assert!(
+        active.is_empty(),
+        "offset-spelled out-of-window promos must not list active: {active:?}"
+    );
+}
+
+#[test]
+fn promotion_window_must_parse_and_be_nonempty_at_create_and_update() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    for (label, starts, ends, field) in [
+        ("bad-start", Some("not-a-time"), None, "starts_at"),
+        ("bad-end", None, Some("zzzz"), "ends_at"),
+        (
+            "inverted",
+            Some("2027-01-02T00:00:00Z"),
+            Some("2027-01-01T00:00:00Z"),
+            "ends_at",
+        ),
+        (
+            "empty",
+            Some("2027-01-01T00:00:00Z"),
+            Some("2027-01-01T00:00:00Z"),
+            "ends_at",
+        ),
+    ] {
+        let mut p = test_promo(label);
+        p.starts_at = starts.map(str::to_owned);
+        p.ends_at = ends.map(str::to_owned);
+        let err = store.create_promotion(&p).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{label}: got {err:?}"
+        );
+    }
+    // Update door shares the validator.
+    let mut p = test_promo("window-update");
+    store.create_promotion(&p).unwrap();
+    p.ends_at = Some("not-a-time".into());
+    let err = store.update_promotion(&p).unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "ends_at"),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn get_active_promotions_refuses_a_stored_unparseable_window() {
+    // A legacy/tampered row whose ends_at lex-sorts after now ("zzzz")
+    // listed as active forever. Unreadable window = refusal, not active.
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    let p = test_promo("stored-bad-window");
+    store.create_promotion(&p).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE promotions SET ends_at = 'zzzz' WHERE id = 'stored-bad-window'",
+            [],
+        )
+        .unwrap();
+    let err = store.get_active_promotions().unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "ends_at"),
+        "got {err:?}"
+    );
 }

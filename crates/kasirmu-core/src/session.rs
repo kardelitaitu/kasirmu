@@ -57,8 +57,10 @@ pub struct SessionContext {
     /// decides what to draw from this; the core only reports it.
     pub type_key: String,
     /// Unix timestamp (seconds) after which the session is considered
-    /// expired. `None` means the session never expires (development mode).
-    /// Set at creation time from the `session.ttl_seconds` setting.
+    /// expired. Set at creation time from the effective
+    /// `session.ttl_seconds` TTL, which is always bounded (no setting
+    /// value disables expiry). `None` is reachable only from explicit
+    /// internal/test construction, never from a TTL setting.
     pub expires_at: Option<i64>,
     /// Unix timestamp (seconds) of when this session was created.
     /// Used for deterministic LRU eviction when the session store is full.
