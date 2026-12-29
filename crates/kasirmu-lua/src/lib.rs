@@ -96,6 +96,7 @@ next: none — crate stable | perf: N/A
 // with `#[allow(unsafe_code)]` and a `// SAFETY:` rationale.
 #![deny(unsafe_code)]
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1603,16 +1604,67 @@ fn snapshot_top_level(table: &mlua::Table) -> Result<TopLevelSnapshot, LuaError>
     })
 }
 
+/// Hashable identity of a top-level key, for the rollback set in
+/// [`restore_top_level`]. Strings key by content (Lua table keys
+/// do, long strings included); reference types key by object
+/// identity, which is their table-key semantics and stays exact
+/// while the snapshot and the table hold the objects alive.
+/// Integral float keys are stored and yielded as integers by Lua,
+/// so a `Number` key here is never the float spelling of an
+/// `Integer` key. `None` is a value that cannot be a table key
+/// (nil, a Rust-side error); the caller falls back to a linear
+/// comparison for those, which iteration never yields.
+#[derive(PartialEq, Eq, Hash)]
+enum SnapshotKey {
+    Boolean(bool),
+    Integer(i64),
+    Number(u64),
+    String(Vec<u8>),
+    /// Type tag plus object identity (`Value::to_pointer`).
+    Reference(u8, usize),
+}
+
+fn snapshot_key(value: &mlua::Value) -> Option<SnapshotKey> {
+    let reference = |tag: u8| Some(SnapshotKey::Reference(tag, value.to_pointer() as usize));
+    match value {
+        mlua::Value::Boolean(b) => Some(SnapshotKey::Boolean(*b)),
+        mlua::Value::Integer(i) => Some(SnapshotKey::Integer(*i)),
+        mlua::Value::Number(f) => Some(SnapshotKey::Number(f.to_bits())),
+        mlua::Value::String(s) => Some(SnapshotKey::String(s.as_bytes().to_vec())),
+        mlua::Value::LightUserData(_) => reference(1),
+        mlua::Value::Table(_) => reference(2),
+        mlua::Value::Function(_) => reference(3),
+        mlua::Value::Thread(_) => reference(4),
+        mlua::Value::UserData(_) => reference(5),
+        mlua::Value::Other(_) => reference(6),
+        _ => None,
+    }
+}
+
 fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot) {
     // Remove keys added since the snapshot. Collect first: mutating
-    // a table while iterating it is undefined in Lua.
+    // a table while iterating it is undefined in Lua. Membership
+    // is a hash-set lookup, never a scan of the snapshot per key:
+    // the scan made rollback quadratic in the existing key count,
+    // and a plugin env that had accumulated 30 000 globals across
+    // earlier loads froze for ~34 s in this uninterruptible Rust
+    // loop on the next failed reload, past every VM budget.
+    let saved_keys: HashSet<SnapshotKey> = snapshot
+        .entries
+        .iter()
+        .filter_map(|(key, _)| snapshot_key(key))
+        .collect();
     let mut current_keys = Vec::new();
     let _ = table.for_each(|key: mlua::Value, _: mlua::Value| {
         current_keys.push(key);
         Ok(())
     });
     for key in current_keys {
-        if !snapshot.entries.iter().any(|(saved, _)| *saved == key) {
+        let was_saved = match snapshot_key(&key) {
+            Some(id) => saved_keys.contains(&id),
+            None => snapshot.entries.iter().any(|(saved, _)| *saved == key),
+        };
+        if !was_saved {
             let _ = table.raw_set(key, mlua::Value::Nil);
         }
     }

@@ -3419,3 +3419,65 @@ fn duplicate_pricing_hook_definition_replaces_never_stacks() {
         "global tax hook double-load must not stack"
     );
 }
+
+/// A failed load must roll back promptly however many top-level
+/// keys the target already holds. The restore used to test every
+/// current key against every snapshot key (a linear scan per key),
+/// so a plugin env that had accumulated 30 000 globals across
+/// earlier loads froze the till for ~34 s in uninterruptible Rust
+/// on the next failed reload — no instruction or deadline budget
+/// can fire inside that loop. Rollback must be linear in the key
+/// count, and exact for non-string keys too.
+#[test]
+fn failed_load_rollback_is_prompt_with_many_existing_keys() {
+    let lua = runtime();
+    // Accumulate globals across loads, as a long-lived plugin env
+    // does; each load stays inside the instruction budget.
+    for chunk in 0..6 {
+        let first = chunk * 5000 + 1;
+        let last = first + 4999;
+        lua.load_str(&format!("for i = {first}, {last} do _G['k' .. i] = i end"))
+            .unwrap();
+    }
+    lua.load_str(
+        "_G[true] = 'bool' _G[1.5] = 'float' \
+         key_table = {} _G[key_table] = 'table-key'",
+    )
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let result = lua.load_str(
+        "k1 = 'overwritten' k30000 = nil added_by_failed_load = 1 \
+         _G[true] = nil _G[1.5] = 'changed' _G[key_table] = nil \
+         error('boom')",
+    );
+    assert!(result.is_err(), "the load must fail: {result:?}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "rollback over 30k existing keys must be prompt, took {:?}",
+        started.elapsed()
+    );
+
+    let globals = lua.inner().globals();
+    assert_eq!(globals.get::<i64>("k1").unwrap(), 1, "overwrite restored");
+    assert_eq!(
+        globals.get::<i64>("k30000").unwrap(),
+        30000,
+        "deletion restored"
+    );
+    assert!(
+        matches!(
+            globals.get::<mlua::Value>("added_by_failed_load").unwrap(),
+            mlua::Value::Nil
+        ),
+        "key added by the failed load must not stay live"
+    );
+    assert_eq!(globals.get::<String>(true).unwrap(), "bool");
+    assert_eq!(globals.get::<String>(1.5).unwrap(), "float");
+    let key_table: mlua::Table = globals.get("key_table").unwrap();
+    assert_eq!(
+        globals.get::<String>(key_table).unwrap(),
+        "table-key",
+        "table-keyed entry restored"
+    );
+}
