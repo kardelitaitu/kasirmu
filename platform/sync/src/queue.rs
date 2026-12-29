@@ -28,7 +28,9 @@ permission/subscription/licence conditions) keeps the three-attempt budget.
 //! authority. A refusal warns and continues — it never aborts the batch and
 //! never logs the value.
 
-use foundation::identity::{IdentityFault, classify_identity, trimmed_identity};
+use foundation::identity::{
+    IdentityFault, classify_identity, trimmed_identity, trimmed_identity_strict_control,
+};
 use kasirmu_core::db::Store;
 use kasirmu_core::db::offline::SyncStatusSummary;
 use kasirmu_core::db::offline::{validate_offline_enqueue, validate_offline_tenant_id};
@@ -1372,8 +1374,8 @@ fn settings_change_of(
 /// The sku a `product.deleted` payload names, or a refusal.
 ///
 /// The producer always sends `sku`, so a missing, empty, non-string,
-/// or whitespace-padded value is payload drift, not a deletion that
-/// is already satisfied. Padding matters: ` TEA ` names no stored
+/// whitespace-padded, or control-bearing value is payload drift,
+/// not a deletion that is already satisfied. Padding matters: ` TEA ` names no stored
 /// row, so the absent-tolerant call site would receipt the delete
 /// while the product stayed sellable.
 /// Refusing (permanent `Validation`, quarantined on first failure)
@@ -1382,15 +1384,22 @@ fn settings_change_of(
 /// with no trace. A sku naming a product this terminal never had is
 /// still a benign no-op at the call sites.
 ///
-/// The blank/padded verdict is the foundation identity seam's
-/// trimmed form, used as a verdict only -- the payload spelling is
-/// returned verbatim, never repaired. A spaced SKU (`TEA 1`) is a
-/// producer-mintable identity (the product door trims and keeps the
-/// interior), so this extractor must not take the strict
-/// classification that refuses every interior whitespace.
+/// The blank/padded/control verdict is the foundation identity
+/// seam's strict-control trimmed form, used as a verdict only --
+/// the payload spelling is returned verbatim, never repaired. A
+/// spaced SKU (`TEA 1`) is a producer-mintable identity (the
+/// product door trims and keeps the interior), so this extractor
+/// must not take the strict classification that refuses every
+/// interior whitespace; an interior control is garbled material
+/// no producer mints and names no stored row, exactly like
+/// padding.
 fn product_delete_sku(payload: &Value) -> Result<&str, CoreError> {
     match payload["sku"].as_str() {
-        Some(sku) if trimmed_identity(Some(sku.to_string())).as_deref() == Some(sku) => Ok(sku),
+        Some(sku)
+            if trimmed_identity_strict_control(Some(sku.to_string())).as_deref() == Some(sku) =>
+        {
+            Ok(sku)
+        }
         _ => Err(CoreError::Validation {
             field: "payload",
             message: "invalid pull payload: product.deleted requires a non-empty sku".to_string(),
@@ -1401,8 +1410,8 @@ fn product_delete_sku(payload: &Value) -> Result<&str, CoreError> {
 /// The identity a `customer.erased` payload names, or a refusal.
 ///
 /// The producer always sends `customer_id` and its `erased_at` stamp,
-/// so a missing/empty/non-string/whitespace-padded id is payload
-/// drift, not an erasure that is already satisfied — refusing
+/// so a missing/empty/non-string/whitespace-padded or
+/// control-bearing id is payload drift, not an erasure that is already satisfied — refusing
 /// (permanent `Validation`) keeps the item visible instead of
 /// receipting a tombstone that scrubbed nothing (` cust-1 ` names no
 /// stored row, and the absent-tolerant call site would call that
@@ -1419,7 +1428,11 @@ fn customer_erasure_identity<'a>(
     item: &'a OfflineQueueItem,
 ) -> Result<(&'a str, Cow<'a, str>), CoreError> {
     let customer_id = match payload["customer_id"].as_str() {
-        Some(id) if !id.trim().is_empty() && id.trim() == id => id,
+        Some(id)
+            if trimmed_identity_strict_control(Some(id.to_string())).as_deref() == Some(id) =>
+        {
+            id
+        }
         _ => {
             return Err(CoreError::Validation {
                 field: "payload",

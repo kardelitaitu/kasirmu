@@ -1567,6 +1567,51 @@ fn product_sku_extractors_preserve_spaced_sku_and_refuse_padding() {
     }
 }
 
+/// Tombstone identities carrying an interior control character name
+/// no stored row, exactly like the padded spellings: the absent-
+/// tolerant call sites would receipt the delivery as already
+/// satisfied while the product stayed sellable and the customer
+/// stayed unscrubbed. Both extractors must refuse permanently,
+/// keeping each arm's exact field and message, while a spaced SKU
+/// (producer-mintable) still extracts verbatim.
+#[test]
+fn tombstone_extractors_refuse_interior_control_identities() {
+    for sku in ["TEA\u{1}1", "TEA\t1", "TEA\u{7f}1"] {
+        let payload = serde_json::json!({ "sku": sku });
+        match product_delete_sku(&payload) {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "payload", "sku {sku:?}");
+                assert_eq!(
+                    message, "invalid pull payload: product.deleted requires a non-empty sku",
+                    "sku {sku:?}"
+                );
+            }
+            other => panic!("sku {sku:?}: expected Validation, got {other:?}"),
+        }
+    }
+    let spaced = serde_json::json!({ "sku": "TEA 1" });
+    assert_eq!(product_delete_sku(&spaced).unwrap(), "TEA 1");
+
+    let item = OfflineQueueItem::new("customer.erased", "{}");
+    for customer_id in ["cust\u{1}1", "cust\t1", "cust\u{7f}1"] {
+        let payload = serde_json::json!({
+            "customer_id": customer_id,
+            "erased_at": "2026-12-26T00:00:00.000Z"
+        });
+        match customer_erasure_identity(&payload, &item) {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "payload", "customer_id {customer_id:?}");
+                assert_eq!(
+                    message,
+                    "invalid pull payload: customer.erased requires a non-empty customer_id",
+                    "customer_id {customer_id:?}"
+                );
+            }
+            other => panic!("customer_id {customer_id:?}: expected Validation, got {other:?}"),
+        }
+    }
+}
+
 /// A stock movement's `id`/`item_id`/`store_id` are producer-minted
 /// row identities, never spaced values: an interior space or control
 /// character names a movement, product, or store no producer minted,
