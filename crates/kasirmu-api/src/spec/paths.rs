@@ -568,6 +568,26 @@ pub(super) fn build_base_paths() -> Value {
                 }
             }
         },
+        "/api/v1/inventory/stock": {
+            "get": {
+                "tags": ["Inventory"],
+                "summary": "Stock snapshot with per-location breakdown (keyset-paged)",
+                "description": "Returns ONE PAGE of the tenant's products — every product, untracked and inactive included — ordered by `sku` ascending, in a `StockSnapshotResponse` envelope (`stock` + `has_more` + `next_after` + `as_of`). Requires the `inventory:view` read-tier permission (non-PII; the `dashboard` preset carries it). `stock_qty` is the exact existing aggregate: SUM of per-location quantities across ALL locations (inactive locations included and flagged `is_active: false` in the breakdown, because the aggregate has no active filter) when location rows exist; the legacy single-row inventory quantity when none do (`locations` is then empty); `null` when the product is untracked. `locations` is the per-location breakdown behind the sum, ordered by `location_id`. `location_id` narrows only the breakdown — `stock_qty` stays the total aggregate so filtered pages still reconcile, and an unknown `location_id` yields empty breakdowns rather than a 404. `limit` defaults to 100 and is clamped to 1..=500. Keyset paging, not OFFSET: pass the previous response's `next_after` (the plain last `sku`, not an opaque cursor) as `after` and stop when `has_more` is `false`. `as_of` is the server timestamp when the page was assembled. Malformed `limit`/`after`/`location_id` values (non-integer limit, empty after or location_id) answer 400.",
+                "operationId": "getStockSnapshot",
+                "security": [{ "bearerAuth": [] }],
+                "parameters": [
+                    { "$ref": "#/components/parameters/PaginationLimit" },
+                    { "name": "after", "in": "query", "required": false, "schema": { "type": "string" }, "description": "Plain sku keyset: the next_after (last sku) a previous response returned. Omit to start from the first product." },
+                    { "name": "location_id", "in": "query", "required": false, "schema": { "type": "string" }, "description": "Narrow each entry's locations breakdown to this location only; stock_qty remains the total aggregate" }
+                ],
+                "responses": {
+                    "200": { "description": "Stock snapshot page envelope (stock may be empty; has_more, next_after and as_of are always present)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StockSnapshotResponse" } } } },
+                    "400": { "description": "Malformed limit (non-integer), empty after, or empty location_id", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Token lacks the `inventory:view` read-tier permission", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } }
+                }
+            }
+        },
         "/api/v1/sales/{id}": {
             "get": {
                 "tags": ["Sales"],

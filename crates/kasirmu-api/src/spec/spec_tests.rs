@@ -368,3 +368,53 @@ fn sales_and_refunds_list_operations_are_in_the_base_spec() {
         json!("listRefunds")
     );
 }
+
+/// ADR-87 D2: the stock-snapshot schemas declare exactly the fields
+/// the DTOs serialize, and the operation is in the base (both-scope)
+/// document.
+#[test]
+fn stock_snapshot_schemas_match_the_dtos() {
+    let location = crate::routes::inventory::StockLocationEntry {
+        location_id: "loc-1".into(),
+        location_name: "Store".into(),
+        location_type: "store".into(),
+        is_active: true,
+        qty: 5,
+        updated_at: "2026-01-01T00:00:00.000Z".into(),
+    };
+    assert_eq!(
+        schema_field_names("StockLocationEntry"),
+        field_names(&location)
+    );
+    let entry = crate::routes::inventory::StockSnapshotEntry {
+        sku: "SKU-A".into(),
+        name: "Alpha".into(),
+        stock_qty: None,
+        locations: Vec::new(),
+    };
+    assert_eq!(
+        schema_field_names("StockSnapshotEntry"),
+        field_names(&entry)
+    );
+    let page = crate::routes::inventory::StockSnapshotResponse {
+        stock: Vec::new(),
+        has_more: false,
+        next_after: None,
+        as_of: "2026-01-01T00:00:00.000Z".into(),
+    };
+    assert_eq!(
+        schema_field_names("StockSnapshotResponse"),
+        field_names(&page)
+    );
+
+    let spec = base_spec();
+    assert_eq!(
+        spec["paths"]["/api/v1/inventory/stock"]["get"]["operationId"],
+        json!("getStockSnapshot")
+    );
+    assert_eq!(
+        spec["paths"]["/api/v1/inventory/stock"]["get"]["x-oz-scope"],
+        json!("both"),
+        "stock snapshot is a both-scope operation (ADR-87 D2)"
+    );
+}

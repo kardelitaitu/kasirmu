@@ -481,6 +481,41 @@ pub(super) fn build_base_schemas() -> Value {
                 "next_after": { "type": ["string", "null"], "description": "Opaque cursor for the next page; null on the last page. Always present." }
             }
         },
+        "StockLocationEntry": {
+            "type": "object",
+            "description": "One location's stock for one product (a stock_summary row joined to its inventory location). Inactive locations are included, flagged is_active false, and their qty counts in the entry's stock_qty — the aggregate SUM has no is_active filter.",
+            "required": ["location_id", "location_name", "location_type", "is_active", "qty", "updated_at"],
+            "properties": {
+                "location_id": { "type": "string", "description": "Inventory location ID" },
+                "location_name": { "type": "string", "description": "Location display name" },
+                "location_type": { "type": "string", "description": "Stored location type, verbatim: store, warehouse, transit, damaged, or virtual" },
+                "is_active": { "type": "boolean", "description": "Whether the location is active; inactive rows are still served and counted" },
+                "qty": { "type": "integer", "format": "int64", "description": "Quantity at this location" },
+                "updated_at": { "type": "string", "format": "date-time", "description": "Last update of this location's stock row" }
+            }
+        },
+        "StockSnapshotEntry": {
+            "type": "object",
+            "description": "One product in the stock snapshot. stock_qty is the exact existing aggregate: SUM of per-location quantities across ALL locations (inactive included) when location rows exist, the legacy single-row inventory quantity when none do (locations is then empty), and null when the product is untracked (unknown, not zero). A location row at qty 0 yields stock_qty 0, never null.",
+            "required": ["sku", "name", "stock_qty", "locations"],
+            "properties": {
+                "sku": { "type": "string", "description": "Product SKU; the paging key" },
+                "name": { "type": "string", "description": "Product display name" },
+                "stock_qty": { "type": ["integer", "null"], "format": "int64", "description": "Total stock aggregate (see schema description); unaffected by the location_id filter; null when untracked" },
+                "locations": { "type": "array", "items": { "$ref": "#/components/schemas/StockLocationEntry" }, "description": "Per-location breakdown ordered by location_id; empty for the legacy fallback and untracked products; narrowed to one location by the location_id filter" }
+            }
+        },
+        "StockSnapshotResponse": {
+            "type": "object",
+            "description": "One keyset page of GET /api/v1/inventory/stock, sku ascending. next_after is the plain sku of the last entry (not an opaque cursor) — pass it back as after. as_of is the server timestamp when this page was assembled, a snapshot label rather than a watermark.",
+            "required": ["stock", "has_more", "next_after", "as_of"],
+            "properties": {
+                "stock": { "type": "array", "items": { "$ref": "#/components/schemas/StockSnapshotEntry" } },
+                "has_more": { "type": "boolean", "description": "Whether another page follows. Always present." },
+                "next_after": { "type": ["string", "null"], "description": "Plain sku keyset for the next page; null on the last page. Always present." },
+                "as_of": { "type": "string", "format": "date-time", "description": "Server timestamp (RFC3339 UTC) when this page was assembled" }
+            }
+        },
         "SaleStatusResponse": {
             "type": "object",
             "required": ["id", "status", "updated_at"],
