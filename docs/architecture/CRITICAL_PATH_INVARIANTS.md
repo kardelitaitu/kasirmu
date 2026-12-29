@@ -141,12 +141,9 @@ The per-line money bound is cumulative, not per refund: `refund_line_claim_ceili
 - `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:4482` — `refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
+- `platform/sync/src/queue_tests.rs:5628` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
 
-**Scope note.** `platform/sync` deliberately does NOT re-derive these bounds when
-replaying a refund (`platform/sync/src/queue/appliers_refund.rs:132-138`, the
-`apply_refund_with_sale_in_tx` docstring): a partially-replicated
-history would reject legitimate items. The bound is the originator's, and the
-converged pair must not compound it — which is what the adversarial test asserts.
+**Scope note.** `platform/sync` re-derives all three bounds when replaying a refund whose sale and sale line are present locally (`apply_refund_with_sale_in_tx`, `platform/sync/src/queue/appliers_refund.rs`), using the same shared `refund_line_claim_ceiling` helper, so a split-refund sequence is refused at the same split on every terminal. A refund whose sale line is absent locally is not verifiable per-line and remains bounded by the cumulative header money cap alone.
 
 **PG filing.** Cloud materialization stamps every line with its own header id — `sale_lines.sale_id` from the sale header (`crates/kasirmu-api/src/pg/sales.rs:344`), `refund_lines.refund_id` from the refund header (`crates/kasirmu-api/src/pg/sales.rs:488`) — and ignores the caller-claimed `line.sale_id` / `line.refund_id` rather than refusing. A line filed under a foreign header would evade its own refund bounds and mint foreign refundable quantity; re-stamping keeps every line inside the bounds above, the cloud twin of the core filing rule.
 
