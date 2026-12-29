@@ -324,7 +324,7 @@ func TestDesktopLinkStart_MachineLookupFailureIs500(t *testing.T) {
 
 // ── Slice D: pre-activation callback account-status arms ───────────
 //
-// A pre-activation flow claims no tenant, so linkAccountNotActive must
+// A pre-activation flow claims no tenant, so identityAccountNotActive must
 // name the account the identity would land on — the bound tenant, else
 // the verified email's tenant — and refuse a non-active one before
 // resolveIdentity can link, register, or mint. Reserved and unverified

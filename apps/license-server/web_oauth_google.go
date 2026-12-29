@@ -498,6 +498,20 @@ func handleWebOAuthGoogleCallback(app core.App) func(e *core.RequestEvent) error
 			return webOAuthFailure(e, "failed")
 		}
 
+		// A non-active account must not complete sign-in: checked
+		// before resolveIdentity so a suspended/revoked tenant gains
+		// no identity link, no email-verified flip (which clears the
+		// password hash), no last_login touch, and no exchange code
+		// (desktop-link precedent). The state is already spent, so a
+		// reactivated account simply restarts the flow. A flow naming
+		// no existing tenant is a fresh signup and proceeds.
+		if refused, err := identityAccountNotActive(app, "", claims); err != nil {
+			log.Printf("/web/oauth/google/callback: status check failed: %v", err)
+			return webOAuthFailure(e, "failed")
+		} else if refused {
+			return webOAuthFailure(e, "account_not_active")
+		}
+
 		tenant, outcome, err := resolveIdentity(app, providerGoogle, claims.Subject,
 			claims.Email, claims.EmailVerified, "")
 		if err != nil {
@@ -516,6 +530,13 @@ func handleWebOAuthGoogleCallback(app core.App) func(e *core.RequestEvent) error
 		default:
 			log.Printf("/web/oauth/google/callback: unexpected outcome %q", outcome)
 			return webOAuthFailure(e, "failed")
+		}
+
+		// Belt to the pre-resolve check: an account suspended between
+		// that check and resolution still earns no code; consume
+		// re-checks before any session is issued.
+		if tenant.GetString("status") != "active" {
+			return webOAuthFailure(e, "account_not_active")
 		}
 
 		// The session token itself must never reach a URL: hand the Worker a
