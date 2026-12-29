@@ -996,6 +996,10 @@ fn sanitise_entry_name_rejects_windows_rewritten_components() {
         "aux/a.lua",
         "com1.lua",
         "LPT9",
+        "CONIN$.lua",
+        "conout$",
+        "COM0.lua",
+        "sub/LPT0.txt",
     ] {
         assert!(
             sanitise_entry_name(name).is_err(),
@@ -1003,9 +1007,159 @@ fn sanitise_entry_name_rejects_windows_rewritten_components() {
         );
     }
     // Lookalikes that are ordinary names stay accepted.
-    for name in ["console.lua", "com10.lua", "a.b.lua", ".hidden.lua"] {
+    for name in [
+        "console.lua",
+        "com10.lua",
+        "conin.lua",
+        "lpt10.lua",
+        "a.b.lua",
+        ".hidden.lua",
+    ] {
         assert!(sanitise_entry_name(name).is_ok(), "{name:?} must pass");
     }
+}
+
+/// Parser bound: directory entries are skipped, but their names are
+/// sanitised first — a traversal/absolute/reserved directory must
+/// refuse exactly like the file form.
+#[test]
+fn directory_entry_names_are_sanitised_before_skipping() {
+    let manifest = br#"{"id":"d","name":"D","version":"1.0.0"}"#;
+    for dir in ["../", "/etc/", "CON/", "a//", "scripts/../"] {
+        let bytes = build_kasirpkg(&[
+            ("manifest.json", manifest),
+            (dir, b""),
+            ("main.lua", b"-- main"),
+        ]);
+        assert!(
+            KasirpkArchive::from_bytes(&bytes, "dirs.kasirpkg").is_err(),
+            "directory entry {dir:?} must refuse"
+        );
+    }
+    // Ordinary directory entries still skip cleanly.
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("scripts/", b""),
+        ("scripts/main.lua", b"-- main"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "dirs.kasirpkg").unwrap();
+    assert_eq!(archive.len(), 2, "directory entry must not be stored");
+}
+
+/// Patch the central-directory external attributes of the named
+/// entry to a unix mode (creator system 3), the shape a crafted
+/// archive carries. The zip writer strips file-type bits, so a
+/// symlink/fifo entry can only be built by patching bytes.
+fn patch_entry_unix_mode(bytes: &mut [u8], entry_name: &str, mode: u32) {
+    let mut pos = 0;
+    while pos + 46 <= bytes.len() {
+        if &bytes[pos..pos + 4] == b"PK\x01\x02" {
+            let name_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+            let name = &bytes[pos + 46..pos + 46 + name_len];
+            if name == entry_name.as_bytes() {
+                bytes[pos + 5] = 3; // version made by: unix
+                bytes[pos + 38..pos + 42].copy_from_slice(&(mode << 16).to_le_bytes());
+                return;
+            }
+        }
+        pos += 1;
+    }
+    panic!("central directory entry {entry_name:?} not found");
+}
+
+/// Parser bound: an entry declaring a non-regular unix file type
+/// (symlink, fifo) refuses, even though this extractor writes
+/// regular files — a mode-honouring consumer would create the link
+/// and let a later entry write through it.
+#[test]
+fn non_regular_unix_file_type_entries_are_rejected() {
+    let manifest = br#"{"id":"m","name":"M","version":"1.0.0"}"#;
+    for mode in [0o120777, 0o010644, 0o020644, 0o060644, 0o140777] {
+        let mut bytes =
+            build_kasirpkg(&[("manifest.json", manifest), ("link.lua", b"/etc/passwd")]);
+        patch_entry_unix_mode(&mut bytes, "link.lua", mode);
+        let err = KasirpkArchive::from_bytes(&bytes, "mode.kasirpkg")
+            .expect_err("non-regular entry must refuse")
+            .to_string();
+        assert!(
+            err.contains("non-regular"),
+            "mode {mode:o} refusal must name the file type, got: {err}"
+        );
+    }
+    // Regular-file and permission-only modes stay legal.
+    for mode in [0o100644, 0o644] {
+        let mut bytes = build_kasirpkg(&[("manifest.json", manifest), ("main.lua", b"-- main")]);
+        patch_entry_unix_mode(&mut bytes, "main.lua", mode);
+        assert!(
+            KasirpkArchive::from_bytes(&bytes, "mode.kasirpkg").is_ok(),
+            "mode {mode:o} must stay legal"
+        );
+    }
+}
+
+/// Parser bound: the compression-ratio cap is exact — an entry at
+/// 100.x is over a 100x cap even though integer division floors it
+/// to 100. Payload search: zeros plus incompressible noise, deflated,
+/// tuned by the archive's own recorded sizes into the window.
+#[test]
+fn compression_ratio_cap_is_exact_not_integer_division() {
+    let manifest = br#"{"id":"r","name":"R","version":"1.0.0"}"#;
+    let mut seed = 0x2026_1229u64;
+    let noise: Vec<u8> = (0..1000)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        })
+        .collect();
+    let build = |zeros: usize| -> Vec<u8> {
+        let mut payload = vec![0u8; zeros];
+        payload.extend_from_slice(&noise);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let stored = zip::write::FileOptions::default();
+        zip.start_file::<&str, ()>("manifest.json", stored).unwrap();
+        zip.write_all(manifest).unwrap();
+        let deflated = stored.compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file::<&str, ()>("big.lua", deflated).unwrap();
+        zip.write_all(&payload).unwrap();
+        zip.finish().unwrap();
+        buf.into_inner()
+    };
+    let ratio = |bytes: &[u8]| -> f64 {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let file = archive.by_name("big.lua").unwrap();
+        file.size() as f64 / file.compressed_size() as f64
+    };
+
+    let mut over = None;
+    let mut under = None;
+    for zeros in (90_000..140_000).step_by(250) {
+        let bytes = build(zeros);
+        let r = ratio(&bytes);
+        if (100.1..100.9).contains(&r) && over.is_none() {
+            over = Some((bytes, r));
+        } else if (98.5..99.9).contains(&r) && under.is_none() {
+            under = Some((bytes, r));
+        }
+        if over.is_some() && under.is_some() {
+            break;
+        }
+    }
+    let (bytes, r) = over.expect("a 100.x ratio payload must be constructible");
+    let err = KasirpkArchive::from_bytes(&bytes, "ratio.kasirpkg")
+        .expect_err("ratio just over 100x must refuse")
+        .to_string();
+    assert!(
+        err.contains("ratio"),
+        "refusal at ratio {r:.2} must name the ratio cap, got: {err}"
+    );
+    let (bytes, r) = under.expect("a 99.x ratio payload must be constructible");
+    assert!(
+        KasirpkArchive::from_bytes(&bytes, "ratio.kasirpkg").is_ok(),
+        "ratio {r:.2} under the cap must open"
+    );
 }
 
 /// Parser bound: open() refuses an archive file past the size cap from its
