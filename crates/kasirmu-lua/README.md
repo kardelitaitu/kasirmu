@@ -52,7 +52,7 @@ end
 - Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) is work-budgeted: a guard estimates matcher work from subject length and pattern quantifier/back-reference count and refuses pairs estimated over **4,000,000** matcher steps as a catchable Lua error, since one pattern C call cannot be interrupted by the instruction hook or deadline. The guard also checks the invocation deadline before each call. Ordinary patterns (anchored prefixes, captures, plain find) are unaffected.
 - `table.sort` is work-budgeted the same way: a guard estimates comparison work from the array length and longest string element (default string comparison memcmps the common prefix, so alternating two strings that differ only after a 1 MB prefix measured about 2.3 s in one uninterruptible C call) and refuses sorts estimated over **512,000,000** comparison-work units as a catchable Lua error, checking the invocation deadline first. An array metatable, or a non-Lua comparator or element `__lt`, refuses the same way because the estimate cannot be honest about those shapes. Ordinary sorts of plain arrays are unaffected.
 - `string.format`, `string.rep`, and `table.concat` are linear in an output the memory cap bounds (Lua caps `format` width/precision itself), so they carry no work budget; their doors check the invocation deadline before delegating, so a loop of them cannot outrun the deadline between instruction-hook firings.
-- `table.move` is range-budgeted: it copies element by element in C, nils included, over a range no memory cap bounds (about 310 ms for 10M nils measured), so ranges over **1,000,000 elements** refuse as a catchable Lua error, with the invocation deadline checked first.
+- `table.move` is range-budgeted: it copies element by element in C, nils included, over a range no memory cap bounds (about 310 ms for 10M nils measured), so ranges over **1,000,000 elements** refuse as a catchable Lua error, with the invocation deadline checked first. Indices are read with Lua's own coercion, so numeric-string indices (`"10000000"`, `"1e7"`, hex) count toward the range exactly as integer indices do; numeric pattern subjects/patterns are likewise measured as Lua renders them.
 - Sixteen globals are set to **nil** by the sandbox: `io`, `loadfile`, `dofile`, `require`,
   `package`, `debug`, `rawget`, `rawset`, `rawequal`, `rawlen`, `collectgarbage`, `module`, `load`,
   `print`, `warn` (ungated stdout/stderr channels; plugin output goes through the
@@ -80,7 +80,7 @@ cargo test -p kasirmu-lua
 
 ## Re-verified 2026-12-09
 
-**Re-anchored 2026-12-28:** the sandbox now nils **fifteen** globals (`print`/`warn` joined the removal list after this stamp) and the module doc lists them all, resolving the FLAGGED item below; the `lib.rs` anchors below are current as of that date. The dated findings stand as written.
+**Re-anchored 2026-12-28, corrected 2026-12-29:** the sandbox now nils **sixteen** globals (the Sandboxing list above is current) and the module doc lists them all, resolving the FLAGGED item below. The dated findings stand as written.
 
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
 **thirteen** (fifteen since `print`/`warn` were added). The two missing ones are `rawequal` and `rawlen`, both in the removal array at
