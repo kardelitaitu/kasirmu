@@ -18051,3 +18051,57 @@ Three arms of `apps/desktop-tauri/src/sync_bootstrap.rs` had never executed, all
 **Measured (filtered llvm-cov, `sync_bootstrap::tests`):** sync_bootstrap.rs 178/202 = 88.1% -> **187/202 = 92.6%** (+9 lines). The remaining 15 are the mirror-failure and settings-write-failure arms whose only realistic trigger is a real I/O fault, plus decorator/format lines.
 
 Two fixture lessons: the settings table has **no row** for a key that was never written, so `UPDATE settings SET value=... WHERE key=...` reports 0 rows and leaves `get_sync_terminal_secret` answering `Ok(None)` — the fixture must `INSERT OR REPLACE` and assert the affected-row count; and a same-domain ciphertext cannot be corrupted by flipping one base64 character (decryption still succeeded), while a ciphertext from another at-rest domain (here `encrypt_lan_psk`) fails closed as intended.
+
+## Round 355 — the six registered webhook wrappers (2026-12-30)
+
+The webhook module (ADR-89 D9) had seven tests and every one of them called a
+private `*_door` body. The **registered wrappers** — the functions the Tauri
+handler list actually exposes, and the ones the registration census counts —
+were entirely dark: six of them, roughly sixty reachable lines behind one
+identical gate. Measured filtered before the change:
+`commands/local_api_webhooks.rs` 370/466 = 79.4%.
+
+Two cases appended to `apps/desktop-tauri/src/commands/local_api_webhooks_tests.rs`:
+
+- `the_registered_wrappers_refuse_a_caller_without_settings_edit` — the whole
+  refusal surface in one pass: a `settings:read`-only reader token is
+  PermissionDenied on create, update, set-active, rotate, delete and ping, and
+  an unknown token is InvalidSession. Every wrapper's gate is the first thing it
+  runs, so one token proves all six.
+- `the_registered_wrappers_round_trip_the_endpoint_lifecycle` — create (secret
+  starts `whsec_`), list through the settings:read wrapper (one endpoint, and
+  the serialised list corpus never carries the secret), update (name, host,
+  event list), pause with a reason then resume with `None`, rotate (new secret,
+  same id), ping (`validated`, not `delivered`, reason
+  `delivery_engine_not_yet`), delete (true), then a second delete on the same id
+  which answers the not-found *refusal* rather than `false`. In release the
+  seeded Free row caps endpoints at zero, so the same test asserts the tier
+  refusal instead and returns — both directions pinned.
+
+**Measured (filtered llvm-cov, `local_api_webhooks::tests`):** 370/466 = 79.4%
+-> **436/466 = 93.6%** (+66 lines). Suite 9/9 green. The 30 remaining dark lines
+are the `#[tauri::command]` decorators plus the six wrapper signature lines.
+
+### Red HEAD found and repaired on the way
+
+The change could not be verified in the shared tree: `cargo check -p kasirmu-app`
+died in `crates/kasirmu-api/src/lib.rs:628` with two `E0277`s
+(`FromFn<...>: Service<...>` not satisfied). The cause is the ADR-88 slice-2
+commit `48247f605` ("MountSurface replaces multi_tenant"): it widened
+`api_audit::audit_middleware` to take
+`State<(Arc<dyn AuditSink>, MountSurface)>` — the surface is what the middleware
+records the socket peer and tenancy posture from — and updated the test mount in
+`crates/kasirmu-api/src/api_audit_tests.rs`, but the production mount in
+`router_with_options` still handed it the bare sink. Because `kasirmu-app`
+depends on `kasirmu-api`, **every** app build and the pre-commit compile step
+were blocked. Repaired in `97702ee33`: the layer now receives `(sink, surface)`,
+with the reason in a comment; `cargo check -p kasirmu-api --all-targets` is clean
+and `api_audit` 6/6 green.
+
+Two process notes: the audit layer's state tuple is the kind of change a
+test-only mount hides, so a mount signature change should be grepped
+(`grep -rn 'audit_middleware' --include=*.rs`) rather than inferred from the
+tests compiling; and verification was done from a `git archive HEAD` snapshot
+(`/Volumes/External/kasirmu-tmp/worktrees/snap91`) because the shared checkout was
+dirty with another lane's broken edit at the time.
+
