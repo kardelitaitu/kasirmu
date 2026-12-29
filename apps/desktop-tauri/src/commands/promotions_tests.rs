@@ -355,7 +355,7 @@ async fn apply_and_read_sale_promotions_answer_unknown_ids_without_a_promotion_r
         get_sale_promotions_scoped("owner-token".into(), "sale-missing".into(), state.clone())
             .await
             .expect("no applications is an empty list, not an error");
-    assert!(read.is_empty());
+    assert_eq!(read.len(), 0);
 }
 
 #[tokio::test]
@@ -425,7 +425,7 @@ async fn apply_discounts_a_real_sale_and_the_read_door_sees_the_application() {
         let promo = Promotion {
             id: "promo-desktop-10".into(),
             name: "Ten percent".into(),
-            description: String::new(),
+            description: String::default(),
             promo_type: "percentage".into(),
             value_minor: 10,
             min_qty: None,

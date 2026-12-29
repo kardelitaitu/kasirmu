@@ -170,10 +170,10 @@ async fn session_permission_checks_global_identity_db_not_store_db() {
         Err(AppError::PermissionDenied(_))
     ));
 
-    drop(store_db);
+    drop(store_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     // Dropped explicitly (before the guard) so the store connection closes
     // before ScratchDir deletes the files under it.
-    drop(state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 /// TDD red (scoped sessions follow-up): the session gate must be
