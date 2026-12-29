@@ -2607,7 +2607,7 @@
    "path": "docs/decisions/2026-12-26-adr85-lan-trust-model.md",
    "class": "claims",
    "title": "ADR-85: LAN trust model",
-   "lines": 110,
+   "lines": 112,
    "headings": [
     "ADR-85: LAN trust model",
     "1. Context",
@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "asserted auto bound boundary broadcast cannot claim crates credential derivation device events handshake holder identity key loopback material noise passphrase peer pencabutan plain psk refused revocation ruling sealed settings shop still terminal v1 v2"
+   "keywords": "asserted auto bound boundary broadcast cannot claim crates credential derivation device handshake holder identity key loopback material never noise passphrase peer pencabutan plain psk refused revocation ruling sealed settings shop still terminal v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2860,7 +2860,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create deactivated delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live lokasi loyalitas missing name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota rate read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create deactivated delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas missing name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota rate read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set sinkronisasi specta status stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {

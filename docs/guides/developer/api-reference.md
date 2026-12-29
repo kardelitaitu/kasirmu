@@ -534,7 +534,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 > undocumented; these summaries are the commands own /// lines, and the
 > parameter lists are in the module source.
 
-The loopback HTTP API. Desktop-only: there is no tablet handler for any of these.
+The loopback HTTP API. Desktop-only: there is no tablet handler for any of these. The mutating doors (`local_api_set_enabled_scoped`, `local_api_set_port_scoped`, `local_api_set_store_scoped`, `local_api_rotate_secret_scoped`, `local_api_mint_token_scoped`) require `settings:edit` and are refused before any mutation or path resolution; `local_api_status_scoped` requires only a valid session.
 
 - **`local_api_mint_token_scoped`** [D] — Mint a long-lived API token signed with the per-install secret.
 - **`local_api_rotate_secret_scoped`** [D] — Rotate the per-install signing secret. When the server is running, the restart inputs (persisted port, served store) are proven resolvable first, so a rotation whose restart cannot succeed is refused with the persisted secret and running server untouched; a stopped server rotates without that preflight. If the restart still fails after the preflight (bind race), the previous secret is restored and the old server restarted, so the failed rotation changes nothing; if restoring the previous secret also fails, the rotated secret stands persisted and the server is restarted serving it, still reporting the failure. On success every previously minted token stops validating immediately, the operator `X-Admin-Key` changes with it, and a running server restarts on the same port with the new secret.
