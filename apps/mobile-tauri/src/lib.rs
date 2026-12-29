@@ -36,6 +36,9 @@ mod setup_lan;
 /// desktop twin lives inside its `setup_daemons`).
 #[cfg_attr(test, allow(dead_code))]
 mod audit_retention;
+/// The browser-opener URL gate (https-only), kept out of
+/// `commands::browser` so it is testable without Tauri.
+mod browser_url;
 /// All `#[tauri::command]` handlers.
 pub mod commands;
 /// Single error type for every Tauri command.
