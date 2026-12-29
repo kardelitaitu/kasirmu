@@ -1776,7 +1776,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.edc_terminals WHERE is_active NOT IN (0, 1)
@@ -1812,7 +1812,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.fiscal_schemes WHERE is_active NOT IN (0, 1)
@@ -1848,7 +1848,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.inventory_locations WHERE is_active NOT IN (0, 1)
@@ -1884,7 +1884,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.kds_devices WHERE is_active NOT IN (0, 1)
@@ -1920,7 +1920,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, priority AS old_value
                    FROM public.kds_orders WHERE priority NOT IN (0, 1)
@@ -1956,7 +1956,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.kds_routing_rules WHERE is_active NOT IN (0, 1)
@@ -1992,7 +1992,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_enabled AS old_value
                    FROM public.local_payment_methods WHERE is_enabled NOT IN (0, 1)
@@ -2028,7 +2028,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_primary AS old_value
                    FROM public.locations WHERE is_primary NOT IN (0, 1)
@@ -2064,7 +2064,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_default AS old_value
                    FROM public.modifiers WHERE is_default NOT IN (0, 1)
@@ -2100,7 +2100,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.payment_gateways WHERE is_active NOT IN (0, 1)
@@ -2136,7 +2136,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
                    FROM public.product_bundles WHERE active NOT IN (0, 1)
@@ -2172,7 +2172,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.product_variants WHERE is_active NOT IN (0, 1)
@@ -2208,7 +2208,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.products WHERE is_active NOT IN (0, 1)
@@ -2244,7 +2244,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, track_serial AS old_value
                    FROM public.products WHERE track_serial NOT IN (0, 1)
@@ -2280,7 +2280,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
                    FROM public.promotions WHERE active NOT IN (0, 1)
@@ -2316,7 +2316,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, enabled AS old_value
                    FROM public.stock_thresholds WHERE enabled NOT IN (0, 1)
@@ -2352,7 +2352,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST("item_id" AS TEXT) AS row_id, dead_lettered AS old_value
                    FROM public.sync_remote_failures WHERE dead_lettered NOT IN (0, 1)
@@ -2388,7 +2388,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
                    FROM public.tables WHERE active NOT IN (0, 1)
@@ -2424,7 +2424,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.tax_rates WHERE is_active NOT IN (0, 1)
@@ -2460,7 +2460,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_default AS old_value
                    FROM public.tax_rates WHERE is_default NOT IN (0, 1)
@@ -2496,7 +2496,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_inclusive AS old_value
                    FROM public.tax_rates WHERE is_inclusive NOT IN (0, 1)
@@ -2532,7 +2532,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST("terminal_id" AS TEXT) || ':' || CAST("feature" AS TEXT) AS row_id, enabled AS old_value
                    FROM public.terminal_feature_overrides WHERE enabled NOT IN (0, 1)
@@ -2568,7 +2568,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.terminals WHERE is_active NOT IN (0, 1)
@@ -2604,7 +2604,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, pinned AS old_value
                    FROM public.topology_revisions WHERE pinned NOT IN (0, 1)
@@ -2640,7 +2640,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST("user_id" AS TEXT) || ':' || CAST("instance_id" AS TEXT) AS row_id, is_default AS old_value
                    FROM public.user_workspace_instances WHERE is_default NOT IN (0, 1)
@@ -2676,7 +2676,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
                    FROM public.users WHERE is_active NOT IN (0, 1)
@@ -2712,7 +2712,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
                    FROM public.webhook_endpoints WHERE active NOT IN (0, 1)
@@ -2748,7 +2748,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, allow_negative_stock AS old_value
                    FROM public.workspace_inventory_locations WHERE allow_negative_stock NOT IN (0, 1)
@@ -2784,7 +2784,7 @@ BEGIN
                AND con.contype = 'c'
                AND con.conkey = ARRAY[a.attnum]
                AND pg_get_constraintdef(con.oid) ~
-                   '(IN \(0, 1\)|= ANY \(ARRAY\[0, 1\]\))')
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
     THEN
         FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_primary AS old_value
                    FROM public.workspace_inventory_locations WHERE is_primary NOT IN (0, 1)

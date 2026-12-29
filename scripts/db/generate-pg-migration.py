@@ -1745,6 +1745,11 @@ def render_boolean_check_convergence(
     as -- and the named constraint is added. A database that already
     carries the CHECK (named, or the unnamed CREATE TABLE form) skips
     the scan entirely, so a converged boot pays no repair queries.
+    The equivalent-CHECK guard matches both spellings Postgres
+    deparses: `IN (0, 1)` and, over BIGINT, `= ANY (ARRAY[(0)::bigint,
+    (1)::bigint])` -- measured against a live server, where the plain
+    ARRAY[0, 1] pattern silently matched nothing and the second boot
+    died re-adding the named constraint.
     NULLs are not repaired: the final schema declares these columns
     NOT NULL, and a legacy nullable column keeps its NULLs under a
     CHECK that admits them rather than inventing a value.
@@ -1787,7 +1792,7 @@ def render_boolean_check_convergence(
             "               AND con.contype = 'c'",
             "               AND con.conkey = ARRAY[a.attnum]",
             "               AND pg_get_constraintdef(con.oid) ~",
-            "                   '(IN \\(0, 1\\)|= ANY \\(ARRAY\\[0, 1\\]\\))')",
+            "                   '(IN \\(0, 1\\)|= ANY \\(ARRAY\\[\\(?0\\)?(::bigint)?, \\(?1\\)?(::bigint)?\\]\\))')",
             "    THEN",
             f"        FOR r IN SELECT {row_id} AS row_id, {col} AS old_value",
             f"                   FROM public.{table} WHERE {col} NOT IN (0, 1)",
