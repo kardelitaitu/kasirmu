@@ -80,6 +80,7 @@ Re-derived:
 - The handler is real and still not wired into the runtime: `impl EventHandler<SaleCompleted>`
   for `InventoryStockHandler` at `modules/inventory/src/handlers.rs:348` is dead/test-only —
   constructed nowhere in production (its own comment says so); only `handlers_tests.rs` builds it.
+- Its receipt names the exact ordered SKU/quantity lines: an empty `SaleCompleted` refuses before receipting (leaving the `sale_id` free), a same-lines redelivery is a no-op replay, and different lines under one `sale_id` refuse rather than settle. A legacy plain receipt never matches, so redelivery against one refuses.
 - `modules/inventory/manifest.json` still declares `dependencies: []` and the three
   permissions the table lists, and the lifecycle log strings still match the page's quotes.
 

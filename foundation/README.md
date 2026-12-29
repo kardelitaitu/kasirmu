@@ -34,6 +34,7 @@ reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tier
 | `barcode`, `validation`, `constants`, `events` | Parsing, range checks, shared constants, event payloads. |
 | `identity` | Identity normalisation/classification seam (`trimmed_identity`, strict-control variant, `classify_identity`, `validate_identity`, `validate_identity_exact`, plus the optional-reference forms `validate_optional_identity_exact` / `first_noncanonical_reference` — absent is legitimate, present must be blank/padded/control-free) and the CRDT tenant gate. |
 | `ledger_stamp` | Ledger-stamp parsing and candidate choice for the licence anti-rollback floor (`parse_ledger_stamp`, `choose_ledger_max`). |
+| `timestamp` | Sync timestamp seam: RFC 3339 parse with no trim or guessing, canonical UTC-millisecond `Z` rendering, 2000-01-01 floor and future-skew bounds (`bounded_stamp`/`bounded_stamps`), and half-open window parsing. |
 
 Production tests live in sibling `*_tests.rs` files (`money.rs` → `money_tests.rs`),
 wired at the bottom of each production file. Property tests are the
