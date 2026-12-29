@@ -275,9 +275,8 @@ fn parse_version(v: &str) -> Option<Vec<u32>> {
     for p in v.split('.') {
         parts.push(p.parse().ok().filter(|_| !p.starts_with('+'))?);
     }
-    while parts.len() > 1 && parts.last() == Some(&0) {
-        parts.pop();
-    }
+    // Keep at least one component: an all-zero version is [0], not [].
+    parts.truncate(parts.iter().rposition(|p| *p != 0).map_or(1, |i| i + 1));
     Some(parts)
 }
 
@@ -462,8 +461,7 @@ pub fn decide_update(
     // its own APK. Selection skips such assets, so a trusted universal build
     // still serves the device; with none trusted it reads as
     // release_without_asset, not as up to date.
-    let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
-    let (abi_matched, asset) = selected_asset.unzip();
+    let (abi_matched, asset) = select_platform_asset(&manifest.platforms, device_abi).unzip();
     let download_url = asset.as_ref().map(|asset| asset.url.clone());
     let file_size_bytes = asset.as_ref().map(|asset| asset.size_bytes);
     let sha256 = asset.map(|asset| asset.sha256);
@@ -504,13 +502,12 @@ pub fn decide_update(
 /// declares none, so the same bound is enforced again on every chunk
 /// before it is buffered -- the buffer can never grow past the cap.
 async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateManifest, AppError> {
+    let too_big = || AppError::Internal(format!("Manifest exceeds {MAX_MANIFEST_BYTES} bytes"));
     if response
         .content_length()
         .is_some_and(|n| n > MAX_MANIFEST_BYTES)
     {
-        return Err(AppError::Internal(format!(
-            "Manifest exceeds {MAX_MANIFEST_BYTES} bytes"
-        )));
+        return Err(too_big());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -519,9 +516,7 @@ async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateM
         .map_err(|e| AppError::Internal(format!("Failed to fetch update manifest: {e}")))?
     {
         if download_exceeded_expected(body.len() as u64, chunk.len() as u64, MAX_MANIFEST_BYTES) {
-            return Err(AppError::Internal(format!(
-                "Manifest exceeds {MAX_MANIFEST_BYTES} bytes"
-            )));
+            return Err(too_big());
         }
         body.extend_from_slice(&chunk);
     }
@@ -631,20 +626,16 @@ enum RangePlan {
 /// fragment, so writing it as the whole APK would produce a file that only
 /// fails later at the checksum. Refuse it by name instead.
 fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> RangePlan {
-    if status == reqwest::StatusCode::PARTIAL_CONTENT {
-        return if attempted_offset > 0 {
-            RangePlan::Resume
-        } else {
-            RangePlan::Fail { status }
-        };
+    match status {
+        reqwest::StatusCode::PARTIAL_CONTENT if attempted_offset > 0 => RangePlan::Resume,
+        reqwest::StatusCode::RANGE_NOT_SATISFIABLE if attempted_offset > 0 => {
+            RangePlan::ReRequestFromZero
+        }
+        s if s.is_success() && s != reqwest::StatusCode::PARTIAL_CONTENT => {
+            RangePlan::RestartFromZero
+        }
+        _ => RangePlan::Fail { status },
     }
-    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && attempted_offset > 0 {
-        return RangePlan::ReRequestFromZero;
-    }
-    if status.is_success() {
-        return RangePlan::RestartFromZero;
-    }
-    RangePlan::Fail { status }
 }
 
 /// Read the complete representation length out of a `Content-Range` header.
@@ -701,18 +692,34 @@ fn resume_matches_requested_offset(content_range: Option<&str>, offset: u64) -> 
 /// panic in debug or wrap to a small total in release, where the partial on
 /// disk would read as already complete. `unwrap_or_else` also keeps the sum
 /// unevaluated when `Content-Range` carries a usable total.
+///
+/// An advertised total past the download cap is impossible, not merely
+/// large: the per-chunk cap refuses the body before it can ever reach
+/// that total, so `download_ended_early` would keep even a complete
+/// `.part`, the next attempt would resume past its end, draw a 416, and
+/// discard the good partial -- a loop the checksum never breaks. Such a
+/// total is replaced by the manifest size when that is plausible (so a
+/// genuinely truncated body still keeps its resumable partial), and by
+/// 0 (unknown; the checksum arbitrates) when it is not.
 fn response_total_bytes(
     is_resumed: bool,
     initial_offset: u64,
     content_length: Option<u64>,
     content_range: Option<&str>,
+    expected_size_bytes: u64,
 ) -> u64 {
-    if is_resumed {
-        content_range
-            .and_then(parse_content_range_total)
-            .unwrap_or_else(|| initial_offset.saturating_add(content_length.unwrap_or(0)))
-    } else {
-        content_length.unwrap_or(0)
+    let advertised = match (
+        is_resumed,
+        content_range.and_then(parse_content_range_total),
+    ) {
+        (true, Some(total)) => total,
+        (true, None) => initial_offset.saturating_add(content_length.unwrap_or(0)),
+        (false, _) => content_length.unwrap_or(0),
+    };
+    match advertised {
+        total if total <= download_cap_bytes(expected_size_bytes) => total,
+        _ if (1..=MAX_APK_DOWNLOAD_BYTES).contains(&expected_size_bytes) => expected_size_bytes,
+        _ => 0,
     }
 }
 
@@ -1016,6 +1023,7 @@ pub async fn start_apk_download(
         initial_offset,
         response.content_length(),
         content_range.as_deref(),
+        expected_size_bytes,
     );
 
     let mut received_bytes = initial_offset;

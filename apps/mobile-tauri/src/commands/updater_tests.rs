@@ -1588,20 +1588,26 @@ fn a_resumed_download_without_content_length_uses_the_content_range_total() {
     // already on disk as the WHOLE total, so the progress bar sat at 100% with
     // zero seconds remaining before a single new byte arrived.
     assert_eq!(
-        response_total_bytes(true, 1_000, None, Some("bytes 1000-1999/2000")),
+        response_total_bytes(true, 1_000, None, Some("bytes 1000-1999/2000"), 2_000),
         2_000,
         "the Content-Range total must beat the missing Content-Length sum"
     );
     // Without the header (or with a malformed one), the old fallback remains:
-    assert_eq!(response_total_bytes(true, 1_000, Some(1_000), None), 2_000);
     assert_eq!(
-        response_total_bytes(true, 1_000, Some(1_000), Some("junk")),
+        response_total_bytes(true, 1_000, Some(1_000), None, 2_000),
+        2_000
+    );
+    assert_eq!(
+        response_total_bytes(true, 1_000, Some(1_000), Some("junk"), 2_000),
         2_000
     );
     // A fresh 200 response has no offset to add:
-    assert_eq!(response_total_bytes(false, 0, Some(5_000), None), 5_000);
     assert_eq!(
-        response_total_bytes(false, 0, None, Some("bytes 0-9/10")),
+        response_total_bytes(false, 0, Some(5_000), None, 5_000),
+        5_000
+    );
+    assert_eq!(
+        response_total_bytes(false, 0, None, Some("bytes 0-9/10"), 0),
         0
     );
 }
@@ -1612,31 +1618,31 @@ fn a_resumed_total_saturates_instead_of_overflowing_on_an_absurd_content_length(
     // near u64::MAX. Plain `initial_offset + content_length` then panics in
     // debug builds and wraps to a small total in release, where
     // download_ended_early reads the partial as already complete and the
-    // checksum path deletes the resumable .part file. Saturating keeps the
-    // total honestly huge: the stream can never be mistaken for finished.
+    // checksum path deletes the resumable .part file. The saturating sum
+    // lands past the download cap, so the manifest size stands in as the
+    // total: no panic, no wrap, and a body short of the manifest size
+    // still reads as ended early rather than finished.
+    for content_length in [u64::MAX, u64::MAX - 1_000, u64::MAX - 1_001] {
+        assert_eq!(
+            response_total_bytes(true, 1_000, Some(content_length), None, 2_000),
+            2_000
+        );
+    }
     assert_eq!(
-        response_total_bytes(true, 1_000, Some(u64::MAX), None),
-        u64::MAX
-    );
-    assert_eq!(
-        response_total_bytes(true, 1_000, Some(u64::MAX - 1_000), None),
-        u64::MAX,
-        "a sum landing exactly on u64::MAX is exact, not saturated"
-    );
-    assert_eq!(
-        response_total_bytes(true, 1_000, Some(u64::MAX - 1_001), None),
-        u64::MAX - 1,
-        "a sum one below u64::MAX must not be distorted"
-    );
-    assert_eq!(
-        response_total_bytes(true, u64::MAX, Some(1), None),
-        u64::MAX
+        response_total_bytes(true, u64::MAX, Some(1), None, 2_000),
+        2_000
     );
     // The fallback must also stay unevaluated when Content-Range carries a
     // usable total: unwrap_or evaluated the overflowing sum eagerly, so a
     // valid range header did not save the download from the panic/wrap.
     assert_eq!(
-        response_total_bytes(true, 1_000, Some(u64::MAX), Some("bytes 1000-1999/2000")),
+        response_total_bytes(
+            true,
+            1_000,
+            Some(u64::MAX),
+            Some("bytes 1000-1999/2000"),
+            2_000
+        ),
         2_000,
         "a valid Content-Range total wins without touching the fallback sum"
     );
@@ -1651,20 +1657,81 @@ fn a_resumed_total_saturates_instead_of_overflowing_on_an_absurd_content_length(
             true,
             1_000,
             Some(u64::MAX),
-            Some("bytes 1000-1999/18446744073709551616")
+            Some("bytes 1000-1999/18446744073709551616"),
+            2_000
         ),
-        u64::MAX
+        2_000
     );
-    // And the saturated total can never read as a finished download.
-    let total = response_total_bytes(true, 1_000, Some(u64::MAX), None);
+    // And the substituted total still guards a genuinely short body.
+    let total = response_total_bytes(true, 1_000, Some(u64::MAX), None, 2_000);
     assert!(download_ended_early(1_000, total));
+    assert!(!download_ended_early(2_000, total));
+}
+
+#[test]
+fn an_absurd_advertised_total_must_not_trap_a_complete_download() {
+    // A server that persistently advertises an impossible length while
+    // delivering the whole APK: the byte cap means the received count can
+    // never reach that total, so download_ended_early keeps the complete
+    // .part, the next attempt resumes past its end, the server answers
+    // 416, the good partial is discarded, and the cycle repeats without
+    // the checksum ever running. The manifest size stands in instead, so
+    // a complete body reaches the checksum and a truncated one still
+    // keeps its resumable partial.
+    let total = response_total_bytes(false, 0, Some(u64::MAX), None, 27_000_000);
+    assert_eq!(total, 27_000_000);
+    assert!(!download_ended_early(27_000_000, total));
+    assert!(download_ended_early(26_999_999, total));
+    // One byte past the manifest size is already impossible.
+    assert_eq!(
+        response_total_bytes(false, 0, Some(2_001), None, 2_000),
+        2_000
+    );
+    // A resumed Content-Range total past the cap is replaced the same way.
+    assert_eq!(
+        response_total_bytes(
+            true,
+            1_000,
+            None,
+            Some("bytes 1000-1999/18446744073709551615"),
+            2_000
+        ),
+        2_000
+    );
+    // With no plausible manifest size the total is unknown (0), never the
+    // hard ceiling: clamping to 512 MiB would trap a 27 MB APK the same
+    // way, while 0 leaves the checksum as the arbiter.
+    for expected in [0, u64::MAX] {
+        let total = response_total_bytes(false, 0, Some(u64::MAX), None, expected);
+        assert_eq!(total, 0);
+        assert!(!download_ended_early(27_000_000, total));
+    }
+    assert_eq!(
+        response_total_bytes(false, 0, Some(MAX_APK_DOWNLOAD_BYTES + 1), None, 0),
+        0
+    );
+    // Advertised totals at or under the cap are trusted as before, even
+    // when they disagree with the manifest size or the offset on disk:
+    // the server is describing the representation it is sending, and the
+    // checksum still verifies the finished file.
+    assert_eq!(
+        response_total_bytes(false, 0, Some(MAX_APK_DOWNLOAD_BYTES), None, 0),
+        MAX_APK_DOWNLOAD_BYTES
+    );
+    assert_eq!(
+        response_total_bytes(false, 0, Some(1_999), None, 2_000),
+        1_999
+    );
+    let total = response_total_bytes(true, 1_000, None, Some("bytes 1000-1499/500"), 2_000);
+    assert_eq!(total, 500);
+    assert!(!download_ended_early(1_000, total));
 }
 
 #[test]
 fn a_download_total_never_reports_above_the_known_total() {
     // A server that sends more bytes than its own Content-Range claimed must
     // not drive the rendered progress bar past 100%.
-    let total = response_total_bytes(true, 100, Some(50), Some("bytes 100-149/150"));
+    let total = response_total_bytes(true, 100, Some(50), Some("bytes 100-149/150"), 150);
     assert_eq!(total, 150);
     let percentage = ((200_f64 / total as f64) * 100.0).min(100.0);
     assert_eq!(percentage, 100.0);
@@ -2121,9 +2188,10 @@ fn an_unknown_expected_size_still_caps_the_download_stream() {
         1,
         download_cap_bytes(0)
     ));
-    // The helper only matters if the command actually caps with it: both
-    // the oversized-partial check and the per-chunk check must go through
-    // download_cap_bytes, never the raw renderer-supplied size.
+    // The helper only matters if the command actually caps with it: the
+    // oversized-partial check, the per-chunk check and the advertised-total
+    // check must all go through download_cap_bytes, never the raw
+    // renderer-supplied size.
     let src = include_str!("updater.rs");
     let live: Vec<&str> = src
         .lines()
@@ -2133,8 +2201,8 @@ fn an_unknown_expected_size_still_caps_the_download_stream() {
         live.iter()
             .filter(|line| line.contains("download_cap_bytes(expected_size_bytes)"))
             .count(),
-        2,
-        "partial and per-chunk caps must both use the hard-ceiling cap"
+        3,
+        "partial, per-chunk and advertised-total caps must use the hard-ceiling cap"
     );
     assert!(
         !live
