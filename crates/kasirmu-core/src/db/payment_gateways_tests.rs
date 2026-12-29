@@ -288,3 +288,58 @@ fn tenant_isolation() {
     assert_eq!(parsed_a["merchant"], "A");
     assert_eq!(parsed_b["merchant"], "B");
 }
+
+#[test]
+fn duplicate_config_keys_are_refused_rather_than_last_wins() {
+    let conn = fresh();
+    let store = Store::new(&conn);
+
+    // A repeated credential/environment key is ambiguous: serde_json and
+    // JSON.parse keep the last copy, a first-wins reader or a reviewer
+    // scanning the stored text sees the first. The config is stored
+    // verbatim (encrypted), so validation is the only door that can
+    // refuse the ambiguity before it is sealed.
+    for config in [
+        r#"{"env":"sandbox","serverKey":"sb-secret","env":"production"}"#,
+        r#"{"merchantId":"M1","merchantId":"M2"}"#,
+        // Nested objects and unicode-escaped spellings are the same key.
+        r#"{"credentials":{"serverKey":"a","serverKey":"b"}}"#,
+        r#"{"serverKey":"a","server\u004bey":"b"}"#,
+    ] {
+        let err = store
+            .upsert_payment_gateway(
+                "default",
+                &UpsertPaymentGateway {
+                    name: "midtrans".into(),
+                    is_active: true,
+                    config_json: config.into(),
+                },
+                "2026-10-01T10:00:00Z",
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "config_json"),
+            "duplicate-key config must refuse as Validation, got {err:?} for {config}"
+        );
+    }
+    assert!(
+        store
+            .get_payment_gateway("default", "midtrans")
+            .unwrap()
+            .is_none(),
+        "refused duplicate-key configs must not create a row"
+    );
+
+    // The same key name in different objects is not a duplicate.
+    store
+        .upsert_payment_gateway(
+            "default",
+            &UpsertPaymentGateway {
+                name: "midtrans".into(),
+                is_active: true,
+                config_json: r#"{"live":{"env":"production"},"test":{"env":"sandbox"}}"#.into(),
+            },
+            "2026-10-01T10:00:00Z",
+        )
+        .expect("same key in sibling objects is legal");
+}
