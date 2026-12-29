@@ -73,6 +73,11 @@ mod lan_discovery;
 /// (same reason as `lan_backoff`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_identity;
+/// KDS event announcement decisions (announce only events this store
+/// attempted/applied), kept out of `setup_lan` so they are testable
+/// (same reason as `lan_discovery`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_kds;
 /// Raw LAN event classification (tag/shape, never substring), kept out of
 /// `setup_lan` so it is testable (same reason as `lan_dial`:
 /// `setup_lan` is `cfg(not(test))`).
