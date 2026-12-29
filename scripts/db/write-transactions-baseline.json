@@ -396,39 +396,39 @@
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up.",
       "sql": "INSERT INTO receipt_barcodes (id, sale_id, barcode) VALUES (?1, ?2, ?3"
     },
-    "crates/kasirmu-core/src/db/staff.rs:1191:.execute": {
-      "fn": "fn purge_expired_users",
-      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
-      "sql": "UPDATE users SET \\ username = 'deleted-' || id, display_name = 'Delete"
-    },
-    "crates/kasirmu-core/src/db/staff.rs:795:.execute": {
-      "fn": "fn create_user_in_tx",
-      "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of create_user_in_tx either open the transaction before the call or hold it as a parameter - crates/kasirmu-core/src/db/profile/user.rs:147 (own-tx), crates/kasirmu-core/src/db/provisioning.rs:896 (param), crates/kasirmu-core/src/db/staff.rs:625 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
-      "sql": "INSERT INTO users (id, username, pin_hash, display_name, role_id, crea"
-    },
-    "crates/kasirmu-core/src/db/staff.rs:815:.execute": {
-      "fn": "fn create_user_in_tx",
-      "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of create_user_in_tx either open the transaction before the call or hold it as a parameter - crates/kasirmu-core/src/db/profile/user.rs:147 (own-tx), crates/kasirmu-core/src/db/provisioning.rs:896 (param), crates/kasirmu-core/src/db/staff.rs:625 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
-      "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
-    },
-    "crates/kasirmu-core/src/db/staff.rs:81:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:113:.execute": {
       "fn": "fn seed_default_roles",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/setup.rs:412), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit: one INSERT for the role preset table, wrapped by SQLite in its own transaction. Called from seeding paths that run once per install. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "INSERT INTO roles (id, name, description, permissions, created_at, upd"
     },
-    "crates/kasirmu-core/src/db/staff.rs:915:.execute": {
-      "fn": "fn update_user_in_tx",
-      "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of update_user_in_tx either open the transaction before the call or hold it as a parameter - apps/mobile-tauri/src/commands/staff.rs:429 (own-tx), crates/kasirmu-bridge/src/staff.rs:834 (own-tx), crates/kasirmu-core/src/db/staff.rs:777 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
-      "sql": "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, is_ac"
+    "crates/kasirmu-core/src/db/staff.rs:1183:.execute": {
+      "fn": "fn purge_expired_users",
+      "note": "single-statement autocommit: one anonymising UPDATE over expired users (housekeeping sweep), wrapped by SQLite in its own transaction. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
+      "sql": "UPDATE users SET \\ username = 'deleted-' || id, display_name = 'Delete"
     },
-    "crates/kasirmu-core/src/db/staff.rs:961:.execute": {
-      "fn": "fn update_user_in_tx",
-      "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of update_user_in_tx either open the transaction before the call or hold it as a parameter - apps/mobile-tauri/src/commands/staff.rs:429 (own-tx), crates/kasirmu-bridge/src/staff.rs:834 (own-tx), crates/kasirmu-core/src/db/staff.rs:777 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
+    "crates/kasirmu-core/src/db/staff.rs:794:.execute": {
+      "fn": "fn create_user_in_tx",
+      "note": "caller-held by design: this is create_user_in_tx, whose doc says the caller must already hold a transaction (the standalone create_user_with_profile opens unchecked_transaction at staff.rs:708 before calling it, and that tx spans this INSERT and the assignment INSERT at :814). The census sees no transaction inside the fn, so it grades the pair multi; the atomicity lives one frame up, where the profile tx covers both writes. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
+      "sql": "INSERT INTO users (id, username, pin_hash, display_name, role_id, crea"
+    },
+    "crates/kasirmu-core/src/db/staff.rs:814:.execute": {
+      "fn": "fn create_user_in_tx",
+      "note": "caller-held by design: second half of create_user_in_tx (the default assignment), covered by the caller tx opened at staff.rs:708. See the :794 note. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
     },
-    "crates/kasirmu-core/src/db/staff.rs:985:.execute": {
+    "crates/kasirmu-core/src/db/staff.rs:914:.execute": {
+      "fn": "fn update_user_in_tx",
+      "note": "caller-held by design: this is update_user_in_tx, whose doc says callers that already hold a transaction must use it to avoid a nested BEGIN (the standalone update_user opens unchecked_transaction at staff.rs:858 before calling it, spanning this UPDATE and the assignment sync at :960). Shape multi is the census counting the two writes, not two open transactions. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
+      "sql": "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, is_ac"
+    },
+    "crates/kasirmu-core/src/db/staff.rs:960:.execute": {
+      "fn": "fn update_user_in_tx",
+      "note": "caller-held by design: second half of update_user_in_tx (the assignment role sync), covered by the caller tx opened at staff.rs:858. See the :914 note. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
+      "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
+    },
+    "crates/kasirmu-core/src/db/staff.rs:984:.execute": {
       "fn": "fn update_user_pin",
-      "note": "caller-held, measured 2026-12-14: all 2 production call site(s) of update_user_pin either open the transaction before the call or hold it as a parameter - apps/mobile-tauri/src/commands/staff.rs:477 (own-tx), crates/kasirmu-bridge/src/staff.rs:853 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
+      "note": "single-statement autocommit: one UPDATE of the pin hash, wrapped by SQLite in its own transaction; there is no second write in this fn to lose atomicity against. Re-banked 2026-12-29 after 937c5c2bd split the staff writers and inserted the is_active guards, which moved these statements and put the two _in_tx bodies in a fn the census cannot see a transaction in; the SQL is unchanged.",
       "sql": "UPDATE users SET pin_hash = ?1, updated_at = ?2 WHERE id = ?3"
     },
     "crates/kasirmu-core/src/db/staff/login.rs:224:.execute": {

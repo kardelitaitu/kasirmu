@@ -17330,3 +17330,29 @@ A successful link opens the real browser (tauri-plugin-opener) and then waits fi
 /Volumes/External/kasirmu-tmp/dl57b.json.
 
 Commit: test(coverage): drive the Google link door's two refusal arms.
+
+## Round 322 - the QRIS listener wrappers (0% -> 84.1%)
+
+Goal round 59. commands/qris_listener.rs had NO desktop test file at all: 0/44 instrumented lines. Its three doors are registered, gated on sales:process, and referenced by registration_gate_tests only as a ledger entry, so nothing exercised them on this shell.
+
+### What landed: 0/44 -> 37/44 (84.1%), 3/3 green
+
+1. status: the desktop answer is platform "desktop" with supported/enabled/connected ALL false (the listener is an Android feature; claiming it here would offer a control that cannot work), a read-only auditor is PermissionDenied, a ghost token InvalidSession.
+2. open_qris_listener_settings_scoped: a deliberate no-op that reports success for an owner, still gated (auditor refused, ghost InvalidSession).
+3. simulate: a real-shaped BCA push with title "BCA mobile" and text "QRIS Masuk: Rp 50.000 dari BUDI" parses to provider BCA / amount_minor 50_000 / formatted "Rp 50.000" / package com.bca / sender BUDI; a promo push is a silent None (not an error); the auditor is refused BEFORE parsing.
+
+### Ceiling
+
+84.1% is the ceiling: the 3 #[tauri::command] decorators plus the 3-line emitter branch. ctx.emitter is built from the state's concrete AppHandle, which AppState::for_test_with_conn leaves None, so the emit arm needs the AppHandle wall to cross.
+
+### Traps
+
+- All three doors share ONE permission (sales:process), so the only discriminator is role-owner ("*") against role-auditor (read-only).
+- The status DTO shapes are pinned per host deliberately: the Android arm is unreachable in a desktop run.
+- qris_core::parse_notification requires a KNOWN package AND an incoming keyword AND an amount AND no reject keyword - a promo is None, never an Err.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/ql58.json. New file apps/desktop-tauri/src/commands/qris_listener_tests.rs, mounted by a tail module block in qris_listener.rs.
+
+Commit: test(coverage): drive the three QRIS listener wrappers.

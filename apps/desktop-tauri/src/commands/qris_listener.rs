@@ -70,3 +70,7 @@ pub async fn simulate_qris_notification_scoped(
 
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "qris_listener_tests.rs"]
+mod tests;
