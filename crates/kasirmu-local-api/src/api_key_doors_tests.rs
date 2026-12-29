@@ -314,3 +314,44 @@ fn create_refuses_expires_in_days_outside_1_to_3650() {
     assert!(create_expiring(&global, false, Some(1)).is_ok());
     assert!(create_expiring(&global, false, Some(3650)).is_ok());
 }
+
+/// Store-id normalisation parity across the key doors: creation
+/// trims the bound store (paste noise), so list and revoke-all must
+/// resolve the same padded spelling to that store — otherwise the
+/// operator sees an empty list for a store with live keys and a
+/// revoke-all that reports success while revoking nothing, leaving
+/// the credential live. A blank store is refused, never answered
+/// as "no keys".
+#[test]
+fn list_and_revoke_all_resolve_the_store_creation_trimmed() {
+    let global = kasirmu_core::migrations::fresh_db();
+    let created = create(&global, " store-1 ", Some("dashboard"), None, false).unwrap();
+    assert_eq!(created.key.store_id, "store-1");
+
+    let listed = list_keys(&global, " store-1 ").unwrap();
+    assert_eq!(listed.len(), 1, "padded list must see the bound key");
+    assert_eq!(listed[0].id, created.key.id);
+
+    assert_eq!(revoke_all_keys(&global, " store-1 ", now()).unwrap(), 1);
+    let store = ApiKeyStore::from_connection(global);
+    assert!(matches!(
+        store.verify(&created.plaintext, now()).unwrap(),
+        VerifyOutcome::Revoked(_)
+    ));
+}
+
+#[test]
+fn list_and_revoke_all_refuse_a_blank_store() {
+    let global = kasirmu_core::migrations::fresh_db();
+    create(&global, "store-1", Some("dashboard"), None, false).unwrap();
+    assert!(matches!(
+        list_keys(&global, "  "),
+        Err(KeyDoorError::Invalid(_))
+    ));
+    assert!(matches!(
+        revoke_all_keys(&global, "", now()),
+        Err(KeyDoorError::Invalid(_))
+    ));
+    // The refusal revoked nothing.
+    assert_eq!(list_keys(&global, "store-1").unwrap().len(), 1);
+}

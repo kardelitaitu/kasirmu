@@ -244,10 +244,21 @@ pub fn create_key(
     })
 }
 
+/// Resolve a door's store argument the way creation bound it:
+/// padding is paste noise (creation trims), blank or
+/// control-carrying is refused rather than answered as an empty
+/// store — a revoke-all against a blank spelling must never report
+/// success while the bound keys stay live.
+fn normalize_store_id(store_id: &str) -> Result<String, KeyDoorError> {
+    foundation::identity::trimmed_identity_strict_control(Some(store_id.to_string()))
+        .ok_or_else(|| KeyDoorError::Invalid("invalid API key store_id".into()))
+}
+
 /// Metadata for every key bound to `store_id`, oldest first.
 /// Store-scoped so a branch-scoped reader never enumerates another
 /// branch's keys.
 pub fn list_keys(global: &Connection, store_id: &str) -> Result<Vec<ApiKeyDto>, KeyDoorError> {
+    let store_id = normalize_store_id(store_id)?;
     Ok(api_keys::list_on(global)?
         .into_iter()
         .filter(|m| m.store_id == store_id)
@@ -274,7 +285,8 @@ pub fn revoke_all_keys(
     store_id: &str,
     now: DateTime<Utc>,
 ) -> Result<u32, KeyDoorError> {
-    let changed = api_keys::revoke_all_for_store_on(global, store_id, now)?;
+    let store_id = normalize_store_id(store_id)?;
+    let changed = api_keys::revoke_all_for_store_on(global, &store_id, now)?;
     Ok(u32::try_from(changed).unwrap_or(u32::MAX))
 }
 

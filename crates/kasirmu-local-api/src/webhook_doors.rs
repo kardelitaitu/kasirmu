@@ -210,6 +210,18 @@ pub struct WebhookPingDto {
     pub reason: String,
 }
 
+/// Resolve a door's store argument the way creation bound it:
+/// padding is paste noise (creation trims), blank or
+/// control-carrying is refused. Every store-addressed door goes
+/// through this, so the cap count, the list and the id-addressed
+/// mutations all name the same store creation bound — a padded
+/// spelling must not count zero active endpoints at the cap check
+/// and then bind the trimmed store.
+fn normalize_store_id(store_id: &str) -> Result<String, WebhookDoorError> {
+    foundation::identity::trimmed_identity_strict_control(Some(store_id.to_string()))
+        .ok_or_else(|| WebhookDoorError::Invalid("invalid webhook endpoint store_id".into()))
+}
+
 fn parse_class(raw: &str) -> Result<DestinationClass, WebhookDoorError> {
     DestinationClass::parse(raw.trim()).ok_or_else(|| {
         WebhookDoorError::Invalid(format!(
@@ -266,11 +278,12 @@ pub fn create_webhook(
     now: DateTime<Utc>,
 ) -> Result<CreatedWebhookDto, WebhookDoorError> {
     let class = parse_class(destination_class)?;
-    enforce_cap(global, store_id, cap, 1)?;
+    let store_id = normalize_store_id(store_id)?;
+    enforce_cap(global, &store_id, cap, 1)?;
     let created = webhooks::create_on(
         global,
         NewWebhook {
-            store_id: store_id.to_string(),
+            store_id,
             name: name.to_string(),
             url: url.to_string(),
             class,
@@ -293,7 +306,8 @@ pub fn list_webhooks(
     global: &Connection,
     store_id: &str,
 ) -> Result<Vec<WebhookEndpointDto>, WebhookDoorError> {
-    Ok(webhooks::list_on(global, store_id)?
+    let store_id = normalize_store_id(store_id)?;
+    Ok(webhooks::list_on(global, &store_id)?
         .into_iter()
         .map(WebhookEndpointDto::from)
         .collect())
@@ -337,9 +351,10 @@ pub fn update_webhook(
     now: DateTime<Utc>,
 ) -> Result<WebhookEndpointDto, WebhookDoorError> {
     let class = parse_class(destination_class)?;
+    let store_id = normalize_store_id(store_id)?;
     Ok(webhooks::update_on(
         global,
-        store_id,
+        &store_id,
         id,
         UpdateWebhook {
             name: name.to_string(),
@@ -366,14 +381,15 @@ pub fn set_webhook_active(
     cap: Option<i64>,
     now: DateTime<Utc>,
 ) -> Result<WebhookEndpointDto, WebhookDoorError> {
+    let store_id = normalize_store_id(store_id)?;
     if active {
-        let current = webhooks::get_on(global, store_id, id)?
+        let current = webhooks::get_on(global, &store_id, id)?
             .ok_or_else(|| WebhookDoorError::Invalid(NOT_FOUND.to_string()))?;
         if !current.active {
-            enforce_cap(global, store_id, cap, 1)?;
+            enforce_cap(global, &store_id, cap, 1)?;
         }
     }
-    Ok(webhooks::set_active_on(global, store_id, id, active, pause_reason, now)?.into())
+    Ok(webhooks::set_active_on(global, &store_id, id, active, pause_reason, now)?.into())
 }
 
 /// Rotate the signing secret; the fresh plaintext is shown once
@@ -384,7 +400,8 @@ pub fn rotate_webhook_secret(
     id: &str,
     now: DateTime<Utc>,
 ) -> Result<CreatedWebhookDto, WebhookDoorError> {
-    let rotated = webhooks::rotate_on(global, store_id, id, now)?;
+    let store_id = normalize_store_id(store_id)?;
+    let rotated = webhooks::rotate_on(global, &store_id, id, now)?;
     Ok(CreatedWebhookDto {
         endpoint: rotated.endpoint.into(),
         secret: rotated.secret,
@@ -397,7 +414,8 @@ pub fn delete_webhook(
     store_id: &str,
     id: &str,
 ) -> Result<bool, WebhookDoorError> {
-    Ok(webhooks::delete_on(global, store_id, id)?)
+    let store_id = normalize_store_id(store_id)?;
+    Ok(webhooks::delete_on(global, &store_id, id)?)
 }
 
 /// Validation-only ping: the endpoint must exist in the store, be
@@ -411,7 +429,8 @@ pub fn ping_webhook(
     id: &str,
     own_ports: &[u16],
 ) -> Result<WebhookPingDto, WebhookDoorError> {
-    let endpoint = webhooks::get_on(global, store_id, id)?
+    let store_id = normalize_store_id(store_id)?;
+    let endpoint = webhooks::get_on(global, &store_id, id)?
         .ok_or_else(|| WebhookDoorError::Invalid(NOT_FOUND.to_string()))?;
     if !endpoint.active {
         return Err(WebhookDoorError::Invalid(

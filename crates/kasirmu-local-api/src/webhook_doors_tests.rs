@@ -273,3 +273,23 @@ fn audit_details_carry_host_class_events_never_secret_or_query() {
     assert!(!details.contains("query-secret"), "{details}");
     assert!(!details.contains("token"), "{details}");
 }
+
+/// Store-id normalisation parity across the webhook doors:
+/// creation trims the bound store, so the tier-cap count and the
+/// list must resolve the same padded spelling to that store —
+/// otherwise each padded create counts zero active endpoints and
+/// the per-store cap never fires, while the list hides the
+/// endpoints that were created.
+#[test]
+fn padded_store_spelling_cannot_bypass_the_cap_or_hide_endpoints() {
+    let global = conn();
+    let created = create(&global, " store-1 ", Some(1)).unwrap();
+    assert_eq!(created.endpoint.store_id, "store-1");
+
+    let listed = list_webhooks(&global, " store-1 ").unwrap();
+    assert_eq!(listed.len(), 1, "padded list must see the endpoint");
+
+    let err = create(&global, " store-1 ", Some(1)).unwrap_err();
+    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
+    assert_eq!(list_webhooks(&global, "store-1").unwrap().len(), 1);
+}
