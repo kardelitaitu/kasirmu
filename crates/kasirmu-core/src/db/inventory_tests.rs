@@ -1991,11 +1991,17 @@ fn deactivate_check_failures_are_db_not_a_pass() {
     let loc = s
         .create_inventory_location("Blob Room", "store", "")
         .unwrap();
+    // Boolean B CHECK refuses planting the BLOB flag; bypass it to
+    // prove deactivation still fails as Db on the unreadable value.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     conn.execute(
         "UPDATE inventory_locations SET is_active = x'00ff' WHERE id = ?1",
         params![loc],
     )
     .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     assert!(matches!(
         s.deactivate_inventory_location(&loc).unwrap_err(),
         CoreError::Db(_)
