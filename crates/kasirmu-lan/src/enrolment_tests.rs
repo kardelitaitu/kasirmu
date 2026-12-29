@@ -454,3 +454,203 @@ fn first_seen_set_with_zero_cap_still_remembers_one_key() {
     assert_eq!(seen.len(), 1);
     assert!(seen.observe([1u8; 32]), "the evicted key reads as unseen");
 }
+
+// --- Mutation-hunt pins (2026-12-29): each test below kills a mutant
+// that survived the suite above; see journal for the mutant table.
+
+fn pending(byte: u8, first_seen: i64) -> PendingLanPeer {
+    PendingLanPeer {
+        key: key_hex(byte),
+        first_seen,
+        last_seen: first_seen,
+        addr: "a".into(),
+    }
+}
+
+#[test]
+fn oversized_and_whitespace_padded_keys_are_judged_exactly() {
+    // A 33-byte key is not a device key: accepting it would pin a key
+    // no handshake can ever present, and the error must name the
+    // actual refusal (InvalidKey, not a lookup miss).
+    let mut peers = Vec::new();
+    let mut pinned = Vec::new();
+    let long_key = hex::encode([7u8; 33]);
+    assert_eq!(
+        record_pending_peer(&mut peers, &[], &long_key, "a", NOW).unwrap_err(),
+        EnrolmentError::InvalidKey
+    );
+    assert_eq!(
+        approve_pending_peer(&mut peers, &mut pinned, &long_key, NOW).unwrap_err(),
+        EnrolmentError::InvalidKey
+    );
+    assert_eq!(
+        reject_pending_peer(&mut peers, "zz", NOW).unwrap_err(),
+        EnrolmentError::InvalidKey
+    );
+    assert!(peers.is_empty() && pinned.is_empty());
+
+    // An operator pasting a key with surrounding whitespace gets the
+    // same normalised entry, not a refusal or a second row.
+    let padded = format!("  {}  ", key_hex(21).to_uppercase());
+    assert_eq!(
+        record_pending_peer(&mut peers, &[], &padded, "a", NOW).unwrap(),
+        PendingRecordOutcome::Added
+    );
+    assert_eq!(peers[0].key, key_hex(21));
+    assert_eq!(
+        approve_pending_peer(&mut peers, &mut pinned, &padded, NOW).unwrap(),
+        ApproveOutcome::Approved
+    );
+    assert_eq!(pinned, vec![key_hex(21)]);
+}
+
+#[test]
+fn prune_reports_its_count_and_ancient_entries_are_expired() {
+    // prune_expired_pending's count is part of its contract, and a
+    // hand-edited first_seen at the i64 floor is ancient, not fresh:
+    // the subtraction must saturate rather than wrap into the window.
+    let mut peers = vec![
+        pending(31, NOW),
+        pending(32, NOW - PENDING_LAN_PEER_TTL_SECS),
+        pending(33, i64::MIN),
+        pending(34, NOW + 60),
+    ];
+    assert_eq!(prune_expired_pending(&mut peers, NOW), 3);
+    assert_eq!(peers, vec![pending(31, NOW)]);
+    assert_eq!(prune_expired_pending(&mut peers, NOW), 0);
+}
+
+#[test]
+fn parse_accepts_exactly_the_cap_and_truncation_lands_on_a_boundary() {
+    // Exactly MAX distinct keys parse; only past the cap refuses.
+    let rows: Vec<String> = (0..MAX_PENDING_LAN_PEERS as u64)
+        .map(|i| {
+            let mut bytes = [0u8; 32];
+            bytes[..8].copy_from_slice(&i.to_be_bytes());
+            format!(
+                "{{\"key\":\"{}\",\"first_seen\":1,\"last_seen\":1,\"addr\":\"a\"}}",
+                hex::encode(bytes)
+            )
+        })
+        .collect();
+    let peers = parse_pending_peers(Some(&format!("[{}]", rows.join(",")))).unwrap();
+    assert_eq!(peers.len(), MAX_PENDING_LAN_PEERS);
+
+    // A 3-byte char makes the 256-byte cap fall mid-char: truncation
+    // must back up to the boundary (255 bytes), never panic or record
+    // an addr the parser would refuse whole.
+    let mut peers = Vec::new();
+    record_pending_peer(&mut peers, &[], &key_hex(41), &"€".repeat(200), NOW).unwrap();
+    assert_eq!(peers[0].addr.len(), MAX_PENDING_ADDR_LEN - 1);
+    let raw = serialize_pending_peers(&peers);
+    assert_eq!(parse_pending_peers(Some(&raw)).unwrap(), peers);
+}
+
+#[test]
+fn approve_and_reject_act_on_the_named_entry_and_prune_the_rest() {
+    // Approving the second entry removes that entry (not the first)
+    // and still prunes expired neighbours on the success path.
+    let mut peers = vec![
+        pending(51, NOW),
+        pending(52, NOW),
+        pending(53, NOW - PENDING_LAN_PEER_TTL_SECS),
+    ];
+    let mut pinned = Vec::new();
+    assert_eq!(
+        approve_pending_peer(&mut peers, &mut pinned, &key_hex(52), NOW).unwrap(),
+        ApproveOutcome::Approved
+    );
+    assert_eq!(peers, vec![pending(51, NOW)]);
+    assert_eq!(pinned, vec![key_hex(52)]);
+
+    // Same for reject: the named entry goes, expired neighbours are
+    // pruned, live neighbours stay.
+    let mut peers = vec![
+        pending(54, NOW),
+        pending(55, NOW),
+        pending(56, NOW - PENDING_LAN_PEER_TTL_SECS),
+    ];
+    reject_pending_peer(&mut peers, &key_hex(55), NOW).unwrap();
+    assert_eq!(peers, vec![pending(54, NOW)]);
+
+    // Rejecting an expired entry is still a successful removal (the
+    // operator's decision is recorded), not a NotPending refusal.
+    let mut peers = vec![pending(57, NOW - PENDING_LAN_PEER_TTL_SECS)];
+    reject_pending_peer(&mut peers, &key_hex(57), NOW).unwrap();
+    assert!(peers.is_empty());
+}
+
+#[test]
+fn refusal_paths_still_prune_and_already_pinned_drops_its_row() {
+    // Unknown approve/reject refuse, but the expired evidence is
+    // pruned on the way out so it cannot be waved through later.
+    let expired = || pending(61, NOW - PENDING_LAN_PEER_TTL_SECS);
+    let mut peers = vec![pending(62, NOW), expired()];
+    let mut pinned = Vec::new();
+    assert_eq!(
+        approve_pending_peer(&mut peers, &mut pinned, &key_hex(63), NOW).unwrap_err(),
+        EnrolmentError::NotPending
+    );
+    assert_eq!(peers, vec![pending(62, NOW)]);
+
+    let mut peers = vec![pending(62, NOW), expired()];
+    assert_eq!(
+        reject_pending_peer(&mut peers, &key_hex(63), NOW).unwrap_err(),
+        EnrolmentError::NotPending
+    );
+    assert_eq!(peers, vec![pending(62, NOW)]);
+
+    // Approving an already-pinned key drops its stale pending row
+    // and prunes expired neighbours, without duplicating the pin.
+    let mut peers = vec![pending(64, NOW), pending(62, NOW), expired()];
+    let mut pinned = vec![key_hex(64)];
+    assert_eq!(
+        approve_pending_peer(&mut peers, &mut pinned, &key_hex(64), NOW).unwrap(),
+        ApproveOutcome::AlreadyPinned
+    );
+    assert_eq!(peers, vec![pending(62, NOW)]);
+    assert_eq!(pinned, vec![key_hex(64)]);
+}
+
+#[test]
+fn full_list_still_refreshes_and_expiry_beats_a_full_pin_list() {
+    // A full pending list refuses NEW keys, but a returning known
+    // device still refreshes its row instead of reading as Full.
+    let mut peers: Vec<PendingLanPeer> = (0..MAX_PENDING_LAN_PEERS as u64)
+        .map(|i| {
+            let mut bytes = [0u8; 32];
+            bytes[..8].copy_from_slice(&i.to_be_bytes());
+            PendingLanPeer {
+                key: hex::encode(bytes),
+                first_seen: NOW,
+                last_seen: NOW,
+                addr: "a".into(),
+            }
+        })
+        .collect();
+    let known = peers[0].key.clone();
+    assert_eq!(
+        record_pending_peer(&mut peers, &[], &known, "b", NOW + 60).unwrap(),
+        PendingRecordOutcome::Updated
+    );
+    assert_eq!(peers.len(), MAX_PENDING_LAN_PEERS);
+    assert_eq!(peers[0].last_seen, NOW + 60);
+    assert_eq!(peers[0].addr, "b");
+
+    // An expired entry approved into a full pin list reports Expired
+    // (and is pruned), not PinnedFull with the stale row kept.
+    let mut peers = vec![pending(71, NOW - PENDING_LAN_PEER_TTL_SECS)];
+    let mut pinned: Vec<String> = (0..MAX_PENDING_LAN_PEERS as u64)
+        .map(|i| {
+            let mut bytes = [0u8; 32];
+            bytes[..8].copy_from_slice(&(i + 1).to_be_bytes());
+            hex::encode(bytes)
+        })
+        .collect();
+    assert_eq!(
+        approve_pending_peer(&mut peers, &mut pinned, &key_hex(71), NOW).unwrap_err(),
+        EnrolmentError::Expired
+    );
+    assert!(peers.is_empty(), "the expired entry is pruned");
+    assert_eq!(pinned.len(), MAX_PENDING_LAN_PEERS);
+}
