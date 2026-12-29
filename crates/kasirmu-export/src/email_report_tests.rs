@@ -1666,3 +1666,59 @@ fn get_smtp_config_blank_credentials_read_absent_padded_preserved() {
     assert_eq!(loaded.username.as_deref(), Some(" ops "));
     assert_eq!(loaded.password.as_deref(), Some(" pass "));
 }
+
+/// The schedule UI offers weekly/monthly revenue checkboxes and the
+/// filter keeps those sections, so the builder must render them: a
+/// checked section that never reaches the email reads as "no revenue
+/// that week/month" to the recipient.
+#[test]
+fn email_renders_weekly_and_monthly_revenue_sections() {
+    use crate::rows::{MonthlyRevenueRow, WeeklyRevenueRow};
+
+    let mut bundle = minimal_bundle();
+    bundle.weekly_revenue = vec![WeeklyRevenueRow {
+        week_start: "2026-12-21".into(),
+        total_minor: 1_500_000,
+        currency: "IDR".into(),
+        sale_count: 42,
+        cogs_minor: 0,
+        gross_profit_minor: 0,
+        gross_margin_percent: 0.0,
+        refund_minor: 0,
+        net_revenue_minor: 1_500_000,
+    }];
+    bundle.monthly_revenue = vec![MonthlyRevenueRow {
+        month: "2026-12".into(),
+        total_minor: 25_050,
+        currency: "USD".into(),
+        sale_count: 7,
+        cogs_minor: 0,
+        gross_profit_minor: 0,
+        gross_margin_percent: 0.0,
+        refund_minor: 0,
+        net_revenue_minor: 25_050,
+    }];
+
+    let email = ReportEmailBuilder::build(&bundle, "Test", "2026-12-01 to 2026-12-28");
+    for body in [&email.html_body, &email.text_body] {
+        assert!(body.contains("2026-12-21"), "week_start missing: {body}");
+        assert!(body.contains("2026-12"), "month missing: {body}");
+        assert!(body.contains("42"), "weekly sale count missing: {body}");
+    }
+    assert!(email.html_body.contains("Weekly Revenue"));
+    assert!(email.html_body.contains("Monthly Revenue"));
+    assert!(email.text_body.contains("WEEKLY REVENUE"));
+    assert!(email.text_body.contains("MONTHLY REVENUE"));
+    // Amounts render per-row currency, like the daily section: IDR is
+    // zero-exponent, USD carries cents.
+    assert!(
+        email.html_body.contains("1500000 IDR") || email.html_body.contains("1,500,000 IDR"),
+        "weekly amount missing: {}",
+        email.html_body
+    );
+    assert!(
+        email.text_body.contains("250.50 USD"),
+        "monthly amount missing: {}",
+        email.text_body
+    );
+}
