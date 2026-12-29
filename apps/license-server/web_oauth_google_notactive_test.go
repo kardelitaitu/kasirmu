@@ -156,3 +156,26 @@ func TestOAuthCallback_SuspensionDuringResolveMintsNoCode(t *testing.T) {
 		t.Errorf("exchange entries %d -> %d, want unchanged", before, n)
 	}
 }
+
+func TestOAuthCallback_IdentityStoreFailureIsGenericFailure(t *testing.T) {
+	t.Setenv("OZ_GOOGLE_CLIENT_ID", "client-abc")
+	t.Setenv("OZ_GOOGLE_CLIENT_SECRET", "secret")
+	restore := fakeGoogleToken(t, validClaims("client-abc"))
+	defer restore()
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	if _, err := app.DB().NewQuery("DROP TABLE " + identityCollection).Execute(); err != nil {
+		t.Fatalf("drop %s: %v", identityCollection, err)
+	}
+	before := exchangeEntryCount()
+	location := oauthCallbackFreshState(t, mux)
+	if !strings.Contains(location, "/en/login?oauth=failed") {
+		t.Fatalf("Location = %q, want generic failed", location)
+	}
+	if n := exchangeEntryCount(); n != before {
+		t.Errorf("exchange entries %d -> %d, want unchanged", before, n)
+	}
+	if tenant := tenantByEmail(t, app, "owner@example.com"); tenant != nil {
+		t.Error("store failure must not create a tenant")
+	}
+}
