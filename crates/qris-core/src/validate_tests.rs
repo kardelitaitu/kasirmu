@@ -239,3 +239,69 @@ fn amount_beyond_u64_fails_validation_like_the_parser() {
     let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
     assert_eq!(reparsed.amount_rupiah().unwrap(), Some(u64::MAX));
 }
+
+#[test]
+fn extra_tags_colliding_with_known_tags_fail_validation_like_the_parser() {
+    // `extra` is documented as unrecognised tags preserved for round-trip
+    // fidelity. A known tag smuggled through it either duplicates the
+    // typed field the serialiser emits (a second amount tag 54: this
+    // parser refuses duplicates, a payer app may honour the first or
+    // the last copy, so the charged amount is ambiguous) or, when the
+    // typed field is absent, smuggles that field past validate()'s
+    // typed checks entirely (extra 54 on a static payload, extra 61
+    // past the postal cap, extra 26-51 re-parsed as a merchant slot).
+    // validate() must refuse every known tag in `extra`, mirroring the
+    // parser, which never puts a known tag there.
+    let mut p = valid();
+    p.initiation = crate::InitiationMethod::Dynamic;
+    p.amount = Some("50000".to_string());
+    p.extra.push((TAG_AMOUNT, "1".to_string()));
+    assert!(
+        matches!(validate(&p), Err(QrisError::DuplicateTag(TAG_AMOUNT))),
+        "extra amount tag on a dynamic payload must fail validation"
+    );
+    let wire = p.to_qris_string().unwrap();
+    assert!(
+        matches!(
+            QrisPayload::parse(&wire),
+            Err(QrisError::DuplicateTag(TAG_AMOUNT))
+        ),
+        "parser parity for duplicate amount tag"
+    );
+
+    // Every known top-level tag, not just 54: 00/01 head, 26-51 merchant
+    // slots, 52-62 typed fields, 63 CRC.
+    for tag in [0u8, 1].into_iter().chain(26..=63) {
+        let mut p = valid();
+        p.extra.push((tag, "x".to_string()));
+        assert!(
+            matches!(validate(&p), Err(QrisError::DuplicateTag(t)) if t == tag),
+            "extra known tag {tag:02} must fail validation"
+        );
+    }
+
+    // The parser refuses a repeated unknown tag too (its duplicate check
+    // runs before the known/unknown split), so validate() mirrors that:
+    // two copies of an unknown tag are first-vs-last ambiguous and the
+    // serialised payload would not re-parse.
+    let mut p = valid();
+    p.extra.push((64, "a".to_string()));
+    p.extra.push((64, "b".to_string()));
+    assert!(
+        matches!(validate(&p), Err(QrisError::DuplicateTag(64))),
+        "duplicate unknown extra tag must fail validation"
+    );
+    let wire = p.to_qris_string().unwrap();
+    assert!(
+        matches!(QrisPayload::parse(&wire), Err(QrisError::DuplicateTag(64))),
+        "parser parity for duplicate unknown tag"
+    );
+
+    // Legitimate unknown extra tags stay legitimate and round-trip.
+    let mut p = valid();
+    p.extra.push((64, "top-ext".to_string()));
+    p.extra.push((65, "other".to_string()));
+    assert!(validate(&p).is_ok(), "distinct unknown extra tags are fine");
+    let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.extra, p.extra);
+}

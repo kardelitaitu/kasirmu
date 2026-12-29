@@ -177,6 +177,25 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         }
     }
 
+    // `extra` holds unrecognised tags only. A known tag there either
+    // duplicates the typed field the serialiser emits (a second amount
+    // tag 54, which the parser refuses and a payer app may read first-
+    // or last-wins) or smuggles that field past the typed checks above
+    // when the field itself is absent (extra 54 on a static payload,
+    // extra 26-51 re-parsed as a merchant slot). A repeated unknown
+    // tag is refused too: the parser's duplicate check runs before the
+    // known/unknown split, so the serialised payload would not
+    // re-parse. Mirror both here.
+    let mut seen_extra_tags: Vec<u8> = Vec::new();
+    for (tag, _) in &payload.extra {
+        let known = matches!(*tag, TAG_PAYLOAD_FORMAT | TAG_INITIATION_METHOD)
+            || (TAG_MERCHANT_INFO_START..=TAG_CRC).contains(tag);
+        if known || seen_extra_tags.contains(tag) {
+            errors.push(QrisError::DuplicateTag(*tag));
+        }
+        seen_extra_tags.push(*tag);
+    }
+
     // Amount must be a positive wire decimal if present, and a static
     // payload must not carry one (same rules as the parser).
     if let Some(ref a) = payload.amount {
