@@ -130,7 +130,7 @@ pub fn temp_conn() -> Connection {
 /// writes can produce the RSA-2048 PKCS1v15/SHA-256 signature the embedded key
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
-/// directly: `crates/kasirmu-core/src/subscription.rs:361` (`TenantSubscription::verify_signature`),
+/// directly: `crates/kasirmu-core/src/subscription.rs:341` (`TenantSubscription::verify_signature`),
 /// `license.rs:899` (the stored settings pair), and
 /// `crates/kasirmu-license/src/lib.rs:581` and `:636` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
