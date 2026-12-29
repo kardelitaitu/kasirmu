@@ -18287,3 +18287,66 @@ has a sharp edge: in the llvm-cov JSON segment tuple `[line, col, count,
 has_count, is_region_entry, is_gap_region]`, a line is covered iff some segment
 WITH `has_count` true carries a positive count; filtering on `seg[3]` the wrong
 way round reports every covered line as dark.
+
+## Round 360 — the registration floor catches the LAN doors, and the at-rest key verdict gets a seam (2026-12-30)
+
+Two commits, and the honest answer to "where is the remaining dark mass".
+
+**Red HEAD, repaired (5ed202679).** The canonical app-lib sweep aborted at
+`registration_gate_tests::drift_pin_registration_floor_is_met`: the desktop
+handler list registered **512** commands against a floor of 508. The four are the
+ADR-88 LAN lifecycle doors from `2a2f010c9` —
+`local_api_lan_status_scoped`, `local_api_lan_update_config_scoped`,
+`local_api_lan_rotate_identity_scoped`, `local_api_lan_export_cert_scoped` —
+all registered already gated on SETTINGS_READ / SETTINGS_EDIT, so they moved no
+ceiling and no ledger row and this pin is the only leg in the file able to see
+them. `REGISTERED_FLOOR` raised 508 -> 512 in the same pass that names all four
+in an entry paragraph and a journal entry; registration_gate 20/20 green. The
+journal append swept ~122 lines another lane had left uncommitted in
+`JOURNAL-part-15.md`; they are committed under this message, nothing lost, and
+the entry says so here because the commit stat (+129) does not match the entry.
+
+**The at-rest key verdict (0d6c1be3b).** `app_setup::install_at_rest_key_logged`
+was one 50-line `match` over `kasirmu_bridge::security::InstallKeyOutcome` whose
+only job is to decide what the boot log says about the per-install at-rest key —
+the single diagnosis available on a machine that boots with the at-rest
+derivation off. It could not be driven from a test without touching a live
+keychain, which is why 122 of the file's 144 instrumented lines were dark even
+though the boot path itself is exercised on every launch. Split into
+`classify_at_rest_key_outcome` (pure: outcome -> `AtRestKeyNotice`) and
+`log_at_rest_key_notice` (the four `tracing` statements), with
+`install_at_rest_key_logged` now one composition of the two. Behaviour is
+unchanged: same statements, same levels, same message text, same order.
+
+Five cases appended to `app_setup_tests.rs` (7 -> 12 green): a generated key
+reports `Installed { installed_now: true, generated: true }`; a loaded key
+reports `{ false, false }` (a loaded key cannot orphan rows, a minted one can);
+a non-durable keyring is a refusal verdict, never dressed as an install (hazard
+H3); an unreachable keychain carries its reason verbatim into the verdict; and
+every verdict — including `Unrecognised`, the arm for an outcome this build
+cannot name — logs without taking the boot down.
+
+**Measured (full app-lib sweep, 949 tests, all green):** `app_setup.rs`
+14/144 = 9.7% -> **35/159 = 22.0%** (+21 lines; the denominator grew 15 from the
+seam's own boilerplate). App-lib workspace 9567/11372 = 84.13% ->
+**9588/11387 = 84.20%**.
+
+**Where the remaining dark mass actually is.** The same sweep ranks every file.
+With `local_api_lan.rs` (88 dark) excluded because another lane is mid-edit on
+it, the leaders are `setup_lan.rs` 239, `setup_daemons.rs` 169, `state.rs`
+162, `app_setup.rs` 122 (mostly `configure`), `setup_local_api.rs` 51,
+`setup_cloud.rs` 38, `app_builder.rs` 25 — every one of them a
+`configure(&mut tauri::App)` or `build_app()` body, i.e. the Wry wall. Below
+that the command shims sit at 90-97% and their remainder is `#[tauri::command]`
+decorator lines: a filtered `commands::sync` run measures 175/193 = 90.7% with
+all 16 dark lines being decorators or signature continuations. The next real
+lever is seam 3 of `docs/plans/_active/todo-coverage-seams-kasirmu-app.md`
+(split `configure` into value-taking stages), which changes boot ordering and
+needs the owner's explicit approval; nothing in this round touches it.
+
+**Flagged, not touched.** The WORKING TREE currently has `commands/fiscal.rs`
+and `commands/legal_entities.rs` truncated by another lane's in-flight edit, and
+both truncations drop their suites' `#[path = "..._tests.rs"]` mounts — 82 lines
+and 8 cases would go dark the moment that edit lands. HEAD still has both mounts
+(`git show HEAD:...fiscal.rs | tail -5`), so this is a heads-up for that lane, not
+a repair here.

@@ -16433,7 +16433,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 18290,
+   "lines": 18353,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16810,7 +16810,8 @@
     "Round 356 — the promotions list door and its two-grant fallback (2026-12-30)",
     "Round 357 — the failure arms of the KDS cache refresh and both lease doors (2026-12-30)",
     "Round 358 — the LAN identity refusals and the pending-peer register (2026-12-30)",
-    "Round 359 — the two daemon sweeps and their failure arms (2026-12-30)"
+    "Round 359 — the two daemon sweeps and their failure arms (2026-12-30)",
+    "Round 360 — the registration floor catches the LAN doors, and the at-rest key verdict gets a seam (2026-12-30)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk tauri tmp toko v1"
   },
