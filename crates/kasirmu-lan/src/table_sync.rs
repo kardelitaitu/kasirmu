@@ -135,6 +135,16 @@ impl TableLeaseTracker {
     /// If table is not locked or its lease has expired, or if locked by the
     /// same terminal, the lease is granted/renewed and returns `Ok(lease)`.
     /// If locked by another terminal and lease is still valid, returns `Err(current_lease)`.
+    /// A blank/padded/control table or terminal identity is refused the
+    /// same way and stores nothing: an empty `terminal_id` is the
+    /// no-claim spelling on the uplink gate, so granting it would mint
+    /// a shared holder any empty-claim peer could renew or release
+    /// while every real terminal is refused. Interior whitespace stays
+    /// legitimate (leases key by human table name, e.g. "Table 1"), so
+    /// both fields use the exact-identity classification the claim
+    /// doors already apply. When no live lease conflicts, the refusal
+    /// `Err` carries an already-expired lease naming the request, so
+    /// it can never be mistaken for an active hold.
     #[allow(clippy::result_large_err)] // see the comment inside
     pub fn try_acquire(
         &mut self,
@@ -146,6 +156,30 @@ impl TableLeaseTracker {
         // Boxing it would save 136 bytes on a path that runs once per acquisition
         // attempt and complicate every caller for no measured benefit.
         self.prune_expired(now_epoch_ms);
+        if foundation::identity::validate_identity_exact("table_id", &lock.table_id).is_err()
+            || foundation::identity::validate_identity_exact("terminal_id", &lock.terminal_id)
+                .is_err()
+        {
+            tracing::warn!(
+                table_id = %lock.table_id,
+                terminal_id = %lock.terminal_id,
+                "refusing a table lease with a blank or padded identity"
+            );
+            // `prune_expired` above already removed every lapsed
+            // lease, so any entry still present is the live holder.
+            if let Some(existing) = self.leases.get(&lock.table_id) {
+                return Err(existing.clone());
+            }
+            return Err(TableLease {
+                table_id: lock.table_id,
+                terminal_id: lock.terminal_id,
+                terminal_label: lock.terminal_label,
+                held_cart_id: lock.held_cart_id,
+                lease_ttl_ms: 0,
+                acquired_at: lock.acquired_at,
+                expires_at_epoch_ms: now_epoch_ms,
+            });
+        }
         if let Some(existing) = self.leases.get(&lock.table_id)
             && existing.terminal_id != lock.terminal_id
             && existing.expires_at_epoch_ms > now_epoch_ms

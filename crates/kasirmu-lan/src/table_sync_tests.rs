@@ -387,3 +387,67 @@ fn releasing_an_expired_unpruned_lease_still_cleans_it_up() {
     assert!(!tracker.release(&wrong));
     assert!(tracker.get_lease("t-stale", now).is_some());
 }
+
+/// A lease naming no terminal is a shared identity, not a holder: the
+/// uplink gate treats an empty `terminal_id` claim as claiming nothing,
+/// so an unbound peer could acquire under `""`, block every real
+/// terminal on that table, and renew or release it from any other
+/// empty-claim connection. The tracker is the last door every replica
+/// (desktop, tablet, discovery snapshot) shares, so it must refuse a
+/// blank/padded table or terminal identity outright and store nothing.
+/// A human table name with interior whitespace stays legitimate: the
+/// claim doors key leases by `table_number` (e.g. "Table 1").
+#[test]
+fn a_lease_with_no_terminal_identity_is_refused_and_blocks_nobody() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+
+    assert!(
+        tracker
+            .try_acquire(table_lock("tbl-blank", ""), now)
+            .is_err(),
+        "empty terminal_id must not be granted a lease"
+    );
+    assert!(tracker.get_lease("tbl-blank", now).is_none());
+    assert!(tracker.active_leases(now).is_empty());
+
+    // The refused phantom blocks nobody: a real terminal claims the
+    // same table immediately, and an empty-claim release cannot
+    // clear that real holder.
+    tracker
+        .try_acquire(table_lock("tbl-blank", "term-b"), now)
+        .expect("real terminal acquires after refused phantom");
+    let blank_release = TableLockReleased {
+        table_id: "tbl-blank".into(),
+        terminal_id: String::new(),
+        released_at: "2026-12-30T00:00:00Z".into(),
+    };
+    assert!(!tracker.release(&blank_release));
+    assert_eq!(
+        tracker
+            .get_lease("tbl-blank", now)
+            .map(|lease| lease.terminal_id.as_str()),
+        Some("term-b")
+    );
+
+    // Padded spellings name a distinct key no producer door mints;
+    // blank table ids name no table at all.
+    for lock in [
+        table_lock("tbl-padded", " term-c "),
+        table_lock("", "term-a"),
+        table_lock(" tbl-padded ", "term-a"),
+        table_lock("   ", "term-a"),
+    ] {
+        let table_id = lock.table_id.clone();
+        assert!(
+            tracker.try_acquire(lock, now).is_err(),
+            "malformed lease identity for {table_id:?} must be refused"
+        );
+        assert!(tracker.get_lease(&table_id, now).is_none());
+    }
+
+    // Interior whitespace is a real table name, not padding.
+    tracker
+        .try_acquire(table_lock("Table 1", "term-a"), now)
+        .expect("human table name still acquires");
+}
