@@ -443,3 +443,107 @@ fn unreadable_stored_value_propagates_as_error() {
         Err(LoyaltyError::Db(_))
     ));
 }
+
+// ── Property/invariant: balance projection over the full stored range ──
+//
+// Earn/redeem/expire maintain the stored balance in core; this module's
+// read door is where that balance is projected to callers. Conservation
+// at this seam: a non-negative stored balance projects exactly (no points
+// or minor units created or lost in projection, including at i64::MAX),
+// and a corrupt negative stored balance projects as zero — never negative
+// (a negative projection would let a later redeem check compare against
+// a balance below zero) and never wrapped (i64::MIN must not become a
+// large positive balance). The seeded population above only samples
+// small non-negative values and the negative pin a single -500, so the
+// extremes and the negative half of the range were unpinned.
+
+fn full_range_values() -> Vec<i64> {
+    let mut values = vec![
+        i64::MIN,
+        i64::MIN + 1,
+        -1_000_000,
+        -1,
+        0,
+        1,
+        1_000_000,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    let mut state = 0xba1a_u64;
+    for _ in 0..32 {
+        // Two 31-bit draws combined give a full-range i64, sign included.
+        let bits = (seeded(&mut state) << 33) | seeded(&mut state);
+        values.push(bits as i64);
+    }
+    values
+}
+
+#[test]
+fn account_balance_projection_conserves_and_never_goes_negative_over_full_range() {
+    let conn = fresh();
+    let values = full_range_values();
+    for (i, value) in values.iter().enumerate() {
+        let customer = format!("cust-range-{i}");
+        seed_customer(&conn, &customer, "Range");
+        // Points and lifetime carry opposite signs (except at the
+        // extremes, where negation would overflow) so each column's
+        // projection is pinned independently of the other.
+        let lifetime = value.checked_neg().unwrap_or(*value);
+        seed_loyalty_account(
+            &conn,
+            &format!("acct-range-{i}"),
+            &customer,
+            *value,
+            lifetime,
+        );
+    }
+    let repo = LoyaltyRepository::new(&conn);
+    for (i, value) in values.iter().enumerate() {
+        let acct = repo
+            .get_account_by_customer(&format!("cust-range-{i}"))
+            .unwrap()
+            .unwrap_or_else(|| panic!("seeded customer cust-range-{i} must resolve"));
+        let lifetime = value.checked_neg().unwrap_or(*value);
+        assert_eq!(acct.points, (*value).max(0), "points for stored {value}");
+        assert_eq!(
+            acct.lifetime_points,
+            lifetime.max(0),
+            "lifetime for stored {lifetime}"
+        );
+        assert!(acct.points >= 0 && acct.lifetime_points >= 0);
+    }
+}
+
+#[test]
+fn gift_card_balance_projection_conserves_and_never_goes_negative_over_full_range() {
+    let conn = fresh();
+    let values = full_range_values();
+    for (i, value) in values.iter().enumerate() {
+        let initial = value.checked_neg().unwrap_or(*value);
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+            rusqlite::params![format!("gc-range-{i}"), format!("GC-RANGE-{i}"), initial, value],
+        )
+        .unwrap();
+    }
+    let repo = LoyaltyRepository::new(&conn);
+    for (i, value) in values.iter().enumerate() {
+        let card = repo
+            .get_gift_card_by_number(&format!("GC-RANGE-{i}"))
+            .unwrap()
+            .unwrap_or_else(|| panic!("seeded card GC-RANGE-{i} must resolve"));
+        let initial = value.checked_neg().unwrap_or(*value);
+        assert_eq!(
+            card.current_balance_minor,
+            (*value).max(0),
+            "current for stored {value}"
+        );
+        assert_eq!(
+            card.initial_balance_minor,
+            initial.max(0),
+            "initial for stored {initial}"
+        );
+        assert!(card.current_balance_minor >= 0 && card.initial_balance_minor >= 0);
+    }
+}
