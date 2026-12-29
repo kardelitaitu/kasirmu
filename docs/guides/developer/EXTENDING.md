@@ -18,7 +18,7 @@ status of each (what is live today vs. wired-but-not-started).
 | Read/write products, stock, sales, rates from an **external process** (KDS, scanner, dashboard, sync job) | REST API (`crates/kasirmu-api`) | Live on **cloud-server**; on the **desktop app** it runs loopback behind Settings → Local API (off by default, §2.1), with an optional keys-only TLS listener for the shop LAN (§7.8); tablet: not started |
 | Batch maintenance against the local SQLite DB (migrations, backup, import/export, CRUD) | `kasir` CLI (`crates/kasirmu-cli`) | Internal-only for beta (ADR-79 G7.4) — see [kasirmu-cli README](../../../crates/kasirmu-cli/README.md) |
 | Drive custom hardware (printer, scanner, drawer, display) | Rust HAL traits (`crates/kasirmu-hal`) | Stable — plugin-guide §HAL |
-| Call the app's internals (Tauri IPC commands — the current surface is **516 distinct commands: 508 registered in the desktop shell, 428 in the tablet**, re-measured 2026-12-30 (was 509/501/428 on 2026-12-29)). This sentence used to carry two different totals from two dates ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held. Only the latest tuple is kept. **It moves with every command**: re-run `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, which prints `registered   desktop=508 tablet=428 distinct=516`, or `python scripts/verify/verify-ipc-parity.py` for the per-shell gate — and note the "in both" intersection is neither tool's output; it comes from intersecting the two `generate_handler!` lists (`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`) and is **420** (re-derived 2026-12-30 from the checker's own first line: 508 + 428 − 516) | **Not an extension surface** — internal front-end↔backend contract, no stability guarantee for third parties | — |
+| Call the app's internals (Tauri IPC commands — the current surface is **522 distinct commands: 514 registered in the desktop shell, 428 in the tablet**, re-measured 2026-12-30 (was 516/508/428 earlier the same day, before the LAN and webhook-delivery doors)). This sentence used to carry two different totals from two dates ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held. Only the latest tuple is kept. **It moves with every command**: re-run `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, which prints `registered   desktop=514 tablet=428 distinct=522`, or `python scripts/verify/verify-ipc-parity.py` for the per-shell gate — and note the "in both" intersection is neither tool's output; it comes from intersecting the two `generate_handler!` lists (`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`) and is **420** (re-derived 2026-12-30 from the checker's own first line: 514 + 428 − 522) | **Not an extension surface** — internal front-end↔backend contract, no stability guarantee for third parties | — |
 
 ## 2. REST API at a glance
 
@@ -973,9 +973,11 @@ re-signed per attempt. Verify in constant time over the **raw**
 body — never re-serialised JSON — and reject `t` outside ±300 s.
 Delivery is **at-least-once** and ordering is **not guaranteed**
 (a delivery in backoff does not block newer ones, so `sale.voided`
-can arrive before `sale.completed`): dedupe on
+can arrive before `sale.completed`): dedupe money events on
 `(type, entity_id)` from the body, with `X-OZ-Event-Id` as the
-transport-level twin, and answer 2xx within 10 s.
+transport-level twin — and dedupe `ping` on `X-OZ-Event-Id` alone,
+since distinct pings share `(ping, endpoint_id)` — and answer 2xx
+within 10 s.
 
 **Retry and dead-letter.** Backoff from first failure: 1 m, 5 m,
 15 m, 1 h, then every 6 h with per-delivery jitter, until the
@@ -993,7 +995,7 @@ delete cancels them outright, including in-flight retries.
 class. **Public HTTPS** (default): `https` only, every resolved
 address must be public unicast. **Private / LAN** (explicit
 opt-in): may resolve to RFC 1918 / ULA / loopback / `.local`;
-plain `http` only to a private or loopback IP literal,
+over `https` it may also resolve to public addresses; plain `http` only to a private or loopback IP literal,
 `localhost`/`*.localhost`, or a `.local` name — a public hostname
 over http is refused even if it currently resolves privately.
 Always blocked in both classes, no opt-in admits them: link-local
