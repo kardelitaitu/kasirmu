@@ -561,9 +561,9 @@
       "note": "The children loop of the same repair, idempotent and re-run on the next boot. Accepted by the round-66 rest-family re-baseline (2026-12-13). Re-banked 2026-12-29 after 612c9dd82 shifted fn repair_store_db_from_global_rows by nine lines (no logic change).",
       "sql": "INSERT OR IGNORE INTO workspace_instances (id, type_key, {instance_col"
     },
-    "crates/kasirmu-core/src/db/recipes.rs:220:.execute": {
+    "crates/kasirmu-core/src/db/recipes.rs:227:.execute": {
       "fn": "fn delete_recipe",
-      "note": "single-statement autocommit DELETE of the parent product's recipe rows, run after the parent existence probe; each call removes one parent's rows in its own implicit transaction. Re-banked 2026-12-29 by the coverage lane after the recipe-delete door appeared with an untransactioned DELETE at the re-measured line 220."
+      "note": "single-statement autocommit DELETE of the parent product's recipe rows, run after the parent existence probe; each call removes one parent's rows in its own implicit transaction. Re-banked 2026-12-29 by the coverage lane after the recipe-delete door appeared with an untransactioned DELETE at the re-measured line 220; rekeyed to 227 after bb214143b shifted delete_recipe (no logic change to this door)."
     }
   },
   "chain_roots": [
