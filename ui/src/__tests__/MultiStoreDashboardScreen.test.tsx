@@ -52,7 +52,12 @@ vi.mock('@/utils/upgrade', () => ({
   openUpgradePricing: (...args: unknown[]) => mockOpenUpgrade(...args),
 }));
 
-const mockL10n = { getString: (id: string) => id };
+// bundles: the panel below renders for real in this suite (the vi.mock
+// path further down names features/terminals, not features/locations),
+// and its formatLastSeen date arm spreads l10n.bundles to pick a locale.
+// A far-future or >1-day-old heartbeat reaches that arm; without bundles
+// the mock crashed the whole dashboard tree. Real Fluent always has them.
+const mockL10n = { getString: (id: string) => id, bundles: [] };
 
 vi.mock('@fluent/react', () => ({
   useLocalization: () => ({
@@ -609,5 +614,64 @@ describe('MultiStoreDashboardScreen — successful writes and the details close'
     const closer = dialog.querySelector('.modal-close-btn') as HTMLElement;
     await userEvent.click(closer);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 3000 });
+  });
+});
+
+// ── Online-terminal freshness window ─────────────────────────────────
+//
+// The dashboard stat and TerminalStatusPanel each carried their own
+// isOnline copy; the panel's was made symmetric (a far-future heartbeat
+// from a skewed writer clock is not fresh), the dashboard's stayed
+// one-sided, so the same dead terminal read offline in the panel and
+// online in the stat above it. These pin the stat to the panel's window.
+describe('MultiStoreDashboardScreen — online terminal freshness', () => {
+  beforeEach(() => {
+    mockListStores.mockReset().mockResolvedValue(sampleStores);
+    mockListTerminals.mockReset();
+    mockGetPrefix.mockReset().mockResolvedValue(null);
+    mockSetPrefix.mockReset().mockResolvedValue(null);
+    mockSetPrimary.mockReset().mockResolvedValue({ id: 'store-2' });
+    mockDeleteStore.mockReset().mockResolvedValue(undefined);
+    shell.tablet = false;
+  });
+
+  async function onlineStatFor(lastSeenAts: Array<string | null>): Promise<string | null | undefined> {
+    mockListTerminals.mockResolvedValue(
+      lastSeenAts.map((lastSeenAt, i) => ({
+        ...sampleTerminals[0],
+        id: `term-fresh-${i}`,
+        name: `Register fresh ${i}`,
+        deviceId: `dev-term-fresh-${i}`,
+        lastSeenAt,
+      })),
+    );
+    render(<MultiStoreDashboardScreen />);
+    await waitFor(() => expect(screen.getByText('Main Street')).toBeInTheDocument(), { timeout: 3000 });
+    // Stat order: total stores, active terminals, ONLINE terminals, total terminals.
+    return document.querySelectorAll('.multi-store-stat-value')[2]?.textContent;
+  }
+
+  it('does not count a far-future heartbeat as online', async () => {
+    // A writer clock two hours ahead: unbounded, the negative age passes a
+    // one-sided `< 5min` check until real time catches up, masking a dead
+    // terminal as online in the stat.
+    const twoHoursAhead = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    expect(await onlineStatFor([twoHoursAhead])).toBe('0');
+  });
+
+  it('still counts a heartbeat slightly ahead of this clock as online', async () => {
+    // Small writer/viewer clock skew is normal; within the online window
+    // either side of now the terminal is fresh, not penalised for skew.
+    const twoMinAhead = new Date(Date.now() + 2 * 60_000).toISOString();
+    expect(await onlineStatFor([twoMinAhead])).toBe('1');
+  });
+
+  it('does not count a stale heartbeat as online', async () => {
+    const tenMinAgo = new Date(Date.now() - 10 * 60_000).toISOString();
+    expect(await onlineStatFor([tenMinAgo])).toBe('0');
+  });
+
+  it('does not count null or unparseable heartbeats as online', async () => {
+    expect(await onlineStatFor([null, 'not-a-timestamp'])).toBe('0');
   });
 });

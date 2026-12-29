@@ -15,14 +15,8 @@ import { Card } from '@/components/Card';
 import { Modal } from '@/components/Modal';
 import { Skeleton } from '@/components/Skeleton';
 import TerminalStatusPanel from './TerminalStatusPanel';
+import { isTerminalOnline } from './terminalFreshness';
 import './MultiStoreDashboardScreen.css';
-
-const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
-
-function isOnline(lastSeenAt: string | null): boolean {
-  if (!lastSeenAt) return false;
-  return Date.now() - new Date(lastSeenAt).getTime() < ONLINE_THRESHOLD_MS;
-}
 
 /** Multi-store dashboard — overview of all store profiles with terminal status and primary store designation. */
 export default function MultiStoreDashboardScreen() {
@@ -194,7 +188,7 @@ export default function MultiStoreDashboardScreen() {
   }, [setActiveWorkspace]);
 
   const activeTerminals = terminals.filter((t) => t.isActive).length;
-  const onlineTerminals = terminals.filter((t) => isOnline(t.lastSeenAt)).length;
+  const onlineTerminals = terminals.filter((t) => isTerminalOnline(t.lastSeenAt)).length;
 
   const getTerminalCount = useCallback(
     (_storeId: string) => terminals.length,
