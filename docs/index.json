@@ -4411,7 +4411,7 @@
    "path": "docs/plans/_active/plan-boolean-check-migration.md",
    "class": "in-flight",
    "title": "Boolean B: CHECK migration slice design",
-   "lines": 139,
+   "lines": 141,
    "headings": [
     "Boolean B: CHECK migration slice design",
     "Census facts the design rests on",
@@ -4422,7 +4422,7 @@
     "Slice 4: re-bank",
     "Risks"
    ],
-   "keywords": "bool column constraint entries exact foreign gate generator indexes log pending rebuild refusals rows sinkronisasi table tables",
+   "keywords": "bool column constraint entries exact foreign gate generator log pending reads rebuild refusals rows sinkronisasi table tables",
    "token": "plan"
   },
   {

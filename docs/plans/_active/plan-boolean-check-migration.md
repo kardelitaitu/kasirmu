@@ -1,6 +1,6 @@
 # Boolean B: CHECK migration slice design
 
-Status: COMPLETE 2026-12-29, slices 1-4 landed. Slices 1-2: census
+Status: COMPLETE 2026-12-29, slices 1-5 landed. Slices 1-2: census
 baseline, verify-boolean-reads gate (gates.json / check.sh / dev-ci
 static-gates / pre-commit drift), exact `pg_bool` and sync-ingest BoolOrInt
 refusals. Slice 3 (`2ca895f24`, PG guard fix `68f1291cb`): generated
@@ -11,9 +11,11 @@ indexes recreated), PG convergence block in the generator; timing fixture
 0.419s (50k products / 10k users / 50k kds_orders, 110 repairs). Slice 4
 (`7fcf86130`): every stored-boolean projection converted to the
 `foundation::boolean` exact seam, refusals kept as defense in depth rather
-than removed. Current census: 32 boolean columns (29 CHECK, 0 pending-check,
-3 exempt priority-ordering), 10 baseline read entries / 12 sites (computed
-EXISTS/expression/PRAGMA only), 17 `exact_bool` calls. The sections below
+than removed. Slice 5 (`112bf8fd4`): the remaining 12 computed
+EXISTS/expression/PRAGMA sites (plus 5 uncensused inferred-bool reads in the
+touched files) converted to the exact seam, PG EXISTS cast to int first; reads
+baseline empty. Current census: 32 boolean columns (29 CHECK, 0 pending-check,
+3 exempt priority-ordering), 0 baseline read entries / 0 sites, 17 `exact_bool` calls. The sections below
 are the design as written before slices 3-4 landed; where execution
 deviated, the deviation is noted inline. Archiving to `docs/plans/_done/`
 is the remaining step.
