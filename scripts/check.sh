@@ -1649,6 +1649,13 @@ step "identity helpers self-test" "$PYTHON scripts/verify/verify-identity-helper
 # custom-policy exception is baselined shrink-only.
 step "redirect policy" "$PYTHON scripts/verify/verify-redirect-policy.py" "$PYTHON" scripts/verify/verify-redirect-policy.py
 step "redirect policy self-test" "$PYTHON scripts/verify/verify-redirect-policy.py --self-test" "$PYTHON" scripts/verify/verify-redirect-policy.py --self-test
+# Holder-liveness census: a trashed-but-active holder keeps a
+# resolving session (windowed revalidation, core gate is_active
+# only). Doors are classified seam / bypass / session-only; the
+# baseline is shrink-only, so migrating a door to
+# require_permission_live must lower its entry in the same change.
+step "holder liveness" "$PYTHON scripts/verify/verify-holder-liveness.py" "$PYTHON" scripts/verify/verify-holder-liveness.py
+step "holder liveness self-test" "$PYTHON scripts/verify/verify-holder-liveness.py --self-test" "$PYTHON" scripts/verify/verify-holder-liveness.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

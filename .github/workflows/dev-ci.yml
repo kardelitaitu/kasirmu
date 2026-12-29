@@ -1959,6 +1959,14 @@ jobs:
         run: python3 scripts/verify/verify-redirect-policy.py
       - name: Redirect policy self-test
         run: python3 scripts/verify/verify-redirect-policy.py --self-test
+      # Holder-liveness census: seam / bypass / session-only tiers at
+      # auth doors; the baseline is shrink-only and a stale entry
+      # fails, so migrating a door to require_permission_live must
+      # lower its entry in the same change.
+      - name: Holder liveness
+        run: python3 scripts/verify/verify-holder-liveness.py
+      - name: Holder liveness self-test
+        run: python3 scripts/verify/verify-holder-liveness.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the

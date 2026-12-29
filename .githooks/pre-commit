@@ -553,12 +553,14 @@ fi
 
 
 # ── Drift gates: cheap census checks ─────────────────────────────────────
-# Five census gates that kept going red only at certify/CI time because
+# Six census gates that kept going red only at certify/CI time because
 # nothing in the commit path ran them: shell/core size ratchets drift by
 # a few lines per slice, identity helpers regrow outside the seam,
-# write-transaction baseline rows go stale on line drift, and outbound
-# clients lose redirect hardening. Each is a whole-tree census measured
-# at 0.9-2.0s on 2026-12-28, so the five together stay inside the
+# write-transaction baseline rows go stale on line drift, outbound
+# clients lose redirect hardening, and holder doors drop back to
+# session-only. Each is a whole-tree census measured
+# at 0.9-2.0s on 2026-12-28 (holder liveness 1.4s on 2026-12-29), so
+# the six together stay inside the
 # pre-commit budget; they grade the materialized COMMIT tree (never the
 # working tree, so another lane's dirt cannot false-red this commit)
 # and fire only when the commit stages Rust/Go/worker code or the
@@ -567,6 +569,7 @@ fi
 # Identity helpers (folded into the drift-gates section above)
 # Write transactions (folded into the drift-gates section above)
 # Redirect policy (folded into the drift-gates section above)
+# Holder liveness (folded into the drift-gates section above)
 DRIFT_TRIGGER=""
 if [ -n "$COMMIT_FILES" ]; then
     while IFS= read -r commit_file; do
@@ -583,7 +586,8 @@ if [ -n "$DRIFT_TRIGGER" ]; then
         "scripts/verify/verify-core-size.py" \
         "scripts/verify/verify-identity-helpers.py" \
         "scripts/db/check-write-transactions.py" \
-        "scripts/verify/verify-redirect-policy.py"; do
+        "scripts/verify/verify-redirect-policy.py" \
+        "scripts/verify/verify-holder-liveness.py"; do
         if ! in_commit_tree "$PYTHON" "$COMMIT_TREE/$drift_gate"; then
             printf '%s\n' "error: drift gate $drift_gate failed on the commit tree. Fix the drift (or re-bank its baseline with attribution) in this commit. Aborting commit." >&2
             exit 1

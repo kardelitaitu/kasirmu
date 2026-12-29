@@ -119,6 +119,11 @@
             "id": "redirect-policy",
             "order": 16,
             "folded_label": "Redirect policy"
+          },
+          {
+            "id": "holder-liveness",
+            "order": 17,
+            "folded_label": "Holder liveness"
           }
         ]
       },
@@ -127,7 +132,7 @@
         "gates": [
           {
             "id": "rust-compile",
-            "order": 17
+            "order": 18
           }
         ]
       }
