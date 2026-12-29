@@ -709,3 +709,55 @@ fn test_wallet_top_up_never_parses_as_payment() {
     .expect("settled incoming text parses");
     assert_eq!(incoming.amount_minor, 50_000);
 }
+
+#[test]
+fn test_abbreviated_or_grouped_amounts_never_parse_truncated() {
+    // Twin parity with the Kotlin parser's multiplier / space-grouped /
+    // separator-grouped refusal: the digit capture alone is not the
+    // amount (`Rp50rb` is 50.000, not 50; `50 500 Rp` is 50.500, not
+    // 500), so returning the captured group could auto-confirm a
+    // pending sale of that smaller amount against money that never
+    // matched it. Refusing is fail-safe: manual confirmation.
+    for text in [
+        "QRIS masuk Rp50rb diterima",
+        "QRIS masuk Rp 50 ribu diterima",
+        "QRIS masuk Rp50ribuan diterima",
+        "QRIS masuk Rp 1jt diterima",
+        "QRIS masuk Rp 1,5jt diterima",
+        "QRIS masuk Rp50k diterima",
+        "QRIS masuk Rp 500rb diterima",
+        "QRIS masuk Rp 50\u{00a0}rb diterima",
+        "QRIS masuk Rp 50\u{200b}rb diterima",
+        "QRIS masuk Rp 50 000 diterima",
+        "QRIS masuk Rp 1 500 000 diterima",
+        "QRIS masuk Rp 50\u{00a0}000 diterima",
+        "QRIS masuk 50 500 Rp diterima",
+        "QRIS masuk Rp 5\u{200b}0.000 diterima",
+        "QRIS masuk Rp 50-000 diterima",
+        "QRIS masuk Rp 50/000 diterima",
+        "QRIS masuk Rp 50_000 diterima",
+        "QRIS masuk Rp 5e4 diterima",
+        "QRIS masuk 50/500 Rp diterima",
+    ] {
+        assert_eq!(extract_amount(text), None, "{text}");
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // Plain figures still parse, including a date or the exact-amount
+    // `,-` notation after the figure, and words starting with a
+    // multiplier letter (`masuk`) are not abbreviations.
+    for (text, expected) in [
+        ("QRIS masuk Rp 50.000 15/09 11:20 diterima", 50_000),
+        ("QRIS masuk Rp 50.000,- diterima", 50_000),
+        ("QRIS masuk Rp 50.000-15/09 diterima", 50_000),
+        ("QRIS masuk Rp 50.000 masuk diterima", 50_000),
+        ("QRIS masuk Rp 500 diterima", 500),
+        // A labelled balance figure is set aside, abbreviated or not;
+        // it must not poison the real payment figure after it.
+        ("Saldo Rp50rb. QRIS masuk Rp 25.000 diterima", 25_000),
+    ] {
+        assert_eq!(extract_amount(text), Some(expected), "{text}");
+    }
+}

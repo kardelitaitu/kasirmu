@@ -349,10 +349,14 @@ const NON_PAYMENT_LABELS: &[&str] = &[
 /// balance/fee figures (labelled `saldo`, `biaya`, ...) are set aside, and
 /// the remaining figures must agree on exactly one value. Distinct
 /// unlabelled figures are ambiguous — guessing either could confirm the
-/// wrong sale — so the result is `None`. A malformed or fractional
-/// (non-zero sen) payment figure also refuses: whole-rupiah minor units
-/// cannot represent it, and silently rescaling it (the old `Rp 50,50` ->
-/// 5050) inflates the amount a hundredfold.
+/// wrong sale — so the result is `None`. An abbreviated (`Rp50rb`),
+/// space-grouped (`Rp 50 000`), separator-grouped (`Rp 50-000`) or
+/// exponent (`Rp 5e4`) figure likewise refuses: the captured digits
+/// alone are not the amount, and returning them (`50` for `Rp50rb`)
+/// could confirm a pending sale of that smaller amount. A malformed or
+/// fractional (non-zero sen) payment figure also refuses: whole-rupiah
+/// minor units cannot represent it, and silently rescaling it (the old
+/// `Rp 50,50` -> 5050) inflates the amount a hundredfold.
 pub fn extract_amount(text: &str) -> Option<i64> {
     // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
     // A sign attached to the figure (`-Rp 50.000`, `Rp -50.000`,
@@ -399,6 +403,12 @@ pub fn extract_amount(text: &str) -> Option<i64> {
             // Money leaving must never read as a payment received.
             return None;
         }
+        if is_truncated_figure(text, start, end) {
+            // Abbreviated/grouped figure: digits alone are not the
+            // amount, and guessing the scale could confirm the wrong
+            // sale.
+            return None;
+        }
         // A malformed/fractional payment figure poisons the extraction:
         // falling back to another figure would be guessing.
         let value = parse_idr_amount_str(&text[start..end])?;
@@ -409,6 +419,71 @@ pub fn extract_amount(text: &str) -> Option<i64> {
         }
     }
     amount
+}
+
+/// Whether the candidate figure at `start..end` is only part of the
+/// amount its text states: a multiplier abbreviation directly after it
+/// (`Rp50rb`, `Rp 50 ribu`, `Rp 1jt`, `Rp50k`, `Rp2M` for miliar, and
+/// the colloquial `-an` forms `Rp50ribuan`/`Rp1jtan`), space-grouped
+/// thousands after it (`Rp 50 000`), separator-grouped thousands or an
+/// exponent after it (`Rp 50-000`, `Rp 50/000`, `Rp 50_000`, `Rp 5e4`),
+/// an invisible format character mid-figure (`Rp 5\u{200b}0.000`), or
+/// the trailing group of a grouped suffix-form amount (`50 500 Rp`
+/// captured as `500`). Twin of the Kotlin parser's
+/// `MULTIPLIER_SUFFIX_REGEX` / `SPACE_GROUPED_SUFFIX_REGEX` /
+/// `SEPARATOR_GROUPED_SUFFIX_REGEX` / `hasSpaceGroupedPrefix`: keep
+/// the two in step. Exactly three digits not followed by another
+/// digit, so a date (`Rp 50.000 15/09`), the exact-amount notation
+/// (`Rp 50.000,-`), or a phone number after a plain figure is not
+/// grouping. A pattern that fails to compile refuses rather than
+/// admits.
+fn is_truncated_figure(text: &str, start: usize, end: usize) -> bool {
+    let rest = &text[end..];
+    // The regex crate has no lookahead, so "three digits not followed
+    // by another digit" is spelled `(?:[^0-9]|$)`.
+    let patterns = [
+        r"(?i)^[\s\p{Z}\u{00ad}\u{200b}-\u{200d}\u{2060}\u{feff}]*(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?\b",
+        r"^(?:[\s\p{Z}][0-9]{3}(?:[^0-9]|$)|[\s\p{Z}]*[\u{00ad}\u{200b}-\u{200d}\u{2060}\u{feff}][\s\p{Z}\u{00ad}\u{200b}-\u{200d}\u{2060}\u{feff}]*(?:[0-9]|[.,][0-9]))",
+        r"^(?:[-/_'][0-9]{3}(?:[^0-9]|$)|[eE][+-]?[0-9])",
+    ];
+    if patterns
+        .iter()
+        .any(|pat| Regex::new(pat).map_or(true, |re| re.is_match(rest)))
+    {
+        return true;
+    }
+    has_grouped_prefix(text, start, end)
+}
+
+/// Whether the figure at `start..end` is the trailing group of a
+/// grouped amount in suffix form: a grouping separator, exponent
+/// marker or invisible format character immediately before it, itself
+/// preceded by a digit (`50/500 Rp`, `5e4 Rp`, `50\u{200b}500 Rp`), or
+/// a plain three-digit figure immediately preceded by a
+/// one-to-three-digit group and a grouping space (`50 500 Rp`). A
+/// prefix-form figure is preceded by the currency token or
+/// whitespace, never by this shape.
+fn has_grouped_prefix(text: &str, start: usize, end: usize) -> bool {
+    let mut before = text[..start].chars().rev();
+    let Some(sep) = before.next() else {
+        return false;
+    };
+    let is_format = matches!(
+        sep,
+        '\u{00ad}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'
+    );
+    if matches!(sep, '/' | '_' | '\'' | 'e' | 'E') || is_format {
+        return before.next().is_some_and(|c| c.is_ascii_digit());
+    }
+    let figure = &text[start..end];
+    if figure.len() != 3 || !figure.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if !sep.is_whitespace() {
+        return false;
+    }
+    let group_len = before.take_while(|c| c.is_ascii_digit()).count();
+    (1..=3).contains(&group_len)
 }
 
 /// Whether the candidate at `index` is labelled as balance/fee/etc.
