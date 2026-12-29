@@ -223,6 +223,13 @@ async fn server_serves_health_protected_routes_and_stops() {
     )
     .await
     .unwrap();
+    // Bare `start` names no serving store, so `serves` answers false for
+    // every id — the desktop state check relies on that to restart the
+    // server when the active store changes.
+    assert!(
+        !handle.serves("default"),
+        "bare start serves no named store"
+    );
     let base = format!("http://127.0.0.1:{}", handle.port);
 
     // Health is public.

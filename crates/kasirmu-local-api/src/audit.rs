@@ -247,13 +247,6 @@ impl StoreAuditSink {
             /// Blocking, not async: the writer already runs this on a blocking
             /// thread, and tokio's blocking_lock is the wait that is legal
             /// there - it parks that thread, never a reactor worker.
-            fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
-                let conn = self.0.blocking_lock();
-                kasirmu_core::Store::new(&conn)
-                    .log_audit(entry)
-                    .map_err(|e| e.to_string())
-            }
-
             fn insert_batch(
                 &self,
                 entries: &[kasirmu_core::AuditEntry],
@@ -596,27 +589,29 @@ impl StoreAuditSink {
 }
 
 /// Where a queued row is written.
+///
+/// Implementors override ONE of the two doors: a real connection
+/// overrides [`Self::insert_batch`] to commit the batch once (see
+/// [`insert_batch_on_conn`]), a fake or unavailable target overrides
+/// [`Self::insert`] and inherits the sequential batch loop. The writer
+/// only ever calls `insert_batch`; `insert` exists for the simple
+/// targets and for single-row callers in tests.
 pub(crate) trait AuditTarget: Send + Sync + 'static {
     /// Insert one row. `Err` is the failure the counter records.
-    fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String>;
+    fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
+        self.insert_batch(std::slice::from_ref(entry))
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Err("audit batch returned no result".to_string()))
+    }
 
     /// Insert a drain batch, one result per entry, in entry order.
-    ///
-    /// The default is the sequential loop, which is what a fake or
-    /// unavailable target wants. A real connection overrides it to commit
-    /// the batch once (see [`insert_batch_on_conn`]).
     fn insert_batch(&self, entries: &[kasirmu_core::AuditEntry]) -> Vec<Result<(), String>> {
         entries.iter().map(|entry| self.insert(entry)).collect()
     }
 }
 
 impl AuditTarget for std::sync::Mutex<Connection> {
-    fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
-        kasirmu_core::Store::new(&unpoisoned_lock(self))
-            .log_audit(entry)
-            .map_err(|e| e.to_string())
-    }
-
     fn insert_batch(&self, entries: &[kasirmu_core::AuditEntry]) -> Vec<Result<(), String>> {
         insert_batch_on_conn(&unpoisoned_lock(self), entries)
     }

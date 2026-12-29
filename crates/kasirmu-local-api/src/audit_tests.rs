@@ -954,3 +954,97 @@ async fn writer_batches_a_prefilled_queue_in_order_and_answers_the_barrier_last(
         .expect("the writer must not panic");
     drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
+
+/// A migrated store file for the batch pins below.
+fn batch_store(tag: &str) -> (kasirmu_test_support::ScratchDir, std::path::PathBuf) {
+    let scratch = kasirmu_test_support::ScratchDir::new(tag);
+    let manager = platform_core::StoreDatabaseManager::new(
+        scratch.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    manager.open_store("default").unwrap();
+    let path = manager.checked_store_db_path("default").unwrap();
+    (scratch, path)
+}
+
+/// THE PIN: the shared-connection sink (the in-memory / busy-handler
+/// fallback) drains through the same batch door as the dedicated
+/// connection: every recorded row lands, none is counted lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_connection_sink_batches_rows_into_the_store() {
+    let (_scratch, path) = batch_store("kasirmu-local-api-audit-shared-batch");
+    let handlers = Arc::new(tokio::sync::Mutex::new(
+        rusqlite::Connection::open(&path).unwrap(),
+    ));
+    let sink = StoreAuditSink::with_shared_connection(handlers, "default".to_string());
+    for i in 0..5 {
+        sink.record(&write_event(
+            &format!("/api/v1/products/SHARED-{i}"),
+            201,
+            Some("script"),
+        ));
+    }
+    sink.flush_inner().await.expect("the writer must drain");
+    assert_eq!(sink.failure_count(), 0, "nothing was lost");
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    let count: i64 = reader
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'api.write'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 5, "every recorded event is a row");
+}
+
+/// THE PIN: a batch handed a connection already inside a caller
+/// transaction joins that transaction instead of opening its own —
+/// the rows are visible inside it, durable only when the caller
+/// commits, and gone if the caller rolls back. The single-row door
+/// on the same target is the batch-of-one the trait defaults to.
+#[test]
+fn a_batch_inside_a_caller_transaction_joins_it() {
+    let (_scratch, path) = batch_store("kasirmu-local-api-audit-join-tx");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("BEGIN").unwrap();
+    let target = std::sync::Mutex::new(conn);
+
+    let results = target.insert_batch(&[entry_tagged("JOIN-1"), entry_tagged("JOIN-2")]);
+    assert!(
+        results.iter().all(|r| r.is_ok()),
+        "both rows join the caller transaction: {results:?}"
+    );
+    {
+        let conn = target.lock().unwrap();
+        let inside: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE target_id IN ('JOIN-1', 'JOIN-2')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(inside, 2, "rows are visible inside the transaction");
+        conn.execute_batch("ROLLBACK").unwrap();
+    }
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    let after: i64 = reader
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE target_id IN ('JOIN-1', 'JOIN-2')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(after, 0, "the caller rollback takes the audit rows with it");
+
+    target
+        .insert(&entry_tagged("JOIN-SINGLE"))
+        .expect("the single-row door commits on its own");
+    let single: i64 = reader
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE target_id = 'JOIN-SINGLE'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(single, 1, "the batch-of-one row is durable");
+}
