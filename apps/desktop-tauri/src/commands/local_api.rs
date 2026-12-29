@@ -23,7 +23,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rusqlite::Connection;
-use tauri::Manager;
 use tokio::sync::Mutex;
 
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};

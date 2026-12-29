@@ -4,6 +4,9 @@
 
 use super::*;
 use crate::state::AppState;
+// The production module dropped its `tauri::Manager` import when the seam
+// removed the AppHandle parameters; the trait is needed HERE for `app.state()`.
+use tauri::Manager as _;
 
 /// One-shot start-failure injection for the bind-race rollback tests:
 /// armed with the running server's port, consumed by the next
