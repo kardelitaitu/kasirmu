@@ -1,15 +1,16 @@
 # kasirmu-local-api
 
-Headless loopback REST API for the register. It embeds the `kasirmu-api` router
-on `127.0.0.1` so a merchant can run scripts against their own store.
+Headless local REST API for the register. It embeds the `kasirmu-api` router
+on loopback (`127.0.0.1`) and, opt-in, a keys-only TLS LAN listener, so a
+merchant can run scripts against their own store.
 
 - **Package:** `kasirmu-local-api` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
 
 ## Purpose
 
 Some merchants want to read their own data with curl, Python or Node. This crate
-serves one store's database over a loopback-only HTTP API, with the same routes
-the cloud API uses.
+serves one store's database over a loopback HTTP API (plus the ADR-88 LAN
+listener), with the same routes the cloud API uses.
 
 It has no Tauri dependency, so a headless binary can drive it.
 
@@ -26,7 +27,7 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `StoreAuditSink` | Writes request auditing into the served store's `audit_log`. |
 | `tls_identity` | LAN TLS identity (ADR-88 D3): generate/seal/store, fail-closed load, fingerprint/PEM pairing, rotation; served via the desktop LAN doors below. |
 | `lan` / `lan_doors` | Keys-only LAN TLS listener (ADR-88 Slice 4) with per-peer rate limiting, tier gate and peer/surface audit, plus the door service/lifecycle seams (`LanStatusDto`/`LanCertDto`, boot decision, atomic settings persist); wired by the desktop shell through `commands::local_api_lan` plus boot auto-start, default-off, independent of the loopback toggle. |
-| `webhooks` / `webhook_destination` / `webhook_doors` | Webhook endpoint registry store (ADR-89 D4), registration destination shape validation (D5), and the door service with tier cap and validation-only ping (D9); capture seats landed in core and the sender/delivery engine (`webhook_sender`/`webhook_delivery`: per-send SSRF vetting, timestamped HMAC, fan-out/leases/backoff/dead-letter) has landed; desktop daemon/UI wiring is the remaining slice, so a stock install still sends nothing and captured events accumulate. Key and webhook doors trim padded store ids as creation bound them and refuse blank/control ones. |
+| `webhooks` / `webhook_destination` / `webhook_doors` / `webhook_sender` / `webhook_delivery` | Webhook endpoint registry store (ADR-89 D4), registration destination shape validation (D5), and the door service with tier cap, real signed ping, delivery log and dead-letter requeue (D7/D8), plus the sender/delivery engine (per-send SSRF vetting, timestamped HMAC, fan-out/leases/backoff/dead-letter); the desktop shell spawns the delivery daemon (boot drain, 15 s poll) and hosts the Settings panel, so a stock install delivers while the app runs. Key and webhook doors trim padded store ids as creation bound them and refuse blank/control ones. |
 | `SETTINGS_*` constants | Keys listed below. |
 
 ## Settings keys (global DB, device-level)
@@ -37,7 +38,7 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `local_api.port` | TCP port. Default `3099`. |
 | `local_api.secret` | Per-install random hex, generated on first enable. Signs tokens and doubles as the operator admin key. |
 | `local_api.store_id` | The store to serve. Unset = the primary store. |
-| `local_api.lan_tls_cert` | LAN TLS certificate PEM — public pairing material, non-exportable device key. |
+| `local_api.lan_tls_cert` | LAN TLS chain PEM (leaf block, then anchor block) — non-exportable device row; only the anchor PEM is exported for pairing. |
 | `local_api.lan_tls_key` | Sealed LAN TLS private key — deny-listed, never exported. |
 | `local_api.lan_enabled` | `"1"` enables the LAN listener. Default off; started by the desktop shell (Settings LAN panel / boot) independent of `local_api.enabled`. |
 | `local_api.lan_bind` | Entered private-IP bind for the LAN listener (exact bind, fail-closed, no fallback). |
@@ -50,7 +51,9 @@ It has no Tauri dependency, so a headless binary can drive it.
   private bind (default port 3100), never a widened loopback. Store switch /
   secret rotation restart a running LAN listener onto the new served state;
   failure stops LAN with `last_error` set and surfaces, the switch/rotation
-  standing. Webhook delivery engine landed; daemon/UI wiring pending.
+  standing. The webhook delivery daemon (desktop-spawned, boot drain +
+  15 s poll) and Settings panel are live, so a stock install delivers
+  captured events while the app runs; nothing sends while it is closed.
 - **One store at a time.** The store id resolves on the global DB and the file is
   opened as a dedicated WAL connection to `store-{id}.sqlite` — the same file the
   scoped Tauri commands read, so a script sees what the register shows.

@@ -2651,7 +2651,7 @@
    "path": "docs/decisions/2026-12-29-adr88-local-api-lan-exposure.md",
    "class": "claims",
    "title": "ADR-88: Local API LAN exposure",
-   "lines": 564,
+   "lines": 569,
    "headings": [
     "ADR-88: Local API LAN exposure",
     "1. Context",
@@ -2749,7 +2749,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1463,
+   "lines": 1478,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2785,7 +2785,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "address against amplop answer any app audit auth bind both bound cannot carry cashier certificate client crates created days default delivery envelope error events every full grantable http images invalid jeda kasirmu lanjutkan legacy list listener live loopback memos missing must never opname panel pause penjualan plan port pos post produk rates reference refund refused register required resume retry retur revoked router sales scope scripts secret served settings signed sinkronisasi src stok store tenant toko topology v1 v7 view writes",
+   "keywords": "address against amplop answer any app audit auth bind both bound cannot carry cashier certificate class client crates created days default delivery envelope error events every full grantable http images invalid kasirmu legacy list listener live loopback memos missing must never opname panel penjualan plan port pos post produk rates reference refund refused register required retur revoked router sales scope scripts secret served settings signed sinkronisasi src stok store tenant toko topology v1 v7 view writes",
    "audited": "2026-12-09"
   },
   {
@@ -4265,7 +4265,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 2000,
+   "lines": 2003,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",

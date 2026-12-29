@@ -930,9 +930,10 @@ shown exactly once, stored only sealed, and never travels in
 backups, exports, or restores. Creating or enabling endpoints
 requires **Pro or above**, capped per store at **Pro 5,
 Premium/Enterprise 20** active endpoints (a commercial default the
-owner may still veto; pricing pages are not yet updated). On
-licence lapse endpoints pause, never delete, and resume inside
-their delivery window on re-upgrade. Rotating the install secret
+owner may still veto; pricing pages are not yet updated). Delivery pauses only when the licence verdict lapses past grace
+into the read-only `Expired` state — it continues through grace;
+endpoints are never deleted, capture and fan-out continue while
+paused, and delivery resumes inside the 7-day window on re-upgrade. Rotating the install secret
 does **not** rotate webhook secrets — unlike API keys, which it
 revokes; each endpoint has its own rotation, effective immediately
 with no dual-secret grace, so update the receiver first.
@@ -963,7 +964,11 @@ back through the scoped API.
 `sale.voided` data is `{"id","from_status"}`; `refund.created` is
 `{"id","sale_id","total_minor","currency","created_at"}`;
 `ping` has `entity_id` = endpoint id and
-`data: {"endpoint_id": "…"}`.
+`data: {"endpoint_id": "…"}`. `store_id` is the capture-time store
+stamp and can read `default` (the store database's local primary
+row) rather than the global store id the endpoint binds — do not
+route on it; the endpoint/secret that signed the delivery identifies
+the store.
 
 **Headers and signing.** `X-OZ-Event` (type), `X-OZ-Event-Id`
 (stable across attempts), `X-OZ-Delivery-Id` (per endpoint), and
@@ -988,8 +993,11 @@ capped at 1 h. `410 Gone` disables the endpoint immediately
 (audited) — only answer it when the subscription is truly over.
 Dead letters keep a stable-code error and can be manually
 requeued by an operator, opening a fresh 7-day window. Disable
-parks pending deliveries (no backfill for the disabled period);
-delete cancels them outright, including in-flight retries.
+parks pending deliveries (no backfill for the disabled period; an
+attempt already on the wire may still land); delete cancels pending
+and claimed deliveries outright — no new attempt starts after
+deletion, though an attempt already sent when you delete may still
+arrive, so receivers must keep deduping.
 
 **Destination classes.** Every endpoint is created in exactly one
 class. **Public HTTPS** (default): `https` only, every resolved
@@ -1142,19 +1150,26 @@ so keys must stay secret even though they are scoped and revocable.
    PEM from the panel and pair the client (next paragraph) before
    the first request.
 
-**Pairing: verify the self-signed certificate, never skip
-verification.** On first enable the app generates a self-signed
-certificate (five-year validity; subject alternative names are
-exactly the bind IP and `kasirmu.local` — no store or terminal
-identity). The panel shows its SHA-256 fingerprint grouped for
-visual comparison and offers the certificate PEM to copy or
-download. Transfer the PEM to the integration host and check it
+**Pairing: verify the anchor certificate, never skip
+verification.** On first enable the app generates a two-certificate
+identity (five-year validity, no store or terminal identity in
+either): a self-signed **anchor** signing one **leaf** whose subject
+alternative names are exactly the bind IP and `kasirmu.local`. The
+panel shows the **anchor's** SHA-256 fingerprint grouped for visual
+comparison and offers the **anchor PEM** to copy or download. The
+exported PEM is the trust anchor your client verifies the leaf
+against — it carries no SANs itself; hostname checking runs against
+the leaf the listener presents. An identity generated before the
+anchor/leaf shape existed still serves, but its exported PEM cannot
+act as a trust anchor and the recipes below will refuse it — rotate
+the certificate in Settings and re-pair; that is the remedy, not
+disabling verification. Transfer the PEM to the integration host and check it
 against the fingerprint shown in Settings **before** trusting it:
 
 ```bash
 openssl x509 -in kasirmu-lan.pem -noout -fingerprint -sha256
-# compare character-for-character with the fingerprint in Settings;
-# on any mismatch, stop — you do not have this register's certificate
+# compare character-for-character with the anchor fingerprint in Settings;
+# on any mismatch, stop — you do not have this register's anchor
 ```
 
 Then verify every request against that PEM (`curl --cacert`, an

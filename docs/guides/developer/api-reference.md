@@ -557,7 +557,7 @@ LAN mode (ADR-88), desktop-only IPC: status requires `settings:read`, the three 
 - **`local_api_lan_status_scoped`** [D] — Persisted intent, running state, bind/port, suggested bind (never auto-adopted), fingerprint/cert expiry (a status read never generates an identity), last start error, tier state/refusal.
 - **`local_api_lan_update_config_scoped`** [D] — Save `{enabled, bind, port}`: shape, then tier, then bind-test, validated before anything persists; starts/stops/restarts LAN only, rolling back to the previous listener on restart failure. Disabling emits `lan_disabled`.
 - **`local_api_lan_rotate_identity_scoped`** [D] — Rotate the TLS identity; restarts LAN if running with rollback to the previous certificate/listener. Emits `cert_rotated`.
-- **`local_api_lan_export_cert_scoped`** [D] — Export cert PEM + fingerprint for pairing; generates an identity only when a valid bind is stored; a corrupt identity refuses naming rotation.
+- **`local_api_lan_export_cert_scoped`** [D] — Export anchor cert PEM + anchor fingerprint for pairing (the leaf carrying the SANs is presented by the listener, never exported); generates an identity only when a valid bind is stored; a corrupt identity refuses naming rotation.
 
 ### `commands::local_api_webhooks` (9)
 

@@ -1176,7 +1176,10 @@ the inverted class.
 **2. Read the rung, not the column.** Three rungs, and the middle one is weaker
 than it sounds:
 
-- **`NOT-SHAPED`** → cleartext. Certain.
+- **`NOT-SHAPED`** → cleartext, unless it carries a `.<16-hex>.<payload>`
+  tail: that is a damaged envelope (corrupted brand/version segment),
+  the reader fails closed on it — re-save through the owning surface,
+  do not treat it as cleartext.
 - **`V2-SHAPED`** → sealed in envelope v2; the key-id names the derivation that
   wrote it. A malformed v2 value still fails closed on read — shape alone is not
   proof it authenticates.

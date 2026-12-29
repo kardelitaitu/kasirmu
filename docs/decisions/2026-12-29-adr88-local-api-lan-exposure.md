@@ -2,23 +2,28 @@
 num: 88
 area: api
 title: "ADR-88: Local API LAN exposure — a keys-only TLS listener beside loopback, never a widened loopback"
-status: ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 (LAN exposure) on 2026-12-29; the defaults in this record were presented to the owner without objection the same day; implementation landed through Slice 6 on 2026-12-29/30 — Slice 2 `MountSurface`/keys-only Lan surface/`lan_spec`, Slice 3 TLS identity with sealed key and fingerprint pairing, Slice 4 keys-only TLS listener, Slice 5 per-peer rate limiting, peer/surface audit and the 16-in-64 handshake cap, Slice 6 desktop lifecycle (boot auto-start independent of loopback, store-switch/secret-rotation restart), Settings LAN panel with fingerprint/PEM export and rotate re-pair confirm, and the per-request D10 tier gate; LAN mode is user-reachable and documented in EXTENDING §7.8 (Slice 8 docs landing), stays default-off; remaining is Slice 7 discovery (optional, not landed) and the rest of Slice 8 verification — slice sequence in §6
+status: ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 (LAN exposure) on 2026-12-29; the defaults in this record were presented to the owner without objection the same day; implementation landed through Slice 6 plus Slice 8 verification on 2026-12-29/30 — Slice 2 `MountSurface`/keys-only Lan surface/`lan_spec`, Slice 3 TLS identity with sealed key and fingerprint pairing, Slice 4 keys-only TLS listener, Slice 5 per-peer rate limiting, peer/surface audit and the 16-in-64 handshake cap, Slice 6 desktop lifecycle (boot auto-start independent of loopback, store-switch/secret-rotation restart), Settings LAN panel with fingerprint/PEM export and rotate re-pair confirm, and the per-request D10 tier gate; LAN mode is user-reachable and documented in EXTENDING §7.8 (Slice 8 docs landing), stays default-off; Slice 8 verification landed 2026-12-30 (`28928c227` anchor/leaf identity, `2c6500ed8` recipe E2E); remaining is Slice 7 discovery (optional, not landed) — slice sequence in §6
 ---
 
 # ADR-88: Local API LAN exposure
 
 **Status:** ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 on 2026-12-29 and the
 defaults recorded here were presented without objection. This record is that decision;
-implementation has landed through Slice 6 (2026-12-29/30: `MountSurface` and the
+implementation has landed through Slice 6 plus Slice 8 verification
+(2026-12-29/30: `MountSurface` and the
 keys-only Lan surface, TLS identity, the LAN listener, rate limiting and audit,
 then desktop lifecycle — boot auto-start independent of loopback, restart on
 served-store switch and secret rotation — the Settings LAN panel with
 fingerprint/PEM export and rotate re-pair confirm, and the per-request D10 tier
 gate). LAN mode is user-reachable from Settings, documented for integrators in
 EXTENDING §7.8 (the Slice 8 docs landing with this note), and stays default-off.
-Remaining: Slice 7 discovery (optional, separable, not landed — no mDNS
-advertiser exists yet) and the rest of Slice 8 verification (full end-to-end
-verification, wiki pages, coverage re-measure). Implemented refusals answer `429
+Slice 8 verification landed 2026-12-30: the identity is now a
+pathlen-0 self-signed anchor signing one leaf (exported PEM and
+fingerprint are the anchor's, the anchor key is never persisted, the
+leaf carries the bind/`kasirmu.local` SANs; legacy single-block rows
+still load/serve with rotation as the remedy), and the integrator
+recipes were run verbatim end to end. Remaining: Slice 7 discovery
+(optional, separable, not landed — no mDNS advertiser exists yet). Implemented refusals answer `429
 rate_limited` with `Retry-After` when shed and `403 lan_tier_required` below the
 D10 tier; failure summaries flush on a 15 s timer in the listener. One default is explicitly commercial and remains vetoable before it
 is built into UI copy or pricing pages: the tier split in D10.
@@ -277,7 +282,7 @@ read doors and non-exportable (`platform/core/src/settings/keys.rs:626` mechanis
 never travels in a `.kasirpkg`, a settings export or a peer sync. Restore wipes the key
 and certificate and regenerates on next enable — the ADR-87 D5 transplant rule applied
 to server identity: a restored install is a new server and must present a new
-fingerprint. Pairing is by SHA-256 fingerprint of the certificate DER, displayed in
+fingerprint. Pairing is by SHA-256 fingerprint of the anchor certificate DER (implementation note above; D3's single-certificate wording is superseded by the anchor/leaf shape), displayed in
 Settings grouped for visual comparison, plus an exportable certificate PEM (copy /
 download from the same panel; the certificate is public material). The worked recipes
 ship with the feature and verify properly: `curl --cacert kasirmu-lan.pem`,
