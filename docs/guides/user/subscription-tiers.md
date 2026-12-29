@@ -392,7 +392,7 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | Offline grace period | 7 days | 14 days | 14 days | 30 days | 60 days (contract overrides available) |
 | Enterprise services (dedicated hosting, ERP adaptors, account manager) | ✗ | ✗ | ✗ | ✗ | ✓ |
 
-Grace deadlines saturate at the maximum representable instant instead of overflowing: a licence expiring near the chrono maximum keeps a far-future grace deadline rather than panicking the status verdict, and the stored-offset spelling is preserved for every representable deadline.
+A trial deadline strictly governs with no post-trial grace: a non-Free trial whose `trial_ends_at` is absent, empty, or unparseable fails closed (expired state, Free effective tier, read-only POS) rather than falling back to contract expiry plus tier grace, including when `expires_at` is absent; the producer always emits the deadline, so this is corrupt-signed-data handling and the remedy is re-activation with a valid licence. Grace deadlines saturate at the maximum representable instant instead of overflowing: a licence expiring near the chrono maximum keeps a far-future grace deadline rather than panicking the status verdict, and the stored-offset spelling is preserved for every representable deadline.
 
 > Support is one queue for Free through Premium: messages are answered in the
 > order they arrive, usually within one business day, and no plan jumps the
