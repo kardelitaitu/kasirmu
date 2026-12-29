@@ -18713,3 +18713,16 @@ Filtering the dark set down to **statement-like** lines (`let`, `if`, `match`, a
 Measured: `commands/local_api.rs` 573/592 -> **578/592** (3 closed, 0 newly dark), `commands/local_api_webhooks.rs` 565/588 -> **567/588**; crate 10159 -> **10166** (83.22% -> 83.28%), denominators identical at 12207.
 
 **Trap banked:** webhook ENDPOINT rows live in the GLOBAL db (`create_webhook(&state.db, ..)`) while the audit row lives in the bound store db — a trigger installed beside the audit does not see the endpoint update. The restore trigger must also key on the PRIOR values (the seeded name), because the restore writes the old row back over the new one.
+### Round 371 — three reachable arms in the webhook surface, and a hang that was a second lock (2026-12-30)
+
+Continuing from round 370's residue list: the reachable dark lines outside the wall were enumerated by filtering llvm segments down to statement-like source lines, and `commands/local_api_webhooks.rs` carried two of them — the blank-target resolution and the unreadable-store skip — plus the loopback refusal list's bound-port divergence.
+
+**Three cases** (`64fc9362c`, 17 -> 20 tests in the module):
+
+* `a_blank_store_target_resolves_the_primary_store` — create with `"   "` and list with `""` both resolve to `local_api::primary_store_id` (the `locations.is_primary` row), and the created endpoint answers under that id.
+* `requeue_skips_a_store_whose_database_cannot_be_opened` — store-b's database path is occupied by a **directory**, so the requeue scan's `open_store` fails; the delivery in store-1 still requeues (`pending`, attempts reset) and the failure is only logged.
+* `own_ports_carries_a_bound_port_that_diverged_from_the_setting` — with no listeners `own_ports` is exactly the two configured ports; a loopback API bound on port 0 answers a port the setting does not name, and the refusal list must then carry three entries.
+
+Measured on a same-filter pair (`-- 'local_api_webhooks'`, `clean --profraw-only` before each run): `commands/local_api_webhooks.rs` **567/588 = 96.43% -> 573/588 = 97.45%** (+6, zero newly dark).
+
+**Trap banked — a hang that looked like a slow build.** The first run of the trio sat silent for six minutes with the output piped to `tail`, so it read as "still compiling". It was a **deadlock in the test itself**: two `state.db.lock().await` guards in ONE `vec![]` expression — temporaries live to the end of the statement, so the second `lock()` waited on the first forever. `tokio::sync::Mutex` is not reentrant, and no timeout exists, so the only signal was the missing output. Fix: take the guard once in a block and bind the two values. When a suite goes silent, check for a second lock on the same mutex before assuming the build is slow (and never pipe a probe through `tail` if you need to tell hang from compile).
