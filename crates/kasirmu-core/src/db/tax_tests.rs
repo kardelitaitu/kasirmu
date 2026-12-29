@@ -2431,3 +2431,64 @@ fn get_default_tax_rate_ignores_scoped_tier_defaults() {
         .unwrap();
     assert_eq!(resolved.id, "r-loc");
 }
+
+/// The legacy `update_tax_rate` writer cannot author scope, but the
+/// row it updates may already carry one (scoped authoring, sync pull).
+/// Its default claim must clear the tier that row belongs to — the
+/// scoped twin's rule — never the tenant-global tier: re-pricing a
+/// location default through this door used to un-default the global
+/// row, so every unscoped sale lost its tax rate, and a location peer
+/// claiming the tier hit the per-tier unique index instead of taking
+/// the flag from its peer.
+#[test]
+fn update_tax_rate_default_claim_clears_only_the_rows_own_tier() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_topology(&conn, "ent-a", "loc-a");
+    let global = s.create_tax_rate("Global VAT", 1000, true, false).unwrap();
+    insert_scoped_rate(
+        &conn,
+        "r-loc",
+        "Location rate",
+        1100,
+        true,
+        None,
+        Some("loc-a"),
+        None,
+        None,
+    );
+    insert_scoped_rate(
+        &conn,
+        "r-loc-peer",
+        "Location peer",
+        1200,
+        false,
+        None,
+        Some("loc-a"),
+        None,
+        None,
+    );
+
+    // Re-price the sitting location default, flag claimed again.
+    s.update_tax_rate("r-loc", "Location rate", 1150, true, false)
+        .unwrap();
+    let default = s
+        .get_default_tax_rate()
+        .unwrap()
+        .expect("global default must survive a location-tier update");
+    assert_eq!(default.id, global.id);
+    assert!(s.get_tax_rate("r-loc").unwrap().unwrap().is_default);
+
+    // A peer in the same tier claiming the flag takes it from the
+    // sitting location default, still leaving the global row alone.
+    s.update_tax_rate("r-loc-peer", "Location peer", 1200, true, false)
+        .unwrap();
+    assert!(!s.get_tax_rate("r-loc").unwrap().unwrap().is_default);
+    assert!(s.get_tax_rate("r-loc-peer").unwrap().unwrap().is_default);
+    assert_eq!(s.get_default_tax_rate().unwrap().unwrap().id, global.id);
+    let resolved = s
+        .resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2026-09-08")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.id, "r-loc-peer");
+}

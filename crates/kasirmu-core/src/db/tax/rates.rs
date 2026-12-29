@@ -196,13 +196,16 @@ impl Store<'_> {
         // with a stale default flag.
         let tx = self.conn.unchecked_transaction()?;
         if is_default {
-            // This writer cannot produce a scoped row, so the tier it belongs to
-            // is always the tenant-global one. Clearing table-wide — what this
-            // statement used to do — let a new global default silently
-            // un-default every entity and location tier; the predicate below is
-            // the global arm of clear_tier_default, which is the rule the
-            // per-tier indexes state.
-            Self::clear_tier_default(&tx, &TaxRateScope::Global)?;
+            // This writer cannot author scope, but the stored row may
+            // carry one (scoped authoring, sync pull) and the UPDATE
+            // preserves it, so the claim clears that row's own tier —
+            // the scoped twin's rule — never unconditionally the global
+            // tier, whose default this door used to wipe when a location
+            // default was re-priced. Missing/archived clears nothing;
+            // the UPDATE then reports NotFound and rolls back.
+            if let Some(scope) = Store::new(&tx).tax_rate_scope(id)? {
+                Self::clear_tier_default(&tx, &scope)?;
+            }
         }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
