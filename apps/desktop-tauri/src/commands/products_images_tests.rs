@@ -145,3 +145,17 @@ async fn both_reachable_doors_gate_on_products_permissions() {
     let ghost = products_list_images_scoped("ghost".into(), "prod-1".into(), app.state()).await;
     assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
 }
+
+#[test]
+fn set_image_media_root_refuses_when_cache_dir_unresolved() {
+    // The door itself needs a concrete AppHandle, so pin its one shell-side
+    // gate directly: no media root, no ingest — and the exact error text the
+    // original pipeline reported, not a substitute path or a silent default.
+    let err = require_media_root(None).unwrap_err();
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg == "resolving app cache dir: media root unavailable"),
+        "{err:?}"
+    );
+    let root = PathBuf::from("/cache/kasirmu");
+    assert_eq!(require_media_root(Some(root.clone())).unwrap(), root);
+}
