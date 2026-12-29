@@ -81,6 +81,10 @@ mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
 # Pure-Rust; unconditional because percentage_parse exercises the serde
 # range-check boundary (previously only pulled in via kasirmu-core-fuzz).
 serde_json = "1"
+# Direct dep for money_parse: its serde oracle reads raw JSON object
+# fields through serde::de::MapAccess (duplicate/escaped keys visible),
+# which needs the serde traits, not just serde_json.
+serde = "1"
 # Must match the root workspace pin (toml = "1.1"): manifest_parse
 # claims to run the loader path, and the loader parses plugin.toml
 # with kasirmu-plugin's toml 1.x. Pinning 0.8 here fuzzed a parser

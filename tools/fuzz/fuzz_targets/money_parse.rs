@@ -11,10 +11,24 @@
 //! uppercase, Display/serde round-trip, exponent table), cross-currency
 //! combination must refuse, and `format_minor` output must parse back to
 //! the exact minor units for exponents 0, 2, and 3.
+//!
+//! Residual gaps closed 2026-12-29 (second strengthening): the refund
+//! claim ceiling (`refund_line_claim_ceiling`, the split-refund
+//! money-creation bound) was not exercised at all; `negate`/`abs`, the
+//! `Default` stand-in, and the `MAX_MINOR_UNITS` value itself were
+//! unpinned; `format_minor` was only checked by parsing back, which
+//! accepts non-canonical renderings (leading zeros); and serde was
+//! only round-tripped on valid values, so a deserializer accepting a
+//! wrong value (float/overflow `minor_units`, escaped or digit-bearing
+//! currency strings) would have passed. All are now checked exactly,
+//! serde in both directions against an independent `serde_json::Value`
+//! reading of the input.
 
 #![no_main]
 
-use foundation::money::{Currency, MAX_MINOR_UNITS, Money, format_minor, minor_within_ceiling};
+use foundation::money::{
+    Currency, MAX_MINOR_UNITS, Money, format_minor, minor_within_ceiling, refund_line_claim_ceiling,
+};
 use libfuzzer_sys::fuzz_target;
 
 /// The exact `i64` value of an `i128` reference result, or `None` when it
@@ -77,6 +91,115 @@ fn parse_formatted(s: &str, exp: u32) -> i128 {
     sign * (major * scale + frac)
 }
 
+/// The canonical `format_minor` rendering, reconstructed independently:
+/// sign, integer part with no leading zeros (a lone `0` below one major
+/// unit), and exactly `exp` zero-padded fraction digits. Parsing back
+/// alone would accept `00.05`; this pins the exact string.
+fn expected_format(minor: i64, exp: u32) -> String {
+    let sign = if minor < 0 { "-" } else { "" };
+    let magnitude = minor.unsigned_abs();
+    if exp == 0 {
+        return format!("{sign}{magnitude}");
+    }
+    let scale = 10u64.pow(exp);
+    format!(
+        "{sign}{}.{:0width$}",
+        magnitude / scale,
+        magnitude % scale,
+        width = exp as usize
+    )
+}
+
+/// Assert `refund_line_claim_ceiling` meets its documented contract
+/// exactly, over the full `i64` domain: the tighter of the per-refund
+/// pro-rata share plus one tolerance unit and the cumulative remainder
+/// `booked + 1 - prior_claimed`, with a negative booked value
+/// conserving against zero and a non-positive `sold_qty` floored to 1
+/// (defensive; callers gate quantities, the ceiling must still never
+/// mint). Also: neither arm may be exceeded, and the ceiling never
+/// rises as prior claims grow.
+fn assert_refund_ceiling(booked: i64, sold_qty: i64, refund_qty: i64, prior_claimed: i64) {
+    let per_refund =
+        (i128::from(booked) * i128::from(refund_qty) / i128::from(sold_qty.max(1))).max(0) + 1;
+    let cumulative = i128::from(booked.max(0)) + 1 - i128::from(prior_claimed);
+    let ceiling = refund_line_claim_ceiling(booked, sold_qty, refund_qty, prior_claimed);
+    assert_eq!(
+        ceiling,
+        per_refund.min(cumulative),
+        "refund ceiling({booked}, {sold_qty}, {refund_qty}, {prior_claimed}): tighter arm wins"
+    );
+    assert!(
+        ceiling <= per_refund,
+        "refund ceiling exceeds per-refund arm: {ceiling} > {per_refund}"
+    );
+    assert!(
+        ceiling <= cumulative,
+        "refund ceiling exceeds cumulative arm: {ceiling} > {cumulative}"
+    );
+    if let Some(prior_plus_one) = prior_claimed.checked_add(1) {
+        let later = refund_line_claim_ceiling(booked, sold_qty, refund_qty, prior_plus_one);
+        assert!(
+            later <= ceiling,
+            "refund ceiling rose with prior claims: {ceiling} -> {later}"
+        );
+        assert!(
+            later >= ceiling - 1,
+            "refund ceiling fell by more than the prior growth: {ceiling} -> {later}"
+        );
+    }
+}
+
+/// Raw field census of a JSON object, read through `MapAccess` so
+/// duplicate and escape-encoded keys stay visible — a `serde_json::Value`
+/// collapses duplicates, which would make the oracle demand acceptance
+/// of `{"minor_units":5,"minor_units":6,...}` that the derive rightly
+/// refuses. Values are kept as `Value` for independent type checking.
+#[derive(Default)]
+struct MoneyFields {
+    minor_units: Option<serde_json::Value>,
+    minor_count: usize,
+    currency: Option<serde_json::Value>,
+    currency_count: usize,
+    unknown_count: usize,
+}
+
+impl<'de> serde::Deserialize<'de> for MoneyFields {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = MoneyFields;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A>(self, mut access: A) -> Result<MoneyFields, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut fields = MoneyFields::default();
+                while let Some(key) = access.next_key::<String>()? {
+                    let value = access.next_value::<serde_json::Value>()?;
+                    match key.as_str() {
+                        "minor_units" => {
+                            fields.minor_count += 1;
+                            fields.minor_units = Some(value);
+                        }
+                        "currency" => {
+                            fields.currency_count += 1;
+                            fields.currency = Some(value);
+                        }
+                        _ => fields.unknown_count += 1,
+                    }
+                }
+                Ok(fields)
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     if let Ok(s) = std::str::from_utf8(data) {
         // ── Currency parsing: accepted iff 3 ASCII letters ────
@@ -131,6 +254,101 @@ fuzz_target!(|data: &[u8]| {
             Err(_) => {
                 assert!(!well_formed, "rejected a well-formed currency code: {s:?}");
             }
+        }
+
+        // ── Serde, both ways, against an independent Value reading ──
+        // Currency: accepted iff the input is a JSON string (escapes
+        // decoded, so "\u0055SD" is USD) of exactly three ASCII
+        // letters, normalised to uppercase. Money: a missing or
+        // wrongly-typed known field must refuse (float or overflowing
+        // `minor_units`, digit-bearing currency), an accepted value
+        // must carry exactly the fields the input named, and a clean
+        // two-field object must be accepted with those exact values.
+        // Unknown fields are deliberately not pinned either way
+        // (forward-compatibility is a wire-policy choice); only the
+        // known fields' exactness and refusal are asserted.
+        let value: Option<serde_json::Value> = serde_json::from_str(s).ok();
+        let json_currency: Option<Currency> = match &value {
+            Some(serde_json::Value::String(text))
+                if text.len() == 3 && text.bytes().all(|b| b.is_ascii_alphabetic()) =>
+            {
+                let upper: Vec<u8> = text.bytes().map(|b| b.to_ascii_uppercase()).collect();
+                Some(Currency([upper[0], upper[1], upper[2]]))
+            }
+            _ => None,
+        };
+        assert_eq!(
+            serde_json::from_str::<Currency>(s).ok(),
+            json_currency,
+            "currency serde must accept exactly a 3-letter JSON string: {s:?}"
+        );
+
+        let fields: Option<MoneyFields> = serde_json::from_str(s).ok();
+        let field_minor: Option<i64> = fields
+            .as_ref()
+            .and_then(|f| f.minor_units.as_ref())
+            .and_then(serde_json::Value::as_i64);
+        let field_currency: Option<Currency> =
+            match fields.as_ref().and_then(|f| f.currency.as_ref()) {
+                Some(serde_json::Value::String(text))
+                    if text.len() == 3 && text.bytes().all(|b| b.is_ascii_alphabetic()) =>
+                {
+                    let upper: Vec<u8> = text.bytes().map(|b| b.to_ascii_uppercase()).collect();
+                    Some(Currency([upper[0], upper[1], upper[2]]))
+                }
+                _ => None,
+            };
+        // Exactly the two known fields, once each, both valid:
+        // acceptance with those exact values is mandatory.
+        let clean_object = fields
+            .as_ref()
+            .is_some_and(|f| f.minor_count == 1 && f.currency_count == 1 && f.unknown_count == 0);
+        match serde_json::from_str::<Money>(s) {
+            Ok(money) => {
+                assert_eq!(
+                    Some(money.minor_units),
+                    field_minor,
+                    "accepted money must carry the named minor_units: {s:?}"
+                );
+                assert_eq!(
+                    Some(money.currency),
+                    field_currency,
+                    "accepted money must carry the named currency: {s:?}"
+                );
+                // Re-serialisation reparses to the same value.
+                let json = serde_json::to_string(&money).expect("money serialises");
+                assert_eq!(
+                    serde_json::from_str::<Money>(&json).ok(),
+                    Some(money),
+                    "money serde must round-trip: {json}"
+                );
+            }
+            Err(_) => {
+                assert!(
+                    !(clean_object && field_minor.is_some() && field_currency.is_some()),
+                    "rejected a clean money object: {s:?}"
+                );
+            }
+        }
+        // Missing, duplicated, or invalid known fields refuse even
+        // when unknown fields are present — tolerance never rescues
+        // bad money, and a duplicated amount is never last-one-wins.
+        if fields.as_ref().is_some_and(|f| {
+            f.minor_count != 1
+                || f.currency_count != 1
+                || field_minor.is_none()
+                || field_currency.is_none()
+        }) {
+            assert!(
+                serde_json::from_str::<Money>(s).is_err(),
+                "money with missing/duplicate/invalid known field must refuse: {s:?}"
+            );
+        }
+        if value.is_none() {
+            assert!(
+                serde_json::from_str::<Money>(s).is_err(),
+                "non-JSON money must refuse: {s:?}"
+            );
         }
     }
 
@@ -209,6 +427,24 @@ fuzz_target!(|data: &[u8]| {
         assert_exact(ma.checked_abs(), a128.abs(), usd, "checked_abs");
         assert_eq!(ma.is_zero(), a == 0, "is_zero");
 
+        // Unchecked negate/abs agree exactly with the checked forms
+        // wherever those succeed (only i64::MIN is excluded — there
+        // they panic by documented design, so the harness must not
+        // call them).
+        if a != i64::MIN {
+            assert_eq!(ma.negate(), ma.checked_negate().expect("non-MIN negates"));
+            assert_eq!(ma.abs(), ma.checked_abs().expect("non-MIN abs"));
+            assert_eq!(ma.negate().negate(), ma, "negate is an involution");
+            assert!(ma.abs().minor_units >= 0, "abs is non-negative");
+        }
+
+        // The serde-default stand-in is exactly zero USD, and the
+        // ingest ceiling value itself is pinned: an accidental edit
+        // to MAX_MINOR_UNITS must fail here, not silently re-policy
+        // every ingest boundary that reads it.
+        assert_eq!(Money::default(), Money::zero(usd), "Default is zero USD");
+        assert_eq!(MAX_MINOR_UNITS, 1_000_000_000_000, "ceiling value pinned");
+
         // Ingest ceiling: accepted iff |a| <= MAX_MINOR_UNITS, MIN included.
         let within = a128.abs() <= i128::from(MAX_MINOR_UNITS);
         assert_eq!(minor_within_ceiling(a), within, "minor_within_ceiling");
@@ -242,6 +478,43 @@ fuzz_target!(|data: &[u8]| {
                 a < 0,
                 "format_minor sign for {a} {code}: {rendered:?}"
             );
+            // Exact canonical rendering, not just parse-back: no
+            // leading zeros, fraction zero-padded to the exponent.
+            assert_eq!(
+                rendered,
+                expected_format(a, exp),
+                "format_minor({a}, {code}) must render canonically"
+            );
         }
+
+        // ── Refund claim ceiling over derived combinations ───────
+        // Full-range booked/prior from the pair, quantities folded
+        // into a small range so the pro-rata arm binds often; plus
+        // the full-refund and exhausted-sequence corners exactly.
+        let sold_qty = i64::try_from(b.unsigned_abs() % 50).expect("small") + 1;
+        let refund_qty = i64::try_from(a.unsigned_abs() % 50).expect("small") + 1;
+        assert_refund_ceiling(a, sold_qty, refund_qty, b);
+        assert_refund_ceiling(a, sold_qty, refund_qty, b % 1_000);
+        assert_eq!(
+            refund_line_claim_ceiling(a, sold_qty, sold_qty, 0),
+            i128::from(a.max(0)) + 1,
+            "full first refund ceilings at booked + 1 exactly"
+        );
+        if let Some(exhausted_prior) = a.max(0).checked_add(1) {
+            assert!(
+                refund_line_claim_ceiling(a, sold_qty, refund_qty, exhausted_prior) <= 0,
+                "exhausted sequence must refuse positive claims"
+            );
+        }
+    }
+
+    // ── Refund claim ceiling over four raw words ─────────────────
+    // The full i64 domain jointly: corrupt quantities (zero/negative
+    // sold, refund above sold), negative booked/prior, and the
+    // extremes where an i64 product would wrap.
+    if data.len() >= 32 {
+        let word =
+            |i: usize| i64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().expect("8 bytes"));
+        assert_refund_ceiling(word(0), word(1), word(2), word(3));
     }
 });
