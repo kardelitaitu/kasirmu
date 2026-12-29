@@ -25,7 +25,7 @@ use crate::error::CoreError;
 use crate::money::Currency;
 use crate::{Money, Product, ProductVariant, Sku};
 
-use super::{Store, row_to_product};
+use super::{Store, exact_stored_is_active, row_to_product};
 
 // F-011 split: cohesive impl-Store groups moved to sibling part files;
 // child-module wiring below keeps every downstream path unchanged.
@@ -111,15 +111,16 @@ impl ProductWithDetails {
     }
 }
 
-fn row_to_product_with_details(row: &rusqlite::Row) -> rusqlite::Result<ProductWithDetails> {
-    let product = row_to_product(row)?;
-    Ok(ProductWithDetails {
+fn row_to_product_with_details(row: &rusqlite::Row) -> rusqlite::Result<(ProductWithDetails, i64)> {
+    let (product, is_active) = row_to_product(row)?;
+    let details = ProductWithDetails {
         product,
         category_name: row.get("category_name")?,
         stock_qty: row.get("stock_qty")?,
         popularity_score: row.get("popularity_score")?,
         images: Vec::new(), // populated by the list/get loaders
-    })
+    };
+    Ok((details, is_active))
 }
 
 /// An immutable row in the stock movements delta ledger (ADR #6).
@@ -285,7 +286,7 @@ impl Store<'_> {
              ORDER BY sort_order ASC, name ASC",
         )?;
         let rows = stmt.query_map(params![parent_sku], Self::row_to_product_variant)?;
-        rows.map(|r| Ok(r?)).collect()
+        rows.map(|r| exact_stored_is_active(r?)).collect()
     }
 
     /// Get a single variant by its own SKU.
@@ -297,7 +298,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![sku], Self::row_to_product_variant);
         match result {
-            Ok(v) => Ok(Some(v)),
+            Ok(v) => Ok(Some(exact_stored_is_active(v)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -416,12 +417,10 @@ impl Store<'_> {
             "INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency, barcode,
                                            sort_order, is_active, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                variant.id, variant.parent_sku, variant.name, variant.sku,
-                price_minor, currency_str, variant.barcode.as_ref().map(foundation::Barcode::as_str),
-                variant.sort_order, i64::from(variant.is_active),
-                variant.created_at, variant.updated_at,
-            ],
+            params![variant.id, variant.parent_sku, variant.name, variant.sku, price_minor,
+                currency_str, variant.barcode.as_ref().map(foundation::Barcode::as_str),
+                variant.sort_order, i64::from(variant.is_active), variant.created_at,
+                variant.updated_at],
         );
         match result {
             Err(rusqlite::Error::SqliteFailure(e, _))
@@ -565,7 +564,9 @@ impl Store<'_> {
         Ok(())
     }
 
-    fn row_to_product_variant(row: &rusqlite::Row) -> rusqlite::Result<ProductVariant> {
+    /// Map a variant row plus its raw `is_active` for
+    /// [`exact_stored_is_active`].
+    fn row_to_product_variant(row: &rusqlite::Row) -> rusqlite::Result<(ProductVariant, i64)> {
         let price_minor: Option<i64> = row.get("price_minor")?;
         let currency_str: Option<String> = row.get("currency")?;
         let price = match (price_minor, currency_str) {
@@ -618,7 +619,8 @@ impl Store<'_> {
             None => None,
         };
 
-        Ok(ProductVariant {
+        let is_active: i64 = row.get("is_active")?;
+        let variant = ProductVariant {
             id: row.get("id")?,
             parent_sku: row.get("parent_sku")?,
             name: row.get("name")?,
@@ -626,10 +628,11 @@ impl Store<'_> {
             price,
             barcode,
             sort_order: row.get("sort_order")?,
-            is_active: row.get::<_, i64>("is_active")? != 0,
+            is_active: is_active == 1,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
-        })
+        };
+        Ok((variant, is_active))
     }
 }
 

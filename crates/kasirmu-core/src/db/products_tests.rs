@@ -4082,3 +4082,67 @@ fn money_ceiling_product_price_above_ceiling_refused_boundary_accepted() {
     )
     .unwrap();
 }
+
+/// A stored variant `is_active` outside {0, 1} must refuse on both
+/// projection doors, never read as sellable: the column has no schema
+/// CHECK, so a legacy/imported/sync-mirrored 2 / -1 row used to project
+/// as `is_active: true` through `row_to_product_variant`'s `!= 0`.
+#[test]
+fn non_boolean_variant_is_active_refuses_on_projection_doors() {
+    let conn = fresh();
+    seed_product_variant_parent(&conn);
+    let s = store(&conn);
+    s.create_product_variant(&ProductVariant {
+        id: uuid::Uuid::now_v7().to_string(),
+        parent_sku: "PARENT-001".into(),
+        name: "Small".into(),
+        sku: "PARENT-001-SMALL".into(),
+        price: Some(price(800)),
+        barcode: None,
+        sort_order: 1,
+        is_active: true,
+        created_at: "2025-01-01T00:00:00.000Z".into(),
+        updated_at: "2025-01-01T00:00:00.000Z".into(),
+    })
+    .unwrap();
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE product_variants SET is_active = ?1 WHERE sku = 'PARENT-001-SMALL'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = s.list_product_variants("PARENT-001").unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} list must refuse, got {err:?}"
+        );
+        let err = s.get_product_variant("PARENT-001-SMALL").unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} get must refuse, got {err:?}"
+        );
+        let stored: i64 = conn
+            .query_row(
+                "SELECT is_active FROM product_variants WHERE sku = 'PARENT-001-SMALL'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad, "refusal must not rewrite the row");
+    }
+    // Exact booleans still project, both ways.
+    for (stored, active) in [(1_i64, true), (0, false)] {
+        conn.execute(
+            "UPDATE product_variants SET is_active = ?1 WHERE sku = 'PARENT-001-SMALL'",
+            rusqlite::params![stored],
+        )
+        .unwrap();
+        assert_eq!(
+            s.get_product_variant("PARENT-001-SMALL")
+                .unwrap()
+                .unwrap()
+                .is_active,
+            active
+        );
+    }
+}

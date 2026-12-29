@@ -661,9 +661,22 @@ pub(crate) fn row_currency(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::C
     })
 }
 
-/// Build a [`crate::Product`] from a `rusqlite::Row`. All `products` columns
+/// Exact booleans only: no schema CHECK on `is_active`, so a stored value
+/// outside {0, 1} is legacy/imported/mirrored material — refuse it here
+/// instead of reporting a 2 / -1 row as active and sellable.
+pub(crate) fn exact_stored_is_active<T>((value, is_active): (T, i64)) -> Result<T, CoreError> {
+    matches!(is_active, 0 | 1)
+        .then_some(value)
+        .ok_or_else(|| CoreError::Validation {
+            field: "is_active",
+            message: format!("0 or 1, got {is_active}"),
+        })
+}
+
+/// Build a [`crate::Product`] from a `rusqlite::Row`, plus its raw
+/// `is_active` for [`exact_stored_is_active`]. All `products` columns
 /// must be present in the result set.
-pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<crate::Product> {
+pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<(crate::Product, i64)> {
     let sku_str: String = row.get("sku")?;
     let cur_str: String = row.get("currency")?;
     let barcode_raw: Option<String> = row.get("barcode")?;
@@ -679,7 +692,8 @@ pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<crate::Pro
         &sku_str,
         "db::row_to_product",
     );
-    Ok(crate::Product {
+    let is_active: i64 = row.get("is_active")?;
+    let product = crate::Product {
         id: row.get("id")?,
         sku: crate::Sku::new(sku_str),
         name: row.get("name")?,
@@ -715,10 +729,11 @@ pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<crate::Pro
         rack_location: row.get("rack_location")?,
         notes: row.get("notes")?,
         unit: row.get("unit")?,
-        is_active: row.get::<_, i64>("is_active")? != 0,
+        is_active: is_active == 1,
         default_supplier_id: row.get("default_supplier_id")?,
         image_hash: row.get("image_hash")?,
-    })
+    };
+    Ok((product, is_active))
 }
 
 #[cfg(test)]
