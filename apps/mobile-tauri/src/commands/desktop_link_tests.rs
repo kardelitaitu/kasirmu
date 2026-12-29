@@ -471,4 +471,70 @@ mod doors {
             .expect("count stored credential");
         assert_eq!(stored, 0, "a malformed claim stores no credential");
     }
+
+    #[tokio::test]
+    async fn an_unrecognised_poll_status_is_refused_and_stores_nothing() {
+        // The wire vocabulary is exactly "pending" | "claimed": the
+        // server maps its internal "claiming" to "pending" and answers
+        // an expired session with 404, never a third status. The wizard
+        // acts only on exact "claimed" and keeps polling otherwise, so
+        // passing an unknown, padded, or case-variant status through
+        // would strand pairing until local expiry -- and a padded
+        // "claimed " would have its terminal secret redacted without
+        // ever being stored. Refuse, without echoing the refused
+        // status (it is server-supplied junk), and store nothing.
+        let _guard = env_lock().await;
+        let claimed_body = |status: &str| {
+            format!(
+                r#"{{"status":"{status}","tenant_id":"tenant-99","email":"owner@kasir.mu","terminal":{{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}}}"#
+            )
+        };
+        let (origin, server) = multi_shot_server(vec![
+            ("HTTP/1.1 200 OK", claimed_body("expired")),
+            ("HTTP/1.1 200 OK", claimed_body("claimed ")),
+            ("HTTP/1.1 200 OK", claimed_body("Claimed")),
+        ]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let mut replies = Vec::new();
+        for _ in 0..3 {
+            replies.push(poll_device_pairing("token-xyz".into(), state.clone()).await);
+        }
+        let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+
+        for (label, reply) in [
+            ("unknown", &replies[0]),
+            ("padded", &replies[1]),
+            ("case-variant", &replies[2]),
+        ] {
+            let err = reply.as_ref().expect_err(label);
+            assert!(
+                matches!(err, AppError::Internal(msg)
+                    if !msg.contains("expired") && !msg.contains("laimed")),
+                "{label}: refused status must not be echoed: {err:?}"
+            );
+        }
+        let stored: i64 = state
+            .db
+            .lock()
+            .await
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'sync_terminal_id'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count stored credential");
+        assert_eq!(stored, 0, "an unrecognised status stores no credential");
+    }
 }

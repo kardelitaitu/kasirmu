@@ -197,6 +197,18 @@ pub async fn poll_device_pairing(
     let mut resp = kasirmu_core::desktop_link::poll_device_pairing(&base_url, &poll_token)
         .await
         .map_err(AppError::from)?;
+    // The wire vocabulary is exactly "pending" | "claimed" (the
+    // server maps its internal "claiming" to "pending" and answers
+    // expiry with 404). Anything else -- unknown, padded, or a case
+    // variant -- is malformed: passing it through would strand the
+    // wizard polling (it acts only on exact "claimed") and redact a
+    // terminal secret that was never stored. Refuse without echoing
+    // the server-supplied status.
+    if !matches!(resp.status.as_str(), "pending" | "claimed") {
+        return Err(AppError::Internal(
+            "pairing poll returned an unrecognised status".into(),
+        ));
+    }
     // The server publishes "claimed" only once the tenant and the
     // terminal payload are attached (a claim still registering its
     // terminal polls as "pending"), so a claimed reply missing either
