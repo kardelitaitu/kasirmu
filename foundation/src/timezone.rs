@@ -294,6 +294,27 @@ fn parse_fixed_offset(raw: &str) -> Option<String> {
     Some(raw.to_string())
 }
 
+/// `instant + days`, saturating at chrono's representable bounds
+/// instead of overflowing.
+///
+/// The plain `instant + Duration::days(..)` panics on overflow
+/// (LICENCE-GRACE-ADD-OVERFLOW-01: a grace deadline computed from a
+/// max-adjacent licence expiry). Saturation is the honest answer
+/// for a deadline: no representable `now` can pass
+/// [`DateTime::<Utc>::MAX_UTC`], so a far-future expiry stays within
+/// its window rather than wrapping into the past or bricking the
+/// verdict. Negative `days` saturates at [`DateTime::<Utc>::MIN_UTC`]
+/// symmetrically.
+pub fn saturating_add_days(instant: DateTime<Utc>, days: i64) -> DateTime<Utc> {
+    instant
+        .checked_add_signed(chrono::Duration::days(days))
+        .unwrap_or(if days >= 0 {
+            DateTime::<Utc>::MAX_UTC
+        } else {
+            DateTime::<Utc>::MIN_UTC
+        })
+}
+
 #[cfg(test)]
 #[path = "timezone_tests.rs"]
 mod tests;

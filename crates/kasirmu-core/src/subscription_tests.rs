@@ -577,6 +577,43 @@ fn lifecycle_state_past_grace_is_expired() {
     );
 }
 
+/// LICENCE-GRACE-ADD-OVERFLOW-01: the largest expiry this string door
+/// can spell (9999-12-31; RFC3339 parsing caps the year there, an
+/// offset reaching into 10000) must keep the row within grace and in
+/// Grace after expiry — never panic, wrap to the past, or lock the
+/// register. Chrono's internal range runs to year 262142, so the
+/// grace add cannot overflow from a parsed string today; the
+/// saturating arithmetic in the production code keeps that true if
+/// the door ever widens.
+#[test]
+fn grace_arithmetic_at_max_spellable_expiry_never_panics() {
+    let sub = state_sub(
+        SubscriptionTier::Plus,
+        "active",
+        Some("9999-12-31T00:00:00Z".into()),
+    );
+    let parse = |ts: &str| {
+        chrono::DateTime::parse_from_rfc3339(ts)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    assert!(
+        sub.is_within_grace_period_at(parse("2026-12-29T00:00:00Z")),
+        "a far-future expiry is within grace, not a panic"
+    );
+    let after_expiry = parse("9999-12-31T12:00:00Z");
+    assert!(sub.is_within_grace_period_at(after_expiry));
+    assert_eq!(
+        sub.lifecycle_state_at(after_expiry),
+        SubscriptionLifecycleState::Grace,
+        "past a max-spellable expiry the grace deadline keeps Grace"
+    );
+    assert!(
+        !sub.pos_read_only_at(after_expiry),
+        "a far-future grace deadline must not lock the register"
+    );
+}
+
 #[test]
 fn lifecycle_state_free_is_active_even_past_expiry() {
     // Mirrors is_within_grace_period: Free never downgrades.

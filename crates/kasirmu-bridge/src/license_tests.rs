@@ -498,6 +498,26 @@ fn grace_deadline_fails_closed_on_unknown_tiers() {
     assert_eq!(grace_deadline_for("mystery-tier", expiry), want);
 }
 
+/// LICENCE-GRACE-ADD-OVERFLOW-01 twin: the license-status verdict
+/// computes the same deadline, so a max-adjacent expiry must saturate
+/// at chrono's maximum instead of panicking the status check.
+#[test]
+fn grace_deadline_saturates_at_chrono_max_instead_of_panicking() {
+    // Directly at chrono's maximum: the string doors cannot spell
+    // this (RFC3339 parsing caps the year at 9999, +offset into
+    // 10000), but this pub fn takes a DateTime, so its arithmetic
+    // must not panic for any representable input.
+    // 30 days short of the maximum, inside Enterprise's 60-day
+    // window: saturation must land ON the maximum, not fall back
+    // to the expiry itself.
+    let expiry = DateTime::<Utc>::MAX_UTC - chrono::Duration::days(30);
+    assert_eq!(
+        grace_deadline_for("enterprise", expiry),
+        DateTime::<Utc>::MAX_UTC,
+        "an unrepresentable grace deadline saturates, never panics or wraps"
+    );
+}
+
 /// THE DECIDING TEST FOR THE CLEARTEXT-COPY FIX: after a subscription is
 /// persisted the way both license lanes do it, `tenant_subscription.api_key`
 /// must still hold its empty default and must not equal the plaintext key,
