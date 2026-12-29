@@ -146,18 +146,28 @@ export default function LocalApiLanPanel({
     return () => clearInterval(timer);
   }, [status, refresh]);
 
-  const save = async (enabled: boolean, preserveBind = false) => {
+  // discoveryEnabled null = keep the persisted discovery toggle
+  // (every LAN save); a boolean is the discovery toggle itself,
+  // which saves against the persisted bind/port so unsaved draft
+  // edits never ride along with it (ADR-88 D8 independence).
+  const save = async (
+    enabled: boolean,
+    preserveBind = false,
+    discoveryEnabled: boolean | null = null,
+  ) => {
     if (isTabletShell()) {
       return;
     } else {
       if (!sessionToken || !status) return;
-      const bind = bindDraft.trim();
-      const port = Number(portDraft.trim());
+      const bind =
+        discoveryEnabled !== null ? (status.bind ?? '') : bindDraft.trim();
+      const port =
+        discoveryEnabled !== null ? status.port : Number(portDraft.trim());
       if (!Number.isInteger(port) || port < 1024 || port > 65535) {
         setError(l10n.getString('settings-local-api-port-invalid'));
         return;
       }
-      if (enabled && !bind) {
+      if (enabled && !bind && !(preserveBind && status.bind)) {
         // The suggestion is never silently adopted (D2): an untouched
         // suggestion is not a bind the operator chose.
         setError(l10n.getString('settings-local-api-lan-bind-required'));
@@ -172,8 +182,10 @@ export default function LocalApiLanPanel({
           // Save of a cleared field clears it.
           bind: bind || (preserveBind ? (status.bind ?? null) : null),
           port,
+          discoveryEnabled,
         });
-        applyStatus(s, true);
+        // A discovery save must not reset unsaved bind/port drafts.
+        applyStatus(s, discoveryEnabled === null);
         addToast({
           message: l10n.getString('settings-local-api-lan-saved'),
           type: 'success',
@@ -337,6 +349,85 @@ export default function LocalApiLanPanel({
                   <span className="settings-toggle-slider" />
                 </span>
               </label>
+            </span>
+          </div>
+
+          <div className="settings-field settings-field--horizontal">
+            <span className="settings-label">
+              <Localized id="settings-local-api-lan-discovery-enabled">
+                <span>Advertise on the shop network (discovery)</span>
+              </Localized>
+            </span>
+            <span className="settings-field-input-wrap">
+              <label
+                className="settings-toggle"
+                htmlFor="local-api-lan-discovery-enabled"
+                aria-label={l10n.getString('settings-local-api-lan-discovery-enabled')}
+              >
+                <span className="settings-toggle-switch">
+                  <input
+                    id="local-api-lan-discovery-enabled"
+                    type="checkbox"
+                    role="switch"
+                    checked={status.discoveryEnabled}
+                    aria-checked={status.discoveryEnabled}
+                    disabled={busy}
+                    onChange={(e) =>
+                      void save(status.enabled, true, e.target.checked)
+                    }
+                  />
+                  <span className="settings-toggle-slider" />
+                </span>
+              </label>
+              <p className="settings-hint">
+                <Localized id="settings-local-api-lan-discovery-hint">
+                  <span>
+                    Broadcasts only the service name and a short fingerprint prefix so
+                    integrations can find this register. It never broadcasts the store
+                    name, and discovery is not authentication — clients still need a
+                    named API key and must verify the full fingerprint. This is separate
+                    from LAN access: it advertises only while LAN access is running.
+                  </span>
+                </Localized>
+              </p>
+              {status.discoveryRunning && (
+                <div
+                  className="settings-sync-status"
+                  data-testid="local-api-lan-discovery-running"
+                >
+                  <span className="settings-sync-dot settings-sync-dot--ok" aria-hidden="true" />
+                  <span className="settings-sync-status-text">
+                    <Localized id="settings-local-api-lan-discovery-running">
+                      <span>Discovery is advertising on the shop network.</span>
+                    </Localized>
+                  </span>
+                </div>
+              )}
+              {status.discoveryEnabled &&
+                !status.discoveryRunning &&
+                !status.discoveryError && (
+                  <p
+                    className="settings-hint"
+                    data-testid="local-api-lan-discovery-not-advertising"
+                  >
+                    <Localized id="settings-local-api-lan-discovery-not-advertising">
+                      <span>
+                        Discovery is on but not advertising: it advertises only while
+                        LAN access is running.
+                      </span>
+                    </Localized>
+                  </p>
+                )}
+              {status.discoveryError && (
+                <p
+                  className="settings-hint settings-hint--error"
+                  data-testid="local-api-lan-discovery-error"
+                >
+                  {l10n.getString('settings-local-api-lan-discovery-error', {
+                    error: redactDiagnostic(status.discoveryError),
+                  })}
+                </p>
+              )}
             </span>
           </div>
 

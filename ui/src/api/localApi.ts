@@ -251,7 +251,8 @@ export const requeueLocalApiWebhookDeliveryScoped = (
 ): Promise<WebhookDeliveryDto> =>
   commands.localApiRequeueWebhookDeliveryScoped(sessionToken, deliveryId);
 
-/** LAN mode status (ADR-88): intent, running, bind/port, suggested
+/** LAN mode status (ADR-88): intent, running, discovery intent/
+ * advertising/error, bind/port, suggested
  * bind (never auto-adopted), fingerprint + cert expiry (null/'none'
  * before an identity exists), last error, tier state/refusal. */
 export type LocalApiLanStatusDto = LanStatusDto_Serialize;
@@ -268,16 +269,25 @@ export const getLocalApiLanStatusScoped = (
  * Save LAN config: validated (bind-test when enabling) and
  * tier-gated at enable before anything persists; starts/stops/
  * restarts the LAN listener only, rolling back on restart failure.
+ * `discoveryEnabled` (ADR-88 D8) is the separate mDNS intent:
+ * omitted/null keeps the persisted toggle, so a LAN save never
+ * flips discovery and a discovery save never starts the listener.
  */
 export const updateLocalApiLanConfigScoped = (
   sessionToken: string,
-  input: { enabled: boolean; bind?: string | null; port: number },
+  input: {
+    enabled: boolean;
+    bind?: string | null;
+    port: number;
+    discoveryEnabled?: boolean | null;
+  },
 ): Promise<LocalApiLanStatusDto> =>
   commands.localApiLanUpdateConfigScoped(
     sessionToken,
     input.enabled,
     input.bind ?? null,
     input.port,
+    input.discoveryEnabled ?? null,
   );
 
 /** Rotate the LAN TLS identity; restarts LAN if running (rollback

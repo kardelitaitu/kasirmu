@@ -219,6 +219,11 @@ const testL10n = {
       'settings-local-api-lan-rotate-failed': 'Could not rotate the LAN certificate.',
       'settings-local-api-lan-tier-free': 'LAN access needs a paid plan.',
       'settings-local-api-lan-tier-readonly': 'Your plan includes LAN reads. LAN writes need the Pro plan or above.',
+      'settings-local-api-lan-discovery-enabled': 'Advertise on the shop network (discovery)',
+      'settings-local-api-lan-discovery-hint': 'Broadcasts only the service name and a short fingerprint prefix so integrations can find this register. It never broadcasts the store name, and discovery is not authentication — clients still need a named API key and must verify the full fingerprint. This is separate from LAN access: it advertises only while LAN access is running.',
+      'settings-local-api-lan-discovery-running': 'Discovery is advertising on the shop network.',
+      'settings-local-api-lan-discovery-not-advertising': 'Discovery is on but not advertising: it advertises only while LAN access is running.',
+      'settings-local-api-lan-discovery-error': 'Discovery could not advertise: {error}. LAN access itself is unaffected.',
       'settings-local-api-lan-firewall-title': 'If clients cannot connect',
       'settings-local-api-lan-firewall-windows': 'Windows: allow this app on private networks in the firewall prompt.',
       'settings-local-api-lan-firewall-macos': 'macOS: allow Local Network access for this app in system settings.',
@@ -317,7 +322,8 @@ const CREATED_KEY = {
 
 const LAN_FINGERPRINT = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
 const LAN_OFF: LocalApiLanStatusDto = {
-  enabled: false, running: false, bind: null, port: 3100,
+  enabled: false, running: false, discoveryEnabled: false,
+  discoveryRunning: false, discoveryError: null, bind: null, port: 3100,
   suggestedBind: '192.168.1.50', baseUrl: null, storeId: 'default',
   fingerprint: null, fingerprintSha256: null, certExpiresAt: null,
   certExpiryState: 'none', identityError: null, lastError: null,
@@ -1082,7 +1088,7 @@ describe('LocalApiSection LAN panel (ADR-88 slice 6)', () => {
     fireEvent.click(screen.getByRole('switch', { name: /enable lan access/i }));
     await waitFor(() =>
       expect(localApiMocks.updateLocalApiLanConfigScoped).toHaveBeenCalledWith('test-token', {
-        enabled: true, bind: '192.168.1.50', port: 3100,
+        enabled: true, bind: '192.168.1.50', port: 3100, discoveryEnabled: null,
       }),
     );
     expect(await screen.findByTestId('local-api-lan-status-row')).toHaveTextContent(
@@ -1188,7 +1194,7 @@ describe('LocalApiSection LAN panel (ADR-88 slice 6)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save LAN settings' }));
     await waitFor(() =>
       expect(localApiMocks.updateLocalApiLanConfigScoped).toHaveBeenCalledWith('test-token', {
-        enabled: false, bind: '10.0.0.9', port: 3100,
+        enabled: false, bind: '10.0.0.9', port: 3100, discoveryEnabled: null,
       }),
     );
   });

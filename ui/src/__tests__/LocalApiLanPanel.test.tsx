@@ -91,6 +91,11 @@ const STRINGS: Record<string, string> = {
   'settings-local-api-lan-firewall-windows': 'Windows: allow this app on private networks in the firewall prompt.',
   'settings-local-api-lan-firewall-macos': 'macOS: allow Local Network access for this app in system settings.',
   'settings-local-api-lan-firewall-linux': 'Linux: no prompt is expected; check your firewall allows the LAN port.',
+  'settings-local-api-lan-discovery-enabled': 'Advertise on the shop network (discovery)',
+  'settings-local-api-lan-discovery-hint': 'Broadcasts only the service name and a short fingerprint prefix so integrations can find this register. It never broadcasts the store name, and discovery is not authentication — clients still need a named API key and must verify the full fingerprint. This is separate from LAN access: it advertises only while LAN access is running.',
+  'settings-local-api-lan-discovery-running': 'Discovery is advertising on the shop network.',
+  'settings-local-api-lan-discovery-not-advertising': 'Discovery is on but not advertising: it advertises only while LAN access is running.',
+  'settings-local-api-lan-discovery-error': 'Discovery could not advertise: {error}. LAN access itself is unaffected.',
   'settings-local-api-copy-url': 'Copy URL',
   'permission-denied-title': 'Access Denied',
   'settings-retry': 'Retry',
@@ -126,7 +131,8 @@ function Wrapper({ children }: { children: ReactNode }) {
 
 const LAN_FINGERPRINT = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
 const LAN_OFF: LocalApiLanStatusDto = {
-  enabled: false, running: false, bind: null, port: 3100,
+  enabled: false, running: false, discoveryEnabled: false,
+  discoveryRunning: false, discoveryError: null, bind: null, port: 3100,
   suggestedBind: '192.168.1.50', baseUrl: null, storeId: 'default',
   fingerprint: null, fingerprintSha256: null, certExpiresAt: null,
   certExpiryState: 'none', identityError: null, lastError: null,
@@ -236,5 +242,79 @@ describe('LocalApiLanPanel load failure', () => {
     expect(screen.queryByText(/boom internals/)).toBeNull();
     expect(screen.queryByRole('switch', { name: /enable lan access/i })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Rotate certificate' })).toBeNull();
+  });
+});
+
+describe('LocalApiLanPanel discovery (ADR-88 slice 7)', () => {
+  it('discovery toggle is independent: intent-only while LAN off, LAN enable does not flip it', async () => {
+    apiMocks.updateLocalApiLanConfigScoped.mockResolvedValueOnce({
+      ...LAN_OFF, discoveryEnabled: true,
+    });
+    renderPanel();
+    const discovery = await screen.findByRole('switch', { name: /advertise on the shop network/i }) as HTMLInputElement;
+    expect(discovery.checked).toBe(false);
+    expect(discovery.disabled).toBe(false);
+    expect(screen.getByTestId('local-api-lan-panel')).toHaveTextContent(/service name and a short fingerprint prefix/);
+    expect(screen.getByTestId('local-api-lan-panel')).toHaveTextContent(/never broadcasts the store name/);
+    expect(screen.getByTestId('local-api-lan-panel')).toHaveTextContent(/discovery is not authentication/);
+    expect(screen.queryByTestId('local-api-lan-discovery-not-advertising')).toBeNull();
+
+    // Setting discovery while LAN is off saves intent only, against
+    // the persisted bind/port — an unsaved draft neither rides
+    // along nor is reset by the save.
+    fireEvent.change(screen.getByLabelText('LAN address'), { target: { value: '10.0.0.9' } });
+    fireEvent.click(discovery);
+    await waitFor(() =>
+      expect(apiMocks.updateLocalApiLanConfigScoped).toHaveBeenCalledWith('test-token', {
+        enabled: false, bind: null, port: 3100, discoveryEnabled: true,
+      }),
+    );
+    expect(await screen.findByTestId('local-api-lan-discovery-not-advertising'))
+      .toHaveTextContent(/only while LAN access is running/);
+    expect(screen.queryByTestId('local-api-lan-discovery-running')).toBeNull();
+    expect((screen.getByRole('switch', { name: /advertise on the shop network/i }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('switch', { name: /enable lan access/i }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText('LAN address') as HTMLInputElement).value).toBe('10.0.0.9');
+
+    // Enabling LAN passes null (keep persisted discovery), never a flip.
+    apiMocks.updateLocalApiLanConfigScoped.mockResolvedValueOnce(LAN_RUNNING);
+    fireEvent.click(screen.getByRole('button', { name: 'Use suggested address' }));
+    fireEvent.click(screen.getByRole('switch', { name: /enable lan access/i }));
+    await waitFor(() =>
+      expect(apiMocks.updateLocalApiLanConfigScoped).toHaveBeenLastCalledWith('test-token', {
+        enabled: true, bind: '192.168.1.50', port: 3100, discoveryEnabled: null,
+      }),
+    );
+    expect(await screen.findByTestId('local-api-lan-status-row')).toBeInTheDocument();
+    expect((screen.getByRole('switch', { name: /advertise on the shop network/i }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('shows the advertising indicator only from discoveryRunning', async () => {
+    apiMocks.getLocalApiLanStatusScoped.mockResolvedValue({
+      ...LAN_RUNNING, discoveryEnabled: true, discoveryRunning: true,
+    });
+    renderPanel();
+    expect(await screen.findByTestId('local-api-lan-discovery-running'))
+      .toHaveTextContent('Discovery is advertising on the shop network.');
+    expect(screen.queryByTestId('local-api-lan-discovery-not-advertising')).toBeNull();
+    expect(screen.queryByTestId('local-api-lan-discovery-error')).toBeNull();
+  });
+
+  it('discoveryError renders non-fatally beside the running LAN status', async () => {
+    apiMocks.getLocalApiLanStatusScoped.mockResolvedValue({
+      ...LAN_RUNNING, discoveryEnabled: true, discoveryRunning: false,
+      discoveryError: 'mDNS registration refused',
+    });
+    renderPanel();
+    const box = await screen.findByTestId('local-api-lan-discovery-error');
+    expect(box).toHaveTextContent(/mDNS registration refused/);
+    expect(box).toHaveTextContent(/LAN access itself is unaffected/);
+    expect(box.getAttribute('role')).not.toBe('alert');
+    expect(screen.getByTestId('local-api-lan-status-row')).toBeInTheDocument();
+    expect(screen.queryByTestId('local-api-lan-discovery-running')).toBeNull();
+    expect(screen.queryByTestId('local-api-lan-discovery-not-advertising')).toBeNull();
+    const lan = screen.getByRole('switch', { name: /enable lan access/i }) as HTMLInputElement;
+    expect(lan.checked).toBe(true);
+    expect(lan.disabled).toBe(false);
   });
 });

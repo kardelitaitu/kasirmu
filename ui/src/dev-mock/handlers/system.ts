@@ -659,6 +659,7 @@ function mockWebhookSecret(): string {
 interface MockLanState {
   enabled: boolean;
   running: boolean;
+  discoveryEnabled: boolean;
   bind: string | null;
   port: number;
   fingerprint: string | null;
@@ -670,6 +671,7 @@ interface MockLanState {
 const localApiLanState: MockLanState = {
   enabled: false,
   running: false,
+  discoveryEnabled: false,
   bind: null,
   port: 3100,
   fingerprint: null,
@@ -691,6 +693,11 @@ function snapshotLocalApiLan() {
   return {
     enabled: localApiLanState.enabled,
     running: localApiLanState.running,
+    discoveryEnabled: localApiLanState.discoveryEnabled,
+    // Intent only while the listener is off (ADR-88 D8); the mock
+    // advertiser never fails, so discoveryError stays null.
+    discoveryRunning: localApiLanState.discoveryEnabled && localApiLanState.running,
+    discoveryError: null,
     bind: localApiLanState.bind,
     port: localApiLanState.port,
     suggestedBind: '192.168.1.50',
@@ -1007,7 +1014,11 @@ const localApiHandlers: Record<string, MockHandler> = {
   'local_api_lan_update_config_scoped': (payload) => {
     const raw = (payload ?? {}) as {
       enabled?: unknown; bind?: unknown; port?: unknown;
-      args?: { enabled?: unknown; bind?: unknown; port?: unknown };
+      discoveryEnabled?: unknown;
+      args?: {
+        enabled?: unknown; bind?: unknown; port?: unknown;
+        discoveryEnabled?: unknown;
+      };
     };
     const input = raw.args ?? raw;
     const enabled = Boolean(input.enabled);
@@ -1034,6 +1045,11 @@ const localApiHandlers: Record<string, MockHandler> = {
     }
     localApiLanState.bind = bind;
     localApiLanState.port = port;
+    // null/omitted keeps the persisted discovery toggle; only a
+    // boolean flips it, and only after the save validated above.
+    if (typeof input.discoveryEnabled === 'boolean') {
+      localApiLanState.discoveryEnabled = input.discoveryEnabled;
+    }
     return snapshotLocalApiLan();
   },
   'local_api_lan_rotate_identity_scoped': () => {

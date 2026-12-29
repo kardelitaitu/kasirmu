@@ -693,6 +693,47 @@ describe('dev-mock scoped command aliasing', () => {
     expect(stopped.baseUrl).toBeNull();
   });
 
+  it('LAN discovery mock honours the independent toggle (ADR-88 slice 7)', async () => {
+    type Lan = {
+      enabled: boolean; running: boolean;
+      discoveryEnabled: boolean; discoveryRunning: boolean;
+      discoveryError: string | null;
+    };
+    const api = (args: Record<string, unknown> = {}) =>
+      invoke<Lan>('local_api_lan_update_config_scoped', { sessionToken: 'tok', ...args });
+    try {
+      const off = await api({ enabled: false, bind: null, port: 3100, discoveryEnabled: false });
+      expect(off.discoveryEnabled).toBe(false);
+      expect(off.discoveryRunning).toBe(false);
+      expect(off.discoveryError).toBeNull();
+
+      // Intent only: discovery on never starts the listener.
+      const intent = await api({ enabled: false, bind: null, port: 3100, discoveryEnabled: true });
+      expect(intent.enabled).toBe(false);
+      expect(intent.running).toBe(false);
+      expect(intent.discoveryEnabled).toBe(true);
+      expect(intent.discoveryRunning).toBe(false);
+
+      // LAN on with null keeps discovery; now it advertises.
+      const on = await api({ enabled: true, bind: '192.168.1.50', port: 3100, discoveryEnabled: null });
+      expect(on.running).toBe(true);
+      expect(on.discoveryEnabled).toBe(true);
+      expect(on.discoveryRunning).toBe(true);
+
+      // LAN off (discovery omitted) keeps intent, stops advertising.
+      const stopped = await api({ enabled: false, bind: '192.168.1.50', port: 3100 });
+      expect(stopped.running).toBe(false);
+      expect(stopped.discoveryEnabled).toBe(true);
+      expect(stopped.discoveryRunning).toBe(false);
+
+      const status = await invoke<Lan>('local_api_lan_status_scoped', { sessionToken: 'tok' });
+      expect(status.discoveryEnabled).toBe(true);
+      expect(status.discoveryRunning).toBe(false);
+    } finally {
+      await api({ enabled: false, bind: null, port: 3100, discoveryEnabled: false });
+    }
+  });
+
   // ADR-87 slice 6: the mock's preset table must equal the real
   // read_tiers presets verbatim (crates/kasirmu-api/src/read_tiers.rs),
   // or the browser preview offers scopes the door would not grant —

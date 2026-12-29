@@ -401,6 +401,9 @@ describe('localApi.ts IPC contract', () => {
     const lanStatus = {
       enabled: true,
       running: true,
+      discoveryEnabled: true,
+      discoveryRunning: true,
+      discoveryError: null,
       bind: '192.168.1.50',
       port: 3100,
       suggestedBind: '192.168.1.50',
@@ -426,12 +429,14 @@ describe('localApi.ts IPC contract', () => {
       enabled: true,
       bind: '192.168.1.50',
       port: 3100,
+      discoveryEnabled: true,
     });
     expect(mockInvoke).toHaveBeenCalledWith('local_api_lan_update_config_scoped', {
       sessionToken: 'tok_api',
       enabled: true,
       bind: '192.168.1.50',
       port: 3100,
+      discoveryEnabled: true,
     });
 
     await updateLocalApiLanConfigScoped('tok_api', { enabled: false, port: 3100 });
@@ -440,6 +445,8 @@ describe('localApi.ts IPC contract', () => {
       enabled: false,
       bind: null,
       port: 3100,
+      // Omitted discoveryEnabled keeps the persisted toggle (null).
+      discoveryEnabled: null,
     });
 
     await rotateLocalApiLanIdentityScoped('tok_api');
