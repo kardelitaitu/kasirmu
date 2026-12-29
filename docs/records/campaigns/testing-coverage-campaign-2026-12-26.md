@@ -17890,3 +17890,21 @@ Grace still grants operational entitlements (add-ons flow), so a lapsing tenant 
 - kasirmu-core subscription suite: 173/173; entitlements suite: 19/19 - the change did not disturb the broader lifecycle contracts.
 
 Commit: fix(subscription): keep a lapsed paid row out of the free retention rule.
+
+## Round 345 - the state resolvers: four guards the shell never exercised
+
+Goal round 82. With legal_entities/fiscal temporarily unmeasurable and every remaining wall being Wry/AppHandle, I went after the pure decision inners inside state.rs - the ones the file's own doc comments say were split out precisely so they could be tested without mocking Tauri, and which no suite had ever called:
+
+- startup_device_id(computername, hostname) - prefers COMPUTERNAME, falls through on blank/control, trims.
+- store_db_dir(db_path) - refuses a relative parent so store-<id>.sqlite can never be created under the launch CWD.
+- retry_bounded(retries, interval, attempt) - the bounded retry every shutdown/lock path relies on.
+- resolve_app_data_dir / resolve_log_dir / resolve_media_cache_dir - the three absolute-path-only resolvers.
+
+Four cases appended to apps/desktop-tauri/src/state_tests.rs (state::tests 63 -> 67, all green):
+
+1. startup_device_id_trims_prefers_computername_and_refuses_blank_or_control_names - padded "  kiosk-01  " wins; an exported-but-empty COMPUTERNAME does NOT shadow HOSTNAME; a control-carrying value falls through; both empty and both absent are None.
+2. store_db_dir_requires_an_absolute_parent - absolute parent accepted; bare "kasir.db", "./kasir.db", "data/kasir.db", "../kasir.db" and ":memory:" all refuse.
+3. retry_bounded_stops_at_the_first_success_and_gives_up_after_the_budget - three failed attempts then None; success on attempt 2 leaves attempt 3 unspent; zero budget never runs the closure.
+4. directory_resolvers_refuse_relative_and_failed_resolutions - each resolver accepts absolute only, refuses relative and Err, and the optional media root maps all three failure shapes to None (never a CWD-relative media dir).
+
+Measurement note: the sweep for this round could not run - a foreign lane was mid-edit in commands/local_api_command_tests.rs (E0609 no field status on LocalApiStatus, plus missing list_keys_door), 28 compile errors. The tests themselves were verified green before that edit landed (67 passed). The number lands next round.

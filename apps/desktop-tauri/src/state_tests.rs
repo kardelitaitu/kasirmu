@@ -1425,3 +1425,111 @@ fn plugin_manager_absolute_missing_dir_is_healthy_no_plugins() {
     assert!(mgr.load_error().is_none(), "missing dir is not a failure");
     assert!(mgr.validate_order(&[], 0, "IDR").unwrap().is_empty());
 }
+#[test]
+fn startup_device_id_trims_prefers_computername_and_refuses_blank_or_control_names() {
+    // Padded values name the trimmed terminal they mean.
+    assert_eq!(
+        startup_device_id(Some("  kiosk-01  ".into()), Some("host-a".into())),
+        Some("kiosk-01".into())
+    );
+    // An exported-but-empty COMPUTERNAME is no id at all and must not shadow HOSTNAME;
+    // the same holds for a control-carrying value.
+    assert_eq!(
+        startup_device_id(Some("   ".into()), Some(" host-b ".into())),
+        Some("host-b".into())
+    );
+    assert_eq!(
+        startup_device_id(Some("bad\u{7}".into()), Some("host-c".into())),
+        Some("host-c".into())
+    );
+    assert_eq!(startup_device_id(Some("".into()), Some("".into())), None);
+    assert_eq!(startup_device_id(None, None), None);
+}
+
+#[test]
+fn store_db_dir_requires_an_absolute_parent() {
+    let absolute = Path::new("/var/lib/kasirmu/kasir.db");
+    assert_eq!(
+        store_db_dir(absolute).unwrap(),
+        Path::new("/var/lib/kasirmu")
+    );
+    // Every relative shape is refused before anything is created: a bare file
+    // name, a dot-relative path and the in-memory sentinel all name no
+    // absolute directory to hold store-<id>.sqlite.
+    for db_path in [
+        "kasir.db",
+        "./kasir.db",
+        "data/kasir.db",
+        "../kasir.db",
+        ":memory:",
+    ] {
+        assert!(
+            store_db_dir(Path::new(db_path)).is_err(),
+            "{db_path} must refuse"
+        );
+    }
+}
+
+#[test]
+fn retry_bounded_stops_at_the_first_success_and_gives_up_after_the_budget() {
+    use std::cell::Cell;
+    // Budget exhausted: every attempt fails, exactly `retries` attempts made.
+    let attempts = Cell::new(0usize);
+    let none: Option<u8> = retry_bounded(3, std::time::Duration::ZERO, || {
+        attempts.set(attempts.get() + 1);
+        None
+    });
+    assert_eq!(none, None);
+    assert_eq!(attempts.get(), 3);
+    // Second attempt wins and the third is never spent.
+    let attempts = Cell::new(0usize);
+    let value = retry_bounded(5, std::time::Duration::ZERO, || {
+        attempts.set(attempts.get() + 1);
+        (attempts.get() == 2).then_some(7u8)
+    });
+    assert_eq!(value, Some(7));
+    assert_eq!(attempts.get(), 2);
+    // Zero budget never runs the closure.
+    let attempts = Cell::new(0usize);
+    let none: Option<u8> = retry_bounded(0, std::time::Duration::ZERO, || {
+        attempts.set(attempts.get() + 1);
+        Some(1)
+    });
+    assert_eq!(none, None);
+    assert_eq!(attempts.get(), 0);
+}
+
+#[test]
+fn directory_resolvers_refuse_relative_and_failed_resolutions() {
+    let absolute = std::path::PathBuf::from("/var/lib/kasirmu");
+    // Accepted only when absolute.
+    assert_eq!(
+        resolve_app_data_dir(Ok::<_, String>(absolute.clone())),
+        Ok(absolute.clone())
+    );
+    assert!(
+        resolve_app_data_dir(Ok::<_, String>(std::path::PathBuf::from("relative/data"))).is_err()
+    );
+    assert!(resolve_app_data_dir(Err::<std::path::PathBuf, _>("no app dir")).is_err());
+    assert_eq!(
+        resolve_log_dir(Ok::<_, String>(absolute.clone())),
+        Ok(absolute.clone())
+    );
+    assert!(resolve_log_dir(Ok::<_, String>(std::path::PathBuf::from("."))).is_err());
+    assert!(resolve_log_dir(Err::<std::path::PathBuf, _>("no log dir")).is_err());
+    // The media root is optional: absent, relative or unresolvable all mean
+    // "no media root", never a directory relative to the launch CWD.
+    assert_eq!(resolve_media_cache_dir::<String>(None), None);
+    assert_eq!(
+        resolve_media_cache_dir(Some(Ok::<_, String>(absolute.clone()))),
+        Some(absolute)
+    );
+    assert_eq!(
+        resolve_media_cache_dir(Some(Ok::<_, String>(std::path::PathBuf::from("cache")))),
+        None
+    );
+    assert_eq!(
+        resolve_media_cache_dir(Some(Err::<std::path::PathBuf, _>("boom"))),
+        None
+    );
+}
