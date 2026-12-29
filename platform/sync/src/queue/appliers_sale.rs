@@ -207,15 +207,20 @@ fn location_stamp_cmp(sent: &str, stored: &str) -> std::cmp::Ordering {
     }
 }
 
-/// Refuse a `location.created` whose profile diverges from the row
-/// its id already landed — the catalog cell one family over from
-/// `product.created`. The receipt (`location:<id>:create`) proves a
-/// create landed, not that THIS delivery describes the same
-/// location: two terminals that created the id independently each
-/// keep their own currency/tax identity while the second create is
-/// receipt-suppressed (or, on the legacy mirror / a first delivery
-/// against a locally created row, silently keep-first in the
-/// upsert's monotonic guard).
+/// Refuse a `location.created` / `location.updated` whose profile
+/// diverges from the row its id already landed — the catalog cell
+/// one family over from `product.created`. The receipt
+/// (`location:<id>:create`) proves a create landed, not that THIS
+/// delivery describes the same location: two terminals that
+/// created the id independently each keep their own currency/tax
+/// identity while the second create is receipt-suppressed (or, on
+/// the legacy mirror / a first delivery against a locally created
+/// row, silently keep-first in the upsert's monotonic guard). The
+/// update verb shares the arm and the hazard: a same-version
+/// differing update keep-firsts in that same guard, and a
+/// differing-incarnation update stamped newer overwrites the
+/// landed profile wholesale, so both verbs compare on these terms
+/// before the upsert decides.
 ///
 /// Divergence is content (name/address/tax_id/currency/timezone;
 /// never `is_primary`, which describes the origin terminal) under
@@ -227,7 +232,7 @@ fn location_stamp_cmp(sent: &str, stored: &str) -> std::cmp::Ordering {
 /// re-sends the stored profile under the create action). An absent
 /// row is the arm's upsert, and a blank/padded id is the arm's
 /// identity refusal — both left alone here.
-pub(super) fn refuse_divergent_location_create(
+pub(super) fn refuse_divergent_location_profile(
     conn: &rusqlite::Connection,
     payload: &LocationPayload,
 ) -> Result<(), CoreError> {
@@ -317,10 +322,13 @@ pub(super) fn refuse_divergent_location_create(
 /// which owns validation and the same comparison.
 ///
 /// `location.created` is the same catalog cell as
-/// `product.created` (see `refuse_divergent_location_create`): a
+/// `product.created` (see `refuse_divergent_location_profile`): a
 /// receipted create describing a different incarnation, or the
 /// stored version with different content, Conflicts instead of
 /// being suppressed while each terminal keeps its own profile.
+/// `location.updated` names no effect key, so its only receipt is
+/// the delivery's own item id; a divergent redelivery under that
+/// id compares on the same terms instead of hiding behind it.
 ///
 /// `customer.erased` is the owed cell, twin of the absent-sale
 /// payment/refund cells: a tombstone consumed while this terminal
@@ -504,9 +512,9 @@ pub(super) fn refuse_conflicting_redelivery(
             )?;
             Ok(scrub_owed)
         }
-        "location.created" if already_receipted => {
+        "location.created" | "location.updated" if already_receipted => {
             if let Ok(payload) = serde_json::from_str::<LocationPayload>(&item.payload) {
-                refuse_divergent_location_create(conn, &payload)?;
+                refuse_divergent_location_profile(conn, &payload)?;
             }
             Ok(false)
         }

@@ -9144,6 +9144,197 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
     );
 }
 
+/// Twin of the `location.created` cell above, one verb over:
+/// `location.updated` shares the upsert arm, but only the create
+/// compared content before it. A same-version update carrying a
+/// different profile fell into the upsert's monotonic guard, which
+/// keep-firsts silently and receipts the delivery as applied, so
+/// two terminals that edited the location in the same stamp (or a
+/// second incarnation of the id updating with a newer stamp, which
+/// the upsert overwrites wholesale) kept divergent currency/tax
+/// identities with nothing dead-lettered. The update arm must
+/// Conflict on the same terms as the create: divergent content
+/// under the stored version stamp, or under a different
+/// `created_at` incarnation at any stamp. A newer same-incarnation
+/// update still applies, a stale one still no-ops, and an identical
+/// same-version redelivery stays benign.
+#[test]
+fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let born = "2025-06-01T10:00:00.000Z";
+    let profile = |name: &str, currency: &str, created_at: &str, updated_at: &str| {
+        serde_json::json!({
+            "id": "loc-upd-1",
+            "name": name,
+            "address": "1 Main St",
+            "tax_id": "TAX-1",
+            "currency": currency,
+            "timezone": "Asia/Jakarta",
+            "is_primary": false,
+            "created_at": created_at,
+            "updated_at": updated_at,
+        })
+        .to_string()
+    };
+
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &OfflineQueueItem::new(
+                    "location.created",
+                    &profile("Branch One", "IDR", born, born),
+                ),
+            )
+            .unwrap()
+    );
+
+    // Identical same-version update: benign, still receipted.
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &OfflineQueueItem::new(
+                    "location.updated",
+                    &profile("Branch One", "IDR", born, born),
+                ),
+            )
+            .unwrap(),
+        "an identical same-version update stays benign"
+    );
+
+    // Same version stamp, different currency: divergence, not a
+    // stale replay. The upsert alone would keep-first silently.
+    let same_version = OfflineQueueItem::new(
+        "location.updated",
+        &profile("Branch One", "USD", born, born),
+    );
+    let error = queue
+        .apply_remote_atomic(&store, &same_version)
+        .expect_err("a same-version differing update must not be silently keep-firsted");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "divergence is a permanent Conflict, got {error:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&same_version.id)
+            .unwrap(),
+        "the divergence quarantines visibly for an operator"
+    );
+
+    // A different incarnation updating with a NEWER stamp must not
+    // overwrite the landed profile wholesale either.
+    let other_incarnation = OfflineQueueItem::new(
+        "location.updated",
+        &profile(
+            "Other Branch",
+            "USD",
+            "2025-06-02T10:00:00.000Z",
+            "2025-06-02T11:00:00.000Z",
+        ),
+    );
+    let error = queue
+        .apply_remote_atomic(&store, &other_incarnation)
+        .expect_err("a differing-incarnation update must not overwrite silently");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "incarnation divergence is a permanent Conflict, got {error:?}"
+    );
+    let landed = store
+        .get_location_profile("loc-upd-1")
+        .unwrap()
+        .expect("landed location remains");
+    assert_eq!(landed.name, "Branch One");
+    assert_eq!(landed.currency, "IDR");
+
+    // A newer same-incarnation update still applies, and replaying
+    // the original profile afterwards is a stale no-op, not a
+    // conflict.
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &OfflineQueueItem::new(
+                    "location.updated",
+                    &profile(
+                        "Branch One Renamed",
+                        "IDR",
+                        born,
+                        "2025-06-01T11:00:00.000Z"
+                    ),
+                ),
+            )
+            .unwrap()
+    );
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &OfflineQueueItem::new(
+                    "location.updated",
+                    &profile("Branch One", "IDR", born, born),
+                ),
+            )
+            .unwrap(),
+        "a stale same-incarnation update stays a benign no-op"
+    );
+    assert_eq!(
+        store
+            .get_location_profile("loc-upd-1")
+            .unwrap()
+            .expect("renamed location remains")
+            .name,
+        "Branch One Renamed"
+    );
+
+    // The delivery receipt must not suppress a divergent
+    // redelivery of the same item id either: the update names no
+    // effect key, so the item receipt is the only skip standing.
+    let mut final_update = OfflineQueueItem::new(
+        "location.updated",
+        &profile("Branch One Final", "IDR", born, "2025-06-01T12:00:00.000Z"),
+    );
+    final_update.id = "loc-upd-item-1".into();
+    assert!(queue.apply_remote_atomic(&store, &final_update).unwrap());
+    let mut divergent_redelivery = OfflineQueueItem::new(
+        "location.updated",
+        &profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
+    );
+    divergent_redelivery.id = "loc-upd-item-1".into();
+    let error = queue
+        .apply_remote_atomic(&store, &divergent_redelivery)
+        .expect_err("a divergent redelivery must not hide behind its item receipt");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "receipted divergence is a permanent Conflict, got {error:?}"
+    );
+
+    // Legacy mirror parity: the same-version differing update
+    // Conflicts there too instead of the upsert's keep-first.
+    let legacy_divergent = OfflineQueueItem::new(
+        "location.updated",
+        &profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
+    );
+    assert!(
+        matches!(
+            queue.apply_remote(&store, &legacy_divergent),
+            Err(kasirmu_core::error::CoreError::Conflict { .. })
+        ),
+        "legacy arm must Conflict on a differing same-version location.updated"
+    );
+    assert_eq!(
+        store
+            .get_location_profile("loc-upd-1")
+            .unwrap()
+            .expect("location remains after legacy refusal")
+            .currency,
+        "IDR"
+    );
+}
+
 /// Old-client quarantine: an action this build does not implement
 /// (a newer client's verb) is a permanent refusal on both
 /// dispatchers — quarantined on the first failure, never receipted
