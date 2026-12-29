@@ -837,6 +837,81 @@ class QrisNotificationParserTest {
         assertEquals(50000L, settled!!.amountMinor)
     }
 
+    // Outgoing direction without an anda/kamu subject: the reject
+    // phrases are subject-anchored ("anda membayar", "kamu kirim"),
+    // so a subject-less "Transfer Rp 50.000 ke BUDI berhasil" or the
+    // owner paying a merchant by QRIS scan ("Pembayaran QRIS
+    // Rp 50.000 ke TOKO MAJU berhasil") matched only the payment
+    // keywords and read as money arriving -- a phantom paid sale
+    // auto-confirming a pending sale of the same amount. The
+    // destination decides: ke/kepada/to a named other party is
+    // money leaving, while ke rekening/saldo kamu (or to you/your
+    // account) is the settled-incoming phrasing and still parses.
+    @Test
+    fun outgoingKeDirectionNeverParsesAsPayment() {
+        for ((pkg, text) in listOf(
+            "com.bca" to "Transfer Rp 50.000 ke BUDI SANTOSO berhasil",
+            "id.dana" to "Pembayaran QRIS Rp 50.000 ke TOKO MAJU berhasil",
+            "com.bca" to "Transfer ke BUDI sebesar Rp 50.000 berhasil",
+            "id.dana" to "Kirim uang Rp 50.000 ke BUDI berhasil",
+            "com.bca" to "Mengirim Rp 50.000 ke BUDI, transaksi berhasil",
+            "id.dana" to "Bayar QRIS Rp 50.000 ke TOKO MAJU berhasil",
+            "com.bca" to "Pembayaran Rp 50.000 kepada TOKO MAJU berhasil",
+            "com.bca" to
+                "Rp 50.000 dibayarkan ke TOKO MAJU, pembayaran berhasil",
+            "id.dana" to
+                "Uang Rp 50.000 terkirim ke BUDI, transaksi berhasil",
+            "com.bca" to "Dana keluar Rp 50.000, transaksi berhasil",
+            "com.bca" to "Uang keluar Rp 50.000, pembayaran berhasil",
+            "id.dana" to "QRIS payment sent Rp 50.000 to TOKO MAJU",
+            "id.dana" to
+                "You paid Rp 50.000 to TOKO MAJU. QRIS payment successful",
+            "com.bca" to
+                "Transfer Rp 50.000 ke rekening 1234567890 berhasil",
+            "id.dana" to "Pembayaran ke TOKO MAJU Rp 50.000 berhasil " +
+                "diterima oleh TOKO MAJU",
+            "com.bca" to "Transfer Rp 50.000 ke saldo DANA BUDI berhasil"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Settled incoming phrasing still parses with the exact
+        // amount, including ke/to destinations that name the
+        // owner's own account.
+        for ((pkg, text) in listOf(
+            "com.bca" to "QRIS masuk Rp 50.000 ke rekening kamu",
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "com.bca" to
+                "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu",
+            "id.dana" to "Dana masuk Rp 50.000 ke saldo kamu",
+            "com.bca" to
+                "BUDI mengirim Rp 50.000 ke kamu, dana masuk diterima",
+            "id.dana" to "Payment received Rp 50.000 from BUDI via QRIS",
+            "com.bca" to "Pembayaran QRIS dari BUDI Rp 50.000 " +
+                "diterima, masuk ke saldo",
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 masuk ke saldo kamu berhasil",
+            "id.dana" to "QRIS payment received Rp 50.000, " +
+                "credited to your account",
+            "com.bca" to "Pembayaran QRIS Rp 50.000 dari BUDI berhasil " +
+                "diterima ke rekening anda"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(settled)
+            assertEquals(50000L, settled!!.amountMinor)
+        }
+    }
+
     @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
