@@ -7569,6 +7569,77 @@ fn stock_movement_same_id_different_delta_is_a_conflict() {
     );
 }
 
+/// The delta cell above is pinned; the item/store cells of the same
+/// probe were not. Same movement id and delta but a different item
+/// (stock credited to the wrong product) or a different store is
+/// the same divergence: Conflict before the receipt skip, first
+/// ledger row stands, identical redelivery stays a benign skip.
+/// The payload carries no location, so item/store/delta are the
+/// whole comparable content.
+#[test]
+fn stock_movement_same_id_different_item_or_store_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let movement = |item_id: &str, store_id: &str| {
+        OfflineQueueItem::new(
+            "stock.movement",
+            format!(
+                r#"{{"id":"sm-item-store-1","item_id":"{item_id}","delta":5,"reason":null,"source_terminal_id":null,"source_user_id":null,"store_id":"{store_id}","created_at":"2026-01-15T00:00:00Z"}}"#
+            ),
+        )
+    };
+
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &movement("prod-coffee", "store-b"))
+            .unwrap()
+    );
+    assert!(
+        !queue
+            .apply_remote_atomic(&store, &movement("prod-coffee", "store-b"))
+            .unwrap(),
+        "identical redelivery stays a benign skip"
+    );
+
+    let differing_item = movement("prod-bagel", "store-b");
+    let err = queue
+        .apply_remote_atomic(&store, &differing_item)
+        .expect_err("same movement id with a different item must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing_item.id)
+            .unwrap()
+    );
+
+    // Legacy parity on the store cell.
+    let err = queue
+        .apply_remote(&store, &movement("prod-coffee", "store-c"))
+        .expect_err("legacy same-id different-store must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+
+    let (rows, item_id, store_id): (i64, String, String) = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*), MIN(item_id), MIN(store_id) FROM stock_movements \
+             WHERE id = 'sm-item-store-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "the first movement stands");
+    assert_eq!(item_id, "prod-coffee");
+    assert_eq!(store_id, "store-b");
+}
+
 #[test]
 fn refund_same_id_different_total_is_a_conflict() {
     let store_conn = migrations::fresh_db();
