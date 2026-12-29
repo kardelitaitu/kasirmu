@@ -46,13 +46,14 @@ Aplikasi kasir (point-of-sale) offline-first untuk toko retail, kafe, dan restor
 
 ## Platform
 
-**Windows 10/11** siap produksi · **macOS** pilot (Apple Silicon) ·
+**Windows 10/11** platform pilot utama · **macOS** pilot (Apple Silicon) ·
 **Tablet Android** pilot, masih dalam pengujian · **Linux** untuk
 developer/operator · **iOS / iPad** di luar beta.
 
-v0.0.43 hanya menerbitkan DMG macOS arm64 tanpa tanda tangan — tidak ada
-build Windows, Android, atau Linux, dan Gatekeeper akan memberi
-peringatan saat pertama dibuka. **Versi saat ini** | **v0.0.44**
+v0.0.43 adalah rilis terbit terakhir dan hanya menerbitkan DMG macOS
+arm64 tanpa tanda tangan — tidak ada build Windows, Android, atau Linux,
+dan Gatekeeper akan memberi peringatan saat pertama dibuka. v0.0.44
+masih dalam pengembangan.
 
 
 ## Harga
@@ -124,12 +125,22 @@ lisensi Go. Detail arsitektur, perintah, dan angka terverifikasi ada di
 Fase 1–7 dari [peta jalan 20 fase](./docs/guides/product/ROADMAP.md) sudah
 selesai: jalur penjualan inti, pengerasan keamanan, siklus transaksi,
 sinkronisasi cloud multi-toko, analitik dan i18n, ekosistem restoran, dan
-cloud zero-compute. Berikutnya Fase 8, buku besar keuangan penuh.
+cloud zero-compute. Berikutnya Fase 8, buku besar keuangan penuh, yang
+belum dimulai.
 
-Yang belum ada, secara terbuka: buku besar akuntansi penuh (Fase 8),
-pembayaran e-wallet/kartu Midtrans dan kartu Stripe yang masih dalam
-pengerjaan dan belum ditegakkan (QRIS sudah berfungsi hari ini), serta
-pembuat laporan cloud kustom dan kasir suara yang ditunda.
+Yang belum ada, secara terbuka: penandatanganan/notarisasi masih menjadi
+gerbang masuk pilot yang belum terpenuhi — belum ada installer
+Windows/macOS bertanda tangan dan belum ada APK Android bertanda tangan
+(sideload atau jalur tertutup, bukan Play Store) yang diterbitkan, dan
+belum ada platform yang terbukti produksi dalam skala besar. Buku besar
+akuntansi penuh belum ada (pendapatan, COGS, laba kotor, kas shift,
+riwayat pembelian, serta piutang/utang sudah ada; bagan akun dan jurnal
+double-entry menyusul di Fase 8). QRIS statis dan dinamis sudah berfungsi
+hari ini, gratis di semua paket termasuk Free; e-wallet/kartu Midtrans
+di toko dan kartu Stripe belum live — pengerasan webhook sudah masuk,
+penegakan tender dan tier belum — dan checkout global Paddle nonaktif
+serta gagal aman hingga diaktifkan. Pembuat laporan cloud kustom dan
+kasir suara ditunda.
 
 ## Mulai untuk developer
 
