@@ -807,6 +807,35 @@ fn bundle_csv_readonly_destination_dir_reexports_and_keeps_permissions() {
     assert_eq!(parent_entries, vec!["bundle".to_string()]);
 }
 
+#[cfg(unix)]
+#[test]
+fn with_owner_write_adds_only_the_owner_write_bit() {
+    // Group/other write must neither be added (as
+    // set_readonly(false) would, via 0o222) nor removed, and the
+    // special bits must survive untouched.
+    use std::os::unix::fs::PermissionsExt;
+    let cases = [
+        (std::fs::Permissions::from_mode(0o000), 0o200),
+        (std::fs::Permissions::from_mode(0o400), 0o600),
+        (std::fs::Permissions::from_mode(0o444), 0o644),
+        (std::fs::Permissions::from_mode(0o555), 0o755),
+        (std::fs::Permissions::from_mode(0o022), 0o222),
+        (std::fs::Permissions::from_mode(0o777), 0o777),
+        (std::fs::Permissions::from_mode(0o1755), 0o1755),
+        (std::fs::Permissions::from_mode(0o2755), 0o2755),
+        (std::fs::Permissions::from_mode(0o4755), 0o4755),
+        (std::fs::Permissions::from_mode(0o4555), 0o4755),
+    ];
+    for (permissions, expected) in cases {
+        assert_eq!(
+            with_owner_write(&permissions).mode(),
+            expected,
+            "mode {:o}",
+            permissions.mode()
+        );
+    }
+}
+
 // ── Custom report builder ──────────────────────────────────────
 
 /// Recording [`CustomReportStore`] double: captures the constructed
