@@ -147,6 +147,8 @@ async fn fetch_crl_success_error_and_transport() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let request_lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = std::sync::Arc::clone(&request_lines);
     let task = tokio::spawn(async move {
         for (status, body) in [
             (200, r#"{"payload":"{}","signature":"c2ln"}"#.to_string()),
@@ -156,8 +158,19 @@ async fn fetch_crl_success_error_and_transport() {
             let Ok((mut sock, _)) = listener.accept().await else {
                 return;
             };
-            let mut buf = [0_u8; 2048];
-            let _ = sock.read(&mut buf).await;
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match sock.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let request = String::from_utf8_lossy(&buf);
+            captured
+                .lock()
+                .unwrap()
+                .push(request.lines().next().unwrap_or_default().to_string());
             let resp = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -172,6 +185,12 @@ async fn fetch_crl_success_error_and_transport() {
     assert!(err.to_string().contains("500"), "{err}");
     assert!(fetch_license_crl(Some(&base)).await.is_err());
     task.abort();
+    // Every fetch is a GET of the CRL path exactly; the trailing slash
+    // on the first base URL must not double the path separator.
+    assert_eq!(
+        request_lines.lock().unwrap().as_slice(),
+        ["GET /api/v1/license/crl HTTP/1.1"; 3]
+    );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead = format!("http://{}", listener.local_addr().unwrap());
@@ -399,4 +418,72 @@ fn merge_crl_payloads_keeps_every_revocation_and_dedupes_repeats() {
         vec!["tenant-a", "tenant-shared", "tenant-b"]
     );
     assert_eq!(merged.revoked_devices, vec!["device-a", "device-b"]);
+}
+
+/// The future-skew tolerance is a boundary, not a mood: a CRL issued
+/// exactly 300 seconds (`CRL_FUTURE_SKEW_TOLERANCE_SECS`) ahead of the local clock
+/// is still cacheable, one second further is enforced-but-never-
+/// cached, and a CRL issued right now is ordinary. Pinning all three
+/// fixes the tolerance value and the comparison direction together.
+#[test]
+fn crl_cache_decision_future_skew_boundary_is_exact() {
+    let now = 1_800_000_000i64;
+    let at = |offset: i64| CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: chrono::DateTime::from_timestamp(now + offset, 0)
+            .expect("timestamp in range")
+            .to_rfc3339(),
+        entries: vec![],
+        revoked_tenants: vec!["tenant-b".into()],
+        revoked_devices: vec![],
+    };
+
+    for offset in [0, 300] {
+        let incoming = at(offset);
+        let (effective, store) = crl_cache_decision(None, &incoming, now);
+        assert!(store, "issued_at now+{offset}s must be cacheable");
+        assert_eq!(effective, incoming);
+    }
+
+    let incoming = at(301);
+    let (effective, store) = crl_cache_decision(None, &incoming, now);
+    assert!(!store, "one second past the tolerance must not cache");
+    // Enforced for this call even though it may not become the floor.
+    assert_eq!(effective.revoked_tenants, vec!["tenant-b"]);
+}
+
+/// The signed payload's list fields are optional on the wire (an
+/// issuer with nothing revoked may omit them), and an entry's absent
+/// tenant/reason stay absent when the payload is re-serialised for
+/// the local cache — never explicit nulls a stricter reader refuses.
+#[test]
+fn crl_payload_omitted_lists_default_and_none_fields_stay_omitted() {
+    let parsed: CrlPayload =
+        serde_json::from_str(r#"{"issuer":"kasir.mu","issued_at":"2026-01-01T00:00:00Z"}"#)
+            .expect("payload with omitted lists parses");
+    assert!(parsed.entries.is_empty());
+    assert!(parsed.revoked_tenants.is_empty());
+    assert!(parsed.revoked_devices.is_empty());
+    assert!(!is_revoked_in_crl_payload(
+        &parsed,
+        Some("KEY-GOOD"),
+        Some("tenant-good"),
+        Some("device-good")
+    ));
+
+    let entry = CrlEntry {
+        key: String::new(),
+        key_hash: "abc123".into(),
+        tenant_id: None,
+        revoked_at: "2026-01-01T00:00:00Z".into(),
+        reason: None,
+    };
+    let json = serde_json::to_string(&entry).unwrap();
+    assert!(
+        !json.contains("tenant_id"),
+        "null tenant_id emitted: {json}"
+    );
+    assert!(!json.contains("reason"), "null reason emitted: {json}");
+    let round_tripped: CrlEntry = serde_json::from_str(&json).unwrap();
+    assert_eq!(round_tripped, entry);
 }
