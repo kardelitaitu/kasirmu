@@ -17,7 +17,8 @@ It has no Tauri dependency, so a headless binary can drive it.
 
 | Item | What it does |
 |---|---|
-| `start` / `start_with_audit` | Start the server; yield a `LocalApiHandle` that can be signalled to stop. |
+| `start` / `start_with_audit` / `start_with_audit_and_keys` | Start the server (the last also mounts named-API-key verification against the global DB, bound to the served store); yield a `LocalApiHandle` that can be signalled to stop. |
+| `api_keys` (`ApiKeyStore`) | Named API keys (ADR-87 D4): `kasir_` + 64 hex, SHA-256 only stored, 365-day default expiry, scoped permissions; no mint IPC/UI door yet. |
 | `mint_token` | Mint an API token signed by the install secret. |
 | `rotate_secret` / `load_or_create_secret` | Manage the per-install signing secret. |
 | `StoreAuditSink` | Writes request auditing into the served store's `audit_log`. |
@@ -44,7 +45,10 @@ It has no Tauri dependency, so a headless binary can drive it.
 - **Mutating requests are audited** into that store's `audit_log`.
 - **CORS is fail-closed** (empty allowlist). Local scripts are not browser pages.
 - `GET /api/openapi.json` serves `kasirmu_api::spec::local_spec()`, the shared
-  contract; every operation is tagged `x-oz-scope: "both"`.
+  contract; operations are tagged `x-oz-scope: "both"` plus local-only `"local"`.
+- **Named keys never travel.** Backup/restore/pre-migration copies are stripped
+  of key rows, and rotating the install secret revokes every live key in the
+  same transaction as the secret write (ADR-87 D5).
 - `#![deny(unsafe_code)]` at the crate root.
 
 ## How to test

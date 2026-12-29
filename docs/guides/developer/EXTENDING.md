@@ -25,7 +25,7 @@ status of each (what is live today vs. wired-but-not-started).
 - **Format:** JSON over HTTP. OpenAPI 3.1 document served live (§2.3).
 - **Base path:** `/api/v1/` — breaking changes ship under a new prefix; the
   old version stays ≥ 6 months (policy stated in the OpenAPI `info.description`).
-- **Auth:** JWT bearer (`Authorization: Bearer <token>`), HS256 (§4).
+- **Auth:** JWT bearer (`Authorization: Bearer <token>`), HS256 (§4). On the desktop local mount only, a named API key (`Authorization: Bearer kasir_…`, ADR-87 D4) is also accepted, branched before JWT validation: permissions always `Some(list)` (never legacy full access, never a terminal identity), bound to one store and refused `invalid_token` on any other served store; revoked keys answer `token_revoked`, expired `token_expired`, unknown/malformed/wrong-store `invalid_token` (no store oracle). There is no HTTP mint door and, as of 2026-12-29, no IPC/UI mint door yet, so keys cannot be minted from the app. Rotating the install secret revokes every live key; keys never travel in backups/restores (copies are stripped), and key-authenticated writes audit the `key_id`. Cloud/standalone mounts refuse `kasir_…` bearers `invalid_token`.
 
 ### 2.1 Where it runs today
 
@@ -321,6 +321,7 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
 | `missing_token` | no `Authorization: Bearer` header | fix config |
 | `invalid_token` | signature/claims rejected | fix config |
 | `token_expired` | past `exp` | **re-mint** — the only refresh-worthy code |
+| `token_revoked` | named API key revoked (local mount) | fix config — do not refresh |
 
 All 401s carry `WWW-Authenticate: Bearer`.
 
