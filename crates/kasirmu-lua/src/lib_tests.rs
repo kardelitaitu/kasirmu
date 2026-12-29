@@ -3335,3 +3335,87 @@ fn mutation_pin_money_handoff_is_float_for_tax_and_validate() {
             .is_empty()
     );
 }
+
+/// Duplicate pricing-hook registration must replace, never stack.
+///
+/// Twin of the `oz.on` bridge dedupe (`bridge.rs` register_for) and the
+/// plugin manager's `oz.register_hook` dedupe: those registries make an
+/// exact duplicate an idempotent no-op so a handler cannot double-fire
+/// its discount. The legacy pricing hooks have no registry — one slot
+/// per env/globals — so the equivalent money invariant is that loading
+/// the same pricing script twice (double-load / reload) yields exactly
+/// one discount and one tax override at the stated values, and a later
+/// redefinition replaces the earlier one outright instead of combining
+/// with it. Pinned on both doors (per-plugin env and shared globals)
+/// and both pricing hooks, since a stacking regression on either
+/// would silently double a discount or tax rate at checkout.
+#[test]
+fn duplicate_pricing_hook_definition_replaces_never_stacks() {
+    let script = "function apply_discount() \
+                    return { percent = 10, label = \"promo\" } end \
+                  function calc_line_tax() \
+                    return { rate_bps = 500, is_inclusive = false } end";
+
+    // Per-plugin env door: identical script loaded twice.
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(script, &env).unwrap();
+    lua.load_str_in_env(script, &env).unwrap();
+    let discount = lua.apply_discount_in_env(&env, &[]).unwrap().unwrap();
+    assert_eq!(
+        discount.percent, 10,
+        "double-loaded discount hook must apply once, not stack to 20"
+    );
+    assert_eq!(discount.label.as_deref(), Some("promo"));
+    let tax = lua
+        .calc_line_tax_in_env(&env, "SKU", 1, 10_000, "IDR")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tax.rate_bps, 500,
+        "double-loaded tax hook must apply once, not stack to 1000"
+    );
+    assert!(!tax.is_inclusive);
+
+    // Redefinition replaces outright: the new values are the whole
+    // answer, never combined with the previous definition.
+    lua.load_str_in_env(
+        "function apply_discount() return { percent = 25 } end \
+         function calc_line_tax() \
+           return { rate_bps = 1100, is_inclusive = true } end",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        lua.apply_discount_in_env(&env, &[])
+            .unwrap()
+            .unwrap()
+            .percent,
+        25,
+        "redefined discount replaces the old one, not 10 + 25"
+    );
+    let tax = lua
+        .calc_line_tax_in_env(&env, "SKU", 1, 10_000, "IDR")
+        .unwrap()
+        .unwrap();
+    assert_eq!(tax.rate_bps, 1100, "redefined tax replaces, not 500 + 1100");
+    assert!(tax.is_inclusive);
+
+    // Shared-globals door: same double-load, same single application.
+    let lua = runtime();
+    lua.load_str(script).unwrap();
+    lua.load_str(script).unwrap();
+    assert_eq!(
+        lua.apply_discount(&[]).unwrap().unwrap().percent,
+        10,
+        "global discount hook double-load must not stack"
+    );
+    assert_eq!(
+        lua.calc_line_tax("SKU", 1, 10_000, "IDR")
+            .unwrap()
+            .unwrap()
+            .rate_bps,
+        500,
+        "global tax hook double-load must not stack"
+    );
+}
