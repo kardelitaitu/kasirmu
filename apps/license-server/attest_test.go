@@ -13,6 +13,8 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -215,5 +217,108 @@ func TestStatusPollHasItsOwnRateLimitBudget(t *testing.T) {
 	}
 	if code := activate(); code != http.StatusTooManyRequests {
 		t.Fatalf("activation %d should be rate limited, got %d", ipRateLimiter.maxPerHr+1, code)
+	}
+}
+
+// An undersized (corrupt or mis-loaded) signing key is not nil, so the
+// nil-key guard does not fire: signDetached itself fails. The handler
+// must still fail closed with a plain 500 the client reads as "do not
+// send the credential" — never a 200, never a signature field, and
+// never the crypto error detail, which is server-internal.
+func TestAttestUndersizedSigningKeyFailsClosed(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	se.Router.POST("/api/v1/license/attest", handleAttest(app))
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux failed: %v", err)
+	}
+
+	previous := privateKey
+	// A 128-bit modulus cannot hold a SHA-256 PKCS1v15 block, so
+	// signing errors instead of producing a signature.
+	privateKey = &rsa.PrivateKey{PublicKey: rsa.PublicKey{
+		N: new(big.Int).Lsh(big.NewInt(1), 128),
+		E: 65537,
+	}}
+	defer func() { privateKey = previous }()
+
+	req := httptest.NewRequest("POST", "/api/v1/license/attest",
+		strings.NewReader(`{"nonce":"abcdefghijklmnop"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "10.99.99.210:1234"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("undersized signing key must be 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "signature") {
+		t.Errorf("a signing failure must not carry a signature: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "rsa") || strings.Contains(rec.Body.String(), "too long") {
+		t.Errorf("the crypto error detail must not leak to the caller: %s", rec.Body.String())
+	}
+}
+
+// The endpoint is an unauthenticated signing oracle by construction, so
+// its input must stay narrow: extra request fields are never signed.
+// A caller smuggling a payload field must get back a signature over
+// the namespaced nonce only — verifiable as attestation, and NOT
+// verifiable over the attacker-chosen bytes.
+func TestAttestExtraFieldsAreNotSigned(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	se.Router.POST("/api/v1/license/attest", handleAttest(app))
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux failed: %v", err)
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("could not generate a test key: %v", err)
+	}
+	previous := privateKey
+	privateKey = key
+	defer func() { privateKey = previous }()
+
+	const nonce = "abcdefghijklmnop"
+	const smuggled = "attacker-chosen-payload"
+	req := httptest.NewRequest("POST", "/api/v1/license/attest",
+		strings.NewReader(`{"nonce":"`+nonce+`","payload":"`+smuggled+`","issuedAt":"1970-01-01T00:00:00Z"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "10.99.99.211:1234"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid nonce must attest, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Nonce     string `json:"nonce"`
+		Signature string `json:"signature"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("bad JSON: %v", err)
+	}
+	if body.Nonce != nonce {
+		t.Fatalf("echoed nonce = %q, want %q", body.Nonce, nonce)
+	}
+	sig, err := base64.StdEncoding.DecodeString(body.Signature)
+	if err != nil {
+		t.Fatalf("signature is not base64: %v", err)
+	}
+	pub := &key.PublicKey
+	hash := sha256.Sum256([]byte(attestPayload(nonce)))
+	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, hash[:], sig); err != nil {
+		t.Fatalf("signature did not verify over the namespaced nonce: %v", err)
+	}
+	for _, forged := range []string{smuggled, attestPayload(smuggled), nonce} {
+		forgedHash := sha256.Sum256([]byte(forged))
+		if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, forgedHash[:], sig); err == nil {
+			t.Fatalf("signature verified over %q, which the endpoint must never sign", forged)
+		}
 	}
 }

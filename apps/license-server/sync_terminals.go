@@ -41,6 +41,18 @@ const syncTerminalHeader = "x-admin-key"
 // user's link open.
 const syncTerminalTimeout = 10 * time.Second
 
+// syncTerminalMarshal and syncTerminalNewRequest are the fault-injection
+// seams for registerSyncTerminal's encode/build arms: a map of plain
+// strings cannot fail to marshal and a validated base URL cannot fail
+// http.NewRequest, so without seams those fail-closed arms are
+// unprovable. Production never reassigns them; tests stub them to prove
+// an encode/build failure sends nothing — the admin key never leaves
+// this process on a request that could not be built as intended.
+var (
+	syncTerminalMarshal    = jsonMarshal
+	syncTerminalNewRequest = http.NewRequest
+)
+
 // terminalCredential is what the sync service hands back, shown once.
 type terminalCredential struct {
 	TerminalID   string
@@ -68,7 +80,7 @@ func registerSyncTerminal(machineID, tenantID string) (*terminalCredential, erro
 	if adminKey == "" {
 		return nil, errors.New("OZ_ADMIN_KEY is not configured")
 	}
-	body, err := json.Marshal(map[string]string{
+	body, err := syncTerminalMarshal(map[string]string{
 		"terminal_id": machineID,
 		"label":       "kasir.mu " + machineID,
 		"tenant_id":   tenantID,
@@ -76,7 +88,7 @@ func registerSyncTerminal(machineID, tenantID string) (*terminalCredential, erro
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, base+syncTerminalPath, bytes.NewReader(body))
+	req, err := syncTerminalNewRequest(http.MethodPost, base+syncTerminalPath, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
