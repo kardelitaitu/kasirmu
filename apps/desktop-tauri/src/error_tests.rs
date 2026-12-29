@@ -353,7 +353,6 @@ fn from_hal_timeout_preserves_sub_kind_and_budget() {
 
 #[test]
 fn from_anyhow_preserves_whole_context_chain() {
-    use anyhow::Context as _;
     // `{e:#}` (alternate) keeps every context layer; plain Display would
     // drop the root cause the operator needs in the internal message.
     let err = anyhow::anyhow!("disk full").context("saving receipt");
