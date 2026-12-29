@@ -565,7 +565,7 @@ impl TenantSubscription {
         conn: &rusqlite::Connection,
         machine_id: Option<&str>,
     ) -> Result<(), CoreError> {
-        if self.status.eq_ignore_ascii_case("revoked") {
+        if self.status.trim().eq_ignore_ascii_case("revoked") {
             return Err(CoreError::LicenseRevoked(format!(
                 "Tenant {} is marked revoked",
                 self.tenant_id
@@ -772,8 +772,12 @@ impl TenantSubscription {
         // subscription the server had already ended. `lifecycle_state` reported
         // `Expired` for the same row, which is what made the disagreement
         // visible.
+        // `status` is written verbatim from an unsigned server response,
+        // so match its spelling-normalised form: exact-lowercase matching
+        // let a verdict spelled `Expired` keep the paid tier, while the
+        // revoked checks already read the same verdict case-insensitively.
         if matches!(
-            self.status.as_str(),
+            self.status.trim().to_ascii_lowercase().as_str(),
             "canceled" | "revoked" | "expired" | "paused"
         ) {
             return false;
@@ -1095,16 +1099,9 @@ impl TenantSubscription {
         &self,
         now: chrono::DateTime<chrono::Utc>,
     ) -> SubscriptionLifecycleState {
-        match self.status.as_str() {
-            // ADR #58 §2.1 splits this arm. They are different verdicts and must
-            // not share a state:
-            //
-            // - `canceled` is a BILLING outcome. The tenant who stops paying
-            //   keeps a register and can still sell; the tier degrades to Free.
-            // - `revoked` is an ABUSE verdict. The register is LOCKED — no new
-            //   sessions, and live ones are invalidated (§2.5). Downgrading a
-            //   revoked tenant to Free would let a ban be escaped by simply
-            //   continuing to sell, which defeats the mechanism entirely.
+        // ADR #58 §2.1: `canceled` is a billing outcome (degrades to Free,
+        // still sells); `revoked` is an abuse verdict (register locked).
+        match self.status.trim().to_ascii_lowercase().as_str() {
             "canceled" => return SubscriptionLifecycleState::Canceled,
             "revoked" => return SubscriptionLifecycleState::Revoked,
             "paused" => return SubscriptionLifecycleState::Paused,

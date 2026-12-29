@@ -2850,3 +2850,41 @@ fn a_missing_or_garbage_licence_keeps_the_pos_sellable() {
         "an unverifiable licence must not block selling"
     );
 }
+
+/// The server status verdict is written verbatim from an unsigned
+/// response (`apply_license_verdict_to_cache`), and the revoked checks
+/// already read it case-insensitively. The grace/lifecycle engines
+/// matched exact lowercase, so a verdict spelled `Expired`/`Canceled`
+/// kept the paid tier while `verify_signature_with_crl` treated
+/// `Revoked` as revoked — one verdict, two readings, paid side winning.
+#[test]
+fn server_status_verdict_spelling_variants_still_narrow_the_grant() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-29T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let future = Some("2027-06-01T00:00:00Z".to_string());
+    for (status, state) in [
+        ("Canceled", SubscriptionLifecycleState::Canceled),
+        ("REVOKED", SubscriptionLifecycleState::Revoked),
+        (" Paused ", SubscriptionLifecycleState::Paused),
+        ("Expired", SubscriptionLifecycleState::Expired),
+    ] {
+        let sub = state_sub(SubscriptionTier::Pro, status, future.clone());
+        assert_eq!(sub.lifecycle_state_at(now), state, "status={status:?}");
+        assert!(
+            !sub.is_within_grace_period_at(now),
+            "status={status:?} must never be within grace"
+        );
+        assert_eq!(
+            sub.effective_tier_at(now),
+            SubscriptionTier::Free,
+            "status={status:?} must not keep the paid tier"
+        );
+    }
+    let active = state_sub(SubscriptionTier::Pro, "Active", future);
+    assert_eq!(
+        active.lifecycle_state_at(now),
+        SubscriptionLifecycleState::Active
+    );
+    assert!(active.is_within_grace_period_at(now));
+}
