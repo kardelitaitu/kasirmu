@@ -27,7 +27,7 @@ off, one store at a time, same SQLite file the register UI reads). It is a merch
 not yet an external-integration API. Investigation on 2026-12-29 found four facts that shape
 this decision:
 
-- **Write auth has three tiers, not two.** Public mint; admin-router routes behind
+- **Write auth has four tiers, not two.** Public mint; admin-router routes behind
   `require_admin_middleware`; protected routes with an in-handler operator gate
   (`require_admin_write`, `crates/kasirmu-api/src/routes/tokens.rs:166`) requiring the
   `X-Admin-Key` header; and protected JWT-only routes (sales create/status, images, topology)
