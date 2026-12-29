@@ -357,15 +357,44 @@ pub struct LanApiHandle {
     pub store_id: String,
     shutdown: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
+    /// Audit sink this listener was started with, retained so the
+    /// lifecycle can record `lan_disabled` / `cert_rotated`
+    /// through the same trail (ADR-88 D7, Slice 5 residual).
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    /// Aggregated auth-failure summary flusher (D7): aborted with
+    /// the listener so no timer outlives the surface it audits.
+    flusher: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl LanApiHandle {
+    /// Record one lifecycle security event (`lan_disabled`,
+    /// `cert_rotated`) through this handle's audit sink. No sink,
+    /// no event — the embedder chose no trail. Restart paths do
+    /// NOT call this: a restart is not a disable.
+    pub fn record_security_event(&self, kind: &str, detail: &str) {
+        if let Some(sink) = &self.audit {
+            let now = chrono::Utc::now().timestamp();
+            sink.record_security(&kasirmu_api::api_audit::LanSecurityEvent {
+                kind: kind.to_string(),
+                peer_ip: None,
+                surface: "lan".to_string(),
+                count: 1,
+                first_at: now,
+                last_at: now,
+                detail: Some(truncate_security_detail(detail)),
+            });
+        }
+    }
+
     /// Signal graceful shutdown and abort the task without waiting.
     /// Prefer [`Self::stop_async`] when an await point is available
     /// — it guarantees the listener socket is released before
     /// returning, so an immediate re-bind cannot race teardown.
     pub fn stop(self) {
         let _ = self.shutdown.send(());
+        if let Some(flusher) = self.flusher {
+            flusher.abort();
+        }
         self.task.abort();
         tracing::info!(bind = %self.bind, port = self.port, "LAN API server stopped");
     }
@@ -378,9 +407,13 @@ impl LanApiHandle {
             port,
             shutdown,
             mut task,
+            flusher,
             ..
         } = self;
         let _ = shutdown.send(());
+        if let Some(flusher) = flusher {
+            flusher.abort();
+        }
         if tokio::time::timeout(std::time::Duration::from_secs(2), &mut task)
             .await
             .is_err()
@@ -400,6 +433,7 @@ struct LanMount {
     image_dir: PathBuf,
     secret: String,
     audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
     store_id: String,
     config: LanConfig,
 }
@@ -442,6 +476,7 @@ fn prepare_identity_and_keys(
     (
         tls_identity::LanTlsIdentity,
         kasirmu_api::api_key_auth::ApiKeyAuth,
+        bool,
     ),
     String,
 > {
@@ -457,6 +492,8 @@ fn prepare_identity_and_keys(
     global
         .busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| format!("setting busy_timeout on the global database: {e}"))?;
+    let existed = tls_identity::identity_present(&global)
+        .map_err(|e| format!("LAN TLS identity refused: {e}"))?;
     let identity = tls_identity::load_or_create_identity(&global, bind)
         .map_err(|e| format!("LAN TLS identity refused: {e}"))?;
     drop(global);
@@ -473,7 +510,7 @@ fn prepare_identity_and_keys(
         }),
         served_store_id: Some(keys.store_id.clone()),
     };
-    Ok((identity, api_keys))
+    Ok((identity, api_keys, !existed))
 }
 
 /// Build the LAN router and spawn the TLS serve loop on an
@@ -509,6 +546,12 @@ fn serve_lan(
     };
     std::fs::create_dir_all(&api_state.image_dir)
         .map_err(|e| format!("creating image dir {}: {e}", api_state.image_dir.display()))?;
+    // One limiter shared between the router middleware and the
+    // summary flusher below, so aggregated auth-failure summaries
+    // flush on a timer (D7) instead of waiting for a next request
+    // that may never come after a burst.
+    let limiter = Arc::new(kasirmu_api::lan_rate_limit::LanRateLimiter::new());
+    let audit_sink = mount.audit.clone();
     let app = kasirmu_api::router_with_options(
         api_state,
         kasirmu_api::RouterOptions {
@@ -518,6 +561,11 @@ fn serve_lan(
             audit: mount.audit,
             api_keys: Some(api_keys),
             host_allowlist: Some(kasirmu_api::mount::lan_host_allowlist(bind)),
+            // Per-request tier gate (D10): the provider is
+            // consulted on every request, so a downgrade or lapse
+            // lands without restarting this listener.
+            lan_tier: Some(mount.tier),
+            lan_rate_limiter: Some(limiter.clone()),
         },
     )
     // Deliberately NO foreign-tenant JWT guard layer (the loopback
@@ -566,6 +614,9 @@ fn serve_lan(
         fingerprint_sha256 = %identity.fingerprint_sha256(),
         "LAN API server listening (keys-only, TLS)"
     );
+    let flusher = audit_sink
+        .as_ref()
+        .map(|sink| spawn_summary_flusher(limiter, sink.clone(), SUMMARY_FLUSH_PERIOD));
     Ok(LanApiHandle {
         bind,
         port: bound_port,
@@ -576,6 +627,37 @@ fn serve_lan(
         store_id: mount.store_id,
         shutdown: shutdown_tx,
         task,
+        audit: audit_sink,
+        flusher,
+    })
+}
+
+/// How often the summary flusher polls for expired aggregation
+/// windows. The window itself is 60 s (D7); polling at a quarter
+/// of it bounds summary latency after a burst ends without a
+/// busy timer on an idle register.
+const SUMMARY_FLUSH_PERIOD: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Spawn the aggregated-summary flusher (ADR-88 D7 residual):
+/// expired auth-failure windows are emitted to the audit sink on
+/// a timer, so the summary count lands even when the offending
+/// peer never sends another request. Aborted by the handle's
+/// stop paths; a final poll runs first so a stop does not strand
+/// an already-expired summary.
+pub(crate) fn spawn_summary_flusher(
+    limiter: Arc<kasirmu_api::lan_rate_limit::LanRateLimiter>,
+    sink: Arc<dyn kasirmu_api::api_audit::AuditSink>,
+    period: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            for event in limiter.poll_summaries(std::time::Instant::now()) {
+                sink.record_security(&event);
+            }
+        }
     })
 }
 
@@ -622,6 +704,32 @@ fn record_lan_start(
     });
 }
 
+/// Record `cert_generated` when a start minted the identity
+/// (first enable): pairing material appearing is a security
+/// event (D7), with the fingerprint as detail — public material,
+/// capped like every detail.
+fn record_cert_generated(
+    audit: &Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    identity: &tls_identity::LanTlsIdentity,
+    created: bool,
+) {
+    if !created {
+        return;
+    }
+    if let Some(sink) = audit {
+        let now = chrono::Utc::now().timestamp();
+        sink.record_security(&kasirmu_api::api_audit::LanSecurityEvent {
+            kind: "cert_generated".to_string(),
+            peer_ip: None,
+            surface: "lan".to_string(),
+            count: 1,
+            first_at: now,
+            last_at: now,
+            detail: Some(truncate_security_detail(&identity.fingerprint_sha256())),
+        });
+    }
+}
+
 /// Start the LAN listener for `config` (ADR-88 D1/D2/D5).
 ///
 /// Fail-closed at every step, in order: empty secret refused,
@@ -646,11 +754,12 @@ pub async fn start_lan(
     audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
     keys: ApiKeyMount,
     config: LanConfig,
+    tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
 ) -> Result<LanApiHandle, String> {
     // ADR-88 D7: the sink is cloned before the mount consumes it,
     // so the attempt itself — success or refusal — is auditable.
     let audit_sink = audit.clone();
-    let result = start_lan_inner(db, db_path, image_dir, secret, audit, keys, config).await;
+    let result = start_lan_inner(db, db_path, image_dir, secret, audit, keys, config, tier).await;
     record_lan_start(&audit_sink, &result);
     result
 }
@@ -664,10 +773,12 @@ async fn start_lan_inner(
     audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
     keys: ApiKeyMount,
     config: LanConfig,
+    tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
 ) -> Result<LanApiHandle, String> {
     refuse_empty_secret(&secret)?;
     let config = revalidate_config(config)?;
-    let (identity, api_keys) = prepare_identity_and_keys(&keys, config.bind)?;
+    let (identity, api_keys, created) = prepare_identity_and_keys(&keys, config.bind)?;
+    record_cert_generated(&audit, &identity, created);
     let listener = tokio::net::TcpListener::bind(SocketAddr::new(config.bind, config.port))
         .await
         .map_err(|e| bind_failure_message("cannot start LAN mode", config.bind, config.port, &e))?;
@@ -678,6 +789,7 @@ async fn start_lan_inner(
             image_dir,
             secret,
             audit,
+            tier,
             store_id: keys.store_id.clone(),
             config,
         },
@@ -704,6 +816,7 @@ pub(crate) async fn start_lan_on_listener(
     audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
     keys: ApiKeyMount,
     config: LanConfig,
+    tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
     listener: tokio::net::TcpListener,
 ) -> Result<LanApiHandle, String> {
     // Same lifecycle audit as production [`start_lan`] (ADR-88
@@ -711,7 +824,7 @@ pub(crate) async fn start_lan_on_listener(
     // the trail is part of that path.
     let audit_sink = audit.clone();
     let result = start_lan_on_listener_inner(
-        db, db_path, image_dir, secret, audit, keys, config, listener,
+        db, db_path, image_dir, secret, audit, keys, config, tier, listener,
     )
     .await;
     record_lan_start(&audit_sink, &result);
@@ -728,11 +841,13 @@ async fn start_lan_on_listener_inner(
     audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
     keys: ApiKeyMount,
     config: LanConfig,
+    tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
     listener: tokio::net::TcpListener,
 ) -> Result<LanApiHandle, String> {
     refuse_empty_secret(&secret)?;
     let config = revalidate_config(config)?;
-    let (identity, api_keys) = prepare_identity_and_keys(&keys, config.bind)?;
+    let (identity, api_keys, created) = prepare_identity_and_keys(&keys, config.bind)?;
+    record_cert_generated(&audit, &identity, created);
     serve_lan(
         LanMount {
             db,
@@ -740,6 +855,7 @@ async fn start_lan_on_listener_inner(
             image_dir,
             secret,
             audit,
+            tier,
             store_id: keys.store_id.clone(),
             config,
         },

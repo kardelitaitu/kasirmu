@@ -283,6 +283,42 @@ pub fn load_or_create_identity(
     }
 }
 
+/// Whether any identity rows are stored (either row present).
+/// The lifecycle uses this to tell a first-enable generation
+/// (`cert_generated` security event) from a load, without
+/// decrypting anything.
+pub fn identity_present(conn: &Connection) -> Result<bool, TlsIdentityError> {
+    Ok(read_row(conn, SETTINGS_LAN_TLS_CERT)?.is_some()
+        || read_row(conn, SETTINGS_LAN_TLS_KEY)?.is_some())
+}
+
+/// Read the stored identity WITHOUT generating one and without
+/// the load path's SAN/validity refusals: the Settings status
+/// projection must show the fingerprint and expiry state of an
+/// expired or bind-moved certificate (that is what makes the
+/// rotate remedy legible), and a status read must never mint an
+/// identity as a side effect. `Ok(None)` = no rows stored.
+/// Corrupt rows (one row only, undecryptable, mismatched pair)
+/// still refuse — there is no honest fingerprint to show.
+pub fn peek_identity(conn: &Connection) -> Result<Option<LanTlsIdentity>, TlsIdentityError> {
+    let cert_row = read_row(conn, SETTINGS_LAN_TLS_CERT)?;
+    let key_row = read_row(conn, SETTINGS_LAN_TLS_KEY)?;
+    match (cert_row, key_row) {
+        (None, None) => Ok(None),
+        (Some(cert_pem), Some(sealed_key)) => {
+            let key_pem = kasirmu_core::crypto::decrypt_lan_tls_key(&sealed_key).map_err(|_| {
+                TlsIdentityError::Corrupt {
+                    detail: "sealed private key does not open".to_string(),
+                }
+            })?;
+            Ok(Some(build_identity(cert_pem, &key_pem)?))
+        }
+        _ => Err(TlsIdentityError::Corrupt {
+            detail: "exactly one of the certificate and sealed-key rows is present".to_string(),
+        }),
+    }
+}
+
 /// Replace the identity with a fresh keypair and certificate for
 /// `bind_ip`, atomically replacing both stored rows.
 ///

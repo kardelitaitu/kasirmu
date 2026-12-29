@@ -359,6 +359,15 @@ async fn fixture(name: &str) -> Fixture {
     }
 }
 
+/// The fixture shop is on a paid Pro+ plan unless a test says
+/// otherwise: tier refusal is the tier tests' subject, not every
+/// lifecycle test's (ADR-88 D10).
+fn paid_tier() -> Arc<dyn kasirmu_api::lan_tier::LanTierProvider> {
+    Arc::new(kasirmu_api::lan_tier::FixedLanTierProvider(
+        kasirmu_api::lan_tier::LanTierAccess::ReadWrite,
+    ))
+}
+
 impl Fixture {
     fn audit(&self) -> Option<Arc<dyn kasirmu_api::api_audit::AuditSink>> {
         Some(Arc::new(StoreAuditSink::new(
@@ -368,6 +377,13 @@ impl Fixture {
     }
 
     fn lan_future(&self) -> impl Future<Output = Result<LanApiHandle, String>> + Send + 'static {
+        self.lan_future_with_tier(paid_tier())
+    }
+
+    fn lan_future_with_tier(
+        &self,
+        tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
+    ) -> impl Future<Output = Result<LanApiHandle, String>> + Send + 'static {
         let db = self.api_db.clone();
         let db_path = self.api_path.clone();
         let image_dir = self.dir.join("images");
@@ -389,6 +405,7 @@ impl Fixture {
                     bind: ip(LAN_BIND),
                     port: DEFAULT_LAN_PORT,
                 },
+                tier,
                 listener,
             )
             .await
@@ -836,6 +853,7 @@ async fn dhcp_moved_bind_fails_closed_at_start() {
             bind: ip("10.255.255.1"),
             port: DEFAULT_LAN_PORT,
         },
+        paid_tier(),
     )
     .await;
     match result {
@@ -868,6 +886,7 @@ async fn start_lan_refuses_empty_secret_and_public_bind() {
             bind: ip(LAN_BIND),
             port: DEFAULT_LAN_PORT,
         },
+        paid_tier(),
     )
     .await
     .unwrap_err_or_else(|_| panic!("empty secret must refuse"));
@@ -885,6 +904,7 @@ async fn start_lan_refuses_empty_secret_and_public_bind() {
             bind: ip("8.8.8.8"),
             port: DEFAULT_LAN_PORT,
         },
+        paid_tier(),
     )
     .await
     .unwrap_err_or_else(|_| panic!("public bind must refuse"));
@@ -1050,21 +1070,29 @@ async fn a_successful_lan_start_records_lan_enabled() {
             bind: ip(LAN_BIND),
             port: DEFAULT_LAN_PORT,
         },
+        paid_tier(),
         listener,
     )
     .await
     .unwrap();
 
     let events = collector.take();
-    assert_eq!(events.len(), 1, "exactly one lifecycle event: {events:?}");
-    assert_eq!(events[0].kind, "lan_enabled");
-    assert_eq!(events[0].surface, "lan");
-    assert_eq!(events[0].peer_ip, None);
-    assert_eq!(events[0].count, 1);
-    assert_eq!(events[0].first_at, events[0].last_at);
-    assert!(events[0].first_at > 0, "timestamps are unix seconds");
+    // First start mints the identity: cert_generated precedes
+    // lan_enabled (ADR-88 D7); both are lifecycle events.
+    assert_eq!(events.len(), 2, "cert + lifecycle events: {events:?}");
+    assert_eq!(events[0].kind, "cert_generated");
     assert_eq!(
         events[0].detail.as_deref(),
+        Some(handle.fingerprint_sha256.as_str())
+    );
+    assert_eq!(events[1].kind, "lan_enabled");
+    assert_eq!(events[1].surface, "lan");
+    assert_eq!(events[1].peer_ip, None);
+    assert_eq!(events[1].count, 1);
+    assert_eq!(events[1].first_at, events[1].last_at);
+    assert!(events[1].first_at > 0, "timestamps are unix seconds");
+    assert_eq!(
+        events[1].detail.as_deref(),
         Some(format!("{LAN_BIND}:{}", handle.port).as_str()),
         "detail names the bound bind:port and nothing secret"
     );
@@ -1088,6 +1116,7 @@ async fn a_refused_lan_start_records_lan_start_failed() {
             bind: ip(LAN_BIND),
             port: DEFAULT_LAN_PORT,
         },
+        paid_tier(),
     )
     .await;
     assert!(result.is_err(), "empty secret must refuse the start");
@@ -1113,4 +1142,159 @@ fn security_detail_truncates_to_256_chars() {
     let capped = truncate_security_detail(&long);
     assert_eq!(capped.chars().count(), 256);
     assert_eq!(truncate_security_detail("short"), "short");
+}
+
+/// A tier provider whose answer flips mid-flight, standing in for
+/// an entitlement row changing under a running listener (ADR-88
+/// D10: downgrade/lapse lands without a restart).
+#[derive(Debug)]
+struct FlippingTier(std::sync::atomic::AtomicU8);
+
+impl FlippingTier {
+    fn set(&self, access: kasirmu_api::lan_tier::LanTierAccess) {
+        use kasirmu_api::lan_tier::LanTierAccess;
+        let code = match access {
+            LanTierAccess::NoAccess => 0,
+            LanTierAccess::Read => 1,
+            LanTierAccess::ReadWrite => 2,
+        };
+        self.0.store(code, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl kasirmu_api::lan_tier::LanTierProvider for FlippingTier {
+    fn lan_tier_access(&self) -> kasirmu_api::lan_tier::LanTierAccess {
+        use kasirmu_api::lan_tier::LanTierAccess;
+        match self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            1 => LanTierAccess::Read,
+            2 => LanTierAccess::ReadWrite,
+            _ => LanTierAccess::NoAccess,
+        }
+    }
+}
+
+/// ADR-88 D10 over the real TLS surface: Pro write passes the
+/// tier gate, Plus read continues while the grantable write
+/// refuses 403 naming Pro, lapse to free refuses reads too — all
+/// on ONE listener, flipping only the provider's answer.
+#[tokio::test]
+async fn tier_downgrade_and_lapse_apply_without_restart() {
+    use kasirmu_api::lan_tier::LanTierAccess;
+    let fx = fixture("kasirmu-local-api-lan-tier").await;
+    let tier = Arc::new(FlippingTier(std::sync::atomic::AtomicU8::new(2)));
+    let lan = fx
+        .lan_future_with_tier(tier.clone() as Arc<dyn kasirmu_api::lan_tier::LanTierProvider>)
+        .await
+        .unwrap();
+    let host = format!("kasirmu.local:{}", lan.port);
+    let write = |lan: &LanApiHandle, host: &str, key: &str| {
+        let port = lan.port;
+        let pem = lan.cert_pem.clone();
+        let host = host.to_string();
+        let key = key.to_string();
+        async move {
+            tls_request(
+                port,
+                &pem,
+                "PATCH",
+                "/api/v1/products/prod-1/stock",
+                &host,
+                Some(&key),
+                &[],
+                Some(r#"{"quantity":1}"#),
+            )
+            .await
+        }
+    };
+    let read = |lan: &LanApiHandle, host: &str, key: &str| {
+        let port = lan.port;
+        let pem = lan.cert_pem.clone();
+        let host = host.to_string();
+        let key = key.to_string();
+        async move {
+            tls_request(
+                port,
+                &pem,
+                "GET",
+                "/api/v1/sales",
+                &host,
+                Some(&key),
+                &[],
+                None,
+            )
+            .await
+        }
+    };
+
+    // Pro: read ok; the grantable write passes the TIER gate
+    // (the accounting key's missing inventory scope may still
+    // refuse downstream — never with the tier error).
+    let (status, _) = read(&lan, &host, &fx.accounting_key).await;
+    assert_eq!(status, 200, "Pro read");
+    let (_, body) = write(&lan, &host, &fx.accounting_key).await;
+    assert!(
+        !body.contains("lan_tier_required"),
+        "Pro write must not tier-refuse: {body}"
+    );
+
+    // Downgrade to Plus on the same listener: read continues,
+    // grantable write refuses 403 naming the Pro remedy.
+    tier.set(LanTierAccess::Read);
+    let (status, _) = read(&lan, &host, &fx.accounting_key).await;
+    assert_eq!(status, 200, "Plus read continues");
+    let (status, body) = write(&lan, &host, &fx.accounting_key).await;
+    assert_eq!(status, 403, "Plus write refuses: {body}");
+    assert!(body.contains("lan_tier_required"), "{body}");
+    assert!(body.contains("Pro"), "remedy named: {body}");
+
+    // Lapse to free: the listener refuses reads as well.
+    tier.set(LanTierAccess::NoAccess);
+    let (status, body) = read(&lan, &host, &fx.accounting_key).await;
+    assert_eq!(status, 403, "free read refuses: {body}");
+    assert!(body.contains("paid plan"), "remedy named: {body}");
+
+    // Upgrade back: service resumes, still no restart.
+    tier.set(LanTierAccess::ReadWrite);
+    let (status, _) = read(&lan, &host, &fx.accounting_key).await;
+    assert_eq!(status, 200, "re-upgrade resumes");
+    lan.stop_async().await;
+}
+
+/// ADR-88 D7 residual: the aggregated auth-failure summary
+/// flushes on the flusher timer, with no next request to poll it.
+#[tokio::test]
+async fn summary_flusher_emits_without_a_next_request() {
+    use kasirmu_api::lan_rate_limit::{LanRateLimitConfig, LanRateLimiter};
+    let collector = Arc::new(SecurityCollector::default());
+    let limiter = Arc::new(LanRateLimiter::with_config(LanRateLimitConfig {
+        aggregation_window: std::time::Duration::from_millis(60),
+        ..LanRateLimitConfig::default()
+    }));
+    let peer = ip("192.168.1.99");
+    let now = std::time::Instant::now();
+    // First failure reports immediately (returned, not queued);
+    // the next two fold into the pending summary.
+    assert!(limiter.record_failure(peer, now, 1_700_000_000).is_some());
+    assert!(limiter.record_failure(peer, now, 1_700_000_001).is_none());
+    assert!(limiter.record_failure(peer, now, 1_700_000_002).is_none());
+
+    let flusher = super::spawn_summary_flusher(
+        limiter.clone(),
+        collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>,
+        std::time::Duration::from_millis(10),
+    );
+    // No further requests: only the timer can deliver this.
+    let mut events = Vec::new();
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        events = collector.take();
+        if !events.is_empty() {
+            break;
+        }
+    }
+    flusher.abort();
+    assert_eq!(events.len(), 1, "one summary flushed: {events:?}");
+    assert_eq!(events[0].kind, "auth_failure_summary");
+    assert_eq!(events[0].count, 2, "both folded failures counted");
+    assert_eq!(events[0].peer_ip.as_deref(), Some("192.168.1.99"));
 }

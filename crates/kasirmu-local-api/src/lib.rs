@@ -55,6 +55,7 @@ pub mod api_key_doors;
 pub mod api_keys;
 mod audit;
 pub mod lan;
+pub mod lan_doors;
 pub mod tls_identity;
 pub mod webhook_destination;
 pub mod webhook_doors;
@@ -904,6 +905,8 @@ async fn start_inner(
             // outside the router (below); the parameterised guard
             // is the LAN embedder's (ADR-88 D5).
             host_allowlist: None,
+            lan_tier: None,
+            lan_rate_limiter: None,
         },
     )
     // C34: the embedded surface must not let a request write a tenant value

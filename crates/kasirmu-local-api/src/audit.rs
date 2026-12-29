@@ -451,7 +451,7 @@ impl kasirmu_api::api_audit::AuditSink for StoreAuditSink {
             // No token label exists for a security event; `api` is
             // the same fallback write rows use without one.
             user_id: "api".to_string(),
-            action: "local_api.lan_security".to_string(),
+            action: foundation::audit_security::SECURITY_ACTION_LOCAL_API_LAN.to_string(),
             target_type: Some("lan".to_string()),
             target_id: None,
             details,
