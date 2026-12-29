@@ -126,6 +126,40 @@ fn gate_denies_inactive_user() {
 }
 
 #[test]
+fn gate_denies_trashed_but_active_user() {
+    let conn = fresh();
+    seed_users(&conn);
+    // Positive control: alice (active, role-lite) holds sales:view.
+    assert!(
+        store(&conn)
+            .require_permission("user-1", "sales:view")
+            .is_ok()
+    );
+    // The trash normally requires deactivation first, so this row state
+    // arrives only via a crafted write or a sync-applied tombstone — but
+    // the gate must not read `is_active` alone and keep granting a holder
+    // every roster and login lookup already treats as gone.
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'user-1'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn).get_user("user-1").unwrap().unwrap().is_active,
+        "fixture: the trashed row is still flagged active"
+    );
+    let err = store(&conn)
+        .require_permission("user-1", "sales:view")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+    // The scoped sibling funnels through the same authorize_with seam.
+    let err = store(&conn)
+        .require_permission_scoped("user-1", "sales:view", None, None)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+}
+
+#[test]
 fn gate_denies_user_with_unresolvable_role() {
     let conn = fresh();
     seed_roles(&conn);
@@ -507,6 +541,70 @@ fn count_staff_users_excludes_owner_and_inactive() {
     // alice (active, role-lite) counts; bob (role-owner) and
     // carol (inactive) do not.
     assert_eq!(store(&conn).count_staff_users().unwrap(), 1);
+}
+
+#[test]
+fn counts_exclude_trashed_but_active_users() {
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    assert_eq!(s.count_staff_users().unwrap(), 1, "alice counts live");
+    assert_eq!(s.count_active_owners().unwrap(), 1, "bob counts live");
+    // Trash both rows while they are still flagged active (crafted/sync
+    // state): neither the quota census nor last-owner protection may
+    // keep counting a holder the trash has taken.
+    conn.execute_batch(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id IN ('user-1', 'user-2');",
+    )
+    .unwrap();
+    assert_eq!(
+        s.count_staff_users().unwrap(),
+        0,
+        "a trashed-but-active staff row consumes no quota slot"
+    );
+    assert_eq!(
+        s.count_active_owners().unwrap(),
+        0,
+        "a trashed-but-active owner row is not a live last owner"
+    );
+    // The quota gate reads the same census: Free (1 staff) has headroom.
+    assert!(s.enforce_staff_quota(&SubscriptionTier::Free).is_ok());
+}
+
+#[test]
+fn staff_quota_vetoes_ignore_trashed_but_active_users() {
+    // The in-transaction vetoes carry their own literal count; each must
+    // use the live predicate too, or the veto refuses rows the gate that
+    // armed it does not measure.
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'user-1'",
+        [],
+    )
+    .unwrap();
+    // Create veto: Free allows 1 live staff; the trashed alice must not
+    // make the first live hire look like the second.
+    s.arm_creation_quota(QuotaDimension::Staff, SubscriptionTier::Free);
+    s.create_user("dave", "hash", "Dave", "role-lite")
+        .expect("first live staff hire fits Free despite the trashed row");
+    assert_eq!(s.count_staff_users().unwrap(), 1);
+    // Update veto: deactivate dave, then reactivate carol under an armed
+    // Free cap — live count goes 0 -> 1 and fits; counting the trashed
+    // alice would read 2 and refuse.
+    let dave = s.get_user_by_username("dave").unwrap().unwrap();
+    s.update_user(&dave.id, "dave", "Dave", "role-lite", false)
+        .unwrap();
+    assert_eq!(s.count_staff_users().unwrap(), 0);
+    let tx = conn.unchecked_transaction().unwrap();
+    let in_tx = Store::new(&tx);
+    in_tx.arm_creation_quota(QuotaDimension::Staff, SubscriptionTier::Free);
+    in_tx
+        .update_user_in_tx("user-3", "carol", "Carol", "role-lite", true)
+        .expect("reactivation to one live staff fits Free despite the trashed row");
+    tx.commit().unwrap();
+    assert_eq!(s.count_staff_users().unwrap(), 1);
 }
 
 #[test]
@@ -1746,6 +1844,41 @@ fn is_active_owner_unknown_inactive_and_non_owner_are_false_not_errors() {
     assert!(
         !s.is_active_owner("nope").unwrap(),
         "an unknown user is Ok(false), not an error"
+    );
+}
+
+#[test]
+fn user_is_live_requires_existing_active_untrashed_row() {
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    assert!(s.user_is_live("user-1").unwrap(), "alice is live");
+    assert!(!s.user_is_live("user-3").unwrap(), "carol is inactive");
+    assert!(!s.user_is_live("nope").unwrap(), "unknown is not live");
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'user-1'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !s.user_is_live("user-1").unwrap(),
+        "trashed-but-active is not live — the half is_active alone missed"
+    );
+}
+
+#[test]
+fn is_active_owner_false_for_trashed_but_active_owner() {
+    let conn = fresh();
+    seed_users(&conn);
+    assert!(store(&conn).is_active_owner("user-2").unwrap(), "bob live");
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'user-2'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !store(&conn).is_active_owner("user-2").unwrap(),
+        "a trashed-but-active owner row holds no owner door"
     );
 }
 

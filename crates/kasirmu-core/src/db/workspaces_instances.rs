@@ -496,7 +496,8 @@ impl Store<'_> {
     /// both desktop and tablet clients (ADR #4 / ADR #7). It FAILS CLOSED:
     ///
     /// 0. The caller identity is bound to the database — the user must
-    ///    exist, be active, and the claimed `role_id` must equal the user's
+    ///    exist, be live (active and not trashed, [`Self::user_is_live`]),
+    ///    and the claimed `role_id` must equal the user's
     ///    actual role. A claimed role is never trusted for the privilege
     ///    checks below; otherwise any caller who knew an owner's user id
     ///    could mint a session as that owner (privilege escalation) in any
@@ -508,7 +509,8 @@ impl Store<'_> {
     ///
     /// Returns `Ok(true)` if the user may create a session against this
     /// instance, `Ok(false)` if access is denied. Denials (unknown user,
-    /// inactive user, forged role, missing instance) all return `Ok(false)`
+    /// inactive or trashed user, forged role, missing instance) all
+    /// return `Ok(false)`
     /// so the caller surfaces one uniform "no access" error without
     /// revealing which identity records exist.
     pub fn verify_instance_access(
@@ -523,8 +525,8 @@ impl Store<'_> {
         let Some(user) = self.get_user(user_id)? else {
             return Ok(false); // unknown identity — fail closed
         };
-        if !user.is_active {
-            return Ok(false); // deactivated account — fail closed
+        if !self.user_is_live(user_id)? {
+            return Ok(false); // deactivated or trashed holder — fail closed
         }
         if user.role_id != claimed_role_id {
             return Ok(false); // forged role claim — fail closed

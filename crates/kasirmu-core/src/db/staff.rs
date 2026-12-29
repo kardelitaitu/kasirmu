@@ -279,38 +279,66 @@ impl Store<'_> {
         rows.map(|r| Ok(r?)).collect()
     }
 
-    /// Count active staff users (non-owner) for C1.1 quota enforcement.
+    /// Count live staff users (non-owner) for C1.1 quota enforcement.
     ///
     /// The owner license-holder is not "staff" — the limit applies to team
-    /// members (subscription-tiers.md §3). Inactive users don't consume quota.
+    /// members (subscription-tiers.md §3). Inactive or trashed users don't
+    /// consume quota — the census reads the same liveness predicate as
+    /// [`Self::user_is_live`].
     ///
     /// # Errors
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_staff_users(&self) -> Result<i64, CoreError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id != ?1",
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id != ?1",
             params![crate::builtin_roles::OWNER],
             |row| row.get(0),
-        )?;
-        Ok(count)
+        )?)
     }
 
-    /// Count active owner users for last-owner protection.
+    /// Count live owner users for last-owner protection.
+    ///
+    /// A trashed-but-active owner row must not keep this count up: it
+    /// would let the last live owner be removed behind a holder no
+    /// roster shows and no gate admits.
     ///
     /// # Errors
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_active_owners(&self) -> Result<i64, CoreError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id = ?1",
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id = ?1",
             params![crate::builtin_roles::OWNER],
             |row| row.get(0),
-        )?;
-        Ok(count)
+        )?)
     }
 
-    /// Whether this user is an active Owner under the same
+    /// Whether this user is a LIVE holder: the row exists, is active,
+    /// and is not in the trash (`deleted_at IS NULL`).
+    ///
+    /// The single holder-liveness seam every core gate asks instead of
+    /// reading `is_active` alone. The trash normally requires
+    /// deactivation first (`soft_delete_user` refuses an active
+    /// account), so a trashed-but-active row arrives only via a crafted
+    /// write or a sync-applied tombstone — but `get_user` deliberately
+    /// does not filter `deleted_at` (the trash renders through it), so
+    /// without this check such a row kept passing every `is_active`-only
+    /// gate while login and the roster already treated it as gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails. An unknown,
+    /// inactive or trashed user is `Ok(false)`, not an error.
+    pub fn user_is_live(&self, user_id: &str) -> Result<bool, CoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND is_active = 1 AND deleted_at IS NULL)",
+            params![user_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether this user is a live Owner under the same
     /// assignment-first role resolution every permission gate uses
     /// (`Self::authorize_with`): an assignment naming another role
     /// demotes an owner row, and a corrupt assignment fails closed.
@@ -320,13 +348,13 @@ impl Store<'_> {
     /// # Errors
     ///
     /// [`CoreError::PermissionDenied`] on a corrupt assignment;
-    /// [`CoreError::Db`] on a failed statement. An unknown or
-    /// inactive user is `Ok(false)`, not an error.
+    /// [`CoreError::Db`] on a failed statement. An unknown, inactive
+    /// or trashed user is `Ok(false)`, not an error.
     pub fn is_active_owner(&self, user_id: &str) -> Result<bool, CoreError> {
         let Some(user) = self.get_user(user_id)? else {
             return Ok(false);
         };
-        if !user.is_active {
+        if !self.user_is_live(user_id)? {
             return Ok(false);
         }
         let assignment = self.assignment_for_authorization(user_id)?;
@@ -443,8 +471,7 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_staff_code(&self, user_id: &str) -> Result<Option<String>, CoreError> {
-        let idx = self.get_user_index_id(user_id)?;
-        Ok(idx.map(format_base62_index))
+        Ok(self.get_user_index_id(user_id)?.map(format_base62_index))
     }
 
     /// Read all staff codes indexed by user_id in a single query.
@@ -484,7 +511,7 @@ impl Store<'_> {
     /// # Errors
     ///
     /// Returns [`CoreError::PermissionDenied`] when the permission is not
-    /// granted (unknown permission key, unknown or inactive user,
+    /// granted (unknown permission key, unknown, inactive or trashed user,
     /// unresolvable role, or an unreadable assignment row), and
     /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission(&self, user_id: &str, required: &str) -> Result<(), CoreError> {
@@ -501,7 +528,7 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::PermissionDenied`] when the permission is not
     /// granted or the requested branch/workspace is out of the assignment's
-    /// scope (also for an unknown permission key, unknown or inactive user,
+    /// scope (also for an unknown permission key, unknown, inactive or trashed user,
     /// unresolvable role, or an unreadable assignment row), and
     /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission_scoped(
@@ -554,7 +581,7 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::PermissionDenied`] when the permission is not
     /// granted or the assignment does not cover the named resource (also
-    /// for an unknown permission key, unknown or inactive user,
+    /// for an unknown permission key, unknown, inactive or trashed user,
     /// unresolvable role, or an unreadable assignment row), and
     /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission_for_resource(
@@ -581,9 +608,10 @@ impl Store<'_> {
         self.authorize_with(user_id, required, assignment.as_ref())
     }
 
-    /// Shared gate body: registry deny-by-default, user resolution + active
-    /// check, role resolution (assignment first, `users.role_id` fallback),
-    /// then `role.authorize`.
+    /// Shared gate body: registry deny-by-default, user resolution +
+    /// liveness check ([`Self::user_is_live`]), role resolution
+    /// (assignment first, `users.role_id` fallback), then
+    /// `role.authorize`.
     fn authorize_with(
         &self,
         user_id: &str,
@@ -601,7 +629,11 @@ impl Store<'_> {
         let user = self
             .get_user(user_id)?
             .ok_or_else(|| CoreError::PermissionDenied("user not found".into()))?;
-        if !user.is_active {
+        // Liveness, not `is_active` alone: a trashed-but-active holder
+        // (crafted write, sync tombstone) denies here exactly as an
+        // inactive one does — same uniform message, so the denial does
+        // not reveal which state the row is in.
+        if !self.user_is_live(user_id)? {
             return Err(CoreError::PermissionDenied("user is inactive".into()));
         }
         // The role resolves through the assignment when one exists; legacy
@@ -680,7 +712,7 @@ impl Store<'_> {
         // AFTER the insert, inside the same transaction, so the verdict and the
         // write commit or roll back together. Post-insert because a pre-insert
         // count under WAL would read only its own snapshot. Same counting
-        // predicate as count_staff_users (active, owner excluded) — the veto
+        // predicate as count_staff_users (live, owner excluded) — the veto
         // must not disagree with the gate that armed it.
         let tier = self.take_armed_quota(QuotaDimension::Staff);
         if let Some(limit) = tier
@@ -688,7 +720,7 @@ impl Store<'_> {
             .and_then(|t| QuotaDimension::Staff.limit_for(t))
         {
             let current: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id != ?1",
+                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id != ?1",
                 params![crate::builtin_roles::OWNER],
                 |r| r.get(0),
             )?;
@@ -904,12 +936,12 @@ impl Store<'_> {
         // the same WAL reason `create_user` counts after its insert: two
         // concurrent reactivations cannot both pass a pre-tx gate at
         // `current == limit - 1`. Same literal predicate as
-        // `count_staff_users` (active, owner excluded).
+        // `count_staff_users` (live, owner excluded).
         if let Some(tier) = self.take_armed_quota(QuotaDimension::Staff)
             && let Some(limit) = QuotaDimension::Staff.limit_for(&tier)
         {
             let current: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id != ?1",
+                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND deleted_at IS NULL AND role_id != ?1",
                 params![crate::builtin_roles::OWNER],
                 |r| r.get(0),
             )?;

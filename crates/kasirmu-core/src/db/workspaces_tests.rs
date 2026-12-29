@@ -1411,6 +1411,39 @@ fn verify_instance_access_denies_inactive_user() {
 }
 
 #[test]
+fn verify_instance_access_denies_trashed_but_active_user() {
+    let store_db = migrations::fresh_db();
+    let (store, user_id) = fresh(&store_db);
+    // Explicit assignment + real role claim: the positive control proves
+    // this fixture mints a session while the holder is live, so the
+    // denial below pins the liveness check and nothing else.
+    store
+        .set_user_workspace_instances(&user_id, ["default-admin"], None)
+        .unwrap();
+    assert!(
+        store
+            .verify_instance_access("role-test", &user_id, "default-admin", "default")
+            .unwrap(),
+        "live holder with an explicit assignment keeps access"
+    );
+    store
+        .conn
+        .execute(
+            "UPDATE users SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = ?1",
+            params![user_id],
+        )
+        .unwrap();
+    assert!(
+        store.get_user(&user_id).unwrap().unwrap().is_active,
+        "fixture: the trashed row is still flagged active"
+    );
+    let ok = store
+        .verify_instance_access("role-test", &user_id, "default-admin", "default")
+        .unwrap();
+    assert!(!ok, "a trashed-but-active holder must not mint a session");
+}
+
+#[test]
 fn verify_instance_access_allows_real_owner() {
     let store_db = migrations::fresh_db();
     let (store, _) = fresh(&store_db);
