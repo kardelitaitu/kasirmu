@@ -18,6 +18,7 @@ import {
 import { listLocationsScoped, type LocationProfile } from '@/api/locations';
 import { isTabletShell } from '@/utils/shellKind';
 import LocalApiKeysPanel, { ShownOnceSecret } from './LocalApiKeysPanel';
+import LocalApiLanPanel from './LocalApiLanPanel';
 import { LOCAL_API_PRESETS, localApiPresetByName } from './localApiPresets';
 
 /** Token-picker sentinel for the explicit full-access choice (not a preset). */
@@ -648,6 +649,11 @@ export default function LocalApiSection() {
             </Localized>
           </p>
         )}
+
+        <LocalApiLanPanel
+          sessionToken={sessionToken}
+          onCopy={(text, okKey) => void onCopy(text, okKey)}
+        />
 
         {status && (
           <LocalApiKeysPanel

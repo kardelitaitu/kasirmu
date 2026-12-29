@@ -10,7 +10,7 @@ import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { LocalizationProvider } from '@fluent/react';
 import type { ReactNode, ReactElement } from 'react';
 import LocalApiSection from '@/features/settings/sections/LocalApiSection';
-import type { LocalApiStatusDto } from '@/api/localApi';
+import type { LocalApiStatusDto, LocalApiLanStatusDto } from '@/api/localApi';
 
 // ── API + context mocks ────────────────────────────────────────────
 
@@ -25,6 +25,10 @@ const localApiMocks = vi.hoisted(() => ({
   listLocalApiKeysScoped: vi.fn(),
   revokeLocalApiKeyScoped: vi.fn(),
   revokeAllLocalApiKeysScoped: vi.fn(),
+  getLocalApiLanStatusScoped: vi.fn(),
+  updateLocalApiLanConfigScoped: vi.fn(),
+  rotateLocalApiLanIdentityScoped: vi.fn(),
+  exportLocalApiLanCertScoped: vi.fn(),
 }));
 vi.mock('@/api/localApi', () => localApiMocks);
 
@@ -168,6 +172,48 @@ const testL10n = {
       'settings-local-api-preset-audit-desc': 'Read the audit log and reports.',
       'settings-local-api-preset-terminal': 'Terminal',
       'settings-local-api-preset-terminal-desc': 'Read products, categories, reference data and plan info; upload product images.',
+      'settings-local-api-lan-title': 'LAN access',
+      'settings-local-api-lan-intro': 'Keys only on the shop network. Tokens are never accepted here.',
+      'settings-local-api-lan-enabled': 'Enable LAN access',
+      'settings-local-api-lan-bind': 'LAN address',
+      'settings-local-api-lan-bind-hint': 'The private IP address of this machine on the shop network.',
+      'settings-local-api-lan-suggested': 'Suggested address: {bind}',
+      'settings-local-api-lan-use-suggested': 'Use suggested address',
+      'settings-local-api-lan-bind-required': 'Enter the LAN address, or confirm the suggested address, before enabling LAN access.',
+      'settings-local-api-lan-port': 'LAN port',
+      'settings-local-api-lan-save': 'Save LAN settings',
+      'settings-local-api-lan-saved': 'LAN settings saved.',
+      'settings-local-api-lan-save-failed': 'Could not save the LAN settings.',
+      'settings-local-api-lan-load-failed': 'Could not load the LAN status.',
+      'settings-local-api-lan-running': 'LAN access is running.',
+      'settings-local-api-lan-not-running': 'LAN access is on but not running: {error}',
+      'settings-local-api-lan-not-running-remedy': 'If this machine got a new address from the router, update the LAN address above and save.',
+      'settings-local-api-lan-fingerprint': 'Certificate fingerprint',
+      'settings-local-api-lan-copy-fingerprint': 'Copy fingerprint',
+      'settings-local-api-lan-fingerprint-copied': 'Fingerprint copied.',
+      'settings-local-api-lan-cert-expires': 'Certificate expires {date}',
+      'settings-local-api-lan-expiry-warning-90': 'The LAN certificate expires within 90 days. Rotate it soon.',
+      'settings-local-api-lan-expiry-warning-30': 'The LAN certificate expires within 30 days. Rotate it now.',
+      'settings-local-api-lan-expiry-expired': 'The LAN certificate has expired. Rotate it to restart LAN access.',
+      'settings-local-api-lan-identity-error': 'The LAN certificate could not be loaded: {error}',
+      'settings-local-api-lan-identity-remedy': 'Rotate the certificate below to create a new one; LAN clients will need to pair again.',
+      'settings-local-api-lan-cert-export': 'Show certificate (PEM)',
+      'settings-local-api-lan-cert-copy': 'Copy PEM',
+      'settings-local-api-lan-cert-copied': 'Certificate PEM copied.',
+      'settings-local-api-lan-cert-download': 'Download PEM',
+      'settings-local-api-lan-cert-failed': 'Could not export the LAN certificate.',
+      'settings-local-api-lan-rotate': 'Rotate certificate',
+      'settings-local-api-lan-rotate-warning': 'Rotating creates a new certificate. Every LAN client must pair again with the new fingerprint or PEM.',
+      'settings-local-api-lan-rotate-confirm': 'Confirm rotate certificate',
+      'settings-local-api-lan-rotate-cancel': 'Cancel',
+      'settings-local-api-lan-rotate-done': 'LAN certificate rotated.',
+      'settings-local-api-lan-rotate-failed': 'Could not rotate the LAN certificate.',
+      'settings-local-api-lan-tier-free': 'LAN access needs a paid plan.',
+      'settings-local-api-lan-tier-readonly': 'Your plan includes LAN reads. LAN writes need the Pro plan or above.',
+      'settings-local-api-lan-firewall-title': 'If clients cannot connect',
+      'settings-local-api-lan-firewall-windows': 'Windows: allow this app on private networks in the firewall prompt.',
+      'settings-local-api-lan-firewall-macos': 'macOS: allow Local Network access for this app in system settings.',
+      'settings-local-api-lan-firewall-linux': 'Linux: no prompt is expected; check your firewall allows the LAN port.',
       'toggle': 'Toggle',
       // settings.ftl:997. Hole-free, so the FTL text is also this stub's brace form.
       'settings-local-api-desktop-only': 'The Local API server runs on the desktop app.',
@@ -236,6 +282,22 @@ const CREATED_KEY = {
   plaintext: 'kasir_zz99supersecretplaintext',
 };
 
+
+const LAN_FINGERPRINT = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
+const LAN_OFF: LocalApiLanStatusDto = {
+  enabled: false, running: false, bind: null, port: 3100,
+  suggestedBind: '192.168.1.50', baseUrl: null, storeId: 'default',
+  fingerprint: null, fingerprintSha256: null, certExpiresAt: null,
+  certExpiryState: 'none', identityError: null, lastError: null,
+  tier: 'pro', tierAccess: 'read_write', tierRefusal: null,
+};
+const LAN_RUNNING: LocalApiLanStatusDto = {
+  ...LAN_OFF, enabled: true, running: true, bind: '192.168.1.50',
+  baseUrl: 'https://192.168.1.50:3100/api/v1',
+  fingerprint: LAN_FINGERPRINT, fingerprintSha256: 'aabbcc',
+  certExpiresAt: '2031-01-01T00:00:00Z', certExpiryState: 'ok',
+};
+
 beforeEach(() => {
   wsBox.token = 'test-token';
   shellBox.tablet = false;
@@ -254,6 +316,16 @@ beforeEach(() => {
   localApiMocks.createLocalApiKeyScoped.mockResolvedValue(CREATED_KEY);
   localApiMocks.revokeLocalApiKeyScoped.mockResolvedValue(true);
   localApiMocks.revokeAllLocalApiKeysScoped.mockResolvedValue(2);
+  localApiMocks.getLocalApiLanStatusScoped.mockResolvedValue(LAN_OFF);
+  localApiMocks.updateLocalApiLanConfigScoped.mockResolvedValue(LAN_RUNNING);
+  localApiMocks.rotateLocalApiLanIdentityScoped.mockResolvedValue({
+    ...LAN_RUNNING, fingerprint: '11:22:33:44',
+  });
+  localApiMocks.exportLocalApiLanCertScoped.mockResolvedValue({
+    certPem: '-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n',
+    fingerprint: LAN_FINGERPRINT, fingerprintSha256: 'aabbcc',
+    certExpiresAt: '2031-01-01T00:00:00Z',
+  });
 });
 
 afterEach(() => {
@@ -887,5 +959,142 @@ describe('LocalApiSection', () => {
     );
     // Panel survives the stop: revoking must not need the server on.
     expect(screen.getByTestId('local-api-keys-panel')).toBeInTheDocument();
+  });
+});
+
+describe('LocalApiSection LAN panel (ADR-88 slice 6)', () => {
+  it('shows the suggestion unadopted and blocks enable until it is confirmed', async () => {
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    const panel = await screen.findByTestId('local-api-lan-panel');
+    expect(panel).toBeInTheDocument();
+    expect(screen.getByTestId('local-api-lan-suggestion')).toHaveTextContent('192.168.1.50');
+    const bind = screen.getByLabelText('LAN address') as HTMLInputElement;
+    expect(bind.value).toBe('');
+    expect((screen.getByLabelText('LAN port') as HTMLInputElement).value).toBe('3100');
+    const toggle = screen.getByRole('switch', { name: /enable lan access/i }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(localApiMocks.updateLocalApiLanConfigScoped).not.toHaveBeenCalled();
+    expect(screen.getByTestId('local-api-lan-error')).toHaveTextContent(/confirm the suggested/i);
+    expect(toggle.checked).toBe(false);
+  });
+
+  it('enable flow sends the confirmed suggested bind and shows running base URL', async () => {
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await screen.findByTestId('local-api-lan-panel');
+    fireEvent.click(screen.getByRole('button', { name: 'Use suggested address' }));
+    expect((screen.getByLabelText('LAN address') as HTMLInputElement).value).toBe('192.168.1.50');
+    fireEvent.click(screen.getByRole('switch', { name: /enable lan access/i }));
+    await waitFor(() =>
+      expect(localApiMocks.updateLocalApiLanConfigScoped).toHaveBeenCalledWith('test-token', {
+        enabled: true, bind: '192.168.1.50', port: 3100,
+      }),
+    );
+    expect(await screen.findByTestId('local-api-lan-status-row')).toHaveTextContent(
+      'https://192.168.1.50:3100/api/v1',
+    );
+  });
+
+  it('surfaces a backend validation error, but never internal error text', async () => {
+    localApiMocks.updateLocalApiLanConfigScoped.mockRejectedValueOnce(
+      new Error('LAN bind address 8.8.8.8 is not a private IP literal; enter the private IP address of the shop-LAN interface'),
+    );
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await screen.findByTestId('local-api-lan-panel');
+    fireEvent.change(screen.getByLabelText('LAN address'), { target: { value: '8.8.8.8' } });
+    fireEvent.click(screen.getByRole('switch', { name: /enable lan access/i }));
+    expect(await screen.findByTestId('local-api-lan-error')).toHaveTextContent(/not a private IP/);
+    localApiMocks.updateLocalApiLanConfigScoped.mockRejectedValueOnce(
+      { kind: 'internal', message: 'sqlite failure at /Users/secret/db.sqlite' },
+    );
+    fireEvent.click(screen.getByRole('switch', { name: /enable lan access/i }));
+    await waitFor(() =>
+      expect(screen.getByTestId('local-api-lan-error')).toHaveTextContent('Could not save the LAN settings.'),
+    );
+    expect(screen.getByTestId('local-api-lan-error')).not.toHaveTextContent(/sqlite|\/Users/);
+  });
+
+  it('shows grouped fingerprint, copies it, and exports a PEM with the same fingerprint', async () => {
+    localApiMocks.getLocalApiLanStatusScoped.mockResolvedValue(LAN_RUNNING);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    expect(await screen.findByTestId('local-api-lan-fingerprint')).toHaveTextContent(LAN_FINGERPRINT);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy fingerprint' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(LAN_FINGERPRINT));
+    fireEvent.click(screen.getByRole('button', { name: 'Show certificate (PEM)' }));
+    const pem = await screen.findByTestId('local-api-lan-cert-pem') as HTMLTextAreaElement;
+    expect(pem.value).toContain('BEGIN CERTIFICATE');
+    expect(screen.getByTestId('local-api-lan-cert-fingerprint')).toHaveTextContent(LAN_FINGERPRINT);
+    expect(screen.getByRole('button', { name: 'Download PEM' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy PEM' })).toBeInTheDocument();
+  });
+
+  it('rotate requires the re-pairing confirm before calling the door', async () => {
+    localApiMocks.getLocalApiLanStatusScoped.mockResolvedValue(LAN_RUNNING);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await screen.findByTestId('local-api-lan-fingerprint');
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate certificate' }));
+    expect(screen.getByTestId('local-api-lan-rotate-warning')).toHaveTextContent(/pair again/);
+    expect(localApiMocks.rotateLocalApiLanIdentityScoped).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm rotate certificate' }));
+    await waitFor(() =>
+      expect(localApiMocks.rotateLocalApiLanIdentityScoped).toHaveBeenCalledWith('test-token'),
+    );
+    expect(await screen.findByTestId('local-api-lan-fingerprint')).toHaveTextContent('11:22:33:44');
+  });
+
+  it('free tier shows the refusal naming a paid plan; plus shows read-only note', async () => {
+    localApiMocks.getLocalApiLanStatusScoped.mockResolvedValue({
+      ...LAN_OFF, tier: 'free', tierAccess: 'none',
+      tierRefusal: 'LAN mode requires a paid plan; the current plan does not include LAN access — upgrade the plan to enable LAN mode',
+    });
+    const { unmount } = render(<Wrapper><LocalApiSection /></Wrapper>);
+    expect(await screen.findByTestId('local-api-lan-tier-refusal')).toHaveTextContent(/paid plan/);
+    unmount();
+    localApiMocks.getLocalApiLanStatusScoped.mockResolvedValue({
+      ...LAN_OFF, tier: 'plus', tierAccess: 'read',
+      tierRefusal: 'LAN reads are included in the current plan; LAN writes require the Pro plan or above',
+    });
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    expect(await screen.findByTestId('local-api-lan-tier-readonly')).toHaveTextContent(/Pro plan or above/);
+    expect(screen.queryByTestId('local-api-lan-tier-refusal')).not.toBeInTheDocument();
+  });
+
+  it('expiry warning and enabled-but-not-running lastError render with remedies', async () => {
+    localApiMocks.getLocalApiLanStatusScoped.mockResolvedValue({
+      ...LAN_RUNNING, running: false, baseUrl: null,
+      certExpiryState: 'warning30', lastError: 'bind address 192.168.1.50 is not assigned to a local interface',
+    });
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    expect(await screen.findByTestId('local-api-lan-expiry-warning')).toHaveTextContent(/within 30 days/);
+    const lastError = screen.getByTestId('local-api-lan-last-error');
+    expect(lastError).toHaveTextContent(/not assigned/);
+    expect(lastError).toHaveTextContent(/new address from the router/);
+  });
+
+  it('identity error renders with the rotate remedy', async () => {
+    localApiMocks.getLocalApiLanStatusScoped.mockResolvedValue({
+      ...LAN_OFF, bind: '192.168.1.50', identityError: 'stored certificate is unreadable',
+    });
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    const box = await screen.findByTestId('local-api-lan-identity-error');
+    expect(box).toHaveTextContent(/unreadable/);
+    expect(box).toHaveTextContent(/Rotate the certificate/);
+  });
+
+  it('save while disabled persists the typed bind without enabling', async () => {
+    localApiMocks.updateLocalApiLanConfigScoped.mockResolvedValue({
+      ...LAN_OFF, bind: '10.0.0.9',
+    });
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await screen.findByTestId('local-api-lan-panel');
+    fireEvent.change(screen.getByLabelText('LAN address'), { target: { value: '10.0.0.9' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save LAN settings' }));
+    await waitFor(() =>
+      expect(localApiMocks.updateLocalApiLanConfigScoped).toHaveBeenCalledWith('test-token', {
+        enabled: false, bind: '10.0.0.9', port: 3100,
+      }),
+    );
   });
 });
