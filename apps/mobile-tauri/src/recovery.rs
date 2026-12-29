@@ -249,11 +249,17 @@ fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<()
             candidate.display()
         ));
     }
+    // Compare the confirmed name exactly as written, never trimmed: a store
+    // name may carry surrounding whitespace (only an all-whitespace name is
+    // rejected when set), and the queue writer copies it into the request
+    // verbatim, so trimming only this side would make a legitimate request
+    // disagree with the name the candidate carries and refuse at every boot.
+    // A blank confirmed name still means the writer recorded none, so it
+    // skips the check rather than demanding a blank carried name.
     if let Some(confirmed) = request
         .confirmed_store_name
         .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.trim().is_empty())
     {
         let conn = rusqlite::Connection::open_with_flags(
             candidate,

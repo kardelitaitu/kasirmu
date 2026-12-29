@@ -466,3 +466,62 @@ fn refuses_a_candidate_path_containing_parent_dir() {
         "the refused request stays for the operator to read"
     );
 }
+
+/// A store name may legitimately carry surrounding whitespace: setting one
+/// rejects only an all-whitespace name and stores the rest verbatim, and the
+/// queue writer copies the candidate name into `confirmed_store_name`
+/// exactly as stored. The boot path must therefore compare the confirmed
+/// name exactly as written; trimming only the confirmed side makes it
+/// disagree with the name the candidate carries, so a valid queued restore
+/// refuses at every boot and never promotes.
+#[test]
+fn restores_a_candidate_whose_store_name_has_surrounding_whitespace() {
+    let dir = scratch("padded_store_name");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, " Backup Store ");
+    write_request(&db, &candidate);
+
+    match consume_pending_restore(&db) {
+        Outcome::Restored {
+            candidate: restored,
+            ..
+        } => assert_eq!(restored, candidate),
+        other => panic!("expected Restored, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some(" Backup Store "),
+        "the promoted database keeps its store name exactly as stored"
+    );
+}
+
+/// A blank confirmed name means the writer recorded none, so it skips the
+/// name check rather than demanding a blank carried name; the hash pin
+/// still gates promotion.
+#[test]
+fn a_blank_confirmed_store_name_means_none_recorded() {
+    let dir = scratch("blank_confirmed_name");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "confirmed_store_name": "   ",
+        "candidate_sha256": kasirmu_core::db::candidate_sha256(&candidate)
+            .expect("hash candidate"),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec(&request).expect("encode request"),
+    )
+    .expect("write request");
+
+    assert!(
+        matches!(consume_pending_restore(&db), Outcome::Restored { .. }),
+        "a blank confirmed name must not refuse a hash-pinned candidate"
+    );
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
+}
