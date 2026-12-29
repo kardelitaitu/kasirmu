@@ -16966,3 +16966,24 @@ apps/desktop-tauri/src/commands/customers.rs 0/105 (0.0%) -> 98/105 (93.3%), 46/
 3. Porting 43 cases stays inside the roundtrip budget when the suite's fixtures use the same AppState/for_test_with_conn shape as the shell - no fixture redesign was needed.
 
 Commit: test(coverage): port the customer doors and their two extraction helpers.
+## Round 308 - the desktop health doors, and the AppHandle wall
+
+Goal round 45. health.rs was 0/90 on the desktop-lib baseline. The tablet suite is NOT portable wholesale: it pins tablet-local helpers (get_build_fingerprint, resolve_persistent_device_id, clamped_memory_pressure) that the desktop shell delegates to kasirmu_bridge::health instead. The port kept the three sections that are shell-independent - ping, version, the VersionInfo DTO pins - plus the scoped_state_with_session fixture and both version_scoped cases, then added direct cases for the host probes.
+
+### What landed
+
+Nine cases: ping_returns_pong, version_has_populated_fields, three VersionInfo pins, version_scoped for a live session and for an unknown session, device_and_local_ip_probes_answer_with_non_empty_strings (both host probes must answer non-blank - a blank device id cannot bind a terminal), and storage_health_probes_the_state_db_directory (total or available bytes must be non-zero).
+
+### The AppHandle wall
+
+Two doors stay dark and CANNOT be driven from MockRuntime: export_diagnostics (:96-115) and record_crash_report (:124-132) both take the concrete tauri::AppHandle (the Wry runtime), so a mock app's AppHandle<MockRuntime> does not satisfy the signature. That is 21 of the 38 remaining dark lines; the rest (40, 81, 92, 116, 118-121, 127-129, 131-132) are decorator/signature lines. 52/90 (57.8%) is therefore the reachable ceiling for this file without changing the production signatures.
+
+### Measured
+
+apps/desktop-tauri/src/commands/health.rs 0/90 (0.0%) -> 52/90 (57.8%), 9/9 green. Report /Volumes/External/kasirmu-tmp/health45.json.
+
+### Lesson
+
+A tablet suite is not a portable unit: filter its tests by which helpers they reference before copying, or the port spends its budget deleting device-specific fixtures. And check the command signature for a concrete AppHandle BEFORE planning AppHandle-taking doors - the mock runtime cannot reach them, so the only honest move is to record the boundary.
+
+Commit: test(coverage): port the portable health doors and probe the host reads.
