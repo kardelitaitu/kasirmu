@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use foundation::identity::classify_identity;
+use foundation::identity::{classify_identity, trimmed_identity_ref};
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::tax::TaxRateWindow;
@@ -235,6 +235,24 @@ pub fn scoped_scope(
     legal_entity_id: Option<&str>,
     location_id: Option<&str>,
 ) -> Result<kasirmu_core::db::tax::TaxRateScope, CoreError> {
+    // classify answers None for two different mistakes: both targets
+    // set, and a single present-but-blank target (NULL means unscoped,
+    // so a blank id names no tier). Name the actual one: a blank
+    // location_id reported as a mutual-exclusion fault on
+    // legal_entity_id sends the operator to a field they never set.
+    if legal_entity_id.is_none() || location_id.is_none() {
+        for (field, value) in [
+            ("legal_entity_id", legal_entity_id),
+            ("location_id", location_id),
+        ] {
+            if value.is_some() && trimmed_identity_ref(value).is_none() {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!("{field} must not be empty; NULL means unscoped"),
+                });
+            }
+        }
+    }
     kasirmu_core::db::tax::TaxRateScope::classify(legal_entity_id, location_id).ok_or_else(|| {
         CoreError::Validation {
             field: "legal_entity_id",
