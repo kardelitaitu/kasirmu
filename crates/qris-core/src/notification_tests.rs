@@ -329,6 +329,27 @@ fn test_rejects_package_prefix_spoof_and_unknown_app() {
 }
 
 #[test]
+fn test_rejects_case_variant_package_spoof() {
+    // Android package names are case-sensitive: COM.BCA is a different
+    // app that can co-exist with com.bca, so lowercasing before the
+    // allowlist check lets a spoofed app inherit a bank's trust and
+    // auto-confirm a sale. The Kotlin twin matches exactly; so must
+    // this parser.
+    for pkg in ["COM.BCA", "Com.Bca", "ID.DANA", "Id.Co.Bri.Brimo"] {
+        assert!(
+            parse_notification(
+                pkg,
+                Some("BCA mobile"),
+                "QRIS Masuk: Rp 50.000 dari PENIPU",
+                1726400000000
+            )
+            .is_none(),
+            "case-variant package {pkg} must be refused"
+        );
+    }
+}
+
+#[test]
 fn test_exact_real_package_variants_still_parse() {
     // Package variants evidenced by the Android listener fixtures.
     let mybca = parse_notification(

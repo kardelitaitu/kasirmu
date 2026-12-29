@@ -37,10 +37,13 @@ pub struct BankNotification {
 
 /// Exact package names of Indonesian banks and e-wallets.
 ///
-/// Matching is exact, never prefix: Android package names are
-/// attacker-controlled (anyone can publish `com.bca.evil`), so a prefix
-/// match would let a spoofed app inherit a bank's trust and auto-confirm
-/// a sale. New legitimate packages are added here explicitly.
+/// Matching is exact, never prefix and never case-folded: Android
+/// package names are attacker-controlled and case-sensitive (anyone
+/// can publish `com.bca.evil`, and `COM.BCA` is a different app from
+/// `com.bca` that can co-exist with it), so a prefix or lowercased
+/// match would let a spoofed app inherit a bank's trust and
+/// auto-confirm a sale. New legitimate packages are added here
+/// explicitly, in their exact manifest spelling.
 const BCA_PACKAGES: &[&str] = &["com.bca", "id.co.bca", "id.co.bca.mybca"];
 const MANDIRI_PACKAGES: &[&str] = &["id.bmri.livin", "id.co.mandiri.livin"];
 const BRI_PACKAGES: &[&str] = &["id.co.bri.brimo", "id.co.bri"];
@@ -217,7 +220,6 @@ pub fn parse_notification(
     text: &str,
     timestamp_ms: u64,
 ) -> Option<BankNotification> {
-    let lower_pkg = package_name.to_lowercase();
     let combined_text = match title {
         Some(t) if !t.trim().is_empty() => format!("{t} | {text}"),
         _ => text.to_string(),
@@ -226,8 +228,10 @@ pub fn parse_notification(
 
     // 1. The package must be an exact known payment app AND the text must
     //    carry an incoming-payment keyword. Either alone is forgeable or
-    //    incidental (spoofed package, promo push).
-    if !is_known_payment_app(&lower_pkg) {
+    //    incidental (spoofed package, promo push). Exact match on the
+    //    package as Android reports it: lowercasing first would admit
+    //    case-variant spoofs (`COM.BCA` is not `com.bca`).
+    if !is_known_payment_app(package_name) {
         return None;
     }
     if !PAYMENT_KEYWORDS.iter().any(|k| lower_text.contains(k)) {
@@ -246,7 +250,7 @@ pub fn parse_notification(
     }
 
     // 4. Resolve provider and sender
-    let provider = resolve_provider(&lower_pkg);
+    let provider = resolve_provider(package_name);
     let sender_name = extract_sender_name(&combined_text);
     let amount_formatted = format_idr(amount_minor);
 
