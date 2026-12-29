@@ -91,6 +91,29 @@ use signatures::decode_base64;
 /// HMAC-SHA256 type alias for webhook signature verification.
 type HmacSha256 = Hmac<Sha256>;
 
+/// Exact computed boolean from a PG `(EXISTS(...))::int` projection
+/// (Boolean B slice 5): PG EXISTS is a real bool, so cast to int and
+/// route through the exact seam like every SQLite computed read. A
+/// refusal is the same 500 the query failure would have produced,
+/// naming the read in `context`.
+fn exact_pg_bool(
+    field: &'static str,
+    context: &'static str,
+    row: &tokio_postgres::Row,
+) -> Result<bool, (StatusCode, String)> {
+    foundation::boolean::exact(field, i64::from(row.get::<_, i32>(0)))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{context}: {e}")))
+}
+
+/// SQLite twin of [`exact_pg_bool`] for the offline-queue dedup read.
+fn exact_bool_row(field: &'static str, row: &rusqlite::Row<'_>) -> rusqlite::Result<bool> {
+    foundation::boolean::exact(field, row.get(0)?).map_err(|e| {
+        rusqlite::Error::ToSqlConversionFailure(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e).into(),
+        )
+    })
+}
+
 /// Build the webhooks router (unauthenticated — Stripe/Square/Midtrans
 /// verify themselves via signatures, not JWT).
 ///
@@ -367,14 +390,14 @@ async fn resolve_subscription_tenant(
             // table owner, which is not a member and bypasses RLS until
             // FORCE is applied — the unscoped read below is exactly the
             // owner's behaviour in that window.
-            let is_resolver_member: bool = tx
+            let is_resolver_member_row = tx
                 .query_one(
-                    "SELECT EXISTS(
+                    "SELECT (EXISTS(
                         SELECT 1 FROM pg_roles r
                         JOIN pg_auth_members m ON m.roleid = r.oid
                         WHERE r.rolname = 'oz_webhook_resolver'
                           AND m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)
-                     )",
+                     ))::int",
                     &[],
                 )
                 .await
@@ -383,8 +406,12 @@ async fn resolve_subscription_tenant(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("failed to check webhook resolver membership: {e}"),
                     )
-                })?
-                .get(0);
+                })?;
+            let is_resolver_member = exact_pg_bool(
+                "is_resolver_member",
+                "failed to check webhook resolver membership",
+                &is_resolver_member_row,
+            )?;
             if is_resolver_member {
                 tx.execute("SET LOCAL ROLE oz_webhook_resolver", &[])
                     .await
@@ -841,19 +868,23 @@ async fn event_already_processed(
                 format!("failed to read the webhook dedup state: {e}"),
             )
         })?;
-        return client
+        let row = client
             .query_one(
-                "SELECT EXISTS(SELECT 1 FROM processed_webhooks WHERE event_id = $1)",
+                "SELECT (EXISTS(SELECT 1 FROM processed_webhooks WHERE event_id = $1))::int",
                 &[&event_id],
             )
             .await
-            .map(|r| r.get::<_, bool>(0))
             .map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to read the webhook dedup state: {e}"),
                 )
-            });
+            })?;
+        return exact_pg_bool(
+            "event_already_processed",
+            "failed to read the webhook dedup state",
+            &row,
+        );
     }
     let conn = state.db.lock().await;
     let count: i64 = conn
@@ -1111,14 +1142,14 @@ async fn lookup_sale_by_gateway_reference(
         // `resolve_subscription_tenant`): scope to the dedicated BYPASSRLS
         // role only when the session user is a member (post-cutover
         // `oz_app`); the owner window runs unscoped.
-        let is_resolver_member: bool = tx
+        let is_resolver_member_row = tx
             .query_one(
-                "SELECT EXISTS(
+                "SELECT (EXISTS(
                     SELECT 1 FROM pg_roles r
                     JOIN pg_auth_members m ON m.roleid = r.oid
                     WHERE r.rolname = 'oz_webhook_resolver'
                       AND m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)
-                 )",
+                 ))::int",
                 &[],
             )
             .await
@@ -1127,8 +1158,12 @@ async fn lookup_sale_by_gateway_reference(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to check webhook resolver membership: {e}"),
                 )
-            })?
-            .get(0);
+            })?;
+        let is_resolver_member = exact_pg_bool(
+            "is_resolver_member",
+            "failed to check webhook resolver membership",
+            &is_resolver_member_row,
+        )?;
         if is_resolver_member {
             tx.execute("SET LOCAL ROLE oz_webhook_resolver", &[])
                 .await
@@ -1269,20 +1304,24 @@ async fn enqueue_finalize_sale(
                     format!("failed to enqueue finalize_sale: {e}"),
                 )
             })?;
-        let already_queued: bool = tx
+        let already_queued_row = tx
             .query_one(
-                "SELECT EXISTS(SELECT 1 FROM offline_queue
-                 WHERE action = 'finalize_sale' AND tenant_id = $1 AND payload = $2)",
+                "SELECT (EXISTS(SELECT 1 FROM offline_queue
+                 WHERE action = 'finalize_sale' AND tenant_id = $1 AND payload = $2))::int",
                 &[&tenant_id, &payload],
             )
             .await
-            .map(|r| r.get::<_, bool>(0))
             .map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to enqueue finalize_sale: {e}"),
                 )
             })?;
+        let already_queued = exact_pg_bool(
+            "already_queued",
+            "failed to enqueue finalize_sale",
+            &already_queued_row,
+        )?;
         if already_queued {
             tx.commit().await.map_err(|e| {
                 (
@@ -1321,7 +1360,7 @@ async fn enqueue_finalize_sale(
             "SELECT EXISTS(SELECT 1 FROM offline_queue
              WHERE action = 'finalize_sale' AND tenant_id = ?1 AND payload = ?2)",
             params![tenant_id, payload],
-            |row| row.get(0),
+            |row| exact_bool_row("already_queued", row),
         )
         .map_err(|e| {
             (

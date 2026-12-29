@@ -92,7 +92,7 @@ impl Store<'_> {
         // skip the is_active guard.
         let users_present: bool =
             tx.query_row("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)", [], |row| {
-                row.get::<_, bool>(0)
+                super::exact_bool_row("users_present", row.get(0)?)
             })?;
 
         if users_present {

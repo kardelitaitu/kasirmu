@@ -215,6 +215,23 @@ fn lock_poison_recovering<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Exact computed boolean (EXISTS/expression) from a SQLite row:
+/// rusqlite's bool conversion is `i != 0`, so route the integer
+/// through the exact seam (Boolean B slice 5). A refusal rides the
+/// rusqlite error channel, preserving each caller's existing
+/// fail-open/fail-closed posture.
+pub(crate) fn exact_bool_row(
+    field: &'static str,
+    row: &rusqlite::Row<'_>,
+    idx: usize,
+) -> rusqlite::Result<bool> {
+    foundation::boolean::exact(field, row.get(idx)?).map_err(|e| {
+        rusqlite::Error::ToSqlConversionFailure(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e).into(),
+        )
+    })
+}
+
 /// The session map's write door, with the poison fault named.
 ///
 /// A poisoned map is an internal fault, never `InvalidSession`:
@@ -437,7 +454,7 @@ impl<'a> BridgeCtx<'a> {
                 "SELECT EXISTS(SELECT 1 FROM users \
                  WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1)",
                 rusqlite::params![session.user_id],
-                |row| row.get::<_, bool>(0),
+                |row| exact_bool_row("account_is_live", row, 0),
             ) {
                 Ok(live) => live,
                 Err(e) => {
@@ -641,7 +658,7 @@ impl<'a> BridgeCtx<'a> {
     pub async fn require_holder_live(&self, session: &SessionContext) -> Result<(), BridgeError> {
         let live: bool = self.lock_global().await.query_row(
             "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1)",
-            rusqlite::params![session.user_id], |r| r.get(0))?;
+            rusqlite::params![session.user_id], |r| exact_bool_row("account_is_live", r, 0))?;
         live.then_some(()).ok_or(BridgeError::InvalidSession)
     }
 
