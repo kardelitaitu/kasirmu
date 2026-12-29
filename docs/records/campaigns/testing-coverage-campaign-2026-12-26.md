@@ -17438,3 +17438,27 @@ The 3 remaining dark lines are the three #[tauri::command] decorators.
 /Volumes/External/kasirmu-tmp/kdsr62.json.
 
 Commit: test(coverage): drive the KDS routing doors.
+
+## Round 326 - the currency doors: the unscoped half was never called
+
+Goal round 63. commands/currencies.rs was 16/53 (30.2%): the one committed case pinned the list_currencies_scoped gate (sales:process OR settings:read), and the other four doors had never run.
+
+### What landed: 16/53 -> 48/53 (90.6%), 3/3 green (+2 cases, one extended)
+
+1. currency_info is pure: USD gives code USD and exponent 2, IDR gives exponent 0 (the table records the rupiah without a circulating sub-unit, not the ISO 2), and a MALFORMED code ("US") is Invalid "invalid currency code".
+2. The scoped default pair round trips: a fresh store reads None, the editor sets IDR, the read sees it; the settings:read-only role reads the same value but is refused the write (settings:edit); the malformed code is refused as Invalid BEFORE the permission gate; and the UNSCOPED twin reads the GLOBAL db, which does not hold the store's IDR - which is exactly why the scoped pair exists.
+
+The 5 remaining dark lines are the five #[tauri::command] decorators.
+
+### Traps
+
+- Currency::parse is a SHAPE check (three uppercase letters), not ISO membership: "ZZZ" parses and reports exponent 2. Do not write an "unknown code is refused" test against it.
+- IDR's exponent in this table is 0, not 2.
+- The fixture needed a settings:read+settings:edit role added: the existing three sessions were sales:process / settings:read / neither, none of which may write.
+- The fixture's store db and the global db are DIFFERENT scopes: seed_provisioned_baseline on both, but the default-currency setting lives per-store, so the unscoped read answering something other than IDR is the assertion that proves the split rather than a broken write.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/cur62c.json.
+
+Commit: test(coverage): drive the currency info and default-currency doors.
