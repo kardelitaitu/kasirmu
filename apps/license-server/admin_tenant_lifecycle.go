@@ -234,6 +234,7 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 			// Email is the login identity: sessions and pending OTP
 			// codes minted for the old address die with the rename.
 			webOtpStore.deleteSessionsForTenant(tenant.Id)
+			webExchangeStore.deleteForTenant(tenant.Id)
 			webOtpStore.deleteCode(oldEmail)
 		}
 		log.Printf("/admin/tenants/%s (patch): tenant %s contact updated", tenant.Id, maskEmail(tenant.GetString("email")))
@@ -729,13 +730,7 @@ func purgeTenantMemoryState(tenantID, email string) int {
 	sessionsDropped := webOtpStore.deleteSessionsForTenant(tenantID)
 	webOtpStore.deleteCode(email)
 
-	webExchangeStore.mu.Lock()
-	for code, entry := range webExchangeStore.entries {
-		if entry.tenantID == tenantID {
-			delete(webExchangeStore.entries, code)
-		}
-	}
-	webExchangeStore.mu.Unlock()
+	webExchangeStore.deleteForTenant(tenantID)
 
 	globalPairingStore.mu.Lock()
 	for code, sess := range globalPairingStore.byCode {

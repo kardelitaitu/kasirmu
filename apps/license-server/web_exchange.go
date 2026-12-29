@@ -221,6 +221,43 @@ func (s *exchangeStore) consume(code string) *exchangeEntry {
 	return entry
 }
 
+// deleteForTenant removes every pending code bound to the tenant,
+// returning how many were dropped. Credential events that kill the
+// tenant sessions (admin revoke, email rename, password reset,
+// erasure) purge codes too: consume already refuses a non-active
+// tenant or a dead origin, but an empty-origin Google code would
+// resurrect if the tenant were reactivated inside its TTL. Empty
+// tenantID is a no-op, never a match for malformed entries.
+func (s *exchangeStore) deleteForTenant(tenantID string) int {
+	return s.deleteForTenantExcept(tenantID, "")
+}
+
+// deleteForTenantExcept removes every pending code for the tenant
+// except codes minted by keepOriginTokenHash, returning how many
+// were dropped. Password change keeps the surviving session and its
+// in-flight redirect; empty-origin codes were not minted by that
+// session and are removed. An empty keep hash keeps nothing: it must
+// never match the empty origin of Google-minted codes.
+func (s *exchangeStore) deleteForTenantExcept(tenantID, keepOriginTokenHash string) int {
+	if tenantID == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dropped := 0
+	for key, entry := range s.entries {
+		if entry.tenantID != tenantID {
+			continue
+		}
+		if keepOriginTokenHash != "" && entry.originTokenHash == keepOriginTokenHash {
+			continue
+		}
+		delete(s.entries, key)
+		dropped++
+	}
+	return dropped
+}
+
 // sweep removes expired codes.
 func (s *exchangeStore) sweep() {
 	s.mu.Lock()

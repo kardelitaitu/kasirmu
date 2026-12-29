@@ -436,7 +436,10 @@ func handleAdminRevoke(app core.App) func(e *core.RequestEvent) error {
 		// Revocation must kill live web sessions now, not at TTL:
 		// session resolution does not re-check tenant status.
 		dropped := webOtpStore.deleteSessionsForTenant(tenant.Id)
-		log.Printf("/admin/tenants/%s/revoke: tenant %s revoked (sessions_dropped=%d)", tenant.Id, maskEmail(tenant.GetString("email")), dropped)
+		// Pending exchange codes die too: an empty-origin Google code
+		// would otherwise resurrect on reactivation inside its TTL.
+		codesDropped := webExchangeStore.deleteForTenant(tenant.Id)
+		log.Printf("/admin/tenants/%s/revoke: tenant %s revoked (sessions_dropped=%d exchange_codes_dropped=%d)", tenant.Id, maskEmail(tenant.GetString("email")), dropped, codesDropped)
 		return e.JSON(http.StatusOK, map[string]any{"status": "revoked"})
 	}
 }
