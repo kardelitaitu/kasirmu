@@ -17908,3 +17908,15 @@ Four cases appended to apps/desktop-tauri/src/state_tests.rs (state::tests 63 ->
 4. directory_resolvers_refuse_relative_and_failed_resolutions - each resolver accepts absolute only, refuses relative and Err, and the optional media root maps all three failure shapes to None (never a CWD-relative media dir).
 
 Measurement note: the sweep for this round could not run - a foreign lane was mid-edit in commands/local_api_command_tests.rs (E0609 no field status on LocalApiStatus, plus missing list_keys_door), 28 compile errors. The tests themselves were verified green before that edit landed (67 passed). The number lands next round.
+
+## Round 346 - the restore-request parser's two unexercised refusals
+
+Goal round 83. recovery.rs sat at 89.3% (159 lines, 17 dark). Its suite already covered a missing candidate, an unreadable request, a corrupt candidate, a relative path and the double-boot lock. Two refusal arms had never been reached, plus one fallback:
+
+1. refuses_an_oversized_request - a request file bigger than MAX_RESTORE_REQUEST_BYTES (64 KiB) is refused BEFORE parsing, naming the size budget; the live database is untouched and the request is left on disk for inspection.
+2. refuses_a_parent_dir_candidate_path - an ABSOLUTE path carrying ".." is refused even though it starts with '/'; the refusal names the parent-dir segment. This is the second half of the untrusted-input guard next to the relative-path case.
+3. with_suffix_appends_to_the_file_name_and_survives_a_parentless_path - the suffix helpers append to the file NAME ("kasir.db.restore-request.json"), and a parentless path ("/") yields "/.lock" instead of panicking on an unwrap of file_name().
+
+recovery::tests 16 -> 19, all green (41.68s - the suite builds real migrated SQLite files, so it is slow).
+
+Process note for this round: the shared checkout's sweep was contaminated by foreign dirty files (a lane holds app_builder.rs, analytics.rs + an untracked analytics_tests.rs, local_api_command_tests.rs, sync_bootstrap.rs and its tests). Two unrelated failures appeared in that sweep - registration_gate drift_pin_registration_floor_is_met (497 floor vs 501 actual, from the lane's four uncommitted analytics registrations) and sync_bootstrap legacy_pairing_id_read_error_does_not_mint_and_overwrite - and the latter passes 19/19 in isolation. Neither is a HEAD defect; measurement now runs from a git-archive snapshot of HEAD instead.
