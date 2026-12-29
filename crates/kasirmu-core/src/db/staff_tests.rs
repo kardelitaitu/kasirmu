@@ -2264,3 +2264,51 @@ fn create_and_update_refuse_a_control_or_blank_username() {
         "refused updates must leave the stored username alone"
     );
 }
+
+/// A stored `is_active` outside {0, 1} must refuse on every core
+/// staff projection door, never read as active: writers land a bool
+/// and the schema has no CHECK, so a 2 / -1 row is legacy/mirrored
+/// material. Reading any nonzero as active (rusqlite bool) lets the
+/// login door (`get_user_by_username` + `!user.is_active`) mint a
+/// session and presents `pin_hash` for an account the exact-match
+/// liveness gate (`user_is_live`, quota and last-owner counts,
+/// `is_active = 1`) treats as inactive — the doors disagree about
+/// whether the account may act. Twin of the terminal refusals.
+#[test]
+fn staff_projections_refuse_stored_non_boolean_is_active() {
+    let conn = fresh();
+    seed_roles(&conn);
+    for (id, username, is_active, deleted_at) in [
+        ("user-two", "two", 2_i64, None),
+        ("user-negative", "negative", -1_i64, None),
+        (
+            "user-trashed",
+            "trashed",
+            2_i64,
+            Some("2025-01-02T00:00:00.000Z"),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, deleted_at) \
+             VALUES (?1, ?2, 'pin-hash', ?2, 'role-staff', ?3, ?4)",
+            rusqlite::params![id, username, is_active, deleted_at],
+        )
+        .unwrap();
+    }
+    let s = store(&conn);
+    // The exact-match gates already treat these rows as inactive.
+    assert!(!s.user_is_live("user-two").unwrap());
+    assert_eq!(s.count_staff_users().unwrap(), 0);
+    let validation = |err: CoreError| {
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "expected Validation on is_active, got {err:?}"
+        );
+    };
+    for (id, username) in [("user-two", "two"), ("user-negative", "negative")] {
+        validation(s.get_user(id).unwrap_err());
+        validation(s.get_user_by_username(username).unwrap_err());
+    }
+    validation(s.list_users().unwrap_err());
+    validation(s.list_trashed_users().unwrap_err());
+}

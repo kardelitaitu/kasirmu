@@ -60,6 +60,38 @@ pub struct LoginLimits {
 
 pub mod login;
 
+/// One stored user row plus its raw `is_active`, so projection doors
+/// can refuse a non-boolean value instead of reading it as active.
+fn user_from_row(row: &rusqlite::Row) -> rusqlite::Result<(User, i64)> {
+    let is_active: i64 = row.get("is_active")?;
+    let user = User {
+        id: row.get("id")?,
+        username: row.get("username")?,
+        pin_hash: row.get("pin_hash")?,
+        display_name: row.get("display_name")?,
+        role_id: row.get("role_id")?,
+        is_active: is_active == 1,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    };
+    Ok((user, is_active))
+}
+
+/// Stored rows project exact booleans only: writers land a bool and
+/// the schema has no CHECK, so an `is_active` outside {0, 1} is
+/// legacy/mirrored material whose projection (`pin_hash` included,
+/// and the login door behind `get_user_by_username`) must refuse —
+/// the `is_active = 1` liveness/quota gates treat it as inactive.
+fn exact_stored_user((user, is_active): (User, i64)) -> Result<User, CoreError> {
+    let message = format!("user is_active must be 0 or 1, got {is_active}");
+    matches!(is_active, 0 | 1)
+        .then_some(user)
+        .ok_or_else(|| CoreError::Validation {
+            field: "is_active",
+            message,
+        })
+}
+
 impl Store<'_> {
     /// Seed built-in roles from their presets.
     ///
@@ -264,19 +296,8 @@ impl Store<'_> {
              FROM users WHERE deleted_at IS NULL ORDER BY display_name
              LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map(params![limit, offset], |row| {
-            Ok(User {
-                id: row.get("id")?,
-                username: row.get("username")?,
-                pin_hash: row.get("pin_hash")?,
-                display_name: row.get("display_name")?,
-                role_id: row.get("role_id")?,
-                is_active: row.get("is_active")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        let rows = stmt.query_map(params![limit, offset], user_from_row)?;
+        rows.map(|r| exact_stored_user(r?)).collect()
     }
 
     /// Count live staff users (non-owner) for C1.1 quota enforcement.
@@ -394,20 +415,9 @@ impl Store<'_> {
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
              FROM users WHERE id = ?1",
         )?;
-        let result = stmt.query_row(params![id], |row| {
-            Ok(User {
-                id: row.get("id")?,
-                username: row.get("username")?,
-                pin_hash: row.get("pin_hash")?,
-                display_name: row.get("display_name")?,
-                role_id: row.get("role_id")?,
-                is_active: row.get("is_active")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        let result = stmt.query_row(params![id], user_from_row);
         match result {
-            Ok(u) => Ok(Some(u)),
+            Ok(u) => Ok(Some(exact_stored_user(u)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -664,20 +674,9 @@ impl Store<'_> {
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
              FROM users WHERE username = ?1 AND deleted_at IS NULL",
         )?;
-        let result = stmt.query_row(params![username], |row| {
-            Ok(User {
-                id: row.get("id")?,
-                username: row.get("username")?,
-                pin_hash: row.get("pin_hash")?,
-                display_name: row.get("display_name")?,
-                role_id: row.get("role_id")?,
-                is_active: row.get("is_active")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        let result = stmt.query_row(params![username], user_from_row);
         match result {
-            Ok(u) => Ok(Some(u)),
+            Ok(u) => Ok(Some(exact_stored_user(u)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -1145,22 +1144,15 @@ impl Store<'_> {
              FROM users WHERE deleted_at IS NOT NULL AND purged_at IS NULL \
              ORDER BY deleted_at DESC",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([], |row| Ok((user_from_row(row)?, row.get("deleted_at")?)))?;
+        rows.map(|r| {
+            let (user, deleted_at) = r?;
             Ok(TrashedUser {
-                user: User {
-                    id: row.get("id")?,
-                    username: row.get("username")?,
-                    pin_hash: row.get("pin_hash")?,
-                    display_name: row.get("display_name")?,
-                    role_id: row.get("role_id")?,
-                    is_active: row.get("is_active")?,
-                    created_at: row.get("created_at")?,
-                    updated_at: row.get("updated_at")?,
-                },
-                deleted_at: row.get("deleted_at")?,
+                user: exact_stored_user(user)?,
+                deleted_at,
             })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        })
+        .collect()
     }
 
     /// Erase the personal data of every member whose retention window has

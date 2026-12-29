@@ -1548,3 +1548,20 @@ fn open_shift_refuses_inexact_user_and_terminal_identities() {
         .unwrap();
     assert_eq!(open, 0, "refused opens must write no shift row");
 }
+
+/// A stored `is_active` outside {0, 1} is inactive to every
+/// exact-match liveness gate, so it must not open a shift either:
+/// reading any nonzero as active here let an account the login and
+/// authorization doors refuse start a cash shift.
+#[test]
+fn open_shift_with_non_boolean_is_active_rejected() {
+    let conn = fresh();
+    seed_user(&conn);
+    conn.execute("UPDATE users SET is_active = 2 WHERE id = 'user-1'", [])
+        .unwrap();
+    let err = store(&conn).open_shift("user-1", None, 100).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "user_id"),
+        "expected Validation error for non-boolean is_active, got: {err}"
+    );
+}

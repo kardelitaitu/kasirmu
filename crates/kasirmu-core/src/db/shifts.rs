@@ -102,7 +102,7 @@ impl Store<'_> {
                     params![user_id],
                     |row| row.get::<_, i64>(0),
                 )
-                .map(|v| v != 0)
+                .map(|v| v == 1)
                 .map_err(|e| match e {
                     rusqlite::Error::QueryReturnedNoRows => CoreError::Validation {
                         field: "user_id",
