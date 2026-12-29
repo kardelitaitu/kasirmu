@@ -664,13 +664,15 @@ pub(crate) fn row_currency(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::C
 /// Exact booleans only: no schema CHECK on `is_active`, so a stored value
 /// outside {0, 1} is legacy/imported/mirrored material — refuse it here
 /// instead of reporting a 2 / -1 row as active and sellable.
+pub(crate) fn exact_bool(field: &'static str, value: i64) -> Result<bool, CoreError> {
+    let message = format!("0 or 1, got {value}");
+    matches!(value, 0 | 1)
+        .then_some(value == 1)
+        .ok_or(CoreError::Validation { field, message })
+}
+
 pub(crate) fn exact_stored_is_active<T>((value, is_active): (T, i64)) -> Result<T, CoreError> {
-    matches!(is_active, 0 | 1)
-        .then_some(value)
-        .ok_or_else(|| CoreError::Validation {
-            field: "is_active",
-            message: format!("0 or 1, got {is_active}"),
-        })
+    exact_bool("is_active", is_active).map(|_| value)
 }
 
 /// Build a [`crate::Product`] from a `rusqlite::Row`, plus its raw

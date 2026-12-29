@@ -19,7 +19,7 @@
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use super::Store;
+use super::{Store, exact_bool};
 use crate::error::CoreError;
 
 /// A payment gateway configuration row (from `payment_gateways`).
@@ -242,7 +242,8 @@ impl Store<'_> {
         })?;
         rows.map(|item| {
             let (id, tenant, name, active, raw, created, updated) = item?;
-            decrypt_row(id, tenant, name, active != 0, raw, created, updated)
+            let active = exact_bool("is_active", active)?;
+            decrypt_row(id, tenant, name, active, raw, created, updated)
         })
         .collect()
     }

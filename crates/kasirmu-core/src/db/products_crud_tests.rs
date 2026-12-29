@@ -1127,3 +1127,39 @@ fn non_boolean_product_is_active_refuses_on_projection_doors() {
         );
     }
 }
+
+/// Stored `track_serial` outside {0, 1} (no schema CHECK) must refuse
+/// on the single/batch lookups checkout uses to demand serial capture,
+/// never read as tracking via `!= 0`.
+#[test]
+fn non_boolean_track_serial_refuses_on_lookups() {
+    let conn = fresh();
+    seed(&conn);
+    let s = Store::new(&conn);
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE products SET track_serial = ?1",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        for err in [
+            s.get_product_track_serial("DRINK-001").unwrap_err(),
+            s.get_products_track_serial_batch(&["DRINK-001".to_string()])
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, CoreError::Validation { field, .. } if *field == "track_serial"),
+                "stored track_serial={bad} must refuse, got {err:?}"
+            );
+        }
+    }
+    conn.execute("UPDATE products SET track_serial = 1", [])
+        .unwrap();
+    assert_eq!(s.get_product_track_serial("DRINK-001").unwrap(), Some(true));
+    conn.execute("UPDATE products SET track_serial = 0", [])
+        .unwrap();
+    assert_eq!(
+        s.get_product_track_serial("DRINK-001").unwrap(),
+        Some(false)
+    );
+}

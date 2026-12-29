@@ -1142,8 +1142,7 @@ impl Store<'_> {
             .prepare("SELECT track_serial FROM products WHERE sku = ?1")?;
         let mut rows = stmt.query(params![sku])?;
         if let Some(row) = rows.next()? {
-            let track: i64 = row.get(0)?;
-            Ok(Some(track != 0))
+            Ok(Some(super::super::exact_bool("track_serial", row.get(0)?)?))
         } else {
             Ok(None)
         }
@@ -1179,8 +1178,7 @@ impl Store<'_> {
             let mut rows = stmt.query(params)?;
             while let Some(row) = rows.next()? {
                 let sku: String = row.get(0)?;
-                let track: i64 = row.get(1)?;
-                result.insert(sku, track != 0);
+                result.insert(sku, super::super::exact_bool("track_serial", row.get(1)?)?);
             }
         }
         Ok(result)
