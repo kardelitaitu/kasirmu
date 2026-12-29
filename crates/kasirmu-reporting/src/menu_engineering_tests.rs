@@ -1674,3 +1674,41 @@ fn merge_same_product_rows_orders_revenue_ties_deterministically() {
         ]
     );
 }
+
+/// Twin parity with `kasirmu_core::db::reports`: every core report refuses a
+/// malformed date bound with `CoreError::Validation` at the door
+/// (`check_date_bound`), because SQLite date functions silently NULL garbage.
+/// Menu engineering skipped that gate: garbage bounds surfaced as a database
+/// error from reading the NULL bound, and a non-existent calendar day such
+/// as 2026-02-31 was silently normalised by SQLite to 2026-03-03, so the
+/// report served a different day's money than the one asked for.
+#[test]
+fn menu_engineering_refuses_malformed_date_bounds_as_validation() {
+    let conn = fresh();
+    seed_product(&conn, "COFFEE", 100, 40);
+    // The day SQLite normalises 2026-02-31 into: it must never be served
+    // under the February label.
+    seed_sale_at(&conn, "me-mar3", "COFFEE", "2026-03-03T12:00:00.000Z", 500);
+
+    for (start, end, field) in [
+        ("garbage", "2026-12-09", "start_date"),
+        ("2026-12-09", "2026-13-01", "end_date"),
+        ("2026-02-31", "2026-02-31", "start_date"),
+        ("2026-02-01", "2026-02-29", "end_date"),
+        ("2026-2-01", "2026-02-28", "start_date"),
+    ] {
+        match query_menu_engineering(&conn, start, end) {
+            Err(CoreError::Validation { field: got, .. }) => {
+                assert_eq!(got, field, "bound {start}..{end} must name {field}")
+            }
+            Err(other) => panic!("bound {start}..{end} must refuse as Validation, got {other:?}"),
+            Ok(result) => panic!(
+                "bound {start}..{end} must refuse, got {} rows",
+                result.rows.len()
+            ),
+        }
+    }
+
+    // A real leap day stays legitimate.
+    assert!(query_menu_engineering(&conn, "2028-02-29", "2028-02-29").is_ok());
+}

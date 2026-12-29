@@ -443,6 +443,8 @@ fn store_day_bounds(
     start_date: &str,
     end_date: &str,
 ) -> Result<(String, String), CoreError> {
+    check_calendar_day("start_date", start_date)?;
+    check_calendar_day("end_date", end_date)?;
     let inverse = negate_offset(&kasirmu_core::db::Store::new(conn).tz_modifier());
     let bounds = conn.query_row(
         "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1 || 'T00:00:00Z', ?3), strftime('%Y-%m-%dT%H:%M:%fZ', ?2 || 'T00:00:00Z', ?3, '+1 day')",
@@ -450,6 +452,30 @@ fn store_day_bounds(
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )?;
     Ok(bounds)
+}
+
+/// Refuse a bound that is not a real `YYYY-MM-DD` calendar day.
+///
+/// Twin parity with `kasirmu_core::db::reports::check_date_bound`, which
+/// every core report runs at the door: SQLite date functions silently
+/// NULL garbage (surfacing here as a database error from reading the
+/// NULL bound) and normalise a non-existent day such as `2026-02-31`
+/// into `2026-03-03`, serving a different day's money under the asked
+/// label. This gate is stricter than the core shape check in one
+/// respect: the day must exist, so February never rolls into March.
+/// The format round-trip also refuses non-padded spellings chrono's
+/// parser alone would accept (`2026-2-01`).
+fn check_calendar_day(field: &'static str, value: &str) -> Result<(), CoreError> {
+    let real_day = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .is_ok_and(|day| day.format("%Y-%m-%d").to_string() == value);
+    if real_day {
+        Ok(())
+    } else {
+        Err(CoreError::Validation {
+            field,
+            message: format!("expected a real YYYY-MM-DD calendar day, got {value:?}"),
+        })
+    }
 }
 
 /// The offset that turns a naive local midnight into its UTC instant.
