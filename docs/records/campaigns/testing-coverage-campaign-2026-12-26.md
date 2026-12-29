@@ -17733,3 +17733,21 @@ A FILTERED run of this module reads 26/113 because the file's other adapters are
 /Volumes/External/kasirmu-tmp/pers73.json (filtered).
 
 Commit: test(coverage): drive the topology persistence adapters.
+
+## Round 339 - the boot lock's Unusable arm
+
+Goal round 74. recovery.rs measured 140/159; the ClaimError::Unusable arm (and the FileLockError::Unusable arm behind it) had never run, because every existing case contended a lock that could be HELD.
+
+### What landed: 20/20 green (+1 case), recovery.rs 142/159
+
+1. With a DIRECTORY occupying the lock path, the exclusive lock fails Unusable rather than Held: the boot path REFUSES with a reason naming the lock, leaves the live database untouched ("Live Store" still answers) and leaves the request file on disk for a later boot. Promoting while another boot might be mid-restore is exactly what the lock exists to prevent, so a lock that cannot even be taken must refuse, not proceed.
+
+### Verified total
+
+A full app-lib sweep at this HEAD reads 8113/9923 = 81.76%, up from 80.7% at round 332 and 77.9% at round 61 - and no suite regressed (every run in this log that names a count was green).
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/rec73.json (recovery filter), /Volumes/External/kasirmu-tmp/full73.json (sweep).
+
+Commit: test(coverage): refuse the restore when the boot lock cannot be taken.

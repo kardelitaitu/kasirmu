@@ -486,3 +486,40 @@ fn refuses_a_candidate_path_containing_parent_dir() {
         "the refused request stays for the operator to read"
     );
 }
+
+/// The single-consumer lock lives beside the database with the
+/// .restore-boot.lock suffix. When that path cannot be locked at all (here: a
+/// directory occupies it), the boot path must REFUSE and leave the request for
+/// the operator - promoting a database while another boot might be mid-restore
+/// is exactly what the lock prevents.
+#[test]
+fn an_unusable_boot_lock_refuses_the_restore_instead_of_promoting() {
+    let dir = scratch("unusable_lock");
+    let live = dir.path().join("kasir.db");
+    let candidate = dir.path().join("candidate.db");
+    migrated_db(&live, "Live Store");
+    migrated_db(&candidate, "Restored Store");
+    write_request(&live, &candidate);
+
+    // A directory where the lock file belongs makes the exclusive lock fail
+    // with Unusable rather than Held.
+    std::fs::create_dir_all(lock_path_for(&live)).expect("occupy the lock path");
+
+    match consume_pending_restore(&live) {
+        Outcome::Refused { reason } => {
+            assert!(
+                reason.to_lowercase().contains("lock"),
+                "the refusal names the lock: {reason}"
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    // Neither side moved: the live database keeps its name and the request is
+    // still on disk for a later boot.
+    assert_eq!(store_name(&live).as_deref(), Some("Live Store"));
+    assert!(
+        request_path_for(&live).exists(),
+        "the request is not consumed"
+    );
+}
