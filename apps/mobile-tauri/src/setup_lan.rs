@@ -11,7 +11,6 @@ use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::lan_identity::load_or_create_noise_static;
 use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
-use platform_core::settings::LanPskState;
 use tauri::{Emitter, Manager};
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -99,40 +98,26 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 // the responder, so no pairing step provisions it.
                 let noise_static_secret_hex = load_or_create_noise_static(&db);
                 drop(db);
-                match psk {
-                    // MOBILE-LAN-PSK-CLEARTEXT-01: refuse the pass. Dialling
-                    // with `psk: None` would carry KDS, table and CRDT traffic
-                    // in cleartext off a credential that exists but cannot be
-                    // read — the desktop's bind guard answers the same failure
-                    // by refusing an external bind, and both sides must be loud.
-                    LanPskState::Unreadable => {
-                        if !unreadable_psk_logged {
-                            tracing::error!(
-                                "lan_client: the stored LAN pre-shared key exists but cannot be \
-                                 decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
-                                 so retrying would silently downgrade this keyed store LAN to an \
-                                 unauthenticated one. Re-enter or clear lan_server.psk."
-                            );
-                            unreadable_psk_logged = true;
-                        }
-                        None
-                    }
-                    psk => {
-                        unreadable_psk_logged = false;
-                        server_addr.map(|addr| kasirmu_lan::LanClientConfig {
-                            server_addr: addr,
-                            psk: match psk {
-                                LanPskState::Set(v) => Some(v),
-                                _ => None,
-                            },
-                            noise_static_secret_hex: noise_static_secret_hex.clone(),
-                            device_id: terminal_id,
-                            station_ids: vec![],
-                            want_queue: true,
-                            want_tables: true,
-                        })
-                    }
+                // The dial decision (fail-closed on an unreadable key,
+                // log-once per streak) lives in `lan_dial`, where it is
+                // testable; this loop only reads settings and logs.
+                let decision = crate::lan_dial::decide_lan_dial(
+                    server_addr,
+                    psk,
+                    terminal_id,
+                    noise_static_secret_hex,
+                    unreadable_psk_logged,
+                );
+                unreadable_psk_logged = decision.unreadable_psk_logged;
+                if decision.log_unreadable_psk {
+                    tracing::error!(
+                        "lan_client: the stored LAN pre-shared key exists but cannot be \
+                         decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
+                         so retrying would silently downgrade this keyed store LAN to an \
+                         unauthenticated one. Re-enter or clear lan_server.psk."
+                    );
                 }
+                decision.config
             } else {
                 None
             };
