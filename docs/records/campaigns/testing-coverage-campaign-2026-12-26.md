@@ -17602,7 +17602,7 @@ Goal round 69. A refreshed full sweep (8011/9922 = 80.7%) put state/db_open.rs a
 
 /Volumes/External/kasirmu-tmp/dbopen68b.json (file), /Volumes/External/kasirmu-tmp/full68b.json (sweep).
 
-Commit: test(coverage): drive the store-database opener and its two failure wordings.
+Commit: test(coverage): drive the store-database opener and its failure wordings.
 
 ## Round 333 - the LAN setup helpers that take a plain connection
 
