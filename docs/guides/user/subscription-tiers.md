@@ -224,7 +224,7 @@ existed. What is enforced now, all through `QuotaDimension`
 | KDS screens | `max_kds_screens()` | `enforce_instance_quota` (`db/workspaces_lifecycle.rs`) |
 | Webhook endpoints § | `max_webhook_endpoints()` | `Entitlements::max_webhook_endpoints()` (fail-closed: unloaded/expired/canceled = 0; cap consulted on endpoint create/enable) |
 
-§ Webhook endpoint caps are implemented (ADR-89 D9); the delivery engine has landed but is not yet delivering in a stock install — the cap is published so the number cannot drift, not as a purchasable feature today. There is deliberately no unlimited tier.
+§ Webhook endpoint caps are implemented (ADR-89 D9) and delivery is live in a stock install (daemon drains on boot, polls every 15 s; Settings panel with delivery log/requeue) — the cap is published so the number cannot drift. There is deliberately no unlimited tier. D9 remains a commercial default the maintainer may veto before pricing surfaces repeat it.
 
 ¶ Local API LAN access (ADR-88 D10): Free cannot enable LAN mode; enabling and every LAN request are tier-checked fail-closed (downgrade to Plus refuses writes while reads continue; lapse to Free refuses LAN). The loopback local API is not tier-gated by this row. D10 is the implemented commercial default, still vetoable before pricing surfaces repeat it.
 
