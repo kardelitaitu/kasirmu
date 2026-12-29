@@ -31,14 +31,20 @@ use rusqlite::OptionalExtension as _;
 /// at creation from rows it just minted; a line claiming a later or
 /// unknown status under this pending header would be stored
 /// verbatim and the forward-only bump machine could never progress
-/// it, so the dish would never be cooked).
+/// it, so the dish would never be cooked), or a non-positive
+/// `display_number` (the producer mints it from a daily counter
+/// starting at 1 and legacy tickets carry `None`; ingest upserts it
+/// verbatim, so a re-place carrying zero or negative would relabel
+/// a real ticket).
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
-    if placed.items.iter().any(|i| {
-        i.kds_order_id != placed.kds_order_id
-            || i.item_status != "pending"
-            || !line_ids.insert(i.id.as_str())
-    }) {
+    if placed.display_number.is_some_and(|n| n < 1)
+        || placed.items.iter().any(|i| {
+            i.kds_order_id != placed.kds_order_id
+                || i.item_status != "pending"
+                || !line_ids.insert(i.id.as_str())
+        })
+    {
         return None;
     }
     let item_count = line_item_count(&placed.items)?;
@@ -306,7 +312,10 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// `i64`, and header/line statuses in the kitchen vocabulary (an
 /// unknown status would be stored verbatim and never surface on
 /// the queue, which only shows pending/preparing/ready, while its
-/// lines stay resident). Header-only legacy tickets (no lines) keep
+/// lines stay resident), a non-positive `display_number` (daily
+/// counter from 1, or `None` legacy), or a negative
+/// `prep_time_seconds` (only ever 0 or a clamped duration).
+/// Header-only legacy tickets (no lines) keep
 /// their positive
 /// header count. The header count is not required to equal the line
 /// sum: a summary-only item update can legitimately set it
@@ -314,6 +323,8 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem]) -> bool {
     let mut line_ids = std::collections::HashSet::with_capacity(lines.len());
     order.item_count >= 1
+        && order.display_number.is_none_or(|n| n >= 1)
+        && order.prep_time_seconds >= 0
         && kds_status_known(&order.status)
         && lines.iter().all(|l| {
             l.kds_order_id == order.id

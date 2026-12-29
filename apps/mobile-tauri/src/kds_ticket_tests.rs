@@ -685,3 +685,54 @@ fn discovered_ticket_with_an_unknown_status_is_refused() {
     served.status = "served".into();
     assert!(discovered_ticket_plausible(&served, &[line("l-1", 1)]));
 }
+
+#[test]
+fn placed_ticket_with_a_non_positive_display_number_is_refused() {
+    // The producer mints display_number from a daily counter that
+    // starts at 1 (create_kds_order_fanout_in_tx), and legacy tickets
+    // carry None. Zero or negative is wire drift: ingest upserts
+    // display_number verbatim, so a re-place carrying one would
+    // relabel a real ticket "#-5" on the board, the chit and the
+    // ready announcement.
+    for bad in [Some(0), Some(-5)] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.display_number = bad;
+        assert!(order_from_placed(&event).is_none(), "{bad:?}");
+    }
+    let mut legacy = placed(vec![line("l-1", 1)]);
+    legacy.display_number = None;
+    assert!(order_from_placed(&legacy).is_some(), "None is legacy");
+    let mut first = placed(vec![line("l-1", 1)]);
+    first.display_number = Some(1);
+    assert!(order_from_placed(&first).is_some(), "counter starts at 1");
+}
+
+#[test]
+fn discovered_ticket_with_implausible_numeric_header_fields_is_refused() {
+    // Snapshot twin of the placed gate, plus prep_time_seconds: the
+    // producer only ever stores 0 (mint/recall) or a clamped
+    // served-minus-started duration, so a negative prep is wire
+    // drift that ingest would store verbatim on a fresh ticket.
+    // Zero prep and a missing display number stay plausible.
+    for bad in [Some(0), Some(-1)] {
+        let mut order = discovered(1);
+        order.display_number = bad;
+        assert!(
+            !discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "{bad:?}"
+        );
+    }
+    let mut negative_prep = discovered(1);
+    negative_prep.prep_time_seconds = -1;
+    assert!(!discovered_ticket_plausible(
+        &negative_prep,
+        &[line("l-1", 1)]
+    ));
+    let mut legacy = discovered(1);
+    legacy.display_number = None;
+    assert!(discovered_ticket_plausible(&legacy, &[line("l-1", 1)]));
+    let mut served = discovered(1);
+    served.status = "served".into();
+    served.prep_time_seconds = 900;
+    assert!(discovered_ticket_plausible(&served, &[line("l-1", 1)]));
+}
