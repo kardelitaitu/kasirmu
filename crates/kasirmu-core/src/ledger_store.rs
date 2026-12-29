@@ -1,0 +1,112 @@
+//! Atomic SQLite persistence for validated general-ledger journals.
+//!
+//! The posting boundary validates the pure journal contract, checks that every
+//! account belongs to the tenant and currency, then inserts the journal header
+//! and lines in one transaction. The source key makes retries idempotent.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use thiserror::Error;
+
+use crate::ledger::{Journal, LedgerError};
+
+/// Outcome of attempting to post a source journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostStatus {
+    /// A new journal header and all of its lines were committed.
+    Posted,
+    /// The same journal identifier was already committed for this source.
+    AlreadyPosted,
+}
+
+/// Errors returned by the atomic journal persistence boundary.
+#[derive(Debug, Error)]
+pub enum LedgerStoreError {
+    /// The pure journal contract was invalid.
+    #[error(transparent)]
+    InvalidJournal(#[from] LedgerError),
+    /// SQLite rejected a query or write.
+    #[error(transparent)]
+    Database(#[from] rusqlite::Error),
+    /// A journal line referenced no active account in its tenant and currency.
+    #[error(
+        "ledger account {account_id} is missing or mismatched for tenant {tenant_id} and currency {currency}"
+    )]
+    MissingAccount {
+        /// Account identifier from the journal line.
+        account_id: String,
+        /// Tenant that owns the journal.
+        tenant_id: String,
+        /// Currency required by the journal line.
+        currency: String,
+    },
+    /// A source key was already used by a different journal identifier.
+    #[error("ledger source {source_type}/{source_id} already belongs to journal {existing_id}")]
+    ConflictingSource {
+        /// Source event kind.
+        source_type: String,
+        /// Source event identifier.
+        source_id: String,
+        /// Existing journal identifier.
+        existing_id: String,
+    },
+}
+
+/// Validate and atomically persist one general-ledger journal.
+///
+/// The operation is all-or-nothing: account checks, the journal header, and all
+/// journal lines share one SQLite transaction. A retry with the same source key
+/// and journal identifier returns AlreadyPosted without writing. A source key
+/// paired with a different journal identifier is rejected.
+pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {
+    journal.validate()?;
+    let currency = journal.lines[0].currency.trim();
+    let tx = conn.unchecked_transaction()?;
+
+    let existing_id: Option<String> = tx.query_row(
+        "SELECT id FROM ledger_journals WHERE tenant_id = ?1 AND source_type = ?2 AND source_id = ?3",
+        params![journal.tenant_id, journal.source_type, journal.source_id],
+        |row| row.get(0),
+    ).optional()?;
+    if let Some(existing_id) = existing_id {
+        if existing_id == journal.id {
+            tx.commit()?;
+            return Ok(PostStatus::AlreadyPosted);
+        }
+        return Err(LedgerStoreError::ConflictingSource {
+            source_type: journal.source_type.clone(),
+            source_id: journal.source_id.clone(),
+            existing_id,
+        });
+    }
+
+    for line in &journal.lines {
+        let account_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3 AND active = 1)",
+            params![line.account_id, journal.tenant_id, line.currency.trim()],
+            |row| row.get(0),
+        )?;
+        if !account_exists {
+            return Err(LedgerStoreError::MissingAccount {
+                account_id: line.account_id.clone(),
+                tenant_id: journal.tenant_id.clone(),
+                currency: line.currency.clone(),
+            });
+        }
+    }
+
+    tx.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![journal.id, journal.tenant_id, journal.source_type, journal.source_id, journal.description, currency])?;
+    for (index, line) in journal.lines.iter().enumerate() {
+        let line_id = format!("{}:{index}", journal.id);
+        let direction = match line.direction {
+            crate::ledger::EntryDirection::Debit => "debit",
+            crate::ledger::EntryDirection::Credit => "credit",
+        };
+        tx.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![line_id, journal.id, line.account_id, direction, line.amount_minor, line.currency.trim()])?;
+    }
+    tx.commit()?;
+    Ok(PostStatus::Posted)
+}
+
+#[cfg(test)]
+#[path = "ledger_store_tests.rs"]
+mod tests;

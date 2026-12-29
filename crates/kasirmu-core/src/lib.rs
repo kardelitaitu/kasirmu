@@ -292,6 +292,8 @@ pub use foundation::memo;
 pub mod ledger;
 /// SQL migration definitions embedded at compile time.
 pub mod migrations;
+/// Atomic persistence for validated general-ledger journals.
+pub mod ledger_store;
 /// Money and currency primitives (re-exported from `foundation`).
 pub mod money;
 /// Offline queue — queued mutations for sync when connectivity returns.
