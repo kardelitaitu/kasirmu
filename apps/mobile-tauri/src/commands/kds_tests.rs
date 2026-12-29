@@ -230,7 +230,7 @@ async fn create_kds_order_from_sale_tags_the_session_store() {
 async fn get_kds_order_returns_none_for_another_instances_ticket() {
     let (mut state, _dir) = kds_state();
     mint_session(&mut state, "tok", "user-owner", "role-owner");
-    {
+    let other_id = {
         // A ticket explicitly targeted at a DIFFERENT display.
         let store_db = state.db_manager.open_store("store-a").unwrap();
         let db = store_db.lock().unwrap();
@@ -248,11 +248,12 @@ async fn get_kds_order_returns_none_for_another_instances_ticket() {
             },
             Some("kds-other"),
         )
-        .unwrap();
-    }
+        .unwrap()
+        .id
+    };
     let app = mock_app(state);
 
-    let result = get_kds_order_scoped("tok".into(), "o1".into(), app.state())
+    let result = get_kds_order_scoped("tok".into(), other_id.clone(), app.state())
         .await
         .unwrap();
     assert!(
@@ -1150,4 +1151,285 @@ async fn owner_print_chit_without_a_printer_is_an_honest_false() {
         .unwrap();
     assert_eq!(queue.len(), 1, "the ticket stays on the queue");
     assert_eq!(queue[0].id, order_id);
+}
+
+// ── queue / get-order / update-status doors ─────────────────────────
+//
+// The read doors (get_kds_queue_scoped, get_kds_order_scoped) delegate
+// to the bridge behind kds:view, and update_kds_status_scoped behind
+// kds:update, with the tablet wrapper firing the LAN uplink after a
+// successful status change. Until now the queue was only ever read by
+// an authorized owner, get-order only for another instance's ticket,
+// and update-status only by an owner and a permission-less role — so a
+// swapped view/update gate, or a trashed holder keeping a live session,
+// would have passed this file.
+
+fn create_other_instance_order(state: &AppState) -> String {
+    let store_db = state.db_manager.open_store("store-a").unwrap();
+    let db = store_db.lock().unwrap();
+    let s = Store::new(&db);
+    s.create_kds_order_routed(
+        kasirmu_core::CreateKdsOrderInput {
+            sale_id: "sale-kds-t1".into(),
+            store_id: Some("store-a".into()),
+            items_summary: "Burger".into(),
+            item_count: 1,
+            kitchen_zone: Some("fryer".into()),
+            notes: String::new(),
+            table_number: None,
+            priority: false,
+        },
+        Some("kds-other"),
+    )
+    .unwrap()
+    .id
+}
+
+#[tokio::test]
+async fn queue_and_get_order_reject_bogus_and_blank_tokens() {
+    let (state, _dir) = kds_state();
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    for token in ["bad-token", "", "   "] {
+        let queue = get_kds_queue_scoped(token.into(), None, app.state()).await;
+        assert!(
+            matches!(queue, Err(AppError::InvalidSession)),
+            "queue {token:?}: {queue:?}"
+        );
+        let order = get_kds_order_scoped(token.into(), created.id.clone(), app.state()).await;
+        assert!(
+            matches!(order, Err(AppError::InvalidSession)),
+            "get {token:?}: {order:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn queue_and_get_order_require_view_not_update() {
+    // Distinct permissions: kds:update alone must not read the queue or
+    // a ticket — reading is kds:view work. A gate swap to KDS_UPDATE
+    // fails both denials below (and the viewer's reads).
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('role-update', 'Update', 'KDS update only', '[\"kds:update\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('user-updater', 'updater', 'hash', 'Updater', 'role-update', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "view-tok", "user-viewer", "role-view");
+    mint_session(&mut state, "update-tok", "user-updater", "role-update");
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    let queue = get_kds_queue_scoped("view-tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "the viewer really can read the queue");
+    assert_eq!(queue[0].id, created.id);
+    let order = get_kds_order_scoped("view-tok".into(), created.id.clone(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(order.map(|o| o.id), Some(created.id.clone()));
+
+    let queue = get_kds_queue_scoped("update-tok".into(), None, app.state()).await;
+    assert!(
+        matches!(queue, Err(AppError::PermissionDenied(_))),
+        "update-only queue: {queue:?}"
+    );
+    let order = get_kds_order_scoped("update-tok".into(), created.id.clone(), app.state()).await;
+    assert!(
+        matches!(order, Err(AppError::PermissionDenied(_))),
+        "update-only get: {order:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_read_the_queue_or_an_order() {
+    // Both holders carry the owner role, so the denial must come from
+    // holder liveness, not grants. The trashed holder is still
+    // is_active = 1: an is_active-only gate would let a removed holder
+    // keep watching the kitchen queue.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let queue = get_kds_queue_scoped(token.into(), None, app.state()).await;
+        assert!(
+            matches!(queue, Err(AppError::PermissionDenied(_))),
+            "queue {token}: {queue:?}"
+        );
+        let order = get_kds_order_scoped(token.into(), created.id.clone(), app.state()).await;
+        assert!(
+            matches!(order, Err(AppError::PermissionDenied(_))),
+            "get {token}: {order:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn get_order_unknown_blank_and_other_instance_are_none() {
+    // No existence oracle (ADR #7): an id that does not exist, a blank
+    // id, and a real ticket targeted at a DIFFERENT display must all
+    // answer the same Ok(None) — while this display's own ticket reads
+    // back, and the queue carries only the visible ticket.
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let created = create_order_in_store(&state, "o1");
+    let other_id = create_other_instance_order(&state);
+    let app = mock_app(state);
+
+    let own = get_kds_order_scoped("tok".into(), created.id.clone(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(own.map(|o| o.id), Some(created.id.clone()));
+
+    for order_id in ["order-nope", "", "   ", other_id.as_str()] {
+        let result = get_kds_order_scoped("tok".into(), order_id.into(), app.state())
+            .await
+            .unwrap();
+        assert!(result.is_none(), "{order_id:?} must read as absent");
+    }
+
+    let queue = get_kds_queue_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        queue.len(),
+        1,
+        "another display's ticket stays off the queue"
+    );
+    assert_eq!(queue[0].id, created.id);
+}
+
+#[tokio::test]
+async fn update_kds_status_requires_update_not_view() {
+    // kds:view reads the queue but must not advance a ticket; that is
+    // kds:update work. A gate swap fails the denial below.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "tok", "user-viewer", "role-view");
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    let queue = get_kds_queue_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "the viewer really can read the queue");
+
+    let result = update_kds_status_scoped(
+        "tok".into(),
+        created.id.clone(),
+        "preparing".into(),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "{result:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_status(&st, &created.id),
+        "pending",
+        "a refused status change writes nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_update_kds_status() {
+    // Both holders carry the owner role, so the denial must come from
+    // holder liveness, not grants. The trashed holder is still
+    // is_active = 1: an is_active-only gate would let a removed holder
+    // keep bumping tickets.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let result = update_kds_status_scoped(
+            token.into(),
+            created.id.clone(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{token}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_status(&st, &created.id), "pending");
+}
+
+#[tokio::test]
+async fn update_kds_status_unknown_and_other_instance_are_not_found() {
+    // No existence oracle on the write door either: an unknown id and
+    // another display's real ticket refuse identically, and the other
+    // display's ticket does not move.
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let other_id = create_other_instance_order(&state);
+    let app = mock_app(state);
+
+    for order_id in ["order-nope", other_id.as_str()] {
+        let result = update_kds_status_scoped(
+            "tok".into(),
+            order_id.into(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                    ..
+                })
+            ),
+            "{order_id:?}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_status(&st, &other_id),
+        "pending",
+        "another display's ticket must not move"
+    );
 }
