@@ -464,13 +464,15 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 
 ### `commands::kds` (9)
 
+KDS doors: `kds:view` gates the reads (queue/list/order/lines), `kds:update` create-from-sale, status and line-item bumps, item replacement and chit printing; a view-only, trashed or deactivated holder is refused `PermissionDenied` on the write doors, an unknown or other-instance id answers the same `NotFound` (no existence oracle), create-from-sale retry returns the existing ticket instead of duplicating it, and an invalid item replacement refuses `Validation` with nothing persisted.
+
 - **`create_kds_order_from_sale_scoped`** [D+T] — Create KDS orders in the store resolved from a session token. ADR #7.
 - **`get_kds_order_lines_scoped`** [D+T] — Get all line items for a KDS order (scoped — ADR #7).
 - **`get_kds_order_scoped`** [D+T] — Get a KDS order from the store resolved from a session token. ADR #7.
 - **`get_kds_queue_scoped`** [D+T] — Get the kitchen queue for the store resolved from a session token. ADR #7.
 - **`list_kds_orders_scoped`** [D+T] — List KDS orders for the store resolved from a session token. ADR #7.
 - **`print_kds_chit_scoped`** [D+T] — Print a kitchen chit for a specific KDS order by ID (scoped — ADR #7).
-- **`update_kds_line_item_status_scoped`** [D+T] — Update the status of a single KDS line item in the store resolved
+- **`update_kds_line_item_status_scoped`** [D+T] — Update the status of a single KDS line item in the store resolved from a session token. ADR #7.
 - **`update_kds_order_items_scoped`** [D+T] — Update the items on a KDS order in the store resolved from a session token. ADR #7.
 - **`update_kds_status_scoped`** [D+T] — Update a KDS order's status in the store resolved from a session token. ADR #7.
 
