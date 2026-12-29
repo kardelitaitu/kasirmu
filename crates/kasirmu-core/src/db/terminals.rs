@@ -7,7 +7,7 @@ next: none | perf: N/A
 */
 
 use foundation::identity::{classify_identity, trimmed_identity_strict_control};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Result as DbResult, params};
 
 use crate::Terminal;
 use crate::db::receipt_code::{EntityIndexKind, format_base62_index};
@@ -323,10 +323,8 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_terminals(&self) -> Result<i64, CoreError> {
-        let count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0))?;
-        Ok(count)
+        let sql = "SELECT COUNT(*) FROM terminals";
+        Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
     }
 
     /// Register a new terminal.
@@ -426,9 +424,8 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_terminal_code(&self, terminal_id: &str) -> Result<Option<String>, CoreError> {
-        Ok(self
-            .get_terminal_index_id(terminal_id)?
-            .map(format_base62_index))
+        let index = self.get_terminal_index_id(terminal_id)?;
+        Ok(index.map(format_base62_index))
     }
 
     /// Update an existing terminal.
@@ -613,8 +610,8 @@ impl Store<'_> {
         terminal_write_result(self.conn.execute(sql, params![id])?, id)
     }
 
-    fn row_to_terminal(row: &rusqlite::Row) -> rusqlite::Result<Terminal> {
-        Ok(Terminal {
+    fn row_to_terminal(row: &rusqlite::Row) -> DbResult<(Terminal, i64)> {
+        let terminal = Terminal {
             id: row.get("id")?,
             name: row.get("name")?,
             device_id: row.get("device_id")?,
@@ -626,25 +623,25 @@ impl Store<'_> {
             terminal_secret: row
                 .get::<_, Option<String>>("terminal_secret")?
                 .filter(|secret| present_terminal_secret(Some(secret)).is_some()),
-            is_active: row.get::<_, i64>("is_active")? != 0,
+            is_active: row.get::<_, i64>("is_active")? == 1,
             last_seen_at: row.get("last_seen_at")?,
             metadata: row.get("metadata")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
-        })
+        };
+        Ok((terminal, row.get("is_active")?))
     }
 }
 
 /// A terminal write that touched no row names a terminal that does
 /// not exist; every id-keyed write door reports it identically.
 fn terminal_write_result(affected: usize, id: &str) -> Result<(), CoreError> {
-    match affected {
-        0 => Err(CoreError::NotFound {
+    (affected > 0)
+        .then_some(())
+        .ok_or_else(|| CoreError::NotFound {
             entity: "terminal",
             id: id.to_owned(),
-        }),
-        _ => Ok(()),
-    }
+        })
 }
 
 /// A blank secret is the absent/clear spelling, never a stored
@@ -672,7 +669,7 @@ fn refuse_inexact_terminal_identities(terminal: &Terminal) -> Result<(), CoreErr
 
 /// One optional terminal projection: no row is `None`, a stored
 /// inexact identity refuses, a database failure propagates.
-fn projected_terminal(result: rusqlite::Result<Terminal>) -> Result<Option<Terminal>, CoreError> {
+fn projected_terminal(result: DbResult<(Terminal, i64)>) -> Result<Option<Terminal>, CoreError> {
     match result {
         Ok(t) => Ok(Some(exact_stored_terminal(t)?)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -682,22 +679,28 @@ fn projected_terminal(result: rusqlite::Result<Terminal>) -> Result<Option<Termi
 
 /// Stored rows project exact identities only: mint doors refuse
 /// blank/padded/control id/`device_id`, so such a row is legacy
-/// material whose projection (secret included) must refuse.
-fn exact_stored_terminal(terminal: Terminal) -> Result<Terminal, CoreError> {
+/// material whose projection (secret included) must refuse, as
+/// must a stored `is_active` outside {0, 1} (no schema CHECK;
+/// `= 1` eligibility gates treat such a row as inactive).
+fn exact_stored_terminal((terminal, is_active): (Terminal, i64)) -> Result<Terminal, CoreError> {
     refuse_inexact_terminal_identity("id", &terminal.id)?;
     refuse_inexact_terminal_identity("device_id", &terminal.device_id)?;
-    Ok(terminal)
+    let message = format!("terminal is_active must be 0 or 1, got {is_active}");
+    let field = "is_active";
+    matches!(is_active, 0 | 1)
+        .then_some(terminal)
+        .ok_or_else(|| CoreError::Validation { field, message })
 }
 
 /// One identity value must round-trip the seam's strict-control trim
 /// exactly: blank, padded, or control-bearing spellings are refused,
 /// interior plain space is part of the value and kept.
 fn refuse_inexact_terminal_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
-    if trimmed_identity_strict_control(Some(value.to_owned())).is_none_or(|t| t != value) {
-        let message = format!("terminal {field} must be exact, not blank/padded/control");
-        return Err(CoreError::Validation { field, message });
-    }
-    Ok(())
+    let message = format!("terminal {field} must be exact, not blank/padded/control");
+    trimmed_identity_strict_control(Some(value.to_owned()))
+        .is_some_and(|t| t == value)
+        .then_some(())
+        .ok_or_else(|| CoreError::Validation { field, message })
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────
