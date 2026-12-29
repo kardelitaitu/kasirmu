@@ -591,3 +591,50 @@ proptest! {
         }
     }
 }
+
+// ── 6. Envelope residual fields are facts, not decoration ────────────
+//
+// Section 5 ranges over the envelope shapes this build writes. A peer
+// row can also present a HYBRID envelope: the known slots plus its own
+// top-level `{sku, delta, location_id}` fields — a third stock fact
+// riding on the envelope itself. Conservation must cover it: merging
+// may not receipt a union that silently dropped that movement, in
+// either argument order, and re-merging the result must be absorbed.
+
+proptest! {
+    /// A hybrid envelope's own delta survives merge and re-merge: the
+    /// winner carries exactly the deduplicated union of the slot
+    /// leaves, the envelope's own leaf, and the other side's leaf.
+    #[test]
+    fn crdt_hybrid_envelope_own_delta_is_conserved(
+        (a, b, own, other) in (stock_leaf(), stock_leaf(), stock_leaf(), stock_leaf()),
+    ) {
+        let own_value: Value = serde_json::from_str(&own).expect("generated leaf is JSON");
+        let hybrid = format!(
+            r#"{{"merge_type":"crdt_delta","local":{a},"remote":{b},"sku":{},"delta":{},"location_id":{}}}"#,
+            own_value["sku"], own_value["delta"], own_value["location_id"],
+        );
+        let local = stock_item(hybrid, 1, 0);
+        let remote = stock_item(other.clone(), 1, 0);
+
+        let mut want: Vec<String> = [a, b, own, other]
+            .iter()
+            .map(|leaf| {
+                serde_json::from_str::<Value>(leaf)
+                    .expect("generated leaf is JSON")
+                    .to_string()
+            })
+            .collect();
+        want.sort();
+        want.dedup();
+
+        for merged in [
+            resolve_stock_crdt(&local, &remote).winner,
+            resolve_stock_crdt(&remote, &local).winner,
+        ] {
+            prop_assert_eq!(leaf_multiset(&merged.payload), want.clone());
+            let again = resolve_stock_crdt(&merged, &merged).winner;
+            prop_assert_eq!(leaf_multiset(&again.payload), want.clone());
+        }
+    }
+}
