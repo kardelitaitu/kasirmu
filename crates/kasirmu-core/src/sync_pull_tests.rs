@@ -533,6 +533,64 @@ fn apply_snapshot_rejects_padded_identities() {
 }
 
 #[test]
+fn apply_snapshot_rejects_noncanonical_reference_identities() {
+    // Twin parity with platform-sync
+    // `import_snapshot_rejects_noncanonical_reference_identities`, and
+    // with the queue arms' `optional_payload_str`: a present-but-blank,
+    // padded, or control-bearing reference identity names no stored
+    // row. The tax-scope pair is the silent one — the scope-applicability
+    // probe exact-matches, so a padded `legal_entity_id`/`location_id`
+    // reads as "scope not synced yet" and the rate is SKIPPED while the
+    // import reports success, leaving the tenant-global rate to price
+    // that location's sales. The product/user references are FK columns:
+    // with `foreign_keys` ON they fail the whole transaction as an
+    // opaque DB error, and on a connection where the pragma is off
+    // (it is per-connection) they land verbatim — a padded `store_id`
+    // is neither NULL-global nor the store it almost names, so the
+    // product is invisible to every store-scoped reader while counted
+    // as imported. Refuse in validation, before the transaction, like
+    // the padded primary identities above; FK is turned OFF here to
+    // prove the guard does not depend on the pragma.
+    let product = |extra: &str| {
+        format!(
+            r#"{{"version":1,"products":[{{"id":"p1","sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","track_serial":false,"is_active":true{extra}}}]"#
+        ) + r#","tax_rates":[],"users":[]}"#
+    };
+    let tax = |extra: &str| {
+        format!(
+            r#"{{"version":1,"products":[],"tax_rates":[{{"id":"t-1","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false{extra}}}]"#
+        ) + r#","users":[]}"#
+    };
+    let cases = [
+        // Control-bearing primary identity (merged identity check).
+        r#"{"version":1,"products":[{"id":"p1","sku":"TE\u0007A","name":"Tea","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#
+            .to_string(),
+        product(r#","category_id":" cat-1 ""#),
+        product(r#","category_id":"""#),
+        product(r#","store_id":" store-1 ""#),
+        product(r#","store_id":"store\u0007-1""#),
+        tax(r#","legal_entity_id":" ent-1 ""#),
+        tax(r#","location_id":" loc-1 ""#),
+        tax(r#","legal_entity_id":"""#),
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":"bob","display_name":"Bob","role_id":" cashier ","is_active":true}]}"#
+            .to_string(),
+    ];
+    for json in &cases {
+        let conn = crate::migrations::fresh_db();
+        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        seed_snapshot_role(&conn, "cashier");
+        let store = Store::new(&conn);
+        assert!(
+            apply_snapshot(&store, &snapshot_from_json(json)).is_err(),
+            "noncanonical reference identity must refuse: {json}"
+        );
+        assert_eq!(count_rows(&conn, "products"), 0, "{json}");
+        assert_eq!(count_rows(&conn, "tax_rates"), 0, "{json}");
+        assert_eq!(count_rows(&conn, "users"), 0, "{json}");
+    }
+}
+
+#[test]
 fn apply_snapshot_rejects_oversize_sku_and_name() {
     // The local door refuses sku > 50 chars and name > 255 chars; the
     // bulk path must not smuggle in rows no other door would accept.

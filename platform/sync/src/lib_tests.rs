@@ -2743,6 +2743,84 @@ fn import_snapshot_rejects_padded_identities() {
 }
 
 #[test]
+fn import_snapshot_rejects_noncanonical_reference_identities() {
+    // Twin parity with core `apply_snapshot_rejects_noncanonical_reference_identities`,
+    // and with the queue arms' `optional_payload_str`: a present-but-blank,
+    // padded, or control-bearing reference identity names no stored row.
+    // The tax-scope pair is the silent one — the scope-applicability probe
+    // exact-matches, so a padded `legal_entity_id`/`location_id` reads as
+    // "scope not synced yet" and the rate is SKIPPED while the import
+    // reports success, leaving the tenant-global rate to price that
+    // location's sales. The product/user references are FK columns: with
+    // `foreign_keys` ON they fail the whole transaction as an opaque DB
+    // error, and on a connection where the pragma is off (it is
+    // per-connection) they land verbatim — a padded `store_id` is neither
+    // NULL-global nor the store it almost names, so the product is
+    // invisible to every store-scoped reader while counted as imported.
+    // Refuse before the transaction opens, like the padded primary
+    // identities above; FK is turned OFF here to prove the guard does
+    // not depend on the pragma.
+    let check = |snapshot: transport::SyncSnapshotResponse, label: &str| {
+        let conn = kasirmu_core::migrations::fresh_db();
+        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        seed_role(&conn, "cashier");
+        let store = Store::new(&conn);
+        assert!(
+            import_snapshot(&store, &snapshot).is_err(),
+            "{label} must refuse"
+        );
+        assert_eq!(table_count(&store, "products"), 0, "{label}");
+        assert_eq!(table_count(&store, "tax_rates"), 0, "{label}");
+        assert_eq!(table_count(&store, "users"), 0, "{label}");
+    };
+    // Control-bearing primary identity (merged identity check).
+    check(
+        audit_snapshot(vec![product("TE\u{7}A", "Tea", 100)], vec![], vec![]),
+        "control-bearing sku",
+    );
+    let mut p = product("TEA", "Tea", 100);
+    p.category_id = Some(" cat-1 ".into());
+    check(
+        audit_snapshot(vec![p], vec![], vec![]),
+        "padded category_id",
+    );
+    let mut p = product("TEA", "Tea", 100);
+    p.category_id = Some(String::new());
+    check(audit_snapshot(vec![p], vec![], vec![]), "blank category_id");
+    let mut p = product("TEA", "Tea", 100);
+    p.store_id = Some(" store-1 ".into());
+    check(audit_snapshot(vec![p], vec![], vec![]), "padded store_id");
+    let mut p = product("TEA", "Tea", 100);
+    p.store_id = Some("store\u{7}-1".into());
+    check(
+        audit_snapshot(vec![p], vec![], vec![]),
+        "control-bearing store_id",
+    );
+    let mut r = tax_rate("t-1", "VAT", 1100);
+    r.legal_entity_id = Some(" ent-1 ".into());
+    check(
+        audit_snapshot(vec![], vec![r], vec![]),
+        "padded legal_entity_id",
+    );
+    let mut r = tax_rate("t-1", "VAT", 1100);
+    r.location_id = Some(" loc-1 ".into());
+    check(
+        audit_snapshot(vec![], vec![r], vec![]),
+        "padded location_id",
+    );
+    let mut r = tax_rate("t-1", "VAT", 1100);
+    r.legal_entity_id = Some(String::new());
+    check(
+        audit_snapshot(vec![], vec![r], vec![]),
+        "blank legal_entity_id",
+    );
+    check(
+        audit_snapshot(vec![], vec![], vec![user("bob", "Bob", " cashier ")]),
+        "padded role_id",
+    );
+}
+
+#[test]
 fn import_snapshot_rejects_duplicate_rows_within_snapshot() {
     // Duplicate SKU with different prices: last-wins silently picks a
     // price and inflates the imported count past the rows written.

@@ -583,24 +583,28 @@ pub(crate) fn import_snapshot(
     let mut seen_product_ids = std::collections::HashSet::new();
     let mut seen_barcodes = std::collections::HashSet::new();
     for p in &snapshot.products {
-        if p.id.trim().is_empty()
-            || p.sku.trim().is_empty()
-            || p.name.trim().is_empty()
-            || p.currency.trim().is_empty()
-        {
+        // Every identity on the row — primary (id/sku) and reference
+        // (category_id/store_id) — must be canonical: blank, padded, or
+        // control-bearing names no stored row. A padded SKU lands verbatim
+        // as a phantom product no reader exact-matches; a padded store_id
+        // is neither NULL-global nor its store, invisible to every store
+        // reader; references otherwise fail FK-opaque or land verbatim
+        // where the per-connection pragma is off. Absent optionals are
+        // legitimate. Mirrored in core `validate_snapshot`.
+        if p.name.trim().is_empty() || p.currency.trim().is_empty() {
             return Err(SyncError::Replication(format!(
-                "snapshot product has blank required field (id='{}', sku='{}', name='{}', currency='{}')",
-                p.id, p.sku, p.name, p.currency
+                "snapshot product has blank required field (sku='{}', name='{}', currency='{}')",
+                p.sku, p.name, p.currency
             )));
         }
-        // A padded identity lands verbatim as a row no reader
-        // exact-matches (the queue arms refuse the same shape);
-        // refusing keeps the whole snapshot visible as refused
-        // instead of counting a phantom product as imported.
-        if p.id.trim() != p.id || p.sku.trim() != p.sku {
+        if let Some((field, value)) = foundation::first_noncanonical_reference(&[
+            ("id", Some(&p.id)),
+            ("sku", Some(&p.sku)),
+            ("category_id", p.category_id.as_deref()),
+            ("store_id", p.store_id.as_deref()),
+        ]) {
             return Err(SyncError::Replication(format!(
-                "snapshot product has whitespace-padded id or sku (id='{}', sku='{}')",
-                p.id, p.sku
+                "snapshot product has noncanonical {field} '{value}'"
             )));
         }
         // The same ceilings the local door and the queue arm enforce
@@ -662,15 +666,22 @@ pub(crate) fn import_snapshot(
                 r.id
             )));
         }
-        if r.id.trim().is_empty() || r.name.trim().is_empty() {
+        if r.name.trim().is_empty() {
             return Err(SyncError::Replication(
-                "snapshot tax rate has blank id or name".to_owned(),
+                "snapshot tax rate has blank name".to_owned(),
             ));
         }
-        if r.id.trim() != r.id {
+        // Id plus scope identities, canonical like the product row above:
+        // a noncanonical scope exact-match-misses the applicability probe,
+        // so the rate is silently SKIPPED and the global rate prices that
+        // scope. Absent scope stays the legitimate tenant-global row.
+        if let Some((field, value)) = foundation::first_noncanonical_reference(&[
+            ("id", Some(&r.id)),
+            ("legal_entity_id", r.legal_entity_id.as_deref()),
+            ("location_id", r.location_id.as_deref()),
+        ]) {
             return Err(SyncError::Replication(format!(
-                "snapshot tax rate has whitespace-padded id '{}'",
-                r.id
+                "snapshot tax rate has noncanonical {field} '{value}'"
             )));
         }
         if r.rate_bps < 0 {
@@ -683,20 +694,20 @@ pub(crate) fn import_snapshot(
     let mut seen_usernames = std::collections::HashSet::new();
     let mut seen_user_ids = std::collections::HashSet::new();
     for u in &snapshot.users {
-        if u.id.trim().is_empty()
-            || u.username.trim().is_empty()
-            || u.display_name.trim().is_empty()
-            || u.role_id.trim().is_empty()
-        {
+        if u.display_name.trim().is_empty() {
             return Err(SyncError::Replication(format!(
-                "snapshot user '{}' has blank id/username/display_name/role_id",
+                "snapshot user '{}' has blank display_name",
                 u.username
             )));
         }
-        if u.id.trim() != u.id || u.username.trim() != u.username {
+        // Id/username/role_id canonical, same ruling as the rows above.
+        if let Some((field, value)) = foundation::first_noncanonical_reference(&[
+            ("id", Some(&u.id)),
+            ("username", Some(&u.username)),
+            ("role_id", Some(&u.role_id)),
+        ]) {
             return Err(SyncError::Replication(format!(
-                "snapshot user has whitespace-padded id or username (id='{}', username='{}')",
-                u.id, u.username
+                "snapshot user has noncanonical {field} '{value}'"
             )));
         }
         if !seen_usernames.insert(u.username.as_str()) || !seen_user_ids.insert(u.id.as_str()) {
