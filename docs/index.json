@@ -2660,7 +2660,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented index key kuota langganan migration option owner payment pembayaran phase plan proposed quota read refund retur row ruling scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
+   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented index key kuota langganan migration option owner payment pembayaran phase plan quota read refund retur row ruling scope scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
    "audited": "2026-12-08"
   },
   {
@@ -2715,7 +2715,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 704,
+   "lines": 705,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -4785,7 +4785,7 @@
    "path": "docs/plans/_active/todo-coverage-seams-kasirmu-app.md",
    "class": "in-flight",
    "title": "todo-coverage-seams-kasirmu-app",
-   "lines": 43,
+   "lines": 46,
    "headings": [
     "todo-coverage-seams-kasirmu-app",
     "Why this file exists",
@@ -4793,7 +4793,7 @@
     "Acceptance",
     "What I will NOT do without the owner saying so"
    ],
-   "keywords": "apphandle appstate avatar behind blast bodies configure dir every lan lines radius setup tauri test unlocks",
+   "keywords": "apphandle appstate behind below blast bodies configure dir every lan lines product produk setup tauri tests wall",
    "token": "todo"
   },
   {

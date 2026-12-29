@@ -304,7 +304,8 @@ read preset server-side and **cannot self-elevate**.
 
 **C. Desktop built-in mint** (scripts against your own register): the
 Settings → Local API panel mints tokens in-process (same HS256 shape,
-30-day default) with a preset picker defaulting to `dashboard`; full
+expiry clamped to at most 24 hours by the door — a named API key is
+the long-lived credential) with a preset picker defaulting to `dashboard`; full
 access sits behind an explicit acknowledgement. The same panel creates,
 lists, and revokes named API keys by preset choice (plaintext shown
 once), and rotating the secret reports how many keys it revoked. No

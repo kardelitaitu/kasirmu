@@ -1,7 +1,10 @@
 # todo-coverage-seams-kasirmu-app
 
-Status: awaiting owner decision (`todo-` token retained deliberately - the acceptance
-command below has not run). Opened 2026-12-29 by the testing department.
+Status: seam 1 landed 2026-12-29 (`media_cache_dir` on `AppState`, product-image
+door driven); seams 2–3 still await owner decision (`todo-` token retained
+deliberately - the acceptance command below has not run, and coverage must be
+re-measured before the >= 88% claim is read as current). Opened 2026-12-29 by
+the testing department.
 
 ## Why this file exists
 
@@ -12,14 +15,14 @@ and three consecutive rounds of new tests moved the percentage by zero:
 | Wall | Representative lines | Why no test can reach it |
 |---|---|---|
 | Wry runtime | `setup_lan.rs` 291, `setup_daemons.rs` 209, `app_setup.rs` 130, `state.rs` internals, `setup_cloud.rs`, `setup_local_api.rs`, `app_builder.rs` | `configure(&mut tauri::App)`, `AppState::new` and `build_app` need a real `tauri::App`; `tauri::test::MockRuntime` cannot produce one |
-| Concrete `AppHandle` | `export_diagnostics`, `record_crash_report`, `pick_logo_file`, `open_in_browser`, `products_images`, `set_avatar` | `AppHandle<MockRuntime>` does not satisfy `AppHandle` (Wry) in a signature (E0308) |
+| Concrete `AppHandle` | `export_diagnostics`, `record_crash_report`, `pick_logo_file`, `open_in_browser` | `AppHandle<MockRuntime>` does not satisfy `AppHandle` (Wry) in a signature (E0308) |
 | Decorators | every `#[tauri::command]` line | produced by the macro; no test body enters it |
 
 ## The three seams, cheapest first
 
-1. **Expose `media_cache_dir` on `AppState`** (`Option<PathBuf>`, already computed in
-   `bridge_ctx`). Unlocks `set_avatar`'s happy path and `products_images`' write path
-   without touching Tauri. Blast radius: one field + its constructor; no behaviour change.
+1. ~~**Expose `media_cache_dir` on `AppState`**~~ — **done 2026-12-29**: the field
+   landed and the product-image set door is now driven in tests; `set_avatar` and
+   `products_images` leave the AppHandle wall below.
 2. **Inject the opener/dialog** behind a small trait (`BrowserOpener`), with the plugin
    implementation in the shell and a recording fake in tests. Unlocks `open_in_browser`,
    `pick_logo_file`, `export_diagnostics`. Blast radius: one trait, four call sites.

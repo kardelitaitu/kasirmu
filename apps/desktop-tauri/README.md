@@ -52,7 +52,7 @@ apps/desktop-tauri/
     ├── lan_server.rs       # LAN event forwarding for multi-terminal stores
     ├── local_api.rs        # loopback REST server (daemon-residue module)
     ├── sync_bootstrap.rs   # sync daemon wiring at startup
-    ├── state.rs            # AppState (DB, driver registry, scanner cancel channel; **24 `pub` fields** as re-measured 2026-10-11 by `grep -c '^    pub [a-z_]*:' src/state.rs` — run from `apps/desktop-tauri/`; the 2026-09-14 reading was 23. A looser `grep -c "^    pub "` reads more because it also catches `pub(crate)` and `pub fn` lines, so use the exact pattern)
+    ├── state.rs            # AppState (DB, driver registry, scanner cancel channel; **25 `pub` fields** as re-measured 2026-12-29 by `grep -c '^    pub [a-z_]*:' src/state.rs` — run from `apps/desktop-tauri/`; the 2026-10-11 reading was 24 and the 2026-09-14 reading was 23. A looser `grep -c "^    pub "` reads more because it also catches `pub(crate)` and `pub fn` lines, so use the exact pattern)
     └── commands/           # 58 production modules as measured 08-09-26; 64 non-test .rs top-level (63 domain + mod.rs) and 79 .rs total as measured 2026-09-14; **67 non-test top-level and 83 .rs total as measured 2026-10-11** by `find apps/desktop-tauri/src/commands -maxdepth 1 -name '*.rs' ! -name '*_tests.rs' | wc -l` and `find apps/desktop-tauri/src/commands -name '*.rs' | wc -l` — the tree below names each domain module once
         ├── analytics.rs    # analytics queries
         ├── audit.rs        # list_audit_log
@@ -83,7 +83,7 @@ apps/desktop-tauri/
         ├── kds_routing.rs  # KDS routing
         ├── legal_entities.rs # Organization/Tenant legal-entity management
         ├── license.rs      # license status/activation
-        ├── local_api.rs      # loopback local API server: enable, status, token mint
+        ├── local_api.rs      # loopback local API server: enable, status, token mint, named-key doors
         ├── local_payment.rs  # local payment-method rails, entity → location (regional slice 6)
         ├── locations.rs        # location-profile CRUD (what store_profiles.rs became)
         ├── loyalty.rs      # loyalty program

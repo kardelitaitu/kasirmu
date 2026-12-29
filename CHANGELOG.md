@@ -51,6 +51,11 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Token mint defaults to the `dashboard` preset** (ADR-87 D9 Stage A): minting with no scope field no longer produces a legacy full-access token. Scripts that re-mint scopeless tokens and relied on legacy reach must opt in explicitly with `full_access: true` (or choose a preset / explicit `permissions`); the in-tree sync fallback already does.
 - **Local API settings UI for keys and scopes** (ADR-87 slice 6): Settings → Local API now manages named API keys (create with preset and 90/365/never expiry, shown-once plaintext, list, revoke, revoke-all) and mints tokens with a preset picker (`dashboard` default; full access is an explicit acknowledged choice). Rotating the secret warns that it revokes all API keys and reports how many were revoked.
 - **Integration presets** (ADR-87 D8): `accounting` (sales/refunds/stock/daily reads, PII-bearing), `inventory-sync`, `catalog-sync`, and `ecommerce-sync` (deliberately without `sales:view`) join `terminal` / `dashboard` / `audit` on every mint door.
+- **Tax defaults stay in their tier**: a legal-entity or location tax-rate default no longer prices an unscoped sale (only the tenant-global default does), and a legacy update omitting scope/window on a scoped or windowed rate preserves its stored scope/window instead of widening it.
+- **Browser opener refuses non-https URLs on both shells**: desktop and tablet now share the same gate — absolute https with a host, no embedded credentials, no whitespace/control — including for server-supplied consent URLs, and the refused URL is never echoed.
+- **Inventory sale redelivery settles by per-SKU totals**: a reordered or re-split `SaleCompleted` redelivery with the same per-SKU totals is a replay no-op instead of a refusal (genuinely different totals still refuse).
+- **QRIS payload refusals**: field values past 99 bytes, nested containers whose encoded sub-tags sum past 99, and display-control characters (bidi/invisible; ZWNJ/ZWJ allowed) are refused consistently at parse, build, validate, and serialize.
+- **Exchange-rate dates canonicalize**: a non-padded `effective_date` (`2026-8-1`) is stored zero-padded (`2026-08-01`) and collides with its padded twin as a duplicate instead of evading the uniqueness rule.
 
 ---
 
