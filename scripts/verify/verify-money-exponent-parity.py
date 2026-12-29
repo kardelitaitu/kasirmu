@@ -285,10 +285,128 @@ def self_test() -> int:
         bad.append("  sql parser: two disagreeing rows for one code must be refused")
     except ValueError:
         pass
+    # The loader and main() over a fixture TREE. The compare/parser cases above
+    # never call load(), so its refusals -- the non-empty claim in the module
+    # docstring (point 3), the cross-file seed agreement, the missing-file
+    # refusal -- and main()'s drift exit code were unpinned: gutting all five
+    # (vacuity guards to `if False`, seed disagreement to first-wins, drift
+    # return 1 to 0) left this self-test green, measured 2026-12-29. Each case
+    # below starts from one clean tree and breaks exactly one thing, so the
+    # refusal it names is the only one that can fire.
+    import contextlib
+    import io
+    import os
+    import tempfile
+
+    rust_codes = {"IDR": 0, "JPY": 0, "KRW": 0, "VND": 0, "CLP": 0,
+                  "KWD": 3, "BHD": 3, "OMR": 3}  # exactly MIN_RUST entries
+    seed_codes = dict(rust_codes, **{c: 2 for c in (
+        "USD", "EUR", "GBP", "AUD", "SGD", "MYR",
+        "THB", "PHP", "CNY", "HKD", "NZD", "CAD")})  # 20 rows = MIN_SQL_ROWS
+
+    def rust_text(codes):
+        arms = "".join('            b"%s" => %d,\n' % kv for kv in sorted(codes.items()))
+        return ("    pub fn minor_unit_exponent(&self) -> u32 {\n"
+                "        match &self.0 {\n" + arms +
+                "            _ => 2,\n        }\n    }\n")
+
+    def ts_text(codes):
+        entries = "".join("  %s: %d,\n" % kv for kv in sorted(codes.items()))
+        return ("export const MINOR_UNIT_EXPONENT: Record<string, number> = {\n"
+                + entries + "};\n"
+                "export const minorUnitExponent = (currency: string): number =>\n"
+                "  MINOR_UNIT_EXPONENT[currency] ?? 2;\n")
+
+    def sql_text(codes):
+        return "".join("    ('%s', '000', 'Fixture', %d, 'F'),\n" % kv
+                       for kv in sorted(codes.items()))
+
+    def clean_tree(root):
+        files = {RUST_MAP: rust_text(rust_codes), TS_MAP: ts_text(rust_codes),
+                 SQL_SEEDS[0]: sql_text(seed_codes), SQL_SEEDS[1]: sql_text(seed_codes),
+                 CLI_SEED: sql_text({"IDR": 0})}
+        for rel, content in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        return files
+
+    def run_main(root):
+        """main([]) against the fixture tree: (rc, output); SystemExit is a refusal."""
+        global ROOT
+        saved, ROOT = ROOT, root
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                return main([]), out.getvalue()
+        except SystemExit as exc:
+            return "refused", str(exc)
+        finally:
+            ROOT = saved
+
+    # Fixtures go under TMPDIR/TMP/TEMP when set (the repo fixture_root
+    # convention), else the system default.
+    fixture_dir = next((os.environ[k] for k in ("TMPDIR", "TMP", "TEMP")
+                        if os.environ.get(k)), None)
+    tree_cases = 0
+    with tempfile.TemporaryDirectory(dir=fixture_dir) as td:
+        root = pathlib.Path(td)
+
+        def tree_case(name, mutate, want_rc, want_text):
+            nonlocal tree_cases
+            tree_cases += 1
+            clean_tree(root)
+            if mutate:
+                mutate(root)
+            rc, text = run_main(root)
+            if rc != want_rc or want_text not in text:
+                bad.append("  %s: expected rc %r naming %r, got rc %r, %r"
+                           % (name, want_rc, want_text, rc, text[-160:]))
+
+        def rewrite(rel, content):
+            return lambda r: (r / rel).write_text(content, encoding="utf-8")
+
+        tree_case("a clean fixture tree passes", None, 0,
+                  "OK: the rust map, the UI map and every SQL seed agree")
+        drifted = dict(rust_codes, IDR=2)
+        tree_case("a drifted UI exponent exits 1, not 0",
+                  rewrite(TS_MAP, ts_text(drifted)), 1,
+                  "DRIFT IDR: rust says exponent 0")
+        tree_case("a rust map below MIN_RUST is refused, not agreement",
+                  rewrite(RUST_MAP, rust_text({"IDR": 0, "KWD": 3})), "refused",
+                  "the rust map parsed 2 currency(ies)")
+        tree_case("seeds below MIN_SQL_ROWS are refused, not clean",
+                  lambda r: [rewrite(rel, sql_text({"IDR": 0}))(r)
+                             for rel in (*SQL_SEEDS, CLI_SEED)], "refused",
+                  "the seeds parsed 1 row(s)")
+        tree_case("an empty TypeScript map is refused",
+                  rewrite(TS_MAP, ts_text({})), "refused",
+                  "the TypeScript map parsed empty")
+        tree_case("seed files disagreeing with each other are refused",
+                  rewrite(SQL_SEEDS[1], sql_text(dict(seed_codes, IDR=2))),
+                  "refused", "IDR is seeded with both 0 and 2")
+        tree_case("a missing seed file is refused, not skipped",
+                  lambda r: (r / CLI_SEED).unlink(), "refused",
+                  "missing file " + CLI_SEED)
+    # Parser refusals the fixture cases above do not reach.
+    for name, fn, fixture in (
+        ("ts parser: no MINOR_UNIT_EXPONENT object must be refused",
+         parse_ts, "export const other = {};\n"),
+        ("ts parser: no `?? N` fallback must be refused",
+         parse_ts, ts_text({"IDR": 0}).split("export const minorUnitExponent")[0]),
+        ("rust parser: no `_ =>` default arm must be refused",
+         parse_rust, rust_text({"IDR": 0}).replace("            _ => 2,\n", "")),
+    ):
+        try:
+            fn(fixture)
+            bad.append("  " + name)
+        except ValueError:
+            pass
     if bad:
         sys.stderr.write("SELF-TEST WRONG:\n\n" + "\n".join(bad) + "\n")
         return 2
-    print("SELF-TEST OK (%d compare case(s) + 7 parser case(s), live tree untouched)" % len(SELF_TEST_CASES))
+    print("SELF-TEST OK (%d compare case(s) + 10 parser case(s) + %d fixture-tree "
+          "case(s), live tree untouched)" % (len(SELF_TEST_CASES), tree_cases))
     return 0
 
 
