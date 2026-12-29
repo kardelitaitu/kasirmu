@@ -98,6 +98,9 @@ pub mod promotions;
 pub mod purchasing;
 /// QRIS Auto dynamic charge & settlement-poll IPC (cloud Midtrans).
 pub mod qris_auto;
+#[cfg(test)]
+#[path = "qris_auto_tests.rs"]
+mod qris_auto_tests;
 /// Zero-MDR QRIS push notification listener & simulation IPC.
 pub mod qris_listener;
 /// Receipt format commands (receipt-format axis).
