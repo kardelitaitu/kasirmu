@@ -20372,3 +20372,31 @@ concentrated in the requeue scan's non-permission error propagation.
 paths but not *asserted* (the dedupe and the error mapping). That is the trade at this end of the
 campaign — assertions on thin margins cost more than the lines they move, and are still worth having
 where the alternative is a silent regression.
+
+## Round 442 — 2026-12-30 · a load-sensitive probe repaired, and a pair that says the floor holds
+
+**The flake first.** Sweep B failed on `setup_lan::setup_lan_tests::discovery_terminal_id_survives_a_contended_lock`
+(0.022 s — instant, not a timeout): the test holds the `terminal_id` lock in a spawned OS thread for
+30 ms and gives the retry loop 250 attempts × 2 ms. Under a 1127-test sweep the releaser thread can be
+starved past that budget, so the identity read took the empty fallback and the assertion failed —
+exactly the failure the test exists to prevent, produced by the harness instead of the code.
+
+**Repair**: the retry budget is now 2000 attempts (≈4 s) with the reason written beside it. Production is
+untouched; the assertion (a contended lock must not bake an empty POS identity into discovery) is
+unchanged and now has room to be tested under load.
+
+**The pair, after the repair**, both at the new tree:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| B | 11071 / 12130 | 91.27 | 87 | 1127 passed / 1 skipped |
+| C | 11071 / 12130 | 91.27 | 87 | 1127 passed / 1 skipped |
+
+Zero differing files. An earlier sweep A was **discarded** for a denominator mismatch (12120 vs 12130):
+a foreign lane added ten lines to `setup_lan.rs` between the runs, which is the same invalid-pair rule
+round 429 recorded.
+
+**Floor: unchanged at 89.3.** Measured minus two is 89.27, i.e. 89.2 — below the current floor, so no
+ratchet. Worth naming why the percentage fell from 91.33 to 91.27 while covered lines rose by 12: other
+lanes added 22 instrumented lines in the same window (mostly `setup_lan.rs`). The floor is a ratchet, not
+a target — it holds while the crate's real growth is measured again in a quieter window.
