@@ -1799,3 +1799,78 @@ async fn served_store_id_falls_back_to_the_persisted_selection() {
         "with the server stopped the projection returns to the persisted selection"
     );
 }
+
+// ── data-dir preparation seam (round 390) ────────────────────────────
+//
+// resolve_db_path used to take an AppHandle and do all of this inline, so
+// the one-time legacy migration and the owner-only hardening had never
+// been driven. Both decisions are about a directory, so they are now a
+// function of one.
+
+fn prepare_scratch(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("kasirmu_prepare_db_{label}_"))
+        .tempdir()
+        .expect("create scratch dir")
+}
+
+#[test]
+fn prepare_db_path_answers_the_canonical_file_in_a_fresh_directory() {
+    let base = prepare_scratch("fresh");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+
+    let resolved = prepare_db_path(&dir).expect("prepare a fresh directory");
+
+    assert_eq!(resolved, dir.join("kasir.db"));
+    assert!(
+        !resolved.exists(),
+        "preparing the path must not create the database file"
+    );
+}
+
+#[test]
+fn a_legacy_database_is_migrated_into_the_new_directory() {
+    let base = prepare_scratch("legacy");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    let legacy = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy, b"legacy store contents").expect("write legacy db");
+
+    let resolved = prepare_db_path(&dir).expect("migrate the legacy database");
+
+    assert_eq!(
+        std::fs::read(&resolved).expect("the migrated file exists"),
+        b"legacy store contents",
+        "an upgrading install must keep its data"
+    );
+    assert!(
+        !legacy.exists(),
+        "the migration secure-deletes the unprotected original"
+    );
+}
+
+#[test]
+fn a_refused_migration_names_both_paths() {
+    let base = prepare_scratch("refused");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    // migrate_legacy_db short-circuits when the NEW path already exists, so the
+    // failure has to come from the source: a directory named oz-pos.db cannot
+    // be copied as a file.
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(legacy_dir.join("oz-pos.db")).expect("block the source path");
+
+    let error = prepare_db_path(&dir).expect_err("an unwritable target is refused");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("migrating db from"),
+        "the refusal must name the migration: {message}"
+    );
+    assert!(
+        message.contains("kasir.db"),
+        "the refusal must name the destination: {message}"
+    );
+}

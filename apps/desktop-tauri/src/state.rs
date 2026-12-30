@@ -57,7 +57,7 @@ so it must never be handed to anyone.
 //! `std::sync::Mutex`, document why in the field's doc comment.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -1206,14 +1206,23 @@ fn start_plugin_watcher(
 /// path through here, so both agree on one location.
 pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
     let dir = resolve_app_data_dir(app.path().app_data_dir()).map_err(AppError::Internal)?;
+    prepare_db_path(&dir)
+}
 
-    // ── Data-dir migration ─────────────────────────────────────────────
-    // Before the bundle identifier change (com.ozpos.app → mu.kasir.app),
-    // the DB lived at <base>/com.ozpos.app/oz-pos.db. After the change,
-    // app_data_dir() returns the new path. Migrate the old DB so existing
-    // installs keep their data; the copy is verified, hardened, and the
-    // legacy plaintext copy secure-deleted (it used to survive forever
-    // as a second unprotected copy of the whole database).
+/// Prepare the data directory the live database lives in and answer its path.
+///
+/// Split out of [`resolve_db_path`] so the one-time legacy migration and the
+/// owner-only hardening can be driven from a value (a plain directory) instead
+/// of a live `AppHandle`: both decisions are about the filesystem, and a test
+/// that cannot name them cannot prove that an upgrading install keeps its data
+/// or that the copy is refused when it cannot be written.
+///
+/// Order matters. The legacy copy is migrated FIRST, because
+/// `migrate_legacy_db` is what verifies the copy and then secure-deletes the
+/// unprotected original; hardening second, so a directory this boot created is
+/// repaired by the same pass. A failed migration is reported with both paths --
+/// an operator needs to know which file was refused and where it was going.
+pub(crate) fn prepare_db_path(dir: &Path) -> Result<PathBuf, AppError> {
     if let Some(base) = dir.parent() {
         let old_db = base.join("com.ozpos.app").join("oz-pos.db");
         let new_db = dir.join("kasir.db");
@@ -1221,13 +1230,11 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
             AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
         })?;
     }
-    // Owner-only data dir, repaired every boot.
     if dir.exists()
-        && let Err(e) = platform_core::file_hardening::harden_dir(&dir)
+        && let Err(e) = platform_core::file_hardening::harden_dir(dir)
     {
         tracing::warn!(path = %dir.display(), error = %e, "could not harden app data dir");
     }
-
     Ok(dir.join("kasir.db"))
 }
 
