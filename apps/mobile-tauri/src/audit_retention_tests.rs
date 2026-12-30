@@ -103,6 +103,16 @@ fn audit_retention_tier_non_active_status_skips_the_sweep() {
         "expired",
         "grace_period",
         "not-a-real-status",
+        // Blank/whitespace-only is corruption, not a verdict, and a
+        // control-char-suffixed spelling must not pass as `active`
+        // by prefix: only the exact normalised grant statuses may
+        // authorise the purge-all sweep. `suspended` is the
+        // tenant-axis value core warns gets conflated into this
+        // column; it is not a subscription verdict either.
+        "",
+        "   ",
+        "active\u{0}",
+        "suspended",
     ] {
         let conn = provisioned_db();
         conn.execute(
@@ -118,4 +128,81 @@ fn audit_retention_tier_non_active_status_skips_the_sweep() {
             "status {status:?} must not authorise the purge-all sweep"
         );
     }
+}
+
+/// Whether the seeded sentinel row can reach the gate carrying a
+/// paid tier in the profile running this test, derived from
+/// behaviour rather than `cfg!`: the sentinel verifies for a paid
+/// stamp only under the debug short-circuit, so in release the
+/// same fixture row is unverifiable and the gate must refuse it.
+/// Mirrors `seeded_row_reaches_a_paid_tier` in the command tests.
+fn paid_stamp_reaches_gate() -> bool {
+    let conn = provisioned_db();
+    conn.execute(
+        "UPDATE tenant_subscription SET tier_key = 'premium' WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    let Ok(Some(row)) = kasirmu_core::subscription::TenantSubscription::load(&conn, "default")
+    else {
+        return false;
+    };
+    row.tier == kasirmu_core::SubscriptionTier::Premium && row.verify_signature().is_ok()
+}
+
+#[test]
+fn audit_retention_tier_windowed_paid_tier_sweeps_under_its_window() {
+    // The windowed branch of the gate: a paid tier retains audit
+    // rows for its published window, so the sweep must run under
+    // exactly that tier -- never the Free projection, which would
+    // purge rows the merchant paid to retain. `Grace` must sweep
+    // too: a paid row in its grace window still holds the
+    // retention entitlement, and skipping would only delay the
+    // windowed deletion, but an Active-only gate would silently
+    // stop enforcing the window for every grace-period merchant.
+    // In release the sentinel-stamped fixture row does not verify
+    // at all, so the same rows must refuse instead.
+    for status in ["active", "grace_period"] {
+        let conn = provisioned_db();
+        conn.execute(
+            "UPDATE tenant_subscription
+                 SET tier_key = 'premium', status = ?1,
+                     expires_at = '2999-01-01T00:00:00Z'
+                 WHERE tenant_id = 'default'",
+            rusqlite::params![status],
+        )
+        .unwrap();
+        let store = kasirmu_core::db::Store::new(&conn);
+
+        let expected = if paid_stamp_reaches_gate() {
+            Some(kasirmu_core::SubscriptionTier::Premium)
+        } else {
+            None
+        };
+        assert_eq!(
+            audit_retention_tier(&store),
+            expected,
+            "paid row with status {status:?} must sweep under Premium or not at all"
+        );
+    }
+}
+
+#[test]
+fn audit_retention_tier_paused_paid_row_skips_the_sweep() {
+    // A paused paid row projects to effective Free; that projection
+    // must never authorise the purge-all sweep, in any profile.
+    // The merchant still holds the paid retention window -- the
+    // pause is temporary, the deletion would not be.
+    let conn = provisioned_db();
+    conn.execute(
+        "UPDATE tenant_subscription
+             SET tier_key = 'premium', status = 'paused',
+                 expires_at = '2999-01-01T00:00:00Z'
+             WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    let store = kasirmu_core::db::Store::new(&conn);
+
+    assert_eq!(audit_retention_tier(&store), None);
 }
