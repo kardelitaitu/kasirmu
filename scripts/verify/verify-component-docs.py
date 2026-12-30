@@ -34,7 +34,8 @@ checkers). The manifest reads here are line-shaped (section headers, `key = valu
 EXIT CODES
     0  clean: every component documented, no stale allowlist entry
     1  findings (each is printed with its remedy)
-    2  REFUSED: the root `Cargo.toml` or the workspace could not be read
+    2  REFUSED: the root `Cargo.toml` or the workspace could not be read, or an
+       unrecognised argument was passed (each flag stands alone; see Usage)
 
 Usage, from the repo root:
 
@@ -536,12 +537,43 @@ def _shell_ladder_body() -> int:
                   f"said={said[-300:]})", file=sys.stderr)
             return 1
         shell += 1
+
+        # rung 8 -- strict argv: each documented flag stands alone and nothing
+        # else is accepted. Every flag used to be searched for anywhere in
+        # argv, so an unknown flag, a typo (--stric for --strict, silently
+        # grading non-strict), a positional, and companions all rode along:
+        # --bogus-flag and --stric exited 0 on a clean tree, --check --write
+        # checked and silently dropped the write, --self-test --bogus-flag
+        # ran the self-test. Each malformed shape must refuse rc 2 naming
+        # the offender before grading, mapping, writing or self-testing;
+        # rungs 1-7 are the positive controls for every accepted shape.
+        map_before = target.read_bytes()
+        known = {"--map", "--write", "--check", "--strict", "--self-test"}
+        for bad_argv in (("--bogus-flag",), ("--stric",), ("some-positional",),
+                         ("--self-test", "--bogus-flag"),
+                         ("--check", "--write"), ("--write", "--bogus-flag"),
+                         ("--strict", "--strict")):
+            rc, said = run(base, bad_argv)
+            unknown = [a for a in bad_argv if a not in known]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if rc != 2 or "unrecognised argument" not in said or offender not in said \
+                    or "self-test: all cases passed" in said or "finding(s)" in said \
+                    or "clean -" in said or "is fresh" in said or "wrote " in said:
+                print(f"  x rung 8: argv {bad_argv!r} must refuse rc 2 naming "
+                      f"{offender!r} without grading (rc={rc} said={said[-300:]})",
+                      file=sys.stderr)
+                return 1
+        if target.read_bytes() != map_before:
+            print("  x rung 8: a refused --write companion must not rewrite the map",
+                  file=sys.stderr)
+            return 1
+        shell += 1
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"LADDER OK ({shell} shell rungs through main(): verdict, clean arm, --map, "
-          f"nested --self-test, --strict, --write+--check, stale catch)")
+          f"nested --self-test, --strict, --write+--check, stale catch, strict argv)")
     return 0
 
 
@@ -550,17 +582,36 @@ def main(argv: list[str] | None = None, root: str | Path | None = None,
     """argv, root and allowlist parameterized (the r166 contract), so a fixture is
     graded whole and on its own waivers rather than this checkout's."""
     argv = sys.argv[1:] if argv is None else list(argv)
-    if "--self-test" in argv:
+
+    # Strict argv, never ignored: each documented flag is a mode and stands
+    # alone. Searching argv for each flag anywhere let unknown flags, typos
+    # (--stric graded non-strict), positionals and companions ride along
+    # silently -- --check --write dropped the write, --self-test with a
+    # companion ran the self-test and exited 0. Refuse rc 2 naming the
+    # offender (the first unrecognised argument, or the companion/repeat
+    # when every argument is a known flag) before doing any work.
+    known_flags = ("--map", "--write", "--check", "--strict", "--self-test")
+    if argv and not (len(argv) == 1 and argv[0] in known_flags):
+        unknown = [a for a in argv if a not in known_flags]
+        offender = unknown[0] if unknown else argv[1]
+        print(f"verify-component-docs: REFUSED -- unrecognised argument "
+              f"{offender!r}. This gate implements no such argument.",
+              file=sys.stderr)
+        print("  usage: python3 scripts/verify/verify-component-docs.py "
+              "[--map | --write | --check | --strict | --self-test]",
+              file=sys.stderr)
+        return 2
+    if argv == ["--self-test"]:
         return self_test()
 
     base = ROOT if root is None else Path(root).resolve()
 
-    if "--map" in argv:
+    if argv == ["--map"]:
         for line in map_lines(base):
             print(line)
         return 0
 
-    if "--check" in argv:
+    if argv == ["--check"]:
         findings = check_map_fresh(base)
         if findings:
             print(f"verify-component-docs: {len(findings)} finding(s):")
@@ -574,7 +625,7 @@ def main(argv: list[str] | None = None, root: str | Path | None = None,
     # cannot pass by having a waiver. scripts/check.sh runs the default form (a new
     # gate starts green); the plan's acceptance runs this one.
 
-    if "--write" in argv:
+    if argv == ["--write"]:
         target = base / MAP_PATH
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(render_map(base), encoding="utf-8")
@@ -586,7 +637,7 @@ def main(argv: list[str] | None = None, root: str | Path | None = None,
               file=sys.stderr)
         return 2
 
-    strict = "--strict" in argv
+    strict = argv == ["--strict"]
     findings = check(base, {} if strict else allowlist)
     if findings:
         print(f"verify-component-docs: {len(findings)} finding(s):")
