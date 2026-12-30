@@ -267,7 +267,7 @@ fn reads_are_tenant_scoped() {
     let s = store(&conn);
     let p = s.create_payable(&np("sup-1", 100, None)).unwrap();
     assert!(s.get_payable("other-tenant", &p.id).unwrap().is_none());
-    assert!(s.list_payables("other-tenant", None).unwrap().is_empty());
+    assert_eq!(s.list_payables("other-tenant", None).unwrap(), []);
     assert!(
         s.outstanding_payable_totals_by_currency("other-tenant")
             .unwrap()
@@ -307,7 +307,7 @@ fn create_is_refused_when_the_supplier_changed_before_the_write() {
         "expected the FK violation to surface, got {err:?}"
     );
     // The failed create left nothing: no payable, no outstanding balance.
-    assert!(s.list_payables("default", None).unwrap().is_empty());
+    assert_eq!(s.list_payables("default", None).unwrap(), []);
     assert!(
         s.outstanding_payable_totals_by_currency("default")
             .unwrap()
@@ -355,7 +355,7 @@ fn create_payable_in_tx_joins_the_callers_transaction() {
         tx.rollback().unwrap();
     }
     let s = store(&conn);
-    assert!(s.list_payables("default", None).unwrap().is_empty());
+    assert_eq!(s.list_payables("default", None).unwrap(), []);
     let rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM payables", [], |r| r.get(0))
         .unwrap();

@@ -767,7 +767,7 @@ fn validate_order_returns_empty_when_no_hook() {
         PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
             .unwrap();
     let errors = mgr.validate_order(&[], 0, "USD").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -798,7 +798,7 @@ fn validate_order_with_non_empty_lines_no_hook() {
             .unwrap();
     let lines = [line("A", 1, 500, "IDR"), line("B", 2, 250, "IDR")];
     let errors = mgr.validate_order(&lines, 1000, "IDR").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -907,7 +907,7 @@ fn binding_apply_discount_allowed_with_cart_write() {
 // ── PLG-QUEUEMONEY-01: the target spelling is the guide's contract ──────
 
 /// Every target spelling the plugin guide documents, and the malformed ones
-/// this round closes. `docs/guides/developer/plugin-guide.md:187` is the
+/// this round closes. `docs/guides/developer/plugin-guide.md:231` is the
 /// published contract: `"cart"` or `"line:<SKU>"`.
 const UNDOCUMENTED_TARGETS: &[&str] =
     &["", " ", "cartt", "Cart", "carts", "line", "line:", "line: "];
@@ -1472,7 +1472,10 @@ fn failed_plugin_load_fails_validation_closed() {
         SigningPolicy::AllowUnsignedDevMode,
     );
     assert!(mgr.load_error().is_none(), "empty dir is not a failure");
-    assert!(mgr.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        mgr.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

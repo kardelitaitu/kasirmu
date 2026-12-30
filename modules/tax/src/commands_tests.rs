@@ -156,7 +156,7 @@ fn set_category_tax_rates_args_deserialize() {
 fn set_category_tax_rates_args_deserialize_empty() {
     let json = r##"{"category_id":"cat2","tax_rate_ids":[]}"##;
     let args: SetCategoryTaxRatesArgs = serde_json::from_str(json).unwrap();
-    assert!(args.tax_rate_ids.is_empty());
+    assert_eq!(args.tax_rate_ids, Vec::<String>::new());
 }
 
 #[test]
@@ -189,7 +189,10 @@ fn category_tax_rate_row_serialize() {
     };
     let json = serde_json::to_value(&row).unwrap();
     assert_eq!(json["category_id"], "cat2");
-    assert!(json["tax_rate_ids"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["tax_rate_ids"].as_array().unwrap(),
+        &Vec::<serde_json::Value>::new()
+    );
 }
 
 // -- scoped tax authoring + DTO join (B1, Option B side-channel) ------
@@ -1496,19 +1499,17 @@ fn category_rows_follow_category_list_order() {
 fn global_scope_and_legacy_window_name_no_target_and_no_bounds() {
     let conn = temp_conn();
     let created = run_create_tax_rate(&conn, &create_args("Global VAT", 1100)).unwrap();
-    for dto in [&created] {
-        let scope = dto.scope.as_ref().unwrap();
-        assert_eq!(scope.scope, "global");
-        assert!(
-            scope.legal_entity_id.is_none() && scope.location_id.is_none(),
-            "global scope must name neither target"
-        );
-        let window = dto.window.as_ref().unwrap();
-        assert!(
-            window.effective_from.is_none() && window.effective_to.is_none(),
-            "legacy create window must carry no bound"
-        );
-    }
+    let scope = created.scope.as_ref().unwrap();
+    assert_eq!(scope.scope, "global");
+    assert!(
+        scope.legal_entity_id.is_none() && scope.location_id.is_none(),
+        "global scope must name neither target"
+    );
+    let window = created.window.as_ref().unwrap();
+    assert!(
+        window.effective_from.is_none() && window.effective_to.is_none(),
+        "legacy create window must carry no bound"
+    );
     let updated =
         run_update_tax_rate(&conn, &update_args(&created.id, "Global VAT 2", 1200)).unwrap();
     let scope = updated.scope.as_ref().unwrap();

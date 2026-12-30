@@ -856,8 +856,8 @@ async fn a_stale_success_does_not_close_an_open_breaker_early() {
 /// **Why the current behaviour is not a retry.** A `Transient` error is by
 /// definition the class where the request *may have reached the gateway* — a
 /// timeout, a dropped connection, a 502 after the gateway committed. With no key
-/// the driver mints a fresh one per call (`drivers/qris.rs:338-352`,
-/// `drivers/square.rs:341`), so the second attempt is a **second charge**, not a
+/// the driver mints a fresh one per call (`drivers/qris.rs:336-343`,
+/// `drivers/square.rs:437-445`), so the second attempt is a **second charge**, not a
 /// repeat of the first. `processor.rs:78-80` names this in its own words.
 ///
 /// The count is the assertion, not just the failure: a test that only checked the
@@ -1155,7 +1155,7 @@ fn a_derived_gateway_key_is_retryable_and_a_blank_one_is_not() {
         "whitespace is absent: the driver sanitises it to an empty order_id"
     );
     // The derived shape is never blank, which is the property the pair relies on.
-    assert!(!derived.trim().is_empty());
+    assert_ne!(derived.trim(), "");
 }
 
 // ── O-M45: full jitter + a clamped retry budget ───────────────────────

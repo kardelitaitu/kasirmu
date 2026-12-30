@@ -275,6 +275,58 @@ def resolve_source_root(roots: list[str]) -> tuple[Path, str]:
 ROOT = resolve_source_root(ROOTS)[0]
 
 
+def _note_pending(code: str, pending: dict) -> None:
+    if CFG_TEST_RE.search(code):
+        pending["cfg_test"] = True
+    if TEST_ATTR_RE.search(code):
+        pending["test_attr"] = True
+    if MOD_TESTS_RE.search(code):
+        pending["mod_tests"] = True
+
+
+def _open_skip(skip_stack: list, pending: dict, delta: int) -> None:
+    kind = ("mod_tests" if pending["mod_tests"]
+            else "cfg_test" if pending["cfg_test"] else "test_fn")
+    skip_stack.append((kind, 1 + delta))
+    for key in pending:
+        pending[key] = False
+
+
+def _advance_skip(skip_stack: list, pending: dict, code: str) -> None:
+    """Update the test-context skip stack for one line.
+
+    Stack of (kind, depth) skip contexts — mirrors scan-unwrap-panic.py.
+    Pending attribute contexts consume when a brace opens on the line,
+    including the attribute + declaration on the same line shape, e.g.
+    `#[cfg(test)] mod tests {`."""
+    delta = code.count("{") - code.count("}")
+    if skip_stack:
+        kind, depth = skip_stack[-1]
+        depth += delta
+        if depth <= 0:
+            skip_stack.pop()
+        else:
+            skip_stack[-1] = (kind, depth)
+    elif any(pending.values()) and "{" in code:
+        _open_skip(skip_stack, pending, delta)
+    if skip_stack:
+        return
+    if pending["cfg_test"] and "mod" in code and "{" in code:
+        _open_skip(skip_stack, pending, delta)
+    elif pending["test_attr"] and "fn" in code and "{" in code:
+        skip_stack.append(("test_fn", 1 + delta))
+        pending["test_attr"] = False
+
+
+def _line_findings(path: Path, lineno: int, raw: str,
+                   code: str) -> list[dict]:
+    return [
+        {"path": str(path), "line": lineno, "pattern": label,
+         "text": raw.strip()}
+        for label, pattern in PATTERNS if pattern.search(code)
+    ]
+
+
 def scan_file(path: Path) -> list[dict]:
     """Return finding dicts for hardcoded exp-2 patterns outside test contexts."""
     findings: list[dict] = []
@@ -282,76 +334,16 @@ def scan_file(path: Path) -> list[dict]:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return findings
-
-    # Stack of (kind, depth) skip contexts — mirrors scan-unwrap-panic.py.
     skip_stack: list[tuple[str, int]] = []
-    pending_cfg_test = False
-    pending_test_attr = False
-    pending_mod_tests = False
-
+    pending = {"cfg_test": False, "test_attr": False, "mod_tests": False}
     for lineno, raw in enumerate(lines, start=1):
         code = strip_comment(raw)
-
-        # ── open new skip contexts ──────────────────────────────────────
         if not skip_stack:
-            if CFG_TEST_RE.search(code):
-                pending_cfg_test = True
-            if TEST_ATTR_RE.search(code):
-                pending_test_attr = True
-            if MOD_TESTS_RE.search(code):
-                pending_mod_tests = True
-
-        open_brace = code.count("{")
-        close_brace = code.count("}")
-
-        if skip_stack:
-            kind, depth = skip_stack[-1]
-            depth += open_brace - close_brace
-            if depth <= 0:
-                skip_stack.pop()
-            else:
-                skip_stack[-1] = (kind, depth)
-        else:
-            # Consume pending contexts when a brace opens on this line.
-            if (pending_cfg_test or pending_test_attr or pending_mod_tests) and "{" in code:
-                if pending_mod_tests:
-                    skip_stack.append(("mod_tests", 1 + (open_brace - close_brace)))
-                elif pending_cfg_test:
-                    skip_stack.append(("cfg_test", 1 + (open_brace - close_brace)))
-                else:
-                    skip_stack.append(("test_fn", 1 + (open_brace - close_brace)))
-                pending_cfg_test = False
-                pending_test_attr = False
-                pending_mod_tests = False
-
-        if not skip_stack:
-            # attribute + declaration on the same line, e.g. `#[cfg(test)] mod tests {`
-            if pending_cfg_test and "mod" in code and "{" in code:
-                skip_stack.append(("cfg_test", 1 + (open_brace - close_brace)))
-                pending_cfg_test = False
-                pending_test_attr = False
-                pending_mod_tests = False
-            elif pending_test_attr and "fn" in code and "{" in code:
-                skip_stack.append(("test_fn", 1 + (open_brace - close_brace)))
-                pending_test_attr = False
-
-        if skip_stack:
+            _note_pending(code, pending)
+        _advance_skip(skip_stack, pending, code)
+        if skip_stack or has_exempt_comment(raw):
             continue
-
-        # ── scan production lines ────────────────────────────────────────
-        if has_exempt_comment(raw):
-            continue
-        for label, pattern in PATTERNS:
-            if pattern.search(code):
-                findings.append(
-                    {
-                        "path": str(path),
-                        "line": lineno,
-                        "pattern": label,
-                        "text": raw.strip(),
-                    }
-                )
-
+        findings.extend(_line_findings(path, lineno, raw, code))
     return findings
 
 
@@ -623,13 +615,7 @@ def _shell_ladder_body() -> int:
     return 0
 
 
-def main(argv: list[str] | None = None, root: Path | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except (AttributeError, ValueError):
-        pass
-
+def _parse_args(argv: list[str] | None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--verbose",
@@ -650,102 +636,118 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
              "CAUGHT+CLEAN tally; exits 0 only if all four behaved. Nothing is written "
              "inside a repository.",
     )
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
 
+
+def _scan_roots(base: Path, roots: list[str]):
+    """(findings, scanned count, per-root (rel, count, present) rows)."""
+    all_findings: list[dict] = []
+    scanned = 0
+    per_root: list[tuple[str, int, bool]] = []
+    for rel in roots:
+        root_path = base / rel
+        if not root_path.is_dir():
+            per_root.append((rel, 0, False))
+            continue
+        count = 0
+        for path in sorted(root_path.rglob("*.rs")):
+            if "tests" in path.parts:
+                continue
+            if any(tok in str(path).replace("\\", "/")
+                   for tok in DEV_ONLY_PATHS):
+                continue
+            count += 1
+            all_findings.extend(scan_file(path))
+        scanned += count
+        per_root.append((rel, count, True))
+    return all_findings, scanned, per_root
+
+
+def _refuse_starved(base: Path, root_source: str, roots: list[str],
+                    scanned: int, per_root: list) -> int:
+    # A root that yields no candidate is UNREAD, not clean — and the old code printed the
+    # same PASS line either way, so a copy of this gate in an empty directory measured
+    # itself, called it a pass, and no reader could tell the two runs apart. Refuse, and
+    # name the root that was resolved together with the count that came back.
+    # On stdout, not stderr: scripts/run-pre-push.py surfaces only a child's stdout,
+    # and this is the sentence an operator most needs to see.
+    starved = [rel for rel, c, _present in per_root if c == 0]
+    if scanned == 0:
+        print(
+            "verify-no-hardcoded-money-format: REFUSED — a gate that walked nothing "
+            "must not print clean, and this run walked none of the tree it is "
+            "supposed to police."
+        )
+    else:
+        print(
+            "verify-no-hardcoded-money-format: REFUSED — a gate that walked only part "
+            f"of its tree must not print clean either: {len(starved)} of {len(roots)} "
+            f"policed root(s) yielded no candidate file ({', '.join(starved)})."
+        )
+    print(f"  Rust source root resolved to : {base}  (from {root_source})")
+    print(
+        f"  candidate production .rs     : {scanned} file(s) over {len(roots)} root(s)"
+        " — "
+        + ", ".join(
+            f"{rel}={c}" + ("" if present else " (directory absent)")
+            for rel, c, present in per_root
+        )
+    )
+    print(
+        "  A count that is not the whole tree means the root above is not the "
+        "repository this gate reads; run it from a checkout that holds the Rust "
+        "sources."
+    )
+    return 2
+
+
+def _report_findings(all_findings: list[dict]) -> int:
+    print(
+        f"verify-no-hardcoded-money-format FAIL: {len(all_findings)} hardcoded "
+        "exp-2 money formatting site(s) in production code — route through "
+        "foundation::format_minor(minor, currency):",
+        file=sys.stderr,
+    )
+    for f in all_findings:
+        print(
+            f'{f["path"]}:{f["line"]}: [{f["pattern"]}]  {f["text"]}',
+            file=sys.stderr,
+        )
+    print(
+        "Fix: use format_minor(m.minor_units, m.currency) (foundation) or "
+        "Currency::minor_unit_exponent() for exponent-aware rendering.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def main(argv: list[str] | None = None, root: Path | None = None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    args = _parse_args(argv)
     if args.self_test:
         return self_test()
-
     if args.roots:
         roots = list(args.roots)
         root_source = "the explicit --roots list"
     else:
         roots = list(ROOTS)
         root_source = "resolved repo root"
-
     base = Path(root).resolve() if root is not None else ROOT
-
-    all_findings: list[dict] = []
-    scanned = 0
-    per_root: list[tuple[str, int, bool]] = []
-    for rel in roots:
-        root_path = base / rel
-        present = root_path.is_dir()
-        count = 0
-        if not present:
-            per_root.append((rel, 0, False))
-            continue
-        for path in sorted(root_path.rglob("*.rs")):
-            if "tests" in path.parts:
-                continue
-            if any(tok in str(path).replace("\\", "/") for tok in DEV_ONLY_PATHS):
-                continue
-            count += 1
-            all_findings.extend(scan_file(path))
-        scanned += count
-        per_root.append((rel, count, True))
-
-    # A root that yields no candidate is UNREAD, not clean — and the old code printed the
-    # same PASS line either way, so a copy of this gate in an empty directory measured
-    # itself, called it a pass, and no reader could tell the two runs apart. Refuse, and
-    # name the root that was resolved together with the count that came back.
-    starved = [rel for rel, c, _present in per_root if c == 0]
-    if scanned == 0 or starved:
-        # On stdout, not stderr: scripts/run-pre-push.py surfaces only a child's stdout,
-        # and this is the sentence an operator most needs to see.
-        if scanned == 0:
-            print(
-                "verify-no-hardcoded-money-format: REFUSED — a gate that walked nothing "
-                "must not print clean, and this run walked none of the tree it is "
-                "supposed to police."
-            )
-        else:
-            print(
-                "verify-no-hardcoded-money-format: REFUSED — a gate that walked only part "
-                f"of its tree must not print clean either: {len(starved)} of {len(roots)} "
-                f"policed root(s) yielded no candidate file ({', '.join(starved)})."
-            )
-        print(f"  Rust source root resolved to : {base}  (from {root_source})")
-        print(
-            f"  candidate production .rs     : {scanned} file(s) over {len(roots)} root(s)"
-            " — "
-            + ", ".join(
-                f"{rel}={c}" + ("" if present else " (directory absent)")
-                for rel, c, present in per_root
-            )
-        )
-        print(
-            "  A count that is not the whole tree means the root above is not the "
-            "repository this gate reads; run it from a checkout that holds the Rust "
-            "sources."
-        )
-        return 2
-
+    all_findings, scanned, per_root = _scan_roots(base, roots)
+    if scanned == 0 or any(c == 0 for _rel, c, _p in per_root):
+        return _refuse_starved(base, root_source, roots, scanned, per_root)
     if args.verbose:
         print(
             f"verify-no-hardcoded-money-format: scanned {scanned} production .rs file(s) "
             f"under {base} (from {root_source}): "
             + ", ".join(f"{rel}={c}" for rel, c, _present in per_root)
         )
-
     if all_findings:
-        print(
-            f"verify-no-hardcoded-money-format FAIL: {len(all_findings)} hardcoded "
-            "exp-2 money formatting site(s) in production code — route through "
-            "foundation::format_minor(minor, currency):",
-            file=sys.stderr,
-        )
-        for f in all_findings:
-            print(
-                f'{f["path"]}:{f["line"]}: [{f["pattern"]}]  {f["text"]}',
-                file=sys.stderr,
-            )
-        print(
-            "Fix: use format_minor(m.minor_units, m.currency) (foundation) or "
-            "Currency::minor_unit_exponent() for exponent-aware rendering.",
-            file=sys.stderr,
-        )
-        return 1
-
+        return _report_findings(all_findings)
     # The count and the root print on the success path too: a number that appears only
     # in the failure path is exactly how the empty-corpus run hid behind a clean verdict.
     print(

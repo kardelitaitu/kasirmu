@@ -219,9 +219,12 @@ fn lan_boot_error_to_surface(
     }
 }
 
-pub(crate) fn configure<R: tauri::Runtime>(
-    app: &mut tauri::App<R>,
-) -> Result<(), Box<dyn std::error::Error>> {
+/// Infallible by construction: a bind failure is logged and
+/// surfaced in Settings status, never failing the boot -- so
+/// this returns `()` instead of a `Result` that is always `Ok`.
+/// Generic over the runtime so tests can drive the real body
+/// on a mock app.
+pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
     // ── Outbound webhook delivery daemon (ADR-89 D7) ──
     // Unconditional: independent of both listener toggles.
     spawn_webhook_daemon(app);
@@ -253,8 +256,6 @@ pub(crate) fn configure<R: tauri::Runtime>(
             });
         }
     }
-
-    Ok(())
 }
 
 /// Read the two independent auto-start intents off the global

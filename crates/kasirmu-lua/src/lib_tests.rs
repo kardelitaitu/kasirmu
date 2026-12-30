@@ -342,7 +342,7 @@ end
 fn validate_order_no_hook() {
     let lua = runtime();
     let errors = lua.validate_order(&[], 0, "USD").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 /// A `validate_order` hook returning a non-table must fail closed.
@@ -477,14 +477,14 @@ fn discount_result_serde_roundtrip() {
 /// `parse_tax_override` read the key with `tbl.get("is_inclusive")
 /// .unwrap_or(false)`, so an absent key became `false` — and `false` is a money
 /// VALUE here, not an absence: `compute_line_tax` divides by `10_000` when
-/// exclusive but by `10_000 + rate_bps` when inclusive (`db/sales.rs:599-608`),
+/// exclusive but by `10_000 + rate_bps` when inclusive (`db/sales.rs:953-972`),
 /// so the same hook priced every line DIFFERENTLY depending on a key it never
 /// set. The exclusive branch also accumulates into `exclusive_tax`, which is
-/// added to the sale total (`db/sales_tax.rs:194-202`).
+/// added to the sale total (`db/sales_tax.rs:228-237`).
 ///
 /// `None` (no override at all) is the fail-SAFE answer, and the contract-
 /// conformant one: the documented shape is `{rate_bps, is_inclusive}` or `nil`
-/// (`lib.rs:34`, `docs/guides/developer/plugin-guide.md:190`, `crates/kasirmu-lua/README.md:16`),
+/// (`lib.rs:118`, `docs/guides/developer/plugin-guide.md:248`, `crates/kasirmu-lua/README.md:16`),
 /// with `nil` as the way to return nothing. It also matches the sibling read
 /// two lines above, where an absent `rate_bps` already yields `None`.
 ///
@@ -545,7 +545,10 @@ fn multiple_scripts_can_be_loaded() {
     }];
     assert!(lua.apply_discount(&lines).unwrap().is_some());
     assert!(lua.calc_line_tax("X", 1, 100, "USD").unwrap().is_some());
-    assert!(lua.validate_order(&lines, 100, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&lines, 100, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -879,7 +882,7 @@ fn real_example_validate_order_works_in_sandbox() {
         currency: "USD".into(),
     }];
     let errors = lua.validate_order(&lines, 700, "USD").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 /// The fuzz-target sandbox contract, pinned here so the harness and
@@ -1091,7 +1094,10 @@ fn validate_order_defined_as_non_function_fails_closed() {
 
     let lua = runtime();
     lua.load_str("validate_order = nil").unwrap();
-    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 /// The per-plugin env door must fail closed the same way: a plugin
@@ -1392,13 +1398,15 @@ fn plugin_env_cannot_reach_shared_globals_via_env_metatable() {
     );
 
     // Neither the global door nor another plugin may see the hijack.
-    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
     assert!(lua.apply_discount(&[]).unwrap().is_none());
     let env_b = plugin_env(&lua);
-    assert!(
-        lua.validate_order_in_env(&env_b, &[], 0, "USD")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        lua.validate_order_in_env(&env_b, &[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
     );
     assert!(
         attack.is_err(),
@@ -1423,7 +1431,10 @@ fn load_str_in_env_points_g_at_the_plugin_env() {
     )
     .unwrap();
 
-    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
     assert_eq!(
         lua.validate_order_in_env(&env_a, &[], 0, "USD").unwrap(),
         vec!["own".to_string()]
@@ -1503,10 +1514,9 @@ fn legitimate_metatable_and_library_use_still_works_in_env() {
     assert_eq!(env.get::<String>("probe_str_mt").unwrap(), "protected");
     assert_eq!(env.get::<String>("probe_env_mt").unwrap(), "protected");
     assert!(env.get::<i64>("probe_pairs").unwrap() > 5);
-    assert!(
-        lua.validate_order_in_env(&env, &[], 0, "USD")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 
@@ -1581,7 +1591,10 @@ fn failed_env_load_leaves_no_hook_or_helper_live() {
         lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
         vec!["own".to_string()]
     );
-    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -2811,6 +2824,106 @@ fn pattern_work_estimate_counts_only_real_quantifiers() {
     );
     // The exponential shape estimates far over budget.
     assert!(pattern_work_estimate(20, br"^.*.*.*.*.*.*.*.*x", false) > MAX_PATTERN_WORK);
+}
+
+/// Estimator pins for the set-skipping arms: a frontier pattern
+/// counts one subject factor and its set is skipped whole, a `]`
+/// right after `[` or `[^` is a literal member rather than the
+/// closer, and a `%` escape inside a set never closes it — each
+/// shape must estimate as the single anchored scan it is, not as
+/// the quantifiers its literal members resemble.
+#[test]
+fn pattern_work_estimate_skips_frontier_and_set_literals() {
+    // Frontier: one quantified item, anchored.
+    assert_eq!(pattern_work_estimate(20, br"^%f[%w]abc", false), 21 + 10);
+    // `]` as first set member, then a real quantifier after the set.
+    assert_eq!(pattern_work_estimate(20, br"^[]*]+$", false), 21 + 7);
+    // Negated set with literal `]` first and an escaped member.
+    assert_eq!(pattern_work_estimate(20, br"^[^]%]a]+$", false), 21 + 10);
+    // A set with no closing bracket estimates without panicking;
+    // the real matcher refuses it as malformed.
+    assert_eq!(pattern_work_estimate(20, br"^[abc", false), 1 + 5);
+}
+
+/// The pattern doors coerce numeric subjects and patterns exactly
+/// as the string library does: the guard must measure the coerced
+/// spelling, not refuse or misjudge the call.
+#[test]
+fn pattern_doors_coerce_numeric_subjects_and_patterns() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(string.match(12345, 234) == '234') \
+         assert(string.match(12.5, '2%.5') == '2.5') \
+         local i, j = string.find(98765, 876) \
+         assert(i == 2 and j == 4) \
+         assert(string.gsub(111, 1, 'x') == 'xxx')",
+    );
+    assert!(
+        result.is_ok(),
+        "numeric pattern coercion must work: {result:?}"
+    );
+}
+
+/// Sort elements carrying metatables: a Lua `__lt` is a legitimate
+/// comparison and sorts; a metatable without `__lt` leaves the
+/// default comparison to refuse the table elements itself, which
+/// the guard must not pre-empt or mask.
+#[test]
+fn sort_guard_admits_lua_lt_and_delegates_missing_lt() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local t = {setmetatable({v = 3}, mt), setmetatable({v = 1}, mt), \
+                    setmetatable({v = 2}, mt)} \
+         table.sort(t) \
+         assert(t[1].v == 1 and t[2].v == 2 and t[3].v == 3) \
+         local bare = {setmetatable({v = 1}, {}), setmetatable({v = 2}, {})} \
+         local ok = pcall(table.sort, bare) \
+         assert(not ok)",
+    );
+    assert!(
+        result.is_ok(),
+        "element metatable sort shapes must behave: {result:?}"
+    );
+}
+
+/// A number sort carries no string bytes, so its budget is the
+/// comparison count alone: a table doubled past the comparison
+/// ceiling by `table.move` must refuse before the C loop runs,
+/// catchably, even though every element is a plain number.
+#[test]
+fn sort_guard_refuses_number_sort_past_comparison_budget() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {1} \
+         for _ = 1, 17 do table.move(t, 1, #t, #t + 1) end \
+         local ok, err = pcall(table.sort, t) \
+         assert(not ok) \
+         assert(tostring(err):find('sorting refused', 1, true))",
+    );
+    assert!(
+        result.is_ok(),
+        "oversized number sort must refuse catchably: {result:?}"
+    );
+}
+
+/// `table.move` indices the library accepts as integers include
+/// integral floats; a fractional index delegates so the real
+/// function raises its own type error.
+#[test]
+fn move_guard_accepts_integral_float_indices() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {'a', 'b', 'c'} \
+         table.move(t, 1.0, 2.0, 3.0) \
+         assert(t[3] == 'a' and t[4] == 'b') \
+         local ok = pcall(table.move, t, 1.5, 2, 3) \
+         assert(not ok)",
+    );
+    assert!(
+        result.is_ok(),
+        "integral float move indices must work: {result:?}"
+    );
 }
 
 /// Twin of LUA-PATTERN-BACKTRACKING-DOS-01: `table.sort` with the
@@ -4151,5 +4264,224 @@ fn sandbox_refuses_gc_finalizers_that_escape_the_budget() {
         calls.load(Ordering::SeqCst),
         1,
         "no finalizer may run host-side"
+    );
+}
+
+// ── Non-string rollback keys, poisoned-guard retry, frontier ──────
+
+/// Rollback identity for the key types a plugin env can hold beyond
+/// strings: integer and function keys are reachable from Lua itself,
+/// and thread/userdata/light-userdata keys can be planted by the
+/// host. A failed load that overwrites, deletes and adds such keys
+/// must restore the env exactly — keying any of these by value
+/// instead of identity (or not at all) would delete a pre-existing
+/// entry or leave the failed load's entry live.
+#[test]
+fn failed_load_rollback_restores_non_string_keys() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    let inner = lua.inner();
+    let key_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let added_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let key_thread = inner.create_thread(key_fn.clone()).unwrap();
+    let key_userdata = inner.create_any_userdata(7_i64).unwrap();
+    env.raw_set(42_i64, "integer").unwrap();
+    env.raw_set(key_fn.clone(), "function").unwrap();
+    env.raw_set(key_thread.clone(), "thread").unwrap();
+    env.raw_set(key_userdata.clone(), "userdata").unwrap();
+    env.raw_set(mlua::Value::NULL, "light-userdata").unwrap();
+    // Reachable from the script so it can delete/add function keys.
+    env.raw_set("key_fn", key_fn.clone()).unwrap();
+    env.raw_set("added_fn", added_fn.clone()).unwrap();
+
+    let result = lua.load_str_in_env(
+        "_ENV[42] = 'overwritten' _ENV[99] = 'added' \
+         _ENV[key_fn] = nil _ENV[added_fn] = 'added' \
+         error('boom')",
+        &env,
+    );
+    assert!(result.is_err(), "the load must fail: {result:?}");
+    assert_eq!(
+        env.raw_get::<String>(42_i64).unwrap(),
+        "integer",
+        "overwritten integer-keyed entry restored"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>(99_i64).unwrap(),
+            mlua::Value::Nil
+        ),
+        "integer key added by the failed load must not stay live"
+    );
+    assert_eq!(
+        env.raw_get::<String>(key_fn).unwrap(),
+        "function",
+        "deleted function-keyed entry restored"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>(added_fn).unwrap(),
+            mlua::Value::Nil
+        ),
+        "function key added by the failed load must not stay live"
+    );
+    assert_eq!(env.raw_get::<String>(key_thread).unwrap(), "thread");
+    assert_eq!(env.raw_get::<String>(key_userdata).unwrap(), "userdata");
+    assert_eq!(
+        env.raw_get::<String>(mlua::Value::NULL).unwrap(),
+        "light-userdata"
+    );
+}
+
+/// The `snapshot_key` identity contract behind that rollback:
+/// integers key by value (and stay distinct from the float spelling),
+/// reference types key by object identity under distinct type tags
+/// (so same-address objects of different types cannot collide in the
+/// rollback set), and values that cannot be table keys yield `None`
+/// for the caller's linear fallback.
+#[test]
+fn snapshot_key_distinguishes_key_types_by_identity() {
+    let lua = runtime();
+    let inner = lua.inner();
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) == snapshot_key(&mlua::Value::Integer(42)),
+        "integer keys compare by value"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) != snapshot_key(&mlua::Value::Integer(43)),
+        "distinct integers are distinct keys"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) != snapshot_key(&mlua::Value::Number(42.0)),
+        "the integer and float spellings are distinct snapshot keys"
+    );
+
+    let first_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let second_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    assert!(
+        snapshot_key(&mlua::Value::Function(first_fn.clone()))
+            == snapshot_key(&mlua::Value::Function(first_fn.clone())),
+        "the same function object is the same key"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Function(first_fn.clone()))
+            != snapshot_key(&mlua::Value::Function(second_fn.clone())),
+        "distinct function objects are distinct keys, whatever their bodies"
+    );
+
+    let thread = inner.create_thread(second_fn).unwrap();
+    let userdata = inner.create_any_userdata(1_i64).unwrap();
+    for (value, tag) in [
+        (mlua::Value::NULL, 1_u8),
+        (mlua::Value::Function(first_fn), 3),
+        (mlua::Value::Thread(thread), 4),
+        (mlua::Value::UserData(userdata), 5),
+    ] {
+        assert!(
+            matches!(
+                snapshot_key(&value),
+                Some(SnapshotKey::Reference(actual, _)) if actual == tag
+            ),
+            "reference key must carry its type tag {tag}"
+        );
+    }
+
+    assert!(
+        snapshot_key(&mlua::Value::Nil).is_none(),
+        "nil cannot be a table key and must take the fallback"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Error(Box::new(mlua::Error::RuntimeError(
+            "boom".to_string()
+        ))))
+        .is_none(),
+        "a Rust-side error value has no key identity"
+    );
+}
+
+/// A deadline breach detected by a stdlib guard (not the counting
+/// hook) poisons the invocation: catching that error with `pcall`
+/// must not buy a fresh budget. Without the poison check, a `pcall`
+/// retry loop of guarded calls would run past the deadline
+/// indefinitely in sub-hook-interval slices. With the counting
+/// hook firing every 10 instructions, the poisoned flag aborts the
+/// whole invocation as budget-exceeded before a caught retry can
+/// report a second refusal — the retry never gets fresh budget
+/// either way.
+#[test]
+fn guarded_call_after_caught_deadline_breach_stays_poisoned() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order() \
+           local _, err1 = pcall(string.match, 'CIG-001', '^CIG') \
+           local _, err2 = pcall(string.match, 'CIG-001', '^CIG') \
+           return { tostring(err1), tostring(err2) } \
+         end",
+    )
+    .unwrap();
+    let err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("a caught guard breach must not buy a fresh budget");
+    assert!(
+        err.to_string().contains("invocation budget exceeded"),
+        "the poisoned invocation must abort as budget-exceeded, got: {err}"
+    );
+    // The runtime stays usable once the guard drops.
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+/// The same guard-detected poison, through the other door: after a
+/// caught breach, plain Lua work must still abort at the next
+/// counting-hook interval with the budget message — the poison flag
+/// is what the hook reads, since the guard itself installs no
+/// poison hook.
+#[test]
+fn hook_aborts_after_caught_guard_deadline_breach() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order() \
+           pcall(string.match, 'CIG-001', '^CIG') \
+           local s = 0 for i = 1, 100000 do s = s + i end \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("work after a caught guard breach must abort at the hook");
+    assert!(
+        err.to_string().contains("invocation budget exceeded"),
+        "the hook must report the poisoned budget, got: {err}"
+    );
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+/// A frontier pattern with no following set (`%f` at the end of the
+/// pattern, or before a non-set byte) must estimate without
+/// consuming the next byte, then delegate to the real matcher,
+/// which refuses it as malformed — catchably, with the runtime
+/// usable afterwards.
+#[test]
+fn malformed_frontier_pattern_estimates_and_refuses_catchably() {
+    // One quantified item, unanchored: (20 + 1)^2 plus the scan term.
+    assert_eq!(pattern_work_estimate(20, br"%f", false), 21 * 21 + 40);
+    assert_eq!(pattern_work_estimate(20, br"%fx", false), 21 * 21 + 60);
+    // Anchored, the same malformed frontier pays one subject factor.
+    assert_eq!(pattern_work_estimate(20, br"^%f", false), 21 + 3);
+
+    let lua = runtime();
+    let result = lua.load_str(
+        "local ok, err = pcall(string.match, 'x', '%f') \
+         assert(not ok) \
+         assert(tostring(err):find('%f', 1, true)) \
+         assert(('CIG-001'):match('^CIG') == 'CIG')",
+    );
+    assert!(
+        result.is_ok(),
+        "a malformed frontier pattern must refuse catchably: {result:?}"
     );
 }

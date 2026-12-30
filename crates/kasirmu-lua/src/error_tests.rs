@@ -27,7 +27,7 @@ fn load_display() {
 #[test]
 fn debug_output() {
     let err = LuaError::Script("test".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

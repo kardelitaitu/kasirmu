@@ -11,7 +11,7 @@
 //! loopback, network-facing like cloud, and stricter than either
 //! about credentials (keys only, ADR-88 D1).
 //!
-//! No LAN listener exists yet (ADR-88 slice 4): [`MountSurface::Lan`]
+//! No LAN listener exists yet (ADR-88 slice 4): [`MountSurface::Lan`](crate::mount::MountSurface::Lan)
 //! is constructible so the subtraction and auth policy are pinned by
 //! tests before any socket can reach them.
 
@@ -67,7 +67,7 @@ impl MountSurface {
         }
     }
 
-    /// Whether JWT bearer <redacted> are a credential on this mount.
+    /// Whether JWT bearer tokens are a credential on this mount.
     #[must_use]
     pub fn accepts_jwt(self) -> bool {
         match self {

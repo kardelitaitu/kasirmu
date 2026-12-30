@@ -29,7 +29,7 @@ fn thumbnail_fits_within_box_and_preserves_ratio() {
     assert_eq!(dims.height, 48);
     // 64:48 == 4:3 == 800:600.
     assert_eq!(dims.width * 3, dims.height * 4);
-    assert!(!out.is_empty());
+    assert_ne!(out, [] as [u8; 0]);
 }
 
 #[test]

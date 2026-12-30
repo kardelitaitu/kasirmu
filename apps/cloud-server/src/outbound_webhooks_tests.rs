@@ -4,6 +4,8 @@
 
 use super::*;
 
+use std::net::Ipv4Addr;
+
 use axum::routing::post;
 use tower::ServiceExt;
 
@@ -1371,7 +1373,10 @@ async fn pg_admin_api_create_list_delete() {
         .await
         .unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(body["endpoints"].as_array().unwrap().is_empty());
+    assert_eq!(
+        body["endpoints"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[cfg_attr(not(feature = "pg-tests"), ignore)]

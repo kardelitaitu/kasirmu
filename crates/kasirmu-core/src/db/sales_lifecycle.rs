@@ -398,7 +398,7 @@ impl Store<'_> {
         // NEGATIVE-CHARGE-UNDERCHARGE-01: this door also inserts the sale row
         // directly; a negative tip/service charge would otherwise be stored and
         // would reduce the amount collected without a grant.
-        crate::db::sales::validate_sale_charges(sale)?;
+        crate::validate_sale_charges(sale)?;
 
         use crate::inventory_transaction::InventoryTransactionId;
         use crate::sale_deduction::ResolvedShortfall;

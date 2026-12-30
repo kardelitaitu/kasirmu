@@ -176,7 +176,7 @@ fn single_revision_applies_atomically_to_sqlite() {
         .unwrap();
     assert_eq!(row_rev, 1);
     assert_eq!(key_id, TEST_KEY_ID);
-    assert!(!sig.is_empty());
+    assert_ne!(sig, "");
 }
 
 // ── T5: Replay & Out-of-Order Idempotency ──────────────────────────────

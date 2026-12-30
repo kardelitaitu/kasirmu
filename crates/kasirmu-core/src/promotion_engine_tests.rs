@@ -466,13 +466,14 @@ fn discount_is_never_negative() {
 
 /// STACKING: each promotion computes against the ALREADY-REDUCED total.
 ///
-/// `Store::compute_checkout_promotions` (db/promotions.rs:466) reduces
+/// `Store::compute_checkout_promotions` (db/promotions.rs:500) reduces
 /// `sale.total` in place as it goes, and `compute_discount` takes `sale.total`
-/// as the base for an unscoped promotion (promotion_engine.rs:125). So two 10%
+/// as the base for an unscoped promotion (promotion_engine.rs:142). So two 10%
 /// promotions on 10000 give 8100, not 8000 -- sequential, compounding downward.
 ///
 /// WHY THIS IS HERE, stated accurately. The door layer DOES test stacking --
-/// `checkout_promotions_stack` (sales_tests.rs:4281) runs two promotions through
+/// `checkout_promotions_stack` (crates/kasirmu-core/src/db/sales_tests.rs:4938)
+/// runs two promotions through
 /// `compute_checkout_promotions` and asserts 700 -> 630 -> 530 with both application
 /// rows persisted. So the earlier claim that stacking was untested was wrong, and is
 /// corrected here rather than left standing.

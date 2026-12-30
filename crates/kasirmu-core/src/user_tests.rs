@@ -38,9 +38,9 @@ fn core_role_ids_are_the_authoritative_platform_ones() {
         ),
     ] {
         assert_eq!(core, platform, "the two spellings of {core:?} diverged");
-        assert!(!core.is_empty());
+        assert_ne!(core, "");
     }
-    assert!(!crate::seed_users::ADMIN.is_empty());
+    assert_ne!(crate::seed_users::ADMIN, "");
 }
 
 /// The facade exposes the platform models themselves, not a second definition of them.
@@ -49,7 +49,7 @@ fn facade_exposes_the_platform_staff_models() {
     let role = crate::Role::new(platform_core::rbac::builtin_roles::OWNER, "owner");
     assert_eq!(role.id, platform_core::rbac::builtin_roles::OWNER);
     // Default construction grants nothing, so the parsed key list is empty.
-    assert!(role.permission_keys().is_empty());
+    assert_eq!(role.permission_keys(), [] as [std::string::String; 0]);
 
     let user = crate::User::new(
         "alice",

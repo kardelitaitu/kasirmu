@@ -7,6 +7,32 @@ use serde_json::{Value, json};
 // ── Base paths (the `x-oz-scope: "both"` surface) ──────────────
 
 pub(super) fn build_base_paths() -> Value {
+    merge_json_objects(vec![
+        base_paths_part_1(),
+        base_paths_part_2(),
+        base_paths_part_3(),
+        base_paths_part_4(),
+        base_paths_part_5(),
+        base_paths_part_6(),
+        base_paths_part_7(),
+        base_paths_part_8(),
+        base_paths_part_9(),
+        base_paths_part_10(),
+        base_paths_part_11(),
+    ])
+}
+
+fn merge_json_objects(parts: Vec<Value>) -> Value {
+    let mut merged = serde_json::Map::new();
+    for part in parts {
+        if let Value::Object(map) = part {
+            merged.extend(map);
+        }
+    }
+    Value::Object(merged)
+}
+
+fn base_paths_part_1() -> Value {
     json!({
         "/api/v1/health": {
             "get": {
@@ -82,6 +108,11 @@ pub(super) fn build_base_paths() -> Value {
             }
         },
 
+    })
+}
+
+fn base_paths_part_2() -> Value {
+    json!({
         "/api/v1/tokens/revoke-all": {
             "post": {
                 "tags": ["Auth"],
@@ -152,6 +183,11 @@ pub(super) fn build_base_paths() -> Value {
                 }
             }
         },
+    })
+}
+
+fn base_paths_part_3() -> Value {
+    json!({
         "/api/v1/products/{sku}": {
             "get": {
                 "tags": ["Products"],
@@ -233,6 +269,11 @@ pub(super) fn build_base_paths() -> Value {
                 }
             }
         },
+    })
+}
+
+fn base_paths_part_4() -> Value {
+    json!({
         "/api/v1/images:batch": {
             "post": {
                 "tags": ["Images"],
@@ -309,6 +350,11 @@ pub(super) fn build_base_paths() -> Value {
         },
 
         // ── Plans (tenant sync plan — ADR sync-plan-gating) ────────
+    })
+}
+
+fn base_paths_part_5() -> Value {
+    json!({
         "/api/v1/tenants/me/plan": {            "get": {
                 "tags": ["Plans"],
                 "summary": "Get the caller's sync plan",
@@ -376,6 +422,11 @@ pub(super) fn build_base_paths() -> Value {
         },
 
         // ── Categories ──────────────────────────────────────────────
+    })
+}
+
+fn base_paths_part_6() -> Value {
+    json!({
         "/api/v1/categories": {
             "get": {
                 "tags": ["Categories"],
@@ -450,6 +501,11 @@ pub(super) fn build_base_paths() -> Value {
                 }
             }
         },
+    })
+}
+
+fn base_paths_part_7() -> Value {
+    json!({
         "/api/v1/exchange-rates/latest": {
             "get": {
                 "tags": ["Exchange Rates"],
@@ -524,6 +580,11 @@ pub(super) fn build_base_paths() -> Value {
         },
 
         // ── Sales ───────────────────────────────────────────────────
+    })
+}
+
+fn base_paths_part_8() -> Value {
+    json!({
         "/api/v1/sales": {
             "get": {
                 "tags": ["Sales"],
@@ -608,6 +669,11 @@ pub(super) fn build_base_paths() -> Value {
                 }
             }
         },
+    })
+}
+
+fn base_paths_part_9() -> Value {
+    json!({
         "/api/v1/sales/{id}": {
             "get": {
                 "tags": ["Sales"],
@@ -687,6 +753,11 @@ pub(super) fn build_base_paths() -> Value {
             }
         },
 
+    })
+}
+
+fn base_paths_part_10() -> Value {
+    json!({
         "/api/v1/memos/{memo_id}/ack": {
             "post": {
                 "tags": ["Memos"],
@@ -761,6 +832,11 @@ pub(super) fn build_base_paths() -> Value {
                 }
             }
         },
+    })
+}
+
+fn base_paths_part_11() -> Value {
+    json!({
         "/api/v1/topology/revisions/pull": {
             "get": {
                 "tags": ["Topology"],

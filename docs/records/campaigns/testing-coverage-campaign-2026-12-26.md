@@ -8986,8 +8986,8 @@ plugin text out), printing an EMPTY report in the house currency, a row whose cu
 null falling back to the sheet currency, and a zero-priced row exporting 0.0% rather
 than NaN%.
 
-Ceiling (1 branch): `const sessionToken = rawToken || ''` — a falsy raw token needs a
-mount outside the authenticated shell.
+Ceiling (1 branch): the session-token fallback to an empty string when the raw
+token is falsy needs a mount outside the authenticated shell.
 
 ### AnalyticsScreen.tsx
 

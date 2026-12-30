@@ -1,0 +1,55 @@
+# Clippy configuration for the kasirmu workspace.
+#
+# Why this file exists: external Rust analysis (CodeFactor's Rust engine is
+# Clippy) reads a custom `clippy.toml` from the repository root, and this
+# repository had none -- so an external runner used its own defaults while
+# CI used ours implicitly. This file makes the thresholds explicit and
+# identical everywhere Clippy runs.
+#
+# What this file does NOT do: it sets no lint levels. Lint levels stay where
+# they already live -- `[workspace.lints.clippy]` in the root `Cargo.toml`
+# (`const_is_empty` and `double_must_use` allowed) and the crate roots that
+# opt into more (`#![warn(clippy::pedantic)]` in `kasirmu-core` and
+# `foundation`). CI still runs `cargo clippy --workspace --all-targets --
+# -D warnings`; nothing here weakens that.
+#
+# Threshold policy: every value below is pinned at Clippy's upstream
+# default, deliberately NOT raised. Complex or over-long methods flagged by
+# any analyser are fixed by extracting/splitting the code, never by moving
+# a threshold up to hide them -- raising one of these values would silently
+# weaken the CI clippy gate for every crate. If a threshold ever needs to
+# change, it changes in a reviewed commit that says why, with the new
+# finding count measured first.
+#
+# Reference: https://doc.rust-lang.org/clippy/lint_configuration.html
+
+# Minimum supported Rust version. Mirrors `rust-version = "1.88"` in the
+# root `Cargo.toml` (`[workspace.package]`); keep the two in step. Stops
+# Clippy suggesting APIs or idioms newer than the MSRV, locally, in CI,
+# and in external runners alike.
+msrv = "1.88"
+
+# `clippy::cognitive_complexity` ceiling (upstream default: 25). That lint
+# is in the `restriction` group and is not enabled by any crate here, so
+# today this pin is inert for CI; it exists so external runners and any
+# future opt-in measure complexity against the same, unraised bar.
+cognitive-complexity-threshold = 25
+
+# `clippy::too_many_lines` ceiling (upstream default: 100). The lint is
+# `pedantic`, so it is live in `kasirmu-core` and `foundation`;
+# `kasirmu-core` currently carries a crate-level allow for its long but
+# linear report/query builders (counted in its `src/lib.rs`), which is
+# tracked debt to shrink, not a reason to raise this number.
+too-many-lines-threshold = 100
+
+# `clippy::too_many_arguments` ceiling (upstream default: 7). Warn-by-
+# default workspace-wide. The existing per-function
+# `#[allow(clippy::too_many_arguments)]` annotations stay explicit and
+# individually justified; this pin keeps new wide signatures visible
+# instead of absorbing them into a higher threshold.
+too-many-arguments-threshold = 7
+
+# `clippy::type_complexity` ceiling (upstream default: 250).
+# Warn-by-default workspace-wide; pinned so deeply nested generic types
+# keep surfacing at the same point everywhere.
+type-complexity-threshold = 250

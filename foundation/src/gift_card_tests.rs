@@ -269,7 +269,7 @@ fn ledger_notes_and_currency_fallback() {
 fn list_query_shapes_and_escaping() {
     let empty = gift_card_list_query(&GiftCardFilter::default());
     assert!(!empty.sql.contains("WHERE"), "{}", empty.sql);
-    assert!(empty.params.is_empty());
+    assert_eq!(empty.params, []);
 
     let full = gift_card_list_query(&GiftCardFilter {
         search: Some("50%_\\".into()),

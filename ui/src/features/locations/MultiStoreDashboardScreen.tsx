@@ -18,6 +18,330 @@ import TerminalStatusPanel from './TerminalStatusPanel';
 import { isTerminalOnline } from './terminalFreshness';
 import './MultiStoreDashboardScreen.css';
 
+function DashboardSkeleton() {
+  return (
+  <div className="multi-store-dashboard-loading-skeleton">
+    <div className="multi-store-stat-grid">
+      {Array.from({ length: 4 }).map((_, i) => (
+        <div key={i} className="multi-store-stat-card">
+          <Skeleton variant="block" width="3rem" height="2.5rem" />
+          <Skeleton variant="text" width="6rem" />
+        </div>
+      ))}
+    </div>
+    <Skeleton variant="block" width="8rem" height="1.25rem" style={{ marginBottom: 'var(--space-4)' }} />
+    <div className="multi-store-card-grid">
+      {Array.from({ length: 3 }).map((_, i) => (
+        <Card key={i} shadow="sm" padding="md" className="multi-store-card">
+          <div className="multi-store-card-header">
+            <Skeleton variant="text" width="8rem" />
+          </div>
+          <div className="multi-store-card-body">
+            {Array.from({ length: 4 }).map((_, j) => (
+              <div key={j} className="multi-store-card-row">
+                <Skeleton variant="text" width="4rem" />
+                <Skeleton variant="text" width="5rem" />
+              </div>
+            ))}
+          </div>
+        </Card>
+      ))}
+    </div>
+  </div>
+  );
+}
+
+interface StatCardsProps {
+  totalStores: number;
+  activeTerminals: number;
+  onlineTerminals: number;
+  totalTerminals: number;
+}
+
+function StatCards({ totalStores, activeTerminals, onlineTerminals, totalTerminals }: StatCardsProps) {
+  return (
+  <div className="multi-store-stat-grid">
+    <div className="multi-store-stat-card">
+      <span className="multi-store-stat-value">{totalStores}</span>
+      <span className="multi-store-stat-label"><Localized id="multi-store-stat-total-stores">Total Stores</Localized></span>
+    </div>
+    <div className="multi-store-stat-card">
+      <span className="multi-store-stat-value">{activeTerminals}</span>
+      <span className="multi-store-stat-label"><Localized id="multi-store-stat-active-terminals">Active Terminals</Localized></span>
+    </div>
+    <div className="multi-store-stat-card">
+      <span className="multi-store-stat-value">{onlineTerminals}</span>
+      <span className="multi-store-stat-label"><Localized id="multi-store-stat-online-terminals">Online Terminals</Localized></span>
+    </div>
+    <div className="multi-store-stat-card">
+      <span className="multi-store-stat-value">{totalTerminals}</span>
+      <span className="multi-store-stat-label"><Localized id="multi-store-stat-total-terminals">Total Terminals</Localized></span>
+    </div>
+  </div>
+
+  );
+}
+
+interface StoreCardProps {
+  store: LocationProfile;
+  terminalCount: number;
+  canAuthorTopology: boolean;
+  actionError: string | null;
+  deleting: boolean;
+  onDetails: () => void;
+  onConfigure: () => void;
+  onSetPrimary: () => void;
+  onDelete: () => void;
+}
+
+function StoreCard({ store, terminalCount, canAuthorTopology, actionError, deleting, onDetails, onConfigure, onSetPrimary, onDelete }: StoreCardProps) {
+  const { l10n } = useLocalization();
+  return (
+  <Card
+        shadow={store.is_primary ? 'md' : 'sm'}
+    padding="md"
+    className={`multi-store-card ${store.is_primary ? 'multi-store-card--primary' : ''}`}
+    header={
+      <div className="multi-store-card-header">
+        <span className="multi-store-card-name">
+          {store.name}
+          {store.code && (
+            <span
+              className="multi-store-card-code"
+              style={{
+                marginLeft: 6,
+                fontSize: '0.75rem',
+                fontFamily: 'monospace',
+                fontWeight: 'normal',
+                opacity: 0.75,
+              }}
+            >
+              #{store.code}
+            </span>
+          )}
+        </span>
+        {store.is_primary && (
+          <span className="multi-store-card-badge"><Localized id="multi-store-badge-primary">Primary</Localized></span>
+        )}
+      </div>
+    }
+    footer={
+      <div className="multi-store-card-actions">
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={onDetails}
+          aria-label={l10n.getString('multi-store-btn-details-label', { name: store.name })}
+        >
+          <Localized id="multi-store-btn-details">View details</Localized>
+        </Button>
+        {canAuthorTopology && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onConfigure}
+            aria-label={l10n.getString('multi-store-btn-configure-topology-label', { name: store.name })}
+          >
+            <Localized id="multi-store-btn-configure-topology">Configure topology</Localized>
+          </Button>
+        )}
+        {actionError && (
+          <span className="multi-store-prefix-error" role="alert" data-testid="multi-store-action-error">
+            {actionError}
+          </span>
+        )}
+        {!store.is_primary && (
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onSetPrimary}
+              aria-label={l10n.getString('multi-store-btn-set-primary-label', { name: store.name })}
+            >
+              <Localized id="multi-store-btn-set-primary">Set as Primary</Localized>
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              loading={deleting}
+              onClick={onDelete}
+              aria-label={l10n.getString('multi-store-btn-delete-label', { name: store.name })}
+            >
+              <Localized id="multi-store-btn-delete">Delete</Localized>
+            </Button>
+          </>
+        )}
+      </div>
+    }
+  >
+    <div className="multi-store-card-body">
+      {store.address && (
+        <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-address">Address</Localized></span>
+          <span className="multi-store-card-value">{store.address}</span>
+        </div>
+      )}
+      {store.tax_id && (
+        <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-tax-id">Tax ID</Localized></span>
+          <span className="multi-store-card-value">{store.tax_id}</span>
+        </div>
+      )}
+      <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-currency">Currency</Localized></span>
+        <span className="multi-store-card-value">{store.currency}</span>
+      </div>
+      <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-timezone">Timezone</Localized></span>
+        <span className="multi-store-card-value">{store.timezone}</span>
+      </div>
+      <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-terminals">Terminals</Localized></span>
+        <span className="multi-store-card-value">{terminalCount}</span>
+      </div>
+    </div>
+  </Card>
+  );
+}
+
+interface StoreDetailsModalProps {
+  store: LocationProfile | null;
+  canAuthorTopology: boolean;
+  terminalCount: number;
+  prefixDraft: string;
+  prefixSaved: string | null;
+  prefixBusy: boolean;
+  prefixError: string | null;
+  onClose: () => void;
+  onConfigure: (locationId: string) => void;
+  onPrefixDraftChange: (value: string) => void;
+  onSavePrefix: () => Promise<void>;
+}
+
+function StoreDetailsModal({ store, canAuthorTopology, terminalCount, prefixDraft, prefixSaved, prefixBusy, prefixError, onClose, onConfigure, onPrefixDraftChange, onSavePrefix }: StoreDetailsModalProps) {
+  const { l10n } = useLocalization();
+  return (
+  <Modal
+    open={store !== null}
+    onClose={onClose}
+    title={store?.name ?? ''}
+    footer={
+      store && (
+        <div className="multi-store-details-actions">
+          {canAuthorTopology && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                const id = store.id;
+                onClose();
+                onConfigure(id);
+              }}
+              aria-label={l10n.getString('multi-store-btn-configure-topology-label', { name: store.name })}
+            >
+              <Localized id="multi-store-btn-configure-topology">Configure topology</Localized>
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            onClick={onClose}
+            aria-label={l10n.getString('multi-store-details-close-aria')}
+          >
+            <Localized id="multi-store-details-close">Close</Localized>
+          </Button>
+        </div>
+      )
+    }
+  >
+    {store && (
+      <div className="multi-store-details-grid">
+        <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-address">Address</Localized></span>
+          <span className="multi-store-card-value">{store.address || '—'}</span>
+        </div>
+        <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-tax-id">Tax ID</Localized></span>
+          <span className="multi-store-card-value">{store.tax_id || '—'}</span>
+        </div>
+        <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-currency">Currency</Localized></span>
+          <span className="multi-store-card-value">{store.currency}</span>
+        </div>
+        <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-timezone">Timezone</Localized></span>
+          <span className="multi-store-card-value">{store.timezone}</span>
+        </div>
+        <div className="multi-store-card-row">
+          <span className="multi-store-card-label"><Localized id="multi-store-label-terminals">Terminals</Localized></span>
+          <span className="multi-store-card-value">{terminalCount}</span>
+        </div>
+      </div>
+    )}
+    {store && (
+      <section className="multi-store-prefix-editor" aria-labelledby="multi-store-prefix-title">
+        <Localized id="multi-store-prefix-title">
+          <h3 id="multi-store-prefix-title" className="multi-store-prefix-title">
+            Ticket prefix
+          </h3>
+        </Localized>
+        <div className="multi-store-card-row">
+          <label htmlFor="multi-store-prefix-input">
+            <Localized id="multi-store-prefix-label">Prefix</Localized>
+          </label>
+          <input
+            id="multi-store-prefix-input"
+            type="text"
+            value={prefixDraft}
+            maxLength={12}
+            onChange={(e) => onPrefixDraftChange(e.target.value)}
+          />
+        </div>
+        <p className="multi-store-prefix-warning" role="note">
+          <Localized id="multi-store-prefix-warning">
+            The prefix is copied onto each ticket when it is stamped:
+            changing it here affects only FUTURE tickets — existing ones
+            keep the prefix they were stamped with.
+          </Localized>
+        </p>
+        <p className="multi-store-prefix-hint">
+          <Localized id="multi-store-prefix-hint">
+            Empty = no prefix (tickets number bare). Uppercased on save;
+            renders as PREFIX123.
+          </Localized>
+        </p>
+        <div className="multi-store-prefix-actions">
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={prefixBusy}
+            onClick={() => void onSavePrefix()}
+            aria-label={l10n.getString('multi-store-prefix-save-aria', { name: store.name })}
+          >
+            <Localized id="multi-store-prefix-save">Save prefix</Localized>
+          </Button>
+          {prefixSaved !== null && (
+            <span className="multi-store-prefix-saved" role="status">
+              <Localized
+                id="multi-store-prefix-saved"
+                vars={{ prefix: prefixSaved === '' ? '—' : prefixSaved }}
+              >
+                {'Saved. Future tickets: '}
+                {prefixSaved === '' ? '—' : prefixSaved}
+                {'123'}
+              </Localized>
+            </span>
+          )}
+          {prefixError && (
+            <span className="multi-store-prefix-error" role="alert">
+              {l10n.getString(prefixError)}
+            </span>
+          )}
+        </div>
+      </section>
+    )}
+  </Modal>
+  );
+}
+
 /** Multi-store dashboard — overview of all store profiles with terminal status and primary store designation. */
 export default function MultiStoreDashboardScreen() {
   const { l10n } = useLocalization();
@@ -247,34 +571,7 @@ export default function MultiStoreDashboardScreen() {
       )}
 
       {loading ? (
-        <div className="multi-store-dashboard-loading-skeleton">
-          <div className="multi-store-stat-grid">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="multi-store-stat-card">
-                <Skeleton variant="block" width="3rem" height="2.5rem" />
-                <Skeleton variant="text" width="6rem" />
-              </div>
-            ))}
-          </div>
-          <Skeleton variant="block" width="8rem" height="1.25rem" style={{ marginBottom: 'var(--space-4)' }} />
-          <div className="multi-store-card-grid">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Card key={i} shadow="sm" padding="md" className="multi-store-card">
-                <div className="multi-store-card-header">
-                  <Skeleton variant="text" width="8rem" />
-                </div>
-                <div className="multi-store-card-body">
-                  {Array.from({ length: 4 }).map((_, j) => (
-                    <div key={j} className="multi-store-card-row">
-                      <Skeleton variant="text" width="4rem" />
-                      <Skeleton variant="text" width="5rem" />
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            ))}
-          </div>
-        </div>
+        <DashboardSkeleton />
       ) : error ? (
         <Card shadow="sm">
           <div className="multi-store-dashboard-error">
@@ -284,140 +581,31 @@ export default function MultiStoreDashboardScreen() {
         </Card>
       ) : (
         <>
-          {/* ── Stat cards ────────────────────────────────────── */}
-          <div className="multi-store-stat-grid">
-            <div className="multi-store-stat-card">
-              <span className="multi-store-stat-value">{stores.length}</span>
-              <span className="multi-store-stat-label"><Localized id="multi-store-stat-total-stores">Total Stores</Localized></span>
-            </div>
-            <div className="multi-store-stat-card">
-              <span className="multi-store-stat-value">{activeTerminals}</span>
-              <span className="multi-store-stat-label"><Localized id="multi-store-stat-active-terminals">Active Terminals</Localized></span>
-            </div>
-            <div className="multi-store-stat-card">
-              <span className="multi-store-stat-value">{onlineTerminals}</span>
-              <span className="multi-store-stat-label"><Localized id="multi-store-stat-online-terminals">Online Terminals</Localized></span>
-            </div>
-            <div className="multi-store-stat-card">
-              <span className="multi-store-stat-value">{terminals.length}</span>
-              <span className="multi-store-stat-label"><Localized id="multi-store-stat-total-terminals">Total Terminals</Localized></span>
-            </div>
-          </div>
+          <StatCards
+            totalStores={stores.length}
+            activeTerminals={activeTerminals}
+            onlineTerminals={onlineTerminals}
+            totalTerminals={terminals.length}
+          />
 
           {/* ── Store cards ───────────────────────────────────── */}
           <section aria-label={l10n.getString('multi-store-section-stores-overview')}>
             <h2 className="multi-store-section-title"><Localized id="multi-store-section-stores">Stores</Localized></h2>
             <div className="multi-store-card-grid">
-              {stores.map((store) => {
-                const tc = getTerminalCount(store.id);
-                return (
-                  <Card
-                    key={store.id}
-                    shadow={store.is_primary ? 'md' : 'sm'}
-                    padding="md"
-                    className={`multi-store-card ${store.is_primary ? 'multi-store-card--primary' : ''}`}
-                    header={
-                      <div className="multi-store-card-header">
-                        <span className="multi-store-card-name">
-                          {store.name}
-                          {store.code && (
-                            <span
-                              className="multi-store-card-code"
-                              style={{
-                                marginLeft: 6,
-                                fontSize: '0.75rem',
-                                fontFamily: 'monospace',
-                                fontWeight: 'normal',
-                                opacity: 0.75,
-                              }}
-                            >
-                              #{store.code}
-                            </span>
-                          )}
-                        </span>
-                        {store.is_primary && (
-                          <span className="multi-store-card-badge"><Localized id="multi-store-badge-primary">Primary</Localized></span>
-                        )}
-                      </div>
-                    }
-                    footer={
-                      <div className="multi-store-card-actions">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => setDetailsStore(store)}
-                          aria-label={l10n.getString('multi-store-btn-details-label', { name: store.name })}
-                        >
-                          <Localized id="multi-store-btn-details">View details</Localized>
-                        </Button>
-                        {canAuthorTopology && (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => handleConfigureTopology(store.id)}
-                            aria-label={l10n.getString('multi-store-btn-configure-topology-label', { name: store.name })}
-                          >
-                            <Localized id="multi-store-btn-configure-topology">Configure topology</Localized>
-                          </Button>
-                        )}
-                        {actionError && (
-                          <span className="multi-store-prefix-error" role="alert" data-testid="multi-store-action-error">
-                            {actionError}
-                          </span>
-                        )}
-                        {!store.is_primary && (
-                          <>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleSetPrimary(store.id)}
-                              aria-label={l10n.getString('multi-store-btn-set-primary-label', { name: store.name })}
-                            >
-                              <Localized id="multi-store-btn-set-primary">Set as Primary</Localized>
-                            </Button>
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              loading={deletingId === store.id}
-                              onClick={() => handleDelete(store.id)}
-                              aria-label={l10n.getString('multi-store-btn-delete-label', { name: store.name })}
-                            >
-                              <Localized id="multi-store-btn-delete">Delete</Localized>
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    }
-                  >
-                    <div className="multi-store-card-body">
-                      {store.address && (
-                        <div className="multi-store-card-row">
-                          <span className="multi-store-card-label"><Localized id="multi-store-label-address">Address</Localized></span>
-                          <span className="multi-store-card-value">{store.address}</span>
-                        </div>
-                      )}
-                      {store.tax_id && (
-                        <div className="multi-store-card-row">
-                          <span className="multi-store-card-label"><Localized id="multi-store-label-tax-id">Tax ID</Localized></span>
-                          <span className="multi-store-card-value">{store.tax_id}</span>
-                        </div>
-                      )}
-                      <div className="multi-store-card-row">
-                          <span className="multi-store-card-label"><Localized id="multi-store-label-currency">Currency</Localized></span>
-                        <span className="multi-store-card-value">{store.currency}</span>
-                      </div>
-                      <div className="multi-store-card-row">
-                          <span className="multi-store-card-label"><Localized id="multi-store-label-timezone">Timezone</Localized></span>
-                        <span className="multi-store-card-value">{store.timezone}</span>
-                      </div>
-                      <div className="multi-store-card-row">
-                          <span className="multi-store-card-label"><Localized id="multi-store-label-terminals">Terminals</Localized></span>
-                        <span className="multi-store-card-value">{tc}</span>
-                      </div>
-                    </div>
-                  </Card>
-                );
-              })}
+              {stores.map((store) => (
+                <StoreCard
+                  key={store.id}
+                  store={store}
+                  terminalCount={getTerminalCount(store.id)}
+                  canAuthorTopology={canAuthorTopology}
+                  actionError={actionError}
+                  deleting={deletingId === store.id}
+                  onDetails={() => setDetailsStore(store)}
+                  onConfigure={() => handleConfigureTopology(store.id)}
+                  onSetPrimary={() => handleSetPrimary(store.id)}
+                  onDelete={() => handleDelete(store.id)}
+                />
+              ))}
             </div>
           </section>
 
@@ -434,127 +622,22 @@ export default function MultiStoreDashboardScreen() {
           actions that hand off to their owning surfaces. The editor stays
           the owner of profile mutation; the modal only offers Configure
           topology and Delete as entry points. */}
-      <Modal
-        open={detailsStore !== null}
+      <StoreDetailsModal
+        store={detailsStore}
+        canAuthorTopology={canAuthorTopology}
+        terminalCount={detailsStore ? getTerminalCount(detailsStore.id) : 0}
+        prefixDraft={prefixDraft}
+        prefixSaved={prefixSaved}
+        prefixBusy={prefixBusy}
+        prefixError={prefixError}
         onClose={() => setDetailsStore(null)}
-        title={detailsStore?.name ?? ''}
-        footer={
-          detailsStore && (
-            <div className="multi-store-details-actions">
-              {canAuthorTopology && (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    const id = detailsStore.id;
-                    setDetailsStore(null);
-                    handleConfigureTopology(id);
-                  }}
-                  aria-label={l10n.getString('multi-store-btn-configure-topology-label', { name: detailsStore.name })}
-                >
-                  <Localized id="multi-store-btn-configure-topology">Configure topology</Localized>
-                </Button>
-              )}
-              <Button
-                variant="secondary"
-                onClick={() => setDetailsStore(null)}
-                aria-label={l10n.getString('multi-store-details-close-aria')}
-              >
-                <Localized id="multi-store-details-close">Close</Localized>
-              </Button>
-            </div>
-          )
-        }
-      >
-        {detailsStore && (
-          <div className="multi-store-details-grid">
-            <div className="multi-store-card-row">
-              <span className="multi-store-card-label"><Localized id="multi-store-label-address">Address</Localized></span>
-              <span className="multi-store-card-value">{detailsStore.address || '—'}</span>
-            </div>
-            <div className="multi-store-card-row">
-              <span className="multi-store-card-label"><Localized id="multi-store-label-tax-id">Tax ID</Localized></span>
-              <span className="multi-store-card-value">{detailsStore.tax_id || '—'}</span>
-            </div>
-            <div className="multi-store-card-row">
-              <span className="multi-store-card-label"><Localized id="multi-store-label-currency">Currency</Localized></span>
-              <span className="multi-store-card-value">{detailsStore.currency}</span>
-            </div>
-            <div className="multi-store-card-row">
-              <span className="multi-store-card-label"><Localized id="multi-store-label-timezone">Timezone</Localized></span>
-              <span className="multi-store-card-value">{detailsStore.timezone}</span>
-            </div>
-            <div className="multi-store-card-row">
-              <span className="multi-store-card-label"><Localized id="multi-store-label-terminals">Terminals</Localized></span>
-              <span className="multi-store-card-value">{getTerminalCount(detailsStore.id)}</span>
-            </div>
-          </div>
-        )}
-        {detailsStore && (
-          <section className="multi-store-prefix-editor" aria-labelledby="multi-store-prefix-title">
-            <Localized id="multi-store-prefix-title">
-              <h3 id="multi-store-prefix-title" className="multi-store-prefix-title">
-                Ticket prefix
-              </h3>
-            </Localized>
-            <div className="multi-store-card-row">
-              <label htmlFor="multi-store-prefix-input">
-                <Localized id="multi-store-prefix-label">Prefix</Localized>
-              </label>
-              <input
-                id="multi-store-prefix-input"
-                type="text"
-                value={prefixDraft}
-                maxLength={12}
-                onChange={(e) => {
-                  setPrefixDraft(e.target.value);
-                  setPrefixSaved(null);
-                }}
-              />
-            </div>
-            <p className="multi-store-prefix-warning" role="note">
-              <Localized id="multi-store-prefix-warning">
-                The prefix is copied onto each ticket when it is stamped:
-                changing it here affects only FUTURE tickets — existing ones
-                keep the prefix they were stamped with.
-              </Localized>
-            </p>
-            <p className="multi-store-prefix-hint">
-              <Localized id="multi-store-prefix-hint">
-                Empty = no prefix (tickets number bare). Uppercased on save;
-                renders as PREFIX123.
-              </Localized>
-            </p>
-            <div className="multi-store-prefix-actions">
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={prefixBusy}
-                onClick={() => void handleSavePrefix()}
-                aria-label={l10n.getString('multi-store-prefix-save-aria', { name: detailsStore.name })}
-              >
-                <Localized id="multi-store-prefix-save">Save prefix</Localized>
-              </Button>
-              {prefixSaved !== null && (
-                <span className="multi-store-prefix-saved" role="status">
-                  <Localized
-                    id="multi-store-prefix-saved"
-                    vars={{ prefix: prefixSaved === '' ? '—' : prefixSaved }}
-                  >
-                    {'Saved. Future tickets: '}
-                    {prefixSaved === '' ? '—' : prefixSaved}
-                    {'123'}
-                  </Localized>
-                </span>
-              )}
-              {prefixError && (
-                <span className="multi-store-prefix-error" role="alert">
-                  {l10n.getString(prefixError)}
-                </span>
-              )}
-            </div>
-          </section>
-        )}
-      </Modal>
+        onConfigure={handleConfigureTopology}
+        onPrefixDraftChange={(value) => {
+          setPrefixDraft(value);
+          setPrefixSaved(null);
+        }}
+        onSavePrefix={handleSavePrefix}
+      />
     </div>
   );
 }

@@ -9,6 +9,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -518,9 +520,41 @@ func TestPaddleUpdateGraceDowngradeStateGuards(t *testing.T) {
 	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("interval-drift update: got %d, want 500", rec.Code)
 	}
+	checkPaddleCancelGraceArms(t, app, se)
+	// subscription.updated reporting canceled (not past_due): grace
+	// ends at the paid period end, with no offline dunning extension.
+	provisionForEvents(t, app, se, "sub_guard_002")
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.updated", "evt_guard_updcx", "sub_guard_002", "canceled")); rec.Code != http.StatusOK {
+		t.Fatalf("updated/canceled: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_guard_002")
+	if subRec.GetString("status") != "grace_period" ||
+		!subRec.GetDateTime("grace_until").Time().Equal(subRec.GetDateTime("expires_at").Time()) {
+		t.Errorf("updated/canceled = status %q grace %v expires %v, want grace_period ending at expiry",
+			subRec.GetString("status"), subRec.GetDateTime("grace_until").Time(), subRec.GetDateTime("expires_at").Time())
+	}
+	// subscription.payment_refunded for an unknown subscription acks.
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.payment_refunded", "evt_guard_srf", "sub_ghost_002", "active")); rec.Code != http.StatusOK {
+		t.Errorf("payment_refunded unknown: got %d, want 200 ack", rec.Code)
+	}
+	if err := paddleUpdate(app, paddleEvent{Data: json.RawMessage(`"x"`)}); err == nil {
+		t.Error("paddleUpdate with undecodable payload must error")
+	}
+	// Refund transaction with no subscription_id acknowledges and
+	// downgrades nothing.
+	body = `{"event_id":"evt_guard_rf","event_type":"transaction.refunded","data":{"id":"txn_guard_rf","status":"refunded","custom_data":{"email":"lc@example.com"},"totals":{"grand_total":999}}}`
+	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
+		t.Errorf("refund without subscription: got %d, want 200 ack", rec.Code)
+	}
+}
+
+// checkPaddleCancelGraceArms pins cancel/grace monotonicity and
+// terminal-record guards for sub_guard_001.
+func checkPaddleCancelGraceArms(t *testing.T, app *tests.TestApp, se *core.ServeEvent) {
+	t.Helper()
 	// Canceled with only a billing-period end: grace runs to that end.
 	ends := time.Now().UTC().AddDate(0, 2, 0).Truncate(time.Second)
-	body = fmt.Sprintf(`{"event_id":"evt_guard_can","event_type":"subscription.canceled","data":{"id":"sub_guard_001","status":"canceled","current_billing_period":{"starts_at":%q,"ends_at":%q},"items":[{"price":{"id":"pri_test_pro"}}]}}`,
+	body := fmt.Sprintf(`{"event_id":"evt_guard_can","event_type":"subscription.canceled","data":{"id":"sub_guard_001","status":"canceled","current_billing_period":{"starts_at":%q,"ends_at":%q},"items":[{"price":{"id":"pri_test_pro"}}]}}`,
 		time.Now().UTC().Format(time.RFC3339), ends.Format(time.RFC3339))
 	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
 		t.Fatalf("cancel with period end: %d %s", rec.Code, rec.Body.String())
@@ -559,31 +593,6 @@ func TestPaddleUpdateGraceDowngradeStateGuards(t *testing.T) {
 	if rec := sendPaddleEvent(t, se, subEventBody("subscription.resumed", "evt_guard_res", "sub_ghost_001", "active")); rec.Code != http.StatusOK {
 		t.Errorf("resume unknown: got %d, want 200 ack", rec.Code)
 	}
-	// subscription.updated reporting canceled (not past_due): grace
-	// ends at the paid period end, with no offline dunning extension.
-	provisionForEvents(t, app, se, "sub_guard_002")
-	if rec := sendPaddleEvent(t, se, subEventBody("subscription.updated", "evt_guard_updcx", "sub_guard_002", "canceled")); rec.Code != http.StatusOK {
-		t.Fatalf("updated/canceled: %d %s", rec.Code, rec.Body.String())
-	}
-	subRec, _ = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_guard_002")
-	if subRec.GetString("status") != "grace_period" ||
-		!subRec.GetDateTime("grace_until").Time().Equal(subRec.GetDateTime("expires_at").Time()) {
-		t.Errorf("updated/canceled = status %q grace %v expires %v, want grace_period ending at expiry",
-			subRec.GetString("status"), subRec.GetDateTime("grace_until").Time(), subRec.GetDateTime("expires_at").Time())
-	}
-	// subscription.payment_refunded for an unknown subscription acks.
-	if rec := sendPaddleEvent(t, se, subEventBody("subscription.payment_refunded", "evt_guard_srf", "sub_ghost_002", "active")); rec.Code != http.StatusOK {
-		t.Errorf("payment_refunded unknown: got %d, want 200 ack", rec.Code)
-	}
-	if err := paddleUpdate(app, paddleEvent{Data: json.RawMessage(`"x"`)}); err == nil {
-		t.Error("paddleUpdate with undecodable payload must error")
-	}
-	// Refund transaction with no subscription_id acknowledges and
-	// downgrades nothing.
-	body = `{"event_id":"evt_guard_rf","event_type":"transaction.refunded","data":{"id":"txn_guard_rf","status":"refunded","custom_data":{"email":"lc@example.com"},"totals":{"grand_total":999}}}`
-	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
-		t.Errorf("refund without subscription: got %d, want 200 ack", rec.Code)
-	}
 }
 
 func TestMustParseTimeAndParseAllowedTypes(t *testing.T) {
@@ -621,5 +630,209 @@ func TestPaddleProvisionMissingCollectionsFailClosed(t *testing.T) {
 	}
 	if _, err := upsertTenantByEmail(appNoTenants, "misconf@example.com", "", "paddle"); err == nil {
 		t.Error("missing tenants collection: upsert succeeded, want error")
+	}
+}
+
+// The webhook lock helpers learn the lock identity from a first fetch,
+// lock, then re-fetch: if the row was re-pointed at another key/tenant
+// between the fetches they must retry under the new identity (never
+// mutate under the wrong lock), and if the row was deleted they must
+// error with the lock released, not leaked.
+func TestWebhookLockHelpers_RepointedAndDeletedRows(t *testing.T) {
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+	tenantA := seedPaddleTenant(t, app, "lock-a@example.com")
+	tenantB := seedPaddleTenant(t, app, "lock-b@example.com")
+	expires := time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
+
+	// License key re-pointed after the identity fetch: the stale
+	// snapshot carries the old key, the stored row the new one.
+	seedLicenseKeyPaddle(t, app, "OZ-PRO-LOCK-OLD1", "pro", "unused", expires, "sub_lock_001")
+	staleKey, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", "sub_lock_001")
+	if err != nil {
+		t.Fatalf("seeded key: %v", err)
+	}
+	repointed, err := app.FindRecordById("license_keys", staleKey.Id)
+	if err != nil {
+		t.Fatalf("re-fetch key: %v", err)
+	}
+	repointed.Set("key", "OZ-PRO-LOCK-NEW1")
+	if err := app.Save(repointed); err != nil {
+		t.Fatalf("re-point key: %v", err)
+	}
+	freshKey, unlockKey, err := lockWebhookLicenseKey(app, staleKey)
+	if err != nil {
+		t.Fatalf("lock re-pointed key: %v", err)
+	}
+	if freshKey.Id != staleKey.Id || freshKey.GetString("key") != "OZ-PRO-LOCK-NEW1" {
+		t.Errorf("locked key = id %s key %q, want same row under the new key", freshKey.Id, freshKey.GetString("key"))
+	}
+	unlockKey()
+
+	// Subscription re-pointed at another tenant after the identity
+	// fetch: same retry, on the tenant lock.
+	subColl, err := app.FindCollectionByNameOrId("subscriptions")
+	if err != nil {
+		t.Fatalf("subscriptions collection: %v", err)
+	}
+	seedSub := func(paddleSubID, tenantID string) *core.Record {
+		t.Helper()
+		rec := core.NewRecord(subColl)
+		rec.Set("tenant_id", []string{tenantID})
+		rec.Set("tier_key", "pro")
+		rec.Set("status", "active")
+		rec.Set("starts_at", time.Now().UTC().Format(time.RFC3339))
+		rec.Set("expires_at", expires)
+		rec.Set("signed_payload", "{}")
+		rec.Set("signature", "dummy-sig")
+		rec.Set("paddle_sub_id", paddleSubID)
+		if err := app.Save(rec); err != nil {
+			t.Fatalf("seed subscription %s: %v", paddleSubID, err)
+		}
+		return rec
+	}
+	staleSub := seedSub("sub_lock_002", tenantA)
+	repointedSub, err := app.FindRecordById("subscriptions", staleSub.Id)
+	if err != nil {
+		t.Fatalf("re-fetch subscription: %v", err)
+	}
+	repointedSub.Set("tenant_id", []string{tenantB})
+	if err := app.Save(repointedSub); err != nil {
+		t.Fatalf("re-point subscription: %v", err)
+	}
+	freshSub, unlockSub, err := lockWebhookSubscription(app, staleSub)
+	if err != nil {
+		t.Fatalf("lock re-pointed subscription: %v", err)
+	}
+	if freshSub.Id != staleSub.Id || freshSub.GetString("tenant_id") != tenantB {
+		t.Errorf("locked subscription = id %s tenant %q, want same row under tenant B", freshSub.Id, freshSub.GetString("tenant_id"))
+	}
+	unlockSub()
+
+	// Deleted rows: the re-fetch under the lock fails, the helper
+	// returns no record and no unlock, and the shard is released —
+	// proven by locking a fresh row with the same identity.
+	seedLicenseKeyPaddle(t, app, "OZ-PRO-LOCK-DEL1", "pro", "unused", expires, "sub_lock_003")
+	deletedKey, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", "sub_lock_003")
+	if err != nil {
+		t.Fatalf("seeded deleted key: %v", err)
+	}
+	if err := app.Delete(deletedKey); err != nil {
+		t.Fatalf("delete key: %v", err)
+	}
+	if rec, unlock, err := lockWebhookLicenseKey(app, deletedKey); err == nil || rec != nil || unlock != nil {
+		t.Errorf("lock deleted key = (%v, unlock!=nil:%v, %v), want (nil, nil, error)", rec, unlock != nil, err)
+	}
+	seedLicenseKeyPaddle(t, app, "OZ-PRO-LOCK-DEL1", "pro", "unused", expires, "sub_lock_004")
+	relockKey, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", "sub_lock_004")
+	if err != nil {
+		t.Fatalf("re-seeded key: %v", err)
+	}
+	keyLocked := make(chan func(), 1)
+	go func() {
+		_, unlock, err := lockWebhookLicenseKey(app, relockKey)
+		if err != nil {
+			keyLocked <- nil
+			return
+		}
+		keyLocked <- unlock
+	}()
+	select {
+	case unlock := <-keyLocked:
+		if unlock == nil {
+			t.Fatal("re-lock same key identity after deleted-row error failed")
+		}
+		unlock()
+	case <-time.After(10 * time.Second):
+		t.Fatal("key lock shard leaked by deleted-row error path")
+	}
+
+	deletedSub := seedSub("sub_lock_005", tenantB)
+	if err := app.Delete(deletedSub); err != nil {
+		t.Fatalf("delete subscription: %v", err)
+	}
+	if rec, unlock, err := lockWebhookSubscription(app, deletedSub); err == nil || rec != nil || unlock != nil {
+		t.Errorf("lock deleted subscription = (%v, unlock!=nil:%v, %v), want (nil, nil, error)", rec, unlock != nil, err)
+	}
+	relockSub := seedSub("sub_lock_006", tenantB)
+	subLocked := make(chan func(), 1)
+	go func() {
+		_, unlock, err := lockWebhookSubscription(app, relockSub)
+		if err != nil {
+			subLocked <- nil
+			return
+		}
+		subLocked <- unlock
+	}()
+	select {
+	case unlock := <-subLocked:
+		if unlock == nil {
+			t.Fatal("re-lock same tenant identity after deleted-row error failed")
+		}
+		unlock()
+	case <-time.After(10 * time.Second):
+		t.Fatal("tenant lock shard leaked by deleted-row error path")
+	}
+}
+
+// paddleProvisionLocked's two phases fail closed when their collection
+// is missing (misconfigured deployment): no key is minted without
+// license_keys, and a minted key is still reported to the caller when
+// the subscription phase cannot persist, so the error is retryable
+// rather than a silently partial entitlement.
+func TestPaddleProvisionLocked_MissingCollectionsFailClosed(t *testing.T) {
+	starts := time.Now().UTC().Format(time.RFC3339)
+	expires := time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
+
+	// Missing subscriptions: key phase mints, subscription phase
+	// refuses, receipt key is returned alongside the error.
+	appNoSubs, _ := setupDirectAppWithoutCollection(t, map[string]bool{"subscriptions": true})
+	defer appNoSubs.Cleanup()
+	tenantID := seedPaddleTenant(t, appNoSubs, "miss-subs@example.com")
+	tenant, err := appNoSubs.FindRecordById("tenants", tenantID)
+	if err != nil {
+		t.Fatalf("seeded tenant: %v", err)
+	}
+	receiptKey, err := paddleProvisionLocked(appNoSubs,
+		&paddleSubscription{ID: "sub_miss_subs", Status: "active"},
+		tenant, "pro", "", "active", starts, expires, true)
+	if err == nil || !strings.Contains(err.Error(), "subscriptions collection not found") {
+		t.Fatalf("missing subscriptions: err = %v, want subscriptions collection refusal", err)
+	}
+	if !strings.HasPrefix(receiptKey, "OZ-PRO-") {
+		t.Errorf("receipt key = %q, want the minted key reported with the error", receiptKey)
+	}
+	keyRec, err := appNoSubs.FindFirstRecordByData("license_keys", "paddle_sub_id", "sub_miss_subs")
+	if err != nil || keyRec.GetString("key") != receiptKey {
+		t.Errorf("minted key record = (%v, %v), want persisted receipt key", keyRec, err)
+	}
+
+	// Missing license_keys: nothing is minted and no receipt key is
+	// reported.
+	appNoKeys, _ := setupDirectAppWithoutCollection(t, map[string]bool{})
+	defer appNoKeys.Cleanup()
+	tenantID = seedPaddleTenant(t, appNoKeys, "miss-keys@example.com")
+	tenant, err = appNoKeys.FindRecordById("tenants", tenantID)
+	if err != nil {
+		t.Fatalf("seeded tenant: %v", err)
+	}
+	keysColl, err := appNoKeys.FindCollectionByNameOrId("license_keys")
+	if err != nil {
+		t.Fatalf("license_keys collection: %v", err)
+	}
+	if err := appNoKeys.Delete(keysColl); err != nil {
+		t.Fatalf("drop license_keys collection: %v", err)
+	}
+	receiptKey, err = paddleProvisionLocked(appNoKeys,
+		&paddleSubscription{ID: "sub_miss_keys", Status: "active"},
+		tenant, "pro", "", "active", starts, expires, true)
+	if err == nil || !strings.Contains(err.Error(), "license_keys collection not found") {
+		t.Fatalf("missing license_keys: err = %v, want license_keys collection refusal", err)
+	}
+	if receiptKey != "" {
+		t.Errorf("receipt key = %q, want empty when no key could be minted", receiptKey)
+	}
+	if n := countRecords(t, appNoKeys, "subscriptions"); n != 0 {
+		t.Errorf("missing license_keys persisted %d subscriptions, want 0", n)
 	}
 }

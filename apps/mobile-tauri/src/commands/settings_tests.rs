@@ -915,6 +915,22 @@ fn seed_session(state: &mut AppState, token: &str, store_id: &str, user_id: &str
     );
 }
 
+/// Seed a live roster row for `user_id` in the global identity DB.
+/// The own-preferences doors re-check the holder against that roster
+/// (`deleted_at IS NULL AND is_active = 1`), so a bare seeded session
+/// whose user has no roster row is refused `InvalidSession` — as a
+/// trashed/deactivated holder's pre-existing session must be. A real
+/// session is only minted for a live user; the fixture must say so.
+fn seed_live_user(conn: &Connection, user_id: &str) {
+    Store::new(conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES (?1, ?1, 'hash', ?1, 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [user_id],
+    )
+    .unwrap();
+}
+
 fn pref(key: &str, value: &str) -> UserPrefEntry {
     UserPrefEntry {
         key: key.into(),
@@ -944,21 +960,8 @@ async fn scoped_user_preferences_rejects_invalid_token() {
 #[tokio::test]
 async fn scoped_user_preferences_roundtrip_targets_session_store_and_user() {
     let conn = kasirmu_core::migrations::fresh_db();
-    // A session is only as live as its account: BridgeCtx::resolve_session
-    // revalidates the token's user against the identity DB and revokes the
-    // session for a missing or inactive row. These two cashiers therefore
-    // have to exist, not just the tokens that name them.
-    {
-        kasirmu_core::Store::new(&conn)
-            .seed_default_roles()
-            .unwrap();
-        conn.execute_batch(
-            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
-                ('cashier-a', 'cashier-a', 'hash', 'Cashier A', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
-                ('cashier-b', 'cashier-b', 'hash', 'Cashier B', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
-        )
-        .unwrap();
-    }
+    seed_live_user(&conn, "cashier-a");
+    seed_live_user(&conn, "cashier-b");
     let temp_dir = tempdir();
     let mut state = AppState::for_test_with_conn(conn);
     state.db_manager =

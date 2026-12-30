@@ -272,7 +272,10 @@ fn load_active_market_profile_no_legal_entity_country_code() {
     let profile = load_active_market_profile(&conn, "loc-bare").unwrap();
     assert_eq!(profile.country_code, "");
     assert_eq!(profile.tax_regime, "NONE");
-    assert!(profile.enabled_payment_rails.is_empty());
+    assert_eq!(
+        profile.enabled_payment_rails,
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -421,6 +424,10 @@ fn location_disable_overrides_entity_enable_in_market_profile() {
     // non-boolean location override must likewise not fall through.
     let conn = crate::migrations::fresh_db();
     profile_seed(&conn);
+    // Boolean B CHECK refuses planting the non-boolean override (2);
+    // bypass it to prove the profile read still refuses to fall through.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for (id, scope, code, enabled) in [
         ("lpm-cash-off", "location", "cash", 0),
         ("lpm-card-on", "legal_entity", "va", 1),
@@ -440,6 +447,8 @@ fn location_disable_overrides_entity_enable_in_market_profile() {
         )
         .unwrap();
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     let profile = load_active_market_profile(&conn, "loc-profile").unwrap();
     assert!(
         !profile.enabled_payment_rails.contains(&"cash".to_owned()),

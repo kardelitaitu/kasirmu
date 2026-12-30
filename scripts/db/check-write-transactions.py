@@ -917,7 +917,8 @@ def fmt_let_map(code: str, taken: dict[str, str] | None = None) -> dict[str, str
 # transaction the caller could hold open changes what it does: grading it as a
 # write through a door reports an atomicity gap where there is no statement to
 # make atomic. Measured at HEAD, that is crates/kasirmu-cli/src/commands/
-# backup.rs:82 fn run_restore, one of the 25 doors the rest widening surfaced.
+# crates/kasirmu-cli/src/commands/backup.rs:473 in restore_database (split out of run_restore), one of the
+# 25 doors the rest widening surfaced.
 # It stays a graded SITE - a reader can still see it ran - and stops being a
 # write.
 def classify(sql: str) -> str:
@@ -3863,7 +3864,7 @@ impl Store {
         # A PRAGMA is not a data write, and `truncate` is that pragma's mode
         # argument rather than the DDL keyword WRITE_WORDS matches. Graded as a
         # write it produced one of the 25 doors the rest widening surfaced -
-        # crates/kasirmu-cli/src/commands/backup.rs:403 fn restore_database - and an
+        # crates/kasirmu-cli/src/commands/backup.rs:424 fn restore_database - and an
         # atomicity gap where rusqlite runs the statement on the connection, so
         # no transaction the caller could hold open changes what it does.
         want(
