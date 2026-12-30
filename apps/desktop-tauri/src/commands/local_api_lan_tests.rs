@@ -1522,3 +1522,84 @@ async fn registered_rotate_and_export_wrappers_gate_then_delegate() {
     let _op = state.local_api_op.lock().await;
     stop_lan(&state, false).await;
 }
+
+/// A rotation whose restart fails AND whose certificate restore is also
+/// refused must say so — and leave LAN stopped, with the reason surfaced.
+#[tokio::test]
+async fn a_rotation_whose_certificate_restore_is_refused_reports_both_failures() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping restore-failure arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        None,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+
+    // Remember the pinned identity rows so a trigger can recognise exactly
+    // THOSE values: the rotation's fresh pair passes, the restore does not.
+    let (old_cert, old_key) = {
+        let db = state.db.lock().await;
+        let cert = kasirmu_core::Settings::get(&db, "local_api.lan_tls_cert")
+            .unwrap()
+            .expect("cert row at enable");
+        let key = kasirmu_core::Settings::get(&db, "local_api.lan_tls_key")
+            .unwrap()
+            .expect("key row at enable");
+        (cert, key)
+    };
+    let quoted = |v: &str| v.replace('\'', "''");
+
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(&format!(
+            "DELETE FROM settings WHERE key = 'local_api.secret';
+             CREATE TRIGGER block_secret_ins BEFORE INSERT ON settings
+             WHEN NEW.key = 'local_api.secret'
+             BEGIN SELECT RAISE(ABORT, 'secret write blocked for test'); END;
+             CREATE TRIGGER block_old_identity_ins BEFORE INSERT ON settings
+             WHEN NEW.key IN ('local_api.lan_tls_cert','local_api.lan_tls_key')
+              AND NEW.value IN ('{}','{}')
+             BEGIN SELECT RAISE(ABORT, 'restore blocked for test'); END;
+             CREATE TRIGGER block_old_identity_upd BEFORE UPDATE ON settings
+             WHEN NEW.key IN ('local_api.lan_tls_cert','local_api.lan_tls_key')
+              AND NEW.value IN ('{}','{}')
+             BEGIN SELECT RAISE(ABORT, 'restore blocked for test'); END;",
+            quoted(&old_cert),
+            quoted(&old_key),
+            quoted(&old_cert),
+            quoted(&old_key),
+        ))
+        .unwrap();
+    }
+
+    let err = rotate_identity_door(&state, "editor-token")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("restoring the previous certificate also failed"),
+        "{err}"
+    );
+    assert!(
+        err.to_string().contains("restore blocked for test"),
+        "{err}"
+    );
+
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running, "{status:?}");
+    let last = status.last_error.expect("the failure must be surfaced");
+    assert!(
+        last.contains("restoring the previous certificate also failed"),
+        "{last}"
+    );
+}
