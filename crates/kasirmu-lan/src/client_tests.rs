@@ -675,3 +675,147 @@ async fn oversized_plain_uplink_is_dropped_without_disconnecting() {
     let oversized = "x".repeat(crate::noise::PLAIN_MAX_LINE);
     oversized_uplink_is_dropped_without_disconnecting(19189, None, oversized).await;
 }
+
+/// Residual of the oversized-uplink fix: the discover message itself
+/// was built verbatim from config. An oversized `device_id` or a long
+/// `station_ids` list made a discover past both transport caps —
+/// Noise `write_message` refused it and the plain bounded reader
+/// dropped the connection — so every reconnect replayed the same
+/// undeliverable discover and the terminal never established a
+/// session. The peer also binds at most a 128-byte device id and the
+/// first 64 station ids of at most 128 bytes each
+/// (`subscription_from_discover`), so anything past those caps was
+/// silently unbound even when the line fit. The client must send
+/// exactly what the peer can bind: oversized identity dropped (not
+/// truncated — truncation could collide two devices), oversized
+/// station entries dropped before the 64-entry cap.
+#[tokio::test]
+async fn oversized_discover_is_normalised_to_what_the_peer_binds() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+
+    let mut station_ids = vec!["s".repeat(129)];
+    station_ids.extend((0..100).map(|i| format!("station-{i}")));
+    let config = LanClientConfig {
+        server_addr: addr,
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("d".repeat(crate::noise::PLAIN_MAX_LINE)),
+        station_ids,
+        want_queue: true,
+        want_tables: false,
+    };
+    let (handle, mut event_rx) = start_lan_client(config);
+
+    let (stream, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("client never dialled")
+        .unwrap();
+    let mut reader = tokio::io::BufReader::new(stream);
+    let mut line = String::new();
+    {
+        use tokio::io::AsyncBufReadExt;
+        timeout(Duration::from_secs(3), reader.read_line(&mut line))
+            .await
+            .expect("discover line timed out")
+            .unwrap();
+    }
+    assert!(
+        line.len() < crate::noise::PLAIN_MAX_LINE,
+        "discover line of {} bytes can never be read by the peer",
+        line.len()
+    );
+    let sent: serde_json::Value = serde_json::from_str(line.trim()).expect("discover line is JSON");
+    assert_eq!(sent["op"], "discover");
+    assert_eq!(sent["want_queue"], true);
+    assert!(
+        sent["device_id"].is_null(),
+        "oversized device_id must be dropped, not sent: {}",
+        sent["device_id"]
+    );
+    let stations: Vec<&str> = sent["station_ids"]
+        .as_array()
+        .expect("station_ids array")
+        .iter()
+        .map(|v| v.as_str().expect("station id string"))
+        .collect();
+    let expected: Vec<String> = (0..64).map(|i| format!("station-{i}")).collect();
+    assert_eq!(stations, expected);
+
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec![],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    {
+        use tokio::io::AsyncWriteExt;
+        reader
+            .get_mut()
+            .write_all(format!("{}\n", serde_json::to_string(&discover).unwrap()).as_bytes())
+            .await
+            .unwrap();
+    }
+    let first = timeout(Duration::from_secs(3), event_rx.recv())
+        .await
+        .expect("timed out waiting for discovery")
+        .expect("channel error");
+    assert!(
+        matches!(first, LanEvent::Discovery(_)),
+        "expected discovery, got {first:?}"
+    );
+    handle.stop();
+}
+
+/// Boundary pin for `build_discover_str`: ids exactly at the peer
+/// caps bind and must be sent verbatim; one byte past, or empty,
+/// must not be sent at all.
+#[test]
+fn discover_caps_are_inclusive_at_the_peer_limits() {
+    let at_cap_device = "d".repeat(crate::peer::MAX_DEVICE_ID_LEN);
+    let at_cap_station = "s".repeat(crate::peer::MAX_STATION_ID_LEN);
+    let mut station_ids = vec![at_cap_station.clone(), String::new()];
+    station_ids.extend((0..crate::peer::MAX_STATION_IDS).map(|i| format!("station-{i}")));
+    let config = LanClientConfig {
+        server_addr: "127.0.0.1:1".into(),
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some(at_cap_device.clone()),
+        station_ids,
+        want_queue: false,
+        want_tables: true,
+    };
+    let sent: serde_json::Value =
+        serde_json::from_str(&build_discover_str(&config)).expect("discover JSON");
+    assert_eq!(sent["device_id"], at_cap_device);
+    assert_eq!(sent["want_tables"], true);
+    let stations = sent["station_ids"].as_array().expect("station_ids array");
+    assert_eq!(stations.len(), crate::peer::MAX_STATION_IDS);
+    assert_eq!(stations[0], at_cap_station);
+    assert_eq!(
+        stations[crate::peer::MAX_STATION_IDS - 1],
+        format!("station-{}", crate::peer::MAX_STATION_IDS - 2)
+    );
+
+    let past_cap = LanClientConfig {
+        device_id: Some("d".repeat(crate::peer::MAX_DEVICE_ID_LEN + 1)),
+        station_ids: vec!["s".repeat(crate::peer::MAX_STATION_ID_LEN + 1)],
+        ..config
+    };
+    let sent: serde_json::Value =
+        serde_json::from_str(&build_discover_str(&past_cap)).expect("discover JSON");
+    assert!(sent["device_id"].is_null(), "past-cap device_id sent");
+    assert_eq!(sent["station_ids"].as_array().map(Vec::len), Some(0));
+
+    let empty = LanClientConfig {
+        device_id: Some(String::new()),
+        station_ids: vec![],
+        ..past_cap
+    };
+    let sent: serde_json::Value =
+        serde_json::from_str(&build_discover_str(&empty)).expect("discover JSON");
+    assert!(sent["device_id"].is_null(), "empty device_id sent");
+}

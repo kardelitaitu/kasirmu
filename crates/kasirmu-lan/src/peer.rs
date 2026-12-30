@@ -236,12 +236,12 @@ pub fn fuzz_parse_discover_msg(
 /// clone per buffered event in the eviction index) and written to logs,
 /// so an unbounded id from a 64 KiB discover line multiplies across the
 /// replay buffer.
-const MAX_DEVICE_ID_LEN: usize = 128;
+pub(crate) const MAX_DEVICE_ID_LEN: usize = 128;
 /// Most stations one subscription may name, and the longest station id.
 /// A kitchen has a handful of stations; the list is retained for the
 /// connection's life and compared against every KDS event.
-const MAX_STATION_IDS: usize = 64;
-const MAX_STATION_ID_LEN: usize = 128;
+pub(crate) const MAX_STATION_IDS: usize = 64;
+pub(crate) const MAX_STATION_ID_LEN: usize = 128;
 
 fn subscription_from_discover(
     station_ids: Vec<String>,

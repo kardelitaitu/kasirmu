@@ -286,6 +286,55 @@ struct NoiseIdentity<'a> {
     v2_cache: &'a mut V2InitiatorCache,
 }
 
+/// Build the discover message exactly as the peer can bind it.
+///
+/// The peer binds at most a 128-byte `device_id` and the first 64
+/// station ids of at most 128 bytes each
+/// (`peer::subscription_from_discover`); anything past those caps is
+/// silently unbound there. Sending config verbatim was worse than
+/// silent: a discover past the transport caps (Noise frame / plain
+/// line, both 64 KiB) could never be delivered at all, so every
+/// reconnect replayed the same undeliverable discover and the
+/// terminal never established a session. Normalise here instead —
+/// oversized identity dropped, not truncated (truncation could
+/// collide two devices onto one replay queue), oversized or empty
+/// station entries dropped before the 64-entry cap — so the wire
+/// carries only what will actually bind, and always fits a frame.
+fn build_discover_str(config: &LanClientConfig) -> String {
+    let device_id = config.device_id.as_deref().filter(|id| {
+        let keep = !id.is_empty() && id.len() <= crate::peer::MAX_DEVICE_ID_LEN;
+        if !keep && !id.is_empty() {
+            tracing::warn!(
+                bytes = id.len(),
+                "dropping LAN discover device_id past the peer identity cap — it can never bind"
+            );
+        }
+        keep
+    });
+    let station_ids: Vec<&str> = config
+        .station_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= crate::peer::MAX_STATION_ID_LEN)
+        .take(crate::peer::MAX_STATION_IDS)
+        .collect();
+    if station_ids.len() != config.station_ids.len() {
+        tracing::warn!(
+            configured = config.station_ids.len(),
+            sent = station_ids.len(),
+            "LAN discover station_ids normalised to what the peer binds"
+        );
+    }
+    serde_json::json!({
+        "op": "discover",
+        "device_id": device_id,
+        "station_ids": station_ids,
+        "want_queue": config.want_queue,
+        "want_tables": config.want_tables,
+    })
+    .to_string()
+}
+
 async fn handle_connection(
     config: &LanClientConfig,
     stream: TcpStream,
@@ -301,15 +350,7 @@ async fn handle_connection(
     } = identity;
     let mut reader = BufReader::new(stream);
 
-    let discover_msg = serde_json::json!({
-        "op": "discover",
-        "device_id": config.device_id,
-        "station_ids": config.station_ids,
-        "want_queue": config.want_queue,
-        "want_tables": config.want_tables,
-    });
-    let discover_str = serde_json::to_string(&discover_msg)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let discover_str = build_discover_str(config);
 
     if let Some(psk) = &config.psk {
         // ── Noise transport (v2 only; v1 serving was removed) ──
