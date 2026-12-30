@@ -182,6 +182,37 @@ pub type LogoPicker = Arc<
         + Sync,
 >;
 
+/// Resolve the terminal this process runs on for multi-terminal installs.
+///
+/// Split out of [`AppState::new`] so the decision is a function of the
+/// connection and the two host names the environment carries, not of a live
+/// `AppHandle`: the feature gate, the device id and the registered-terminal
+/// lookup are all facts a test can name. `None` means the install is either
+/// single-terminal, has no device id, or has never registered this device as
+/// a terminal — every one of those is the same answer to the caller.
+fn resolve_startup_terminal_id(
+    conn: &rusqlite::Connection,
+    computer_name: Option<String>,
+    hostname: Option<String>,
+) -> Option<String> {
+    let reg = kasirmu_core::Settings::load_features(conn).unwrap_or_default();
+    if !reg.is_enabled(kasirmu_core::Feature::MultiTerminal) {
+        return None;
+    }
+    let device_id = startup_device_id(computer_name, hostname)?;
+    let store = kasirmu_core::db::Store::new(conn);
+    match store.get_terminal_by_device_id(&device_id) {
+        Ok(Some(terminal)) => {
+            tracing::info!(
+                terminal_id = %terminal.id,
+                device_id = %device_id,
+                "terminal_id set at startup for multi-terminal"
+            );
+            Some(terminal.id)
+        }
+        _ => None,
+    }
+}
 /// Shared application state.
 pub struct AppState {
     /// SQLite connection for the local store. Wrapped in `Arc<Mutex<..>>` so
@@ -501,25 +532,12 @@ impl AppState {
         // stored in AppState (typed field) instead of the process env var.
         // The Redis pub/sub subscriber and inventory change publisher read
         // it from this field — they no longer call std::env::var().
-        let terminal_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let reg = kasirmu_core::Settings::load_features(&conn).unwrap_or_default();
-        if reg.is_enabled(kasirmu_core::Feature::MultiTerminal) {
-            let device_id = startup_device_id(
+        let terminal_id: Arc<Mutex<Option<String>>> =
+            Arc::new(Mutex::new(resolve_startup_terminal_id(
+                &conn,
                 std::env::var(COMPUTERNAME_ENV).ok(),
                 std::env::var(HOSTNAME_ENV).ok(),
-            );
-            if let Some(device_id) = device_id {
-                let store = kasirmu_core::db::Store::new(&conn);
-                if let Ok(Some(terminal)) = store.get_terminal_by_device_id(&device_id) {
-                    *terminal_id.blocking_lock() = Some(terminal.id.clone());
-                    tracing::info!(
-                        terminal_id = %terminal.id,
-                        device_id = %device_id,
-                        "terminal_id set at startup for multi-terminal"
-                    );
-                }
-            }
-        }
+            )));
 
         // ── Start inventory pub/sub listener (Redis only) ────────────
         let pubsub_terminal_id = terminal_id.blocking_lock().clone();

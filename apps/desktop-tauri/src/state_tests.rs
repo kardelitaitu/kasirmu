@@ -1888,3 +1888,42 @@ fn runtime_settings_debug_never_prints_redis_credentials() {
     assert!(printed.contains("<redacted>"), "{printed}");
     assert!(printed.contains("45"), "{printed}");
 }
+
+#[test]
+fn startup_terminal_is_resolved_only_for_a_registered_device() {
+    let conn = kasirmu_core::migrations::fresh_db();
+
+    // Single-terminal install (the default): the feature gate answers first,
+    // so a host name alone never reaches the terminal table.
+    assert_eq!(
+        resolve_startup_terminal_id(&conn, Some("dev-abc".to_string()), None),
+        None
+    );
+
+    let mut reg = kasirmu_core::FeatureRegistry::default();
+    reg.enable(kasirmu_core::Feature::MultiTerminal);
+    kasirmu_core::Settings::save_features(&conn, &reg).expect("enable multi-terminal");
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id) VALUES (?1, ?1, ?2)",
+        rusqlite::params!["t-1", "dev-abc"],
+    )
+    .expect("register the terminal");
+
+    // The registered device is picked up from either host-name variable.
+    assert_eq!(
+        resolve_startup_terminal_id(&conn, Some("dev-abc".to_string()), None),
+        Some("t-1".to_string())
+    );
+    assert_eq!(
+        resolve_startup_terminal_id(&conn, None, Some("dev-abc".to_string())),
+        Some("t-1".to_string())
+    );
+
+    // An install that has never registered THIS device, and one with no
+    // identity at all, both answer None rather than guessing a terminal.
+    assert_eq!(
+        resolve_startup_terminal_id(&conn, Some("dev-other".to_string()), None),
+        None
+    );
+    assert_eq!(resolve_startup_terminal_id(&conn, None, None), None);
+}
