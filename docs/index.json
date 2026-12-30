@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 19313,
+   "lines": 19340,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16828,7 +16828,8 @@
     "Round 367 — the served-change restart and the double-start failure (2026-12-30)",
     "Round 401 — 2026-12-30 · the uplink frame arms leave the boot closure",
     "Round 402 — 2026-12-30 · the \"KDS hang\" was a cargo lock, and the open-store arms are driven",
-    "Round 403 — 2026-12-30 · the replicated table status goes end to end"
+    "Round 403 — 2026-12-30 · the replicated table status goes end to end",
+    "Round 404 — 2026-12-30 · an identical full pair at last, and the floor follows it to 87.3"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk tauri tmp toko v1"
   },

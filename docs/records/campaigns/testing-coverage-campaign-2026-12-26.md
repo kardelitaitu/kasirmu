@@ -19310,3 +19310,30 @@ than a line to chase cheaply.
 blank name and a negative capacity; and a remote transition only applies when its `occurred_at` is
 newer than the row's `updated_at`, so a probe must stamp it ahead (a minute is enough) or the arm
 silently answers `Ok(None)`.
+
+## Round 404 — 2026-12-30 · an identical full pair at last, and the floor follows it to 87.3
+
+Three rounds of uplink work (401-403) had moved `setup_lan.rs` from 79.4 % to 90.1 %, but the
+crate's floor still rested on the round-400 pair at 88.45 %. This round paid for a fresh pair.
+
+**The pair.** Two full `cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --json` sweeps,
+each preceded by `cargo llvm-cov clean --profraw-only`:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10698 / 11978 | 89.31 | 87 | 1064 passed / 1 skipped |
+| B | 10698 / 11978 | 89.31 | 87 | 1064 passed / 1 skipped |
+
+Denominators identical, covered identical, file count identical — the first fully identical pair
+this crate has produced since round 400, and the second in a row. Reports `app140a.json` /
+`app140b.json`.
+
+**Ratchet**: `kasirmu-app` 86.4 → **87.3** (measured minus 2.0, block `_ratchet_app_2026_12_30h`).
+A raise; `verify-coverage-floors.py --self-test` fires on a shortfall, stays quiet when met and
+rejects a workspace average carrying a failing crate — LADDER OK.
+
+**One failed attempt worth recording.** The first sweep-A invocation died with exit 101 from
+`cargo nextest run` before any test ran, and a `cargo test --no-run` immediately afterwards
+compiled clean: the shared tree had a foreign lane's file mid-write at that instant. Nothing was
+wrong with the probe; the sweep simply has to be re-run, which is the ordinary cost of measuring
+in a tree five other lanes commit to.
