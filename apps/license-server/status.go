@@ -250,12 +250,25 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 			latestTier := "free"
 			var latestExpires, latestGrace string
 			if err == nil {
-				if latest, lerr := app.FindRecordsByFilter(
+				latest, lerr := app.FindRecordsByFilter(
 					"subscriptions",
 					"tenant_id = {:tenant_id}",
 					"-starts_at", 1, 0,
 					map[string]any{"tenant_id": tenantID},
-				); lerr == nil && len(latest) > 0 {
+				)
+				if lerr != nil {
+					// Same fail-closed rule as the active query: a
+					// failed latest-subscription lookup must not fall
+					// through to the no-subscription defaults, which
+					// would report a paused/expired/revoked tenant
+					// as active/free for clients to cache. Only an
+					// empty result means Free tenant.
+					log.Printf("/status: latest subscription query failed for tenant=%q: %v", tenantID, lerr)
+					return e.JSON(http.StatusInternalServerError, map[string]any{
+						"error": "subscription lookup failed",
+					})
+				}
+				if len(latest) > 0 {
 					latestStatus = latest[0].GetString("status")
 					if tier := latest[0].GetString("tier_key"); tier != "" {
 						latestTier = tier
