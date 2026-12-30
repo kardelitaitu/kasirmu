@@ -18946,3 +18946,17 @@ The cause was a stale ranking: `dark119.py` prints source text by line number fr
 The last case also settled a distinction worth having in writing: `redis://localhost:6379` is the seeded default, while `redis://127.0.0.1/` is the *error* fallback. Both are now pinned separately, so a future change to either cannot hide behind the other.
 
 Measured on a same-filter pair: `state.rs` **394/587 = 67.1% -> 416/596 = 69.8%** (+22 lines, denominator +9 from the extracted struct and function).
+### Round 386 — two contract cases, one counted line, and the wall measured honestly (2026-12-30)
+
+Following the new pre-check rule, this round opened with filtered probes on `app_setup.rs` (41/162) and `setup_daemons.rs` (74/255) and read their dark lines **from those reports**, not from an older table.
+
+**Two cases** (`afad0dd78`):
+
+* `a_request_another_boot_holds_is_left_alone` — with the restore boot lock held by another process, a pending request must survive untouched; the lock is the same advisory file lock the consumer takes, so holding it in the test stands in for the second process. `app_setup.rs` **41/162 -> 42/162 (+1)**.
+* `image_push_starts_only_on_an_absolute_cache_dir` — absolute starts the scheduler, relative disables it (a relative root would read from the launch directory), unresolvable disables it. `setup_daemons.rs` **74/255 -> 74/255 (+0)**.
+
+The zero is informative rather than mysterious: all three arms of that helper are `tracing::warn!` calls whose message arguments sit on continuation lines, and llvm never counts those. The decision lines themselves were already counted, which is why three meaningful assertions moved the number by nothing.
+
+**One dead end closed for good:** the `kds health: store db unavailable` arm (`setup_daemons.rs:114-116`) cannot be reached from a test. `StoreDatabaseManager::open_store_ids` lists only ids already in its cache, and the cache fast path never reopens the file — so a store whose file has been replaced by a directory is simply not in the iteration. That was banked in round 94 and is confirmed here from the implementation rather than from a failed attempt.
+
+**What this leaves:** in these two files the dark remainder is `configure(&mut tauri::App)` plus logging-argument lines. More tests there would be theatre — the number would not move and the assertions would duplicate contracts already pinned. The campaign's remaining real lever is unchanged and still needs the owner: split `configure` into value-taking stages (seam 3, changes boot order) or generalise it to `configure<R: Runtime>` (no ordering change).
