@@ -17,7 +17,7 @@ use tauri::State;
 use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
-use foundation::{validate_identity, validate_identity_exact};
+use foundation::{identity::trimmed_identity, validate_identity, validate_identity_exact};
 use kasirmu_bridge::error::BridgeError;
 
 // ── Read Commands ────────────────────────────────────────────────────
@@ -182,22 +182,20 @@ pub async fn release_table_scoped(
 
 // ── Cross-terminal edit leases ───────────────────────────────────────
 
-/// Resolve the human label for this terminal (falling back to `"terminal"`).
+// Normalise the cached identity like the LAN daemon and the tablet
+// lease doors do: the cache can hold a legacy provisioning row verbatim
+// after boot, and the lease tracker (like every peer) refuses a
+// blank/padded terminal identity, so trusting the cache as-is turned
+// every claim into a phantom conflict naming this terminal itself and
+// published releases no tracker could match. Blank is absent, hence
+// the fallbacks.
 async fn local_terminal_label(state: &AppState) -> String {
-    state
-        .terminal_id
-        .lock()
-        .await
-        .clone()
+    trimmed_identity(state.terminal_id.lock().await.clone())
         .unwrap_or_else(|| "terminal".to_string())
 }
 
 async fn local_terminal_id(state: &AppState) -> String {
-    state
-        .terminal_id
-        .lock()
-        .await
-        .clone()
+    trimmed_identity(state.terminal_id.lock().await.clone())
         .unwrap_or_else(|| "local-terminal".to_string())
 }
 
