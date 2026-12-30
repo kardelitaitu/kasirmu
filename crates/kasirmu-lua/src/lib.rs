@@ -73,7 +73,6 @@ next: none — crate stable | perf: N/A
 //!   whose cost scales with a plugin-controlled input size
 //!   (`string.format`/`rep`/`upper`/`lower`/`reverse`/`sub`/
 //!   `byte`/`pack`/`packsize`/`unpack`/`dump`,
-//!   `table.concat`/`insert`/`remove`/`unpack`,
 //!   `utf8.len`/`codepoint`/`offset`, `os.date`) is linear in an
 //!   input or output the memory cap bounds, so it needs no work
 //!   budget; its door still checks the invocation deadline
@@ -90,6 +89,21 @@ next: none — crate stable | perf: N/A
 //!   bounds (measured about 310 ms for 10M nils, tens of seconds
 //!   around 1e9); a guard refuses ranges over the sandbox budget
 //!   as a catchable Lua error, checking the deadline first.
+//! - **Plain arrays at table-loop doors**: `table.insert`/
+//!   `remove`/`concat`/`unpack`/`move` and the `string.gsub`
+//!   replacement table refuse metatable-bearing tables, the
+//!   honesty rule `table.sort` already follows. Insert/remove
+//!   shift in C over a length taken from `__len`, so a lying
+//!   `__len` invents an unbounded shift no memory cap bounds
+//!   (measured about 0.6 s for a 20M lie, tens of seconds at
+//!   the length cap); and a deep `__index`/`__newindex` table
+//!   chain multiplies every element access in the other doors
+//!   by the chain depth in uncounted C (measured about 1.55 s
+//!   for an admitted 1M-element move into a 90-deep chained
+//!   destination). A stateful `__len` can answer a guard and
+//!   the real call differently, so no measured length is
+//!   honest for a metatable table. Plain arrays stay bounded
+//!   by the memory, stack, range, and pattern budgets above.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
 //!
@@ -424,10 +438,29 @@ fn install_pattern_guards(
         let state = Arc::clone(state);
         let is_find = name == "find";
         let is_gmatch = name == "gmatch";
+        let is_gsub = name == "gsub";
         let wrapper = lua
             .create_function(
                 move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
                     check_invocation_deadline(&state)?;
+                    // A metatable replacement table is looked up
+                    // once per match in C: a deep `__index` table
+                    // chain multiplies that lookup by the chain
+                    // depth, uncounted (measured about 263 ms over
+                    // a 200k subject, about 2.6 s at the largest
+                    // subject the pattern budget admits). A plain
+                    // replacement table is one hash lookup per
+                    // match, bounded by the subject the budget
+                    // already charged for.
+                    if is_gsub
+                        && let Some(mlua::Value::Table(replacement)) = args.get(2)
+                        && replacement.metatable().is_some()
+                    {
+                        return Err(mlua::Error::RuntimeError(
+                            "pattern matching refused: the gsub replacement table has a metatable; use a plain table"
+                                .to_string(),
+                        ));
+                    }
                     if let (Some(subject_len), Some(pattern)) = (
                         args.first().and_then(|v| coercible_string_len(lua, v)),
                         args.get(1).and_then(|v| coercible_string_bytes(lua, v)),
@@ -629,11 +662,9 @@ fn check_os_date_budget(format: &[u8]) -> mlua::Result<()> {
 
 /// Wrap every remaining stdlib C call whose cost scales with a
 /// plugin-controlled input size — the constructors
-/// (`string.format`, `string.rep`, `table.concat`), the string
+/// (`string.format`, `string.rep`), the string
 /// transforms and codecs (`upper`/`lower`/`reverse`/`sub`/
-/// `byte`/`pack`/`packsize`/`unpack`/`dump`), the table range
-/// operations (`insert`/`remove` shift the array in C,
-/// `unpack` pushes a whole range), the `utf8` scans
+/// `byte`/`pack`/`packsize`/`unpack`/`dump`), the `utf8` scans
 /// (`len`/`codepoint`/`offset`), and `os.date` (expands its
 /// format directive by directive) — with the deadline check
 /// alone, in the real library tables before the read-only
@@ -675,10 +706,6 @@ fn install_deadline_guards(
         ("string", "packsize"),
         ("string", "unpack"),
         ("string", "dump"),
-        ("table", "concat"),
-        ("table", "insert"),
-        ("table", "remove"),
-        ("table", "unpack"),
         ("utf8", "len"),
         ("utf8", "codepoint"),
         ("utf8", "offset"),
@@ -753,45 +780,93 @@ fn coercible_integer(lua: &mlua::Lua, value: &mlua::Value) -> Option<i128> {
         .map(i128::from)
 }
 
-/// Wrap `table.move` in the real `table` library with a range
-/// budget and the deadline check, before the read-only proxy
-/// seals it — the same placement as the pattern and sort guards.
-/// Arguments and results pass through untouched; a range the
-/// guard cannot read delegates so the real function raises its
-/// own type error, and an empty range (`e < f`) is the no-op Lua
-/// defines it as.
-fn install_move_guard(
+/// Wrap the table-library C-loop doors in the real `table`
+/// library with the deadline check and the plain-array refusal
+/// (plus the range budget for `move`), before the read-only
+/// proxy seals it — the same placement as the pattern and sort
+/// guards. `insert`/`remove` previously carried the deadline
+/// check alone, which bounds only the loop of calls, not the
+/// single call in flight: they shift element by element in C
+/// over a `__len` length (a 20M lie measured about 0.6 s in one
+/// call, scaling to tens of seconds at the length cap), and
+/// `concat`/`unpack` read every element through any `__index`
+/// chain. For a plain array the work is bounded by what the
+/// plugin could build inside the memory cap
+/// (insert/remove/concat), by Lua's own stack cap on results
+/// (unpack), or by the range cap (move). Arguments and results
+/// pass through untouched; a non-table argument delegates so
+/// the real function raises its own type error, and an empty
+/// move range (`e < f`) is the no-op Lua defines it as.
+fn install_table_guards(
     lua: &mlua::Lua,
     state: &Arc<Mutex<InvocationState>>,
 ) -> Result<(), LuaError> {
-    let table_tbl: mlua::Table = lua
-        .globals()
-        .get("table")
-        .map_err(|e| LuaError::Init(e.to_string()))?;
-    let original: mlua::Function = table_tbl
-        .get("move")
-        .map_err(|e| LuaError::Init(e.to_string()))?;
-    let state = Arc::clone(state);
-    let wrapper = lua
-        .create_function(
-            move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
-                check_invocation_deadline(&state)?;
-                if let (Some(first), Some(last)) = (
-                    args.get(1).and_then(|v| coercible_integer(lua, v)),
-                    args.get(2).and_then(|v| coercible_integer(lua, v)),
-                ) && last - first + 1 > MAX_MOVE_RANGE
-                {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "move refused: range exceeds the sandbox budget ({MAX_MOVE_RANGE} elements); move fewer elements"
-                    )));
-                }
-                original.call(args)
-            },
-        )
-        .map_err(|e| LuaError::Init(e.to_string()))?;
-    table_tbl
-        .set("move", wrapper)
-        .map_err(|e| LuaError::Init(e.to_string()))?;
+    for name in ["move", "insert", "remove", "concat", "unpack"] {
+        let table_tbl: mlua::Table = lua
+            .globals()
+            .get("table")
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        let original: mlua::Function = table_tbl
+            .get(name)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        let state = Arc::clone(state);
+        let wrapper = lua
+            .create_function(
+                move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                    check_invocation_deadline(&state)?;
+                    if name != "move" {
+                        if let Some(mlua::Value::Table(table)) = args.first() {
+                            check_plain_array(table, &format!("table.{name}"))?;
+                        }
+                        return original.call(args);
+                    }
+                    // A metatable on either side multiplies every
+                    // copied element by its `__index`/`__newindex`
+                    // chain depth in uncounted C (measured about
+                    // 1.55 s for an admitted 1M-element move into a
+                    // 90-deep chained destination), so the range cap
+                    // is only honest for plain arrays — the sort
+                    // guard's rule. An absent destination is the
+                    // source, already checked.
+                    for side in [args.first(), args.get(4)] {
+                        if let Some(mlua::Value::Table(table)) = side {
+                            check_plain_array(table, "move")?;
+                        }
+                    }
+                    if let (Some(first), Some(last)) = (
+                        args.get(1).and_then(|v| coercible_integer(lua, v)),
+                        args.get(2).and_then(|v| coercible_integer(lua, v)),
+                    ) && last - first + 1 > MAX_MOVE_RANGE
+                    {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "move refused: range exceeds the sandbox budget ({MAX_MOVE_RANGE} elements); move fewer elements"
+                        )));
+                    }
+                    original.call(args)
+                },
+            )
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        table_tbl
+            .set(name, wrapper)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Refuse a metatable-bearing table at a table-library C-loop
+/// door, as an ordinary Lua error the plugin can `pcall`-catch
+/// and fall back from. The estimate/budget at each such door is
+/// only honest for a plain array: `__len` can lie about (or
+/// statefully change) the length insert/remove shift over, and
+/// an `__index`/`__newindex` table chain multiplies every
+/// element access by the chain depth in C that executes no Lua
+/// instructions for the hook to count.
+fn check_plain_array(table: &mlua::Table, door: &str) -> mlua::Result<()> {
+    if table.metatable().is_some() {
+        return Err(mlua::Error::RuntimeError(format!(
+            "{door} refused: the array has a metatable; use a plain array"
+        )));
+    }
     Ok(())
 }
 
@@ -976,7 +1051,7 @@ impl LuaRuntime {
             install_pattern_guards(&lua, &state)?;
             install_sort_guard(&lua, &state)?;
             install_deadline_guards(&lua, &state)?;
-            install_move_guard(&lua, &state)?;
+            install_table_guards(&lua, &state)?;
 
             // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
             // `__index` to these globals, so every plugin resolves

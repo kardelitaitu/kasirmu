@@ -3620,3 +3620,108 @@ fn sandbox_refuses_os_date_with_huge_directive_count() {
     );
     assert!(legit.is_ok(), "legitimate os.date use must work: {legit:?}");
 }
+
+/// The table-library C loops must refuse metatable-bearing
+/// tables, the same honesty rule `table.sort` already follows.
+/// `table.insert`/`remove` shift element by element in C over a
+/// length taken from `__len`: a lying `__len` of 20M made one
+/// insert (and one remove) run about 0.6 s in a single
+/// uninterruptible call, scaling linearly to tens of seconds at
+/// the `INT_MAX` length cap, past both the 250 ms hook budget
+/// and the 2 s load budget — the `table.move` unbounded-range
+/// shape through a door the move guard does not cover, since
+/// insert/remove only carried the deadline check. The other
+/// doors multiply instead of inventing length: a 90-deep
+/// `__index`/`__newindex` table chain (Lua allows 100) makes
+/// every element access in `table.move`/`unpack`/`concat` and
+/// every replacement lookup in `string.gsub` traverse the whole
+/// chain in C, executing no Lua instructions — measured about
+/// 1.55 s for an admitted 1M-element move into a chained
+/// destination, 178 ms unpacking 100k chained nils, and 263 ms
+/// for a `gsub` over a 200k subject with a chained replacement
+/// table (the pattern budget admits subjects near 2M, so about
+/// 2.6 s). A stateful `__len` can also answer the guard and the
+/// real call differently, so no measured length is honest for a
+/// metatable table; refusing is the only bounded shape. Plain
+/// arrays are bounded by the memory cap (insert/remove/concat),
+/// the stack cap (unpack), the range cap (move), and the
+/// pattern budget (gsub), and stay unaffected. Sizes here are
+/// far over any defensible budget yet finish in well under a
+/// second each pre-fix (bounded Red).
+#[test]
+fn sandbox_refuses_metatable_tables_at_table_loop_doors() {
+    for (name, code) in [
+        (
+            "table.insert __len lie",
+            "local t = setmetatable({}, {__len = function() return 5000000 end}) \
+             table.insert(t, 1, 0)",
+        ),
+        (
+            "table.remove __len lie",
+            "local t = setmetatable({}, {__len = function() return 5000000 end}) \
+             table.remove(t, 1)",
+        ),
+        (
+            "table.move chained destination",
+            "local dest = {} \
+             for i = 1, 90 do dest = setmetatable({}, {__newindex = dest}) end \
+             table.move({}, 1, 100000, 1, dest)",
+        ),
+        (
+            "table.move chained source",
+            "local src = {} \
+             for i = 1, 90 do src = setmetatable({}, {__index = src}) end \
+             table.move(src, 1, 100000, 1, {})",
+        ),
+        (
+            "table.unpack chained source",
+            "local t = {} \
+             for i = 1, 90 do t = setmetatable({}, {__index = t}) end \
+             local a = {table.unpack(t, 1, 100000)}",
+        ),
+        (
+            "table.concat metatable array",
+            "local t = setmetatable({'a', 'b'}, {__index = {}}) \
+             local s = table.concat(t)",
+        ),
+        (
+            "string.gsub chained replacement table",
+            "local repl = {a = 'b'} \
+             for i = 1, 90 do repl = setmetatable({}, {__index = repl}) end \
+             local s = string.rep('a', 200000) \
+             local out = string.gsub(s, 'a', repl)",
+        ),
+    ] {
+        let lua = runtime();
+        let started = std::time::Instant::now();
+        let result = lua.load_str(code);
+        let err = result.expect_err(&format!("{name} must refuse"));
+        assert!(
+            err.to_string().contains("metatable"),
+            "{name} refusal must name the metatable, got: {err}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{name} refusal must be prompt, took {:?}",
+            started.elapsed()
+        );
+    }
+    // The refusal is an ordinary catchable Lua error, and plain
+    // arrays (including a plain gsub replacement table) keep
+    // working at every door.
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {2, 3} table.insert(t, 1, 1) \
+         assert(table.remove(t, 1) == 1) \
+         assert(table.concat(t, '-') == '2-3') \
+         local u1, u2 = table.unpack(t) assert(u1 == 2 and u2 == 3) \
+         local v = {} table.move(t, 1, 2, 1, v) assert(v[2] == 3) \
+         assert(string.gsub('aaa', 'a', {a = 'b'}) == 'bbb') \
+         local ok = pcall(table.insert, setmetatable({}, {}), 1) \
+         assert(ok == false)",
+    );
+    assert!(
+        result.is_ok(),
+        "plain-array table doors must keep working: {result:?}"
+    );
+}
