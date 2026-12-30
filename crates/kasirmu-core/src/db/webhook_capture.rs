@@ -306,6 +306,15 @@ fn capture_in_tx(
 /// state. Once every prior row has fanned out (a delivery row
 /// exists), capture inserts a fresh event — a fanned-out body is
 /// byte-identical on every attempt and is never rewritten.
+///
+/// One exception to latest-body-wins: `data.changed_fields`
+/// unions across coalesced captures (first-seen order, deduped).
+/// One UI product save spans three transactions (update, tax
+/// rates, attributes) with disjoint field sets; replacing the
+/// list would drop the earlier transactions' fields from the
+/// only event a receiver sees, so the coalesced event names
+/// every field the save touched. Scalar state (version, qty)
+/// still latest-wins.
 fn capture_repeatable_in_tx(
     tx: &rusqlite::Transaction<'_>,
     event_type: &str,
@@ -314,18 +323,20 @@ fn capture_repeatable_in_tx(
     data: serde_json::Value,
 ) -> Result<(), CoreError> {
     let occurred_at = now_rfc3339_millis();
-    let existing: Option<String> = tx
+    let existing: Option<(String, String)> = tx
         .query_row(
-            "SELECT e.id FROM webhook_events e \
+            "SELECT e.id, e.body FROM webhook_events e \
              WHERE e.type = ?1 AND e.entity_id = ?2 \
              AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d \
                              WHERE d.event_id = e.id) \
              ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1",
             params![event_type, entity_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    if let Some(event_id) = existing {
+    if let Some((event_id, old_body)) = existing {
+        let mut data = data;
+        union_changed_fields(&old_body, &mut data);
         let body = envelope_body(
             &event_id,
             event_type,
@@ -358,6 +369,30 @@ fn capture_repeatable_in_tx(
         params![event_id, event_type, entity_id, store_id, occurred_at, body],
     )?;
     Ok(())
+}
+
+/// Union the coalesced-away body's `data.changed_fields` into the
+/// new capture's list, first-seen order, deduped. A body without
+/// the list (stock events) or an unparseable stored body leaves
+/// the new list untouched — capture must not fail a mutation over
+/// a field-name merge.
+fn union_changed_fields(old_body: &str, data: &mut serde_json::Value) {
+    let Ok(old) = serde_json::from_str::<serde_json::Value>(old_body) else {
+        return;
+    };
+    let (Some(old_fields), Some(new_fields)) = (
+        old["data"]["changed_fields"].as_array(),
+        data["changed_fields"].as_array_mut(),
+    ) else {
+        return;
+    };
+    let mut merged = old_fields.clone();
+    for field in new_fields.iter() {
+        if !merged.contains(field) {
+            merged.push(field.clone());
+        }
+    }
+    *new_fields = merged;
 }
 
 fn now_rfc3339_millis() -> String {

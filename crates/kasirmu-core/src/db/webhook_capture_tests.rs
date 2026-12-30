@@ -756,9 +756,21 @@ fn capture_product_updated_deleted_and_empty_diff_noop() {
     );
     let updated_id = rows[0].0.clone();
 
-    // Repeat capture coalesces pre-fan-out, same id, latest fields.
+    // Repeat capture coalesces pre-fan-out, same id, latest version,
+    // and the UNION of changed_fields: one UI save spans three
+    // transactions with disjoint field sets, so latest-wins would
+    // silently drop the first transaction's fields from the only
+    // event a receiver sees. Overlap dedupes, first-seen order.
     let tx = conn.transaction().unwrap();
-    capture_product_in_tx(&tx, "SKU-1", "prod-1", 5, &["image_hash"], false).unwrap();
+    capture_product_in_tx(
+        &tx,
+        "SKU-1",
+        "prod-1",
+        5,
+        &["price_minor", "image_hash"],
+        false,
+    )
+    .unwrap();
     tx.commit().unwrap();
     let rows = event_rows(&conn);
     assert_eq!(rows.len(), 1);
@@ -767,7 +779,7 @@ fn capture_product_updated_deleted_and_empty_diff_noop() {
     assert_eq!(body["data"]["version"], 5);
     assert_eq!(
         body["data"]["changed_fields"],
-        serde_json::json!(["image_hash"])
+        serde_json::json!(["name", "price_minor", "image_hash"])
     );
 
     // Delete is its own type, self-contained, changed_fields empty
