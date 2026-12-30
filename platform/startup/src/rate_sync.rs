@@ -361,6 +361,23 @@ impl RateSyncDaemon {
             }
         };
 
+        // A non-2xx answer is a failed fetch, whatever its body holds:
+        // a 500 from a caching layer can serve a stale rates-shaped
+        // body, and the no-redirect client surfaces a 3xx with its
+        // body intact. Parsing either as rates would overwrite good
+        // stored rates and clear the recorded error, reporting a healthy
+        // sync that never happened. Refuse before parsing.
+        if !resp.status().is_success() {
+            let err_msg = format!("HTTP request failed: status {}", resp.status());
+            tracing::error!(error = ?err_msg, "rate sync fetch refused");
+            let mut s = daemon_status.write().await;
+            s.last_sync_at =
+                Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            s.last_error = Some(err_msg);
+            s.rates_updated = 0;
+            return;
+        }
+
         let parsed: FrankfurterResponse = match resp.json().await {
             Ok(p) => p,
             Err(e) => {

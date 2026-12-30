@@ -697,3 +697,83 @@ fn rate_client_builder_is_hardened_and_fails_closed() {
         "a builder failure must fail closed, never fall back to a plain client"
     );
 }
+
+// ── Non-2xx responses must never store rates or report success ────────
+//
+// `run_tick` fed `resp.json()` straight into storage without ever
+// looking at the HTTP status. Any non-2xx answer whose body happens to
+// parse as a Frankfurter payload — a 500 from a caching layer serving
+// a stale body, a 301 the no-redirect client surfaces with a body —
+// overwrote good stored rates and cleared `last_error`, so the cycle
+// reported a healthy sync that never happened.
+
+/// Seed one known-good stored rate the bad fetch must not overwrite.
+fn seed_good_eur_rate(db: &DbConnection) {
+    let conn = db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO exchange_rates \
+         (id, from_currency, to_currency, rate_millionths, source, effective_date) \
+         VALUES ('seed-good-eur', 'USD', 'EUR', 900000, 'manual', '2026-06-29')",
+        [],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn enabled_tick_refuses_a_500_response_with_a_valid_shaped_body() {
+    let db = enabled_tick_db();
+    seed_good_eur_rate(&db);
+    let (base_url, server) = stub_api(
+        "500 Internal Server Error",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"EUR":0.5}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_sync_at.is_some());
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("500"),
+        "expected the HTTP status in the error, got: {error}"
+    );
+    drop(s);
+    assert_eq!(
+        stored_rates(&db),
+        vec![(
+            "USD".into(),
+            "EUR".into(),
+            900_000,
+            "manual".into(),
+            "2026-06-29".into()
+        )],
+        "a 500 body must not overwrite the good stored rate"
+    );
+}
+
+#[tokio::test]
+async fn enabled_tick_refuses_a_301_response_with_a_valid_shaped_body() {
+    // The production client is Policy::none(), so a redirect answer
+    // reaches run_tick as a 3xx response; its body is not a rates
+    // payload from the fixed endpoint and must not be stored.
+    let db = enabled_tick_db();
+    seed_good_eur_rate(&db);
+    let (base_url, server) = stub_api(
+        "301 Moved Permanently",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"EUR":0.5}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("301"),
+        "expected the HTTP status in the error, got: {error}"
+    );
+    drop(s);
+    assert_eq!(stored_rates(&db).len(), 1, "only the seeded rate may exist");
+    assert_eq!(stored_rates(&db)[0].2, 900_000);
+}
