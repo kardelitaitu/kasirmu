@@ -290,9 +290,9 @@ fn absent_contact_stays_absent_after_create() {
     );
 }
 
-/// Each timestamp is stamped independently: a supplied created_at survives
-/// an empty updated_at (and vice versa) instead of being overwritten by the
-/// insert-time stamp.
+/// A supplied timestamp survives an empty twin (and vice versa) instead of
+/// being overwritten by the insert-time stamp; the empty side mirrors the
+/// supplied instant so the stored pair is never inverted.
 #[test]
 fn create_stamps_only_the_empty_timestamp() {
     let conn = fresh();
@@ -305,10 +305,7 @@ fn create_stamps_only_the_empty_timestamp() {
     tx.commit().unwrap();
     let loaded = repo.get_customer("cust-created-only").unwrap().unwrap();
     assert_eq!(loaded.created_at, "2024-03-04T05:06:07.000Z");
-    assert!(
-        !loaded.updated_at.is_empty(),
-        "empty updated_at must be stamped"
-    );
+    assert_eq!(loaded.updated_at, loaded.created_at);
 
     let mut updated_only = make_customer("cust-updated-only", "UpdatedOnly");
     updated_only.updated_at = "2024-09-10T11:12:13.000Z".into();
@@ -317,10 +314,7 @@ fn create_stamps_only_the_empty_timestamp() {
     tx.commit().unwrap();
     let loaded = repo.get_customer("cust-updated-only").unwrap().unwrap();
     assert_eq!(loaded.updated_at, "2024-09-10T11:12:13.000Z");
-    assert!(
-        !loaded.created_at.is_empty(),
-        "empty created_at must be stamped"
-    );
+    assert_eq!(loaded.created_at, loaded.updated_at);
 }
 
 /// A database failure on lookup surfaces as an error, never as "no such
@@ -770,4 +764,36 @@ fn create_canonicalises_supplied_stamps_and_refuses_inverted_pair() {
     );
     drop(tx);
     assert!(repo.get_customer("cust-stamp-inverted").unwrap().is_none());
+}
+
+/// One-sided stamps must not plant an inverted pair: stamping the absent
+/// side at insert time puts `created_at` (now) after a supplied past
+/// `updated_at`, and `updated_at` (now) before a supplied future
+/// `created_at` — exactly the incoherence the supplied-pair check refuses.
+/// The absent side inherits the supplied instant instead, so a restore
+/// carrying one stamp stays coherent and does not fabricate a fresh
+/// modification time that could win last-writer-wins over real edits.
+#[test]
+fn create_one_sided_stamp_mirrors_supplied_instant() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let mut updated_only = make_customer("cust-one-updated", "UpdatedOnly");
+    updated_only.updated_at = "2024-09-10T11:12:13.000Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &updated_only).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-one-updated").unwrap().unwrap();
+    assert_eq!(loaded.updated_at, "2024-09-10T11:12:13.000Z");
+    assert_eq!(loaded.created_at, loaded.updated_at);
+
+    let mut created_only = make_customer("cust-one-created", "CreatedOnly");
+    created_only.created_at = "2999-01-02T03:04:05+07:00".into();
+    created_only.updated_at = "   ".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &created_only).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-one-created").unwrap().unwrap();
+    assert_eq!(loaded.created_at, "2999-01-01T20:04:05.000Z");
+    assert_eq!(loaded.updated_at, loaded.created_at);
 }

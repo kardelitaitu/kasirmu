@@ -146,23 +146,29 @@ impl<'a> CrmRepository<'a> {
         // an offset or non-millisecond spelling stored verbatim would break
         // the lexicographic ordering downstream readers rely on (the sync
         // settings twin normalises for exactly this reason). Empty or
-        // whitespace-only means absent and is stamped at insert. A supplied
-        // pair whose updated instant precedes its created instant is
-        // incoherent and refuses rather than planting an inverted record.
+        // whitespace-only means absent. A supplied pair whose updated
+        // instant precedes its created instant is incoherent and refuses
+        // rather than planting an inverted record. A one-sided stamp
+        // mirrors onto the absent side instead of stamping it at insert:
+        // insert-time stamping inverts the pair whenever the supplied
+        // updated instant is in the past or the supplied created instant
+        // is in the future, and fabricates a fresh modification time a
+        // restore never claimed. Only a pair with neither stamp supplied
+        // is stamped at insert.
         let resolve_stamp = |field: &'static str,
                              raw: &str|
          -> Result<
-            (String, Option<chrono::DateTime<chrono::Utc>>),
+            Option<(String, chrono::DateTime<chrono::Utc>)>,
             CrmError,
         > {
             if raw.trim().is_empty() {
-                Ok((now.clone(), None))
+                Ok(None)
             } else if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
                 let instant = parsed.with_timezone(&chrono::Utc);
-                Ok((
+                Ok(Some((
                     instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    Some(instant),
-                ))
+                    instant,
+                )))
             } else {
                 Err(CrmError::validation(
                     field,
@@ -173,19 +179,25 @@ impl<'a> CrmRepository<'a> {
                 ))
             }
         };
-        let (created_at, created_instant) = resolve_stamp("created_at", &customer.created_at)?;
-        let (updated_at, updated_instant) = resolve_stamp("updated_at", &customer.updated_at)?;
-        if let (Some(created), Some(updated)) = (created_instant, updated_instant) {
-            if updated < created {
-                return Err(CrmError::validation(
-                    "updated_at",
-                    format!(
-                        "customer {} carries updated_at {updated_at} before created_at {created_at}",
-                        customer.id
-                    ),
-                ));
+        let supplied_created = resolve_stamp("created_at", &customer.created_at)?;
+        let supplied_updated = resolve_stamp("updated_at", &customer.updated_at)?;
+        let (created_at, updated_at) = match (supplied_created, supplied_updated) {
+            (Some((created_at, created)), Some((updated_at, updated))) => {
+                if updated < created {
+                    return Err(CrmError::validation(
+                        "updated_at",
+                        format!(
+                            "customer {} carries updated_at {updated_at} before created_at {created_at}",
+                            customer.id
+                        ),
+                    ));
+                }
+                (created_at, updated_at)
             }
-        }
+            (Some((created_at, _)), None) => (created_at.clone(), created_at),
+            (None, Some((updated_at, _))) => (updated_at.clone(), updated_at),
+            (None, None) => (now.clone(), now),
+        };
         // The transaction is a property of the connection, not this handle: a
         // store over the same transaction writes inside it. We build the store
         // from the passed `tx` so the statement is namespace-checked in exactly
