@@ -1,5 +1,7 @@
 use super::*;
-use foundation::identity::trimmed_identity;
+use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
+use kasirmu_bridge::ctx::EventSink;
+use std::sync::Arc;
 
 #[test]
 fn external_bind_without_operator_psk_falls_back_to_loopback() {
