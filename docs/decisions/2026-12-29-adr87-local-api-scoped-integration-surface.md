@@ -88,7 +88,7 @@ this decision:
 
 - **Write auth has four tiers, not two.** Public mint; admin-router routes behind
   `require_admin_middleware`; protected routes with an in-handler operator gate
-  (`require_admin_write`, `crates/kasirmu-api/src/routes/tokens.rs:166`) requiring the
+  (`require_admin_write`, `crates/kasirmu-api/src/routes/tokens.rs:203`) requiring the
   `X-Admin-Key` header; and protected JWT-only routes (sales create/status, images, topology)
   with no permission check. On the local mount the admin key **is** the per-install signing
   secret (`crates/kasirmu-local-api/src/lib.rs:664`), so a script that wants to adjust stock
@@ -96,13 +96,13 @@ this decision:
   factor would be decorative; it must replace it on grantable routes.
 - **The read presets match almost no routes.** `dashboard` and `audit` carry
   `reports:view` / `analytics:view` / `audit:view`
-  (`crates/kasirmu-api/src/read_tiers.rs:158-161`), none of which gates a GET route today.
+  (`DASHBOARD_PRESET` / `AUDIT_PRESET`, `crates/kasirmu-api/src/read_tiers.rs:418-426`), none of which gates a GET route today.
   There is no sales list, no refunds list, no stock snapshot, and no daily summary, so an
   accounting integration cannot sync incrementally at all.
 - **Refunds are invisible to sales sync.** Refunds live in a separate table and do not bump
   the sale's `updated_at` or change its status, so a sales-only feed understates refunds.
 - **There is no local-only scope.** The OpenAPI split knows `SCOPE_BOTH` and `SCOPE_CLOUD`
-  (`crates/kasirmu-api/src/spec/mod.rs:27-29`) and nothing else; the same router mounts in
+  (`SCOPE_BOTH` / `SCOPE_CLOUD`, `crates/kasirmu-api/src/spec/mod.rs:42-44`) and nothing else; the same router mounts in
   cloud (Postgres) and local (SQLite). Any endpoint whose query is SQLite-only and
   tenant-unscoped — the existing daily-revenue and payment-breakdown report queries are both —
   cannot be served on the cloud mount without leaking across tenants.

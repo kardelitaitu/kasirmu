@@ -202,23 +202,35 @@ subset when it is wired):
 > hand-maintained copy of a generated contract; it drifts in one direction only, and
 > silently, because nothing fails when a route is merely undocumented.
 
-Cloud-only additions (not part of the `kasirmu-api` crate):
+Cloud-only additions (not part of the `kasirmu-api` crate; merged by the cloud
+server, §2.3) — all 19 operations, one row each, grouped by the
+`x-auth-class` the census in `crates/kasirmu-api/src/spec/auth.rs` stamps on
+them: 8 `tenant-bearer` (any valid tenant JWT, no permission keys checked,
+legacy tokens accepted even for writes), 3 `provider-signature` (provider
+signature only, no bearer token and no admin key), 4 `admin-key`, and
+4 `public`:
 
-| Method | Path | Auth | Notes |
+| Method | Path | Auth (`x-auth-class`) | Notes |
 |---|---|---|---|
-| GET | `/health`, `/api/health` | none | richer health (DB ping, sync queue depth) |
-| GET | `/metrics` | admin key (fail-closed; dev waiver does not publish it) | Prometheus text format |
-| POST | `/api/sync/push` | JWT | push offline-queue items |
-| POST | `/api/sync/pull` | JWT | pull other terminals' items (`since` cursor) |
-| GET | `/api/sync/status` | JWT | pending/conflict counts |
-| GET | `/api/sync/snapshot` | JWT | full snapshot pull (ETag/304, 15-min per-tenant cache) |
-| GET | `/api/sync/conflicts` | JWT | list sync conflicts |
-| POST | `/api/sync/conflicts/{id}/resolve` | JWT | resolve a sync conflict |
-| POST | `/api/payment/midtrans/qris` | JWT | create a Midtrans QRIS charge |
-| GET | `/api/payment/midtrans/{order_id}/status` | JWT | Midtrans charge status |
-| POST | `/api/webhooks/stripe`, `/api/webhooks/square` | HMAC signature | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
-| POST | `/api/webhooks/midtrans` | SHA-512 signature | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
-| GET/POST | `/api/webhooks` · DELETE `/api/webhooks/{id}` | admin key | **outbound** webhook endpoint registry for your scripts (§7.4) |
+| GET | `/health` | `public` | richer health (DB ping, sync queue depth) |
+| GET | `/api/health` | `public` | richer health (DB ping, sync queue depth) |
+| GET | `/api/docs` | `public` | Swagger UI (§2.3) |
+| GET | `/api/docs/scalar` | `public` | Scalar API reference (§2.3) |
+| GET | `/metrics` | `admin-key` (fail-closed; dev waiver does not publish it) | Prometheus text format |
+| GET | `/api/webhooks` | `admin-key` | **outbound** webhook endpoint registry for your scripts, secrets redacted (§7.4) |
+| POST | `/api/webhooks` | `admin-key` | register an **outbound** webhook endpoint (§7.4) |
+| DELETE | `/api/webhooks/{id}` | `admin-key` | remove an **outbound** webhook endpoint (§7.4) |
+| POST | `/api/sync/push` | `tenant-bearer` | push offline-queue items |
+| POST | `/api/sync/pull` | `tenant-bearer` | pull other terminals' items (`since` cursor) |
+| GET | `/api/sync/status` | `tenant-bearer` | pending/conflict counts |
+| GET | `/api/sync/snapshot` | `tenant-bearer` | full snapshot pull (ETag/304, 15-min per-tenant cache) |
+| GET | `/api/sync/conflicts` | `tenant-bearer` | list sync conflicts |
+| POST | `/api/sync/conflicts/{id}/resolve` | `tenant-bearer` | resolve a sync conflict |
+| POST | `/api/payment/midtrans/qris` | `tenant-bearer` | create a Midtrans QRIS charge |
+| GET | `/api/payment/midtrans/{order_id}/status` | `tenant-bearer` | Midtrans charge status |
+| POST | `/api/webhooks/stripe` | `provider-signature` (HMAC) | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
+| POST | `/api/webhooks/square` | `provider-signature` (HMAC) | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
+| POST | `/api/webhooks/midtrans` | `provider-signature` (SHA-512) | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
 
 > Refund evidence is terminal for a Stripe/Square payment, because
 > delivery order is not guaranteed and a delayed gross paid event
