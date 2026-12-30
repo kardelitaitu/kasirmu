@@ -258,6 +258,112 @@ pub fn account_balances(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// One income-statement account total for a reporting period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomeStatementRow {
+    /// Account identifier.
+    pub account_id: String,
+    /// Human-facing account code.
+    pub account_code: String,
+    /// Account display name.
+    pub account_name: String,
+    /// Revenue, cost of goods sold, or operating expense.
+    pub account_type: crate::ledger::AccountType,
+    /// Currency of the total.
+    pub currency: String,
+    /// Balance in the account's normal direction, in minor units.
+    pub balance_minor: i64,
+}
+
+/// Income-statement totals for one tenant, currency, and posting period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomeStatement {
+    /// Per-account revenue, COGS, and expense rows.
+    pub rows: Vec<IncomeStatementRow>,
+    /// Total revenue in minor units.
+    pub total_revenue_minor: i64,
+    /// Total cost of goods sold in minor units.
+    pub total_cost_of_goods_sold_minor: i64,
+    /// Total operating expenses in minor units.
+    pub total_expense_minor: i64,
+    /// Revenue less COGS and operating expenses, in minor units.
+    pub net_income_minor: i64,
+}
+
+/// Query an income statement for a half-open posted-at range.
+/// The range includes from_posted_at and excludes to_posted_at.
+pub fn income_statement(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+    from_posted_at: &str,
+    to_posted_at: &str,
+) -> Result<IncomeStatement, LedgerStoreError> {
+    let mut statement = conn.prepare(
+        "SELECT a.id, a.code, a.name, a.account_type, a.currency,
+                CASE WHEN a.account_type = 'revenue'
+                     THEN COALESCE(SUM(CASE WHEN l.direction = 'credit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
+                     ELSE COALESCE(SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
+                END
+         FROM ledger_lines l
+         JOIN ledger_journals j ON j.id = l.journal_id
+         JOIN ledger_accounts a ON a.id = l.account_id AND a.tenant_id = j.tenant_id AND a.currency = l.currency
+         WHERE j.tenant_id = ?1 AND j.currency = ?2 AND l.currency = ?2
+           AND j.posted_at >= ?3 AND j.posted_at < ?4
+           AND a.account_type IN ('revenue', 'cost_of_goods_sold', 'expense')
+         GROUP BY a.id, a.code, a.name, a.account_type, a.currency
+         ORDER BY a.code, a.id",
+    )?;
+    let rows = statement.query_map(
+        params![tenant_id, currency.trim(), from_posted_at, to_posted_at],
+        |row| {
+            let account_type: String = row.get(3)?;
+            let account_type = match account_type.as_str() {
+                "revenue" => crate::ledger::AccountType::Revenue,
+                "cost_of_goods_sold" => crate::ledger::AccountType::CostOfGoodsSold,
+                "expense" => crate::ledger::AccountType::Expense,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
+            Ok(IncomeStatementRow {
+                account_id: row.get(0)?,
+                account_code: row.get(1)?,
+                account_name: row.get(2)?,
+                account_type,
+                currency: row.get(4)?,
+                balance_minor: row.get(5)?,
+            })
+        },
+    )?;
+    let rows = rows.collect::<Result<Vec<_>, _>>()?;
+    let mut total_revenue_minor = 0_i64;
+    let mut total_cost_of_goods_sold_minor = 0_i64;
+    let mut total_expense_minor = 0_i64;
+    for row in &rows {
+        match row.account_type {
+            crate::ledger::AccountType::Revenue => {
+                total_revenue_minor = total_revenue_minor.saturating_add(row.balance_minor);
+            }
+            crate::ledger::AccountType::CostOfGoodsSold => {
+                total_cost_of_goods_sold_minor =
+                    total_cost_of_goods_sold_minor.saturating_add(row.balance_minor);
+            }
+            crate::ledger::AccountType::Expense => {
+                total_expense_minor = total_expense_minor.saturating_add(row.balance_minor);
+            }
+            _ => unreachable!("income statement query only returns income-statement accounts"),
+        }
+    }
+    Ok(IncomeStatement {
+        rows,
+        total_revenue_minor,
+        total_cost_of_goods_sold_minor,
+        total_expense_minor,
+        net_income_minor: total_revenue_minor
+            .saturating_sub(total_cost_of_goods_sold_minor)
+            .saturating_sub(total_expense_minor),
+    })
+}
+
 /// List a tenant's chart of accounts for one currency.
 /// Inactive accounts remain included so historical reports can resolve their names.
 pub fn list_accounts(

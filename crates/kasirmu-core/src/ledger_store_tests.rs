@@ -187,6 +187,109 @@ fn account_balances_use_normal_direction_and_include_zero_accounts() {
 }
 
 #[test]
+fn income_statement_scopes_period_and_computes_net_income() {
+    let conn = connection();
+    let cogs = Account {
+        id: "cogs".into(),
+        tenant_id: "tenant-1".into(),
+        code: "5000".into(),
+        name: "Cost of goods sold".into(),
+        account_type: crate::ledger::AccountType::CostOfGoodsSold,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    let expense = Account {
+        id: "rent".into(),
+        tenant_id: "tenant-1".into(),
+        code: "6000".into(),
+        name: "Rent expense".into(),
+        account_type: crate::ledger::AccountType::Expense,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    create_account(&conn, &cogs).unwrap();
+    create_account(&conn, &expense).unwrap();
+
+    let sale = journal("sale-journal", "sale-1");
+    post_journal(&conn, &sale).unwrap();
+    let mut cogs_journal = journal("cogs-journal", "cogs-1");
+    cogs_journal.lines[0].account_id = "cogs".into();
+    cogs_journal.lines[0].amount_minor = 400;
+    cogs_journal.lines[1].account_id = "cash".into();
+    cogs_journal.lines[1].amount_minor = 400;
+    post_journal(&conn, &cogs_journal).unwrap();
+    let mut expense_journal = journal("expense-journal", "expense-1");
+    expense_journal.lines[0].account_id = "rent".into();
+    expense_journal.lines[0].amount_minor = 100;
+    expense_journal.lines[1].account_id = "cash".into();
+    expense_journal.lines[1].amount_minor = 100;
+    post_journal(&conn, &expense_journal).unwrap();
+    conn.execute(
+        "UPDATE ledger_journals SET posted_at = CASE id WHEN 'sale-journal' THEN '2026-01-15T00:00:00Z' WHEN 'cogs-journal' THEN '2026-01-20T00:00:00Z' ELSE '2026-02-01T00:00:00Z' END",
+        [],
+    ).unwrap();
+
+    let statement = income_statement(
+        &conn,
+        "tenant-1",
+        "IDR",
+        "2026-01-01T00:00:00Z",
+        "2026-02-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(
+        statement.rows,
+        vec![
+            IncomeStatementRow {
+                account_id: "sales".into(),
+                account_code: "4000".into(),
+                account_name: "Sales".into(),
+                account_type: crate::ledger::AccountType::Revenue,
+                currency: "IDR".into(),
+                balance_minor: 10_000
+            },
+            IncomeStatementRow {
+                account_id: "cogs".into(),
+                account_code: "5000".into(),
+                account_name: "Cost of goods sold".into(),
+                account_type: crate::ledger::AccountType::CostOfGoodsSold,
+                currency: "IDR".into(),
+                balance_minor: 400
+            },
+        ]
+    );
+    assert_eq!(statement.total_revenue_minor, 10_000);
+    assert_eq!(statement.total_cost_of_goods_sold_minor, 400);
+    assert_eq!(statement.total_expense_minor, 0);
+    assert_eq!(statement.net_income_minor, 9_600);
+
+    let full_year = income_statement(
+        &conn,
+        "tenant-1",
+        "IDR",
+        "2026-01-01T00:00:00Z",
+        "2027-01-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(full_year.total_expense_minor, 100);
+    assert_eq!(full_year.net_income_minor, 9_500);
+    assert!(
+        income_statement(
+            &conn,
+            "tenant-2",
+            "IDR",
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z"
+        )
+        .unwrap()
+        .rows
+        .is_empty()
+    );
+}
+
+#[test]
 fn posts_header_and_lines_atomically() {
     let conn = connection();
     assert_eq!(
