@@ -1324,3 +1324,136 @@ fn signed_envelope_revision_must_match_outer_revision() {
         .expect("matching inner/outer revision must apply");
     assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
 }
+
+#[test]
+fn same_revision_different_content_is_refused_not_skipped_as_duplicate() {
+    // Invariant I4 is idempotence for the SAME revision, not silence
+    // for a divergent one: two signed envelopes can carry the same
+    // revision number with different diagrams (split-brain publish,
+    // restored cloud backup re-minting the number, producer bug).
+    // The duplicate shortcut runs before signature verification, so
+    // without a content comparison the divergent copy is reported
+    // as a successful SkippedDuplicate and the terminal keeps the
+    // stale topology forever with no error anywhere. Refuse whole
+    // instead; a byte-different but semantically identical replay
+    // (re-serialised JSON) must still skip.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config).unwrap();
+    apply_single_replicated_revision(&mut conn, &s21d_rev(2, Some(1)), &config).unwrap();
+    let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+    let setting_before = kasirmu_core::Settings::get(&conn, &setting_key)
+        .unwrap()
+        .expect("topology setting must exist");
+
+    // Divergent content at the watermark revision, validly signed.
+    let mut divergent: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 2)).unwrap();
+    divergent["nodes"][1]["name"] = json!("Register 99");
+    let mut rev = s21d_rev(2, Some(1));
+    rev.diagram = Some(divergent.to_string());
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("same revision with different content must refuse, not skip");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 2, .. }
+        ),
+        "got {err:?}"
+    );
+
+    // Divergent content at a stale revision below the watermark.
+    let mut stale: Value = serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    stale["nodes"][1]["name"] = json!("Register 98");
+    let mut rev = s21d_rev(1, None);
+    rev.diagram = Some(stale.to_string());
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("stale revision with different content must refuse, not skip");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 1, .. }
+        ),
+        "got {err:?}"
+    );
+
+    // Same diagram, different signed base_revision at the same number.
+    let mut rev = s21d_rev(2, Some(1));
+    rev.base_revision = None;
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("same revision with different base must refuse, not skip");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 2, .. }
+        ),
+        "got {err:?}"
+    );
+
+    // Refusal atomicity: watermark, live setting, and rows unchanged.
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        2
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, &setting_key)
+            .unwrap()
+            .expect("topology setting must still exist"),
+        setting_before
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 2);
+
+    // Positive controls: exact replay and re-serialised (pretty)
+    // replay of the same content still skip idempotently.
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(2, Some(1)), &config)
+        .expect("exact replay must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 2 }
+    );
+    let mut pretty = s21d_rev(2, Some(1));
+    let parsed: Value = serde_json::from_str(pretty.diagram.as_deref().unwrap()).unwrap();
+    pretty.diagram = Some(serde_json::to_string_pretty(&parsed).unwrap());
+    s21d_resign(&mut pretty);
+    let outcome = apply_single_replicated_revision(&mut conn, &pretty, &config)
+        .expect("re-serialised replay of same content must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 2 }
+    );
+
+    // Deflated stored row: the diagram is pruned, but the stored
+    // signature under the same key still proves divergence — HMAC
+    // is deterministic, so a different signature over the same
+    // tenant/org/branch/revision/base can only mean a different
+    // diagram hash. Exact replay still skips.
+    conn.execute(
+        "UPDATE topology_revisions SET diagram = NULL WHERE branch_id = 'branch-main' AND revision = 1",
+        [],
+    )
+    .unwrap();
+    let mut rev = s21d_rev(1, None);
+    rev.diagram = Some(stale.to_string());
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("divergent revision against a deflated row must refuse, not skip");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 1, .. }
+        ),
+        "got {err:?}"
+    );
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect("exact replay against a deflated row must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+}

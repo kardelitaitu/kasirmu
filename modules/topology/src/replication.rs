@@ -513,6 +513,98 @@ pub fn verify_remote_topology_revision<'a>(
 
 // ── Atomic Application ─────────────────────────────────────────────────
 
+/// Same-revision content check behind the duplicate shortcut (I4):
+/// idempotence covers a replay of the SAME revision, never silence
+/// for a divergent one. Two signed envelopes can carry one revision
+/// number with different diagrams (split-brain publish, a restored
+/// cloud backup re-minting the number, a producer bug); reporting
+/// the second as `SkippedDuplicate` keeps the stale topology on
+/// this terminal forever with a success report and no error
+/// anywhere. Refuse whole when divergence is provable from the
+/// stored row:
+///
+/// - stored and incoming diagrams both present and semantically
+///   different (parsed comparison, so a re-serialised replay of
+///   the same content still skips);
+/// - the signed `base_revision` differs (`None` and `Some(0)` are
+///   the same predecessor, matching the apply door);
+/// - the stored diagram is deflated but the stored signature
+///   under the same `key_id` differs from the incoming one: HMAC
+///   is deterministic, so with tenant/org/branch/revision/base
+///   already equal a different signature can only mean a
+///   different diagram hash. A different `key_id` proves nothing
+///   (key rotation re-signs identical content), so it skips.
+///
+/// No stored row, an absent incoming diagram, or unsigned stored
+/// metadata prove nothing and keep the idempotent skip: the
+/// shortcut changes no state either way.
+fn check_duplicate_revision_content(
+    conn: &Connection,
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    let stored: Option<(Option<String>, Option<i64>, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT diagram, base_revision, key_id, signature FROM topology_revisions
+             WHERE branch_id = ?1 AND revision = ?2",
+            params![item.branch_id, item.revision],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((stored_diagram, stored_base, stored_key_id, stored_signature)) = stored else {
+        return Ok(());
+    };
+
+    let conflict = |reason: &str| TopologyReplicationError::InvalidTopology {
+        revision: item.revision,
+        reason: format!(
+            "revision {} already applied with different content: {reason}",
+            item.revision
+        ),
+    };
+
+    if stored_base.unwrap_or(0) != item.base_revision.unwrap_or(0) {
+        return Err(conflict("base_revision differs from the applied row"));
+    }
+
+    match (&stored_diagram, &item.diagram) {
+        (Some(stored), Some(incoming)) => {
+            if stored != incoming {
+                let same_content = match (
+                    serde_json::from_str::<Value>(stored),
+                    serde_json::from_str::<Value>(incoming),
+                ) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                };
+                if !same_content {
+                    return Err(conflict("diagram differs from the applied row"));
+                }
+            }
+        }
+        (None, Some(_)) => {
+            // Deflated row: fall back to the deterministic-signature
+            // proof, only when every other canonical field is known
+            // equal (raw base included) and the key is the same.
+            let same_key = matches!(
+                (&stored_key_id, &item.key_id),
+                (Some(a), Some(b)) if !a.is_empty() && a == b
+            );
+            if same_key
+                && stored_base == item.base_revision
+                && let (Some(stored_sig), Some(incoming_sig)) = (&stored_signature, &item.signature)
+                && !stored_sig.is_empty()
+                && stored_sig != incoming_sig
+            {
+                return Err(conflict(
+                    "signature differs from the applied (deflated) row under the same key",
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Apply a single verified remote revision within an atomic SQLite transaction (I2 & T3).
 pub fn apply_single_replicated_revision(
     conn: &mut Connection,
@@ -529,6 +621,9 @@ pub fn apply_single_replicated_revision(
     // 1. Monotonic ordering and idempotency check (I4 & T5)
     let incoming_rev = item.revision as u64;
     if incoming_rev <= local_watermark {
+        // Idempotence is for the same content: a divergent envelope
+        // at an applied number refuses instead of skipping silently.
+        check_duplicate_revision_content(conn, item)?;
         return Ok(RevisionApplyOutcome::SkippedDuplicate {
             revision: incoming_rev,
         });
