@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 825,
+   "lines": 829,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2696,7 +2696,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented jeda key kuota lan langganan option owner pause penjualan phase plan quota read refund retur row ruling sale scope scoped shipped sideload sideloading sinkronisasi status store subscription sync table tier todo toko topology v1 v2 v3",
+   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented jeda key kuota landed langganan option owner pause penjualan phase plan quota read refund retur row ruling sale scope scoped shipped sideload sideloading sinkronisasi status store subscription sync table tier todo toko topology v1 v2 v3",
    "audited": "2026-12-08"
   },
   {
@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1613,
+   "lines": 1621,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answer any app attempt audit auth back below bind body both bound cannot capture carries cashier certificate changed check class client closed contract crates created credential cursor data days default delivery document door enable enabled entity envelope error event every exactly exchange expired fails fields fingerprint full gated grantable host http identity images install invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name naming needs never nothing openapi operations operator opname panel payment pem pembayaran penjualan permissions ping plan poll port pos post produk push put rates receiver reference refund refused register reports required retry retur returns revision revoked route router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tenant tls toko topology type unknown updated v1 v7 view writes",
+   "keywords": "above address against amplop answer any app attempt audit auth back below bind body both bound cannot capture carries cashier certificate changed check class client closed contract crates created credential cursor data days default delivery document door empty enable enabled entity envelope error event every exactly exchange expired fails fields fingerprint full gated grantable host http identity images install invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name naming needs never nothing openapi operations operator opname order panel payment pem pembayaran penjualan permissions ping plan poll port pos post produk push put rates receiver reference refund refused register reports required retry retur returns revision revoked route router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tenant toko topology type updated v1 v7 view writes",
    "audited": "2026-12-09"
   },
   {

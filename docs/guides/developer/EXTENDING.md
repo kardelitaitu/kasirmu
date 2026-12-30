@@ -212,6 +212,10 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 | POST | `/api/sync/pull` | JWT | pull other terminals' items (`since` cursor) |
 | GET | `/api/sync/status` | JWT | pending/conflict counts |
 | GET | `/api/sync/snapshot` | JWT | full snapshot pull (ETag/304, 15-min per-tenant cache) |
+| GET | `/api/sync/conflicts` | JWT | list sync conflicts |
+| POST | `/api/sync/conflicts/{id}/resolve` | JWT | resolve a sync conflict |
+| POST | `/api/payment/midtrans/qris` | JWT | create a Midtrans QRIS charge |
+| GET | `/api/payment/midtrans/{order_id}/status` | JWT | Midtrans charge status |
 | POST | `/api/webhooks/stripe`, `/api/webhooks/square` | HMAC signature | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
 | POST | `/api/webhooks/midtrans` | SHA-512 signature | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
 | GET/POST | `/api/webhooks` · DELETE `/api/webhooks/{id}` | admin key | **outbound** webhook endpoint registry for your scripts (§7.4) |
@@ -668,6 +672,10 @@ and `DELETE /api/webhooks/{id}`.
 **Events fire when terminals sync** (the push path), so they reflect
 register activity — including offline work that syncs later. Sales
 created directly through the REST API on cloud do not (v1 limitation).
+Fan-out attempts every matching endpoint independently: one failed enqueue
+does not starve the rest, and the failures are reported together after the
+loop. A stored endpoint whose URL or signing secret is blank is refused at
+delivery planning rather than signed with an empty key.
 
 **Delivery contract**: `POST` JSON
 

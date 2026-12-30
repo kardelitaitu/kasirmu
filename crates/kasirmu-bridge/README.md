@@ -23,6 +23,7 @@ shell, and the two shells share one implementation instead of two.
 |---|---|
 | `ctx::BridgeCtx` | A per-call bundle of borrows from the shell's `AppState`: global DB, store manager, session map, cache, kernel, terminal id, resolved media root, plus the shared session/scope/authz helpers. |
 | `error::BridgeError` | The Tauri-free mirror of the shell's `AppError`. Each shim converts it back variant-for-variant, so the wire shape stays identical. |
+| `browser::pairing_qr_url_ok` | The single pairing-QR gate both shells delegate to (ADR #56): https on a `kasir.mu`/`ozpos.my.id` host, path `/pair`, the session code as sole query value; the platform opener itself stays in the shells. |
 | One module per command domain | `products`, `categories`, `product_variants`, `products_images`, `avatars`, `tax`, `fiscal`, `regional`, `currency`, `pos`, `inventory`, `kds*`, `edc`, `gift_cards`, `hardware`, `payables`, `receivables`, `staff`, `auth`, `customers`, `loyalty`, `settings`, `sync`, `topology`, `license`, `subscription` and more. |
 
 Wave A (catalog, fiscal, money modules) is landed. Later waves are being

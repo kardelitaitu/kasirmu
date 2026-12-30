@@ -61,7 +61,7 @@ Business code never imports a specific driver — only traits via `DriverRegistr
 | `SerialReceiptPrinter` | `drivers/serial_printer.rs` | Real — `serialport` write; covers RS-232, USB-serial and Bluetooth SPP alike |
 | `BtReceiptPrinter` | `drivers/bt_printer.rs` | **Alias** of `SerialReceiptPrinter`, not a second driver — SPP presents as a serial port |
 | `BtAndroidPrinter` | `drivers/bt_android_printer.rs` | Real — ESC/POS over an Android `BluetoothSocket`; **Android only**, `cfg`-excluded elsewhere because the OS hands apps no `/dev/rfcomm*` |
-| `TcpReceiptPrinter` | `drivers/tcp_printer.rs` | Real — `tokio::net::TcpStream` to port 9100 |
+| `TcpReceiptPrinter` | `drivers/tcp_printer.rs` | Real — `tokio::net::TcpStream` to port 9100; a cached stream the peer already closed is detected before writing and reconnected from byte zero rather than reporting a silently discarded receipt as printed (a close still in flight remains undetectable); per-chunk write timeout 10 s, flush 5 s |
 | `CashDrawer` | `drivers/drawer.rs` | Real — serial pulse, plus `PrinterKickCashDrawer` which kicks through a printer |
 | `SerialCustomerDisplay` | `drivers/serial_display.rs` | Real — serial ESC/POS display commands |
 | `HidWeightScale` | `drivers/scale.rs` | **Stub** — `read_weight` always returns `NotFound`; the vid/pid fields are placeholders (`_vendor_id`) |

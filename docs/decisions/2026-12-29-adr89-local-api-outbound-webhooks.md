@@ -24,6 +24,10 @@ independent of both local-API listener toggles — it drains on boot, then
 polls every 15 seconds; capture has no notify seam into the shell, so
 delivery latency after a sale is poll-bound, and a stock install delivers
 captured events.
+v1.1 stock/product events (`stock.changed`, `stock.low`, `product.updated`,
+`product.deleted`, section 9) have landed, with the end-to-end delivery pair
+in `crates/kasirmu-local-api/src/e2e_adr89_tests.rs`; the disabled-interval
+ledger is stripped from database copies with the rest of the registry.
 Capture runs inside the money mutation's transaction, so a capture failure other than
 the exactly-once conflict rolls the sale/void/refund back with it. The one default that is commercial
 rather than technical — tier gating and endpoint caps in D9 — remains flagged as vetoable
