@@ -1361,3 +1361,64 @@ fn a_kds_bump_is_absorbed_when_the_transition_is_illegal_or_the_line_is_foreign(
         .expect("read the line");
     assert_eq!(status, "served", "both refusals left the line alone");
 }
+
+#[test]
+fn a_kds_bump_the_store_cannot_write_is_reported_as_a_failure() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status)
+         VALUES ('s-1', 1000, 'USD', 1, 'completed');
+         INSERT INTO kds_orders (id, sale_id, status, received_at)
+         VALUES ('o-1', 's-1', 'pending', '2026-12-30T00:00:00Z');
+         INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, item_status)
+         VALUES ('l-1', 'o-1', 'SKU-1', 'Nasi Goreng', 1, 'pending');
+         CREATE TRIGGER refuse_line_bump BEFORE UPDATE ON kds_line_items
+         BEGIN SELECT RAISE(ABORT, 'write blocked for the test'); END;",
+    )
+    .expect("seed a pending line behind a blocking trigger");
+
+    // pending -> preparing is a LEGAL move, so nothing is absorbed as a stale
+    // replay; the refusal this time comes from the store's own write, and a
+    // write failure must be reported rather than swallowed.
+    let bump = kasirmu_lan::KdsLineItemBumped {
+        kds_order_id: "o-1".to_string(),
+        sale_id: "s-1".to_string(),
+        line_item_id: "l-1".to_string(),
+        stations: Vec::new(),
+        to_status: "preparing".to_string(),
+        bumped_by: Some("peer".to_string()),
+        occurred_at: "2026-12-30T00:00:01Z".to_string(),
+    };
+    assert_eq!(
+        super::apply_uplink_kds_event(&conn, &kasirmu_lan::KdsSyncEvent::LineItemBumped(bump)),
+        super::KdsStoreOutcome::ApplyFailed,
+        "a write the store refuses is a failure, not a stale replay"
+    );
+}
+
+#[test]
+fn a_kds_bump_for_an_unknown_line_is_refused_before_any_write() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status)
+         VALUES ('s-1', 1000, 'USD', 1, 'completed');
+         INSERT INTO kds_orders (id, sale_id, status, received_at)
+         VALUES ('o-1', 's-1', 'pending', '2026-12-30T00:00:00Z');",
+    )
+    .expect("seed a ticket with no lines");
+
+    let bump = kasirmu_lan::KdsLineItemBumped {
+        kds_order_id: "o-1".to_string(),
+        sale_id: "s-1".to_string(),
+        line_item_id: "no-such-line".to_string(),
+        stations: Vec::new(),
+        to_status: "preparing".to_string(),
+        bumped_by: None,
+        occurred_at: "2026-12-30T00:00:01Z".to_string(),
+    };
+    assert_eq!(
+        super::apply_uplink_kds_event(&conn, &kasirmu_lan::KdsSyncEvent::LineItemBumped(bump)),
+        super::KdsStoreOutcome::NotApplied,
+        "a bump naming a line the ticket does not have moves nothing"
+    );
+}
