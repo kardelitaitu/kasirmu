@@ -30,6 +30,8 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// Returns the store's [`CoreError`] when the tax-assignment batch
 /// read fails; a failed read must not degrade into empty
 /// `tax_rate_ids`, or checkout would price the items untaxed.
+/// Also refuses a product whose price currency is not a valid
+/// code rather than relabelling the price (see [`product_dto`]).
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -39,15 +41,14 @@ pub fn map_products_to_dtos(
         .map(|pwd| pwd.product.sku.to_string())
         .collect();
     let tax_rates_by_sku = store.get_product_tax_rates_batch(&skus)?;
-    let dtos: Vec<ProductDto> = products
+    products
         .into_iter()
         .map(|pwd| {
             let sku = pwd.product.sku.to_string();
             let tax_rate_ids = tax_rates_by_sku.get(&sku).cloned().unwrap_or_default();
             product_dto(pwd, tax_rate_ids)
         })
-        .collect();
-    Ok(dtos)
+        .collect()
 }
 
 /// Map one optional `ProductWithDetails` to an optional
@@ -56,7 +57,8 @@ pub fn map_products_to_dtos(
 /// # Errors
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
-/// fails (see [`map_products_to_dtos`]).
+/// fails (see [`map_products_to_dtos`]), and refuses an invalid
+/// price currency the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -65,17 +67,36 @@ pub fn map_pwd_to_dto(
         Some(ref p) => store.get_product_tax_rates(p.product.sku.as_str())?,
         None => vec![],
     };
-    Ok(pwd.map(|pwd| product_dto(pwd, tax_rate_ids)))
+    pwd.map(|pwd| product_dto(pwd, tax_rate_ids)).transpose()
 }
 
 /// Build the wire DTO for one product with pre-resolved tax-rate
 /// assignment ids.
-fn product_dto(pwd: ProductWithDetails, tax_rate_ids: Vec<String>) -> ProductDto {
+///
+/// # Errors
+///
+/// Refuses with [`CoreError::Validation`] naming `currency` when
+/// the price currency bytes are not a valid currency code. The
+/// store read path parses currency fail-closed, so this shape
+/// arrives only through a caller-constructed
+/// `ProductWithDetails`; the previous `unwrap_or("USD")` silently
+/// relabelled such a price as USD, which misprices the product in
+/// whatever currency it actually carried
+/// (INVENTORY-DTO-CURRENCY-FALLBACK-01).
+fn product_dto(
+    pwd: ProductWithDetails,
+    tax_rate_ids: Vec<String>,
+) -> Result<ProductDto, CoreError> {
     let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
-        .unwrap_or("USD")
-        .to_owned();
+        .ok()
+        .and_then(|code| code.parse::<foundation::Currency>().ok())
+        .map(|currency| currency.to_string())
+        .ok_or_else(|| CoreError::Validation {
+            field: "currency",
+            message: "product price currency is not a valid currency code".to_string(),
+        })?;
     let in_stock = pwd.is_in_stock();
-    ProductDto {
+    Ok(ProductDto {
         id: pwd.product.id.clone(),
         sku: pwd.product.sku.to_string(),
         name: pwd.product.name,
@@ -110,7 +131,7 @@ fn product_dto(pwd: ProductWithDetails, tax_rate_ids: Vec<String>) -> ProductDto
                 })
                 .collect(),
         ),
-    }
+    })
 }
 
 #[cfg(test)]

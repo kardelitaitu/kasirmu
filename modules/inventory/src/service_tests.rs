@@ -49,3 +49,29 @@ fn get_product_returns_correct_price() {
 // their columns were planned-schema and their tests would come later. Measured 2026-09-29:
 // they had no caller anywhere, so they were removed from service.rs instead -- unreachable
 // code cannot be covered, and it was holding this crate below its coverage floor.
+
+/// Mutation pin (2026-12-30, Coding Agent #3): swallowing the
+/// repository error into `Ok(None)` survived because the service
+/// tests only exercised success and genuine absence. A refused
+/// lookup (blank id) and a corrupt row must propagate as errors,
+/// never read as "product does not exist".
+#[test]
+fn get_product_propagates_repository_refusals() {
+    let conn = fresh();
+    seed_product(&conn, "p-3", "SKU-3", "Widget", 100);
+    let err = InventoryService::get_product(&conn, "  ")
+        .expect_err("a blank id must refuse through the service too");
+    assert!(
+        matches!(&err, crate::error::InventoryError::Validation { field, .. } if *field == "id"),
+        "the refusal must name the id field, got: {err:?}"
+    );
+
+    conn.execute("UPDATE products SET currency = 'US' WHERE id = 'p-3'", [])
+        .unwrap();
+    let err = InventoryService::get_product(&conn, "p-3")
+        .expect_err("a corrupt currency must refuse through the service too");
+    assert!(
+        matches!(&err, crate::error::InventoryError::Validation { field, .. } if *field == "currency"),
+        "the refusal must name the currency field, got: {err:?}"
+    );
+}

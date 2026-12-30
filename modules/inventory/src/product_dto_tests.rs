@@ -234,3 +234,60 @@ fn map_products_to_dtos_preserves_order_currency_activity_supplier_and_untracked
     assert_eq!(single.default_supplier_id.as_deref(), Some("sup-9"));
     assert_eq!(single.stock_qty, None);
 }
+
+/// Mutation pins (2026-12-30, Coding Agent #3): a negative stock
+/// quantity survived clamping to zero (hiding a stock deficit the
+/// operator must see), and `created_at` survived reading
+/// `updated_at` because every fixture set the two equal. Seed a
+/// distinct `updated_at`, force a negative quantity, and assert
+/// both fields verbatim.
+#[test]
+fn map_pwd_to_dto_preserves_negative_stock_and_created_at() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute(
+        "UPDATE products SET updated_at = '2025-06-07T08:09:10.000Z' WHERE id = 'p1'",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.stock_qty = Some(-3);
+    let dto = map_pwd_to_dto(&store, Some(pwd)).unwrap().unwrap();
+    assert_eq!(
+        dto.stock_qty,
+        Some(-3),
+        "a stock deficit must not clamp to zero"
+    );
+    assert!(!dto.in_stock);
+    assert_eq!(dto.created_at, "2025-01-01T00:00:00.000Z");
+}
+
+/// INVENTORY-DTO-CURRENCY-FALLBACK-01: a non-UTF-8 currency code
+/// must refuse, never silently relabel the price as USD (or any
+/// other currency). The store path parses currency fail-closed, so
+/// this shape arrives only through a caller-constructed
+/// `ProductWithDetails` — the mapper's public input — which is
+/// exactly why the fallback must not invent a currency.
+#[test]
+fn map_dto_refuses_a_non_utf8_currency_instead_of_relabelling_it() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.price.currency = foundation::Currency([0xff, 0xfe, 0xfd]);
+
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a non-UTF-8 currency must refuse, not read as USD");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "the refusal must be a typed Validation naming currency, got: {err:?}"
+    );
+
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse the same shape");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "the batch refusal must name currency, got: {err:?}"
+    );
+}
