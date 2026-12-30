@@ -176,7 +176,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `release-bridge-tests` — Release-profile bridge tests | `release-bridge-test` (dev-ci.yml) | Required | — |
 | `architecture-boundaries` — Architecture boundaries | `static-gates` (dev-ci.yml) | Required | `check.sh` (architecture boundaries; architecture boundaries self-test) |
 | `db-script-self-tests` — DB script self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (db backup script self-test; db restore script self-test) |
-| `root-policy` — Root policy (P8) | `static-gates` (dev-ci.yml) | Required | `check.sh` (root policy; root policy self-test) |
+| `root-policy` — Root policy (P8) | `static-gates` (dev-ci.yml) | Required | `check.sh` (root policy; root policy self-test). `verify-root-policy.py` accepts exactly no argument (grade) or `--self-test` alone; any other argument — including a mistyped `--self-tset` or `--self-test` with extras — refuses with exit 2 before grading, so a typo can never report a clean verdict for a self-test that never ran |
 | `component-docs` — Component docs (every workspace member has a README) | `static-gates` (dev-ci.yml) | Required | `check.sh` (component docs; component docs self-test; codebase map freshness) |
 | `docs-budget` — Docs budget (B1 line cap, B3 record retention) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs budget; docs budget self-test) |
 | `mojibake-scan` — Mojibake scan (double-encoded UTF-8, repo-wide) | `static-gates` (dev-ci.yml) | Required | `check.sh` (mojibake scan; mojibake scan self-test) |
