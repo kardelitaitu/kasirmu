@@ -127,14 +127,16 @@ fn expected_format(minor: i64, exp: u32) -> String {
 /// exactly, over the full `i64` domain: the tighter of the per-refund
 /// pro-rata share plus one tolerance unit and the cumulative remainder
 /// `booked + 1 - prior_claimed`, with a negative booked value
-/// conserving against zero and a non-positive `sold_qty` floored to 1
+/// conserving against zero, a negative `prior_claimed` conserving
+/// like zero prior claims (it must never expand the cumulative arm
+/// above `booked + 1`), and a non-positive `sold_qty` floored to 1
 /// (defensive; callers gate quantities, the ceiling must still never
 /// mint). Also: neither arm may be exceeded, and the ceiling never
 /// rises as prior claims grow.
 fn assert_refund_ceiling(booked: i64, sold_qty: i64, refund_qty: i64, prior_claimed: i64) {
     let per_refund =
         (i128::from(booked) * i128::from(refund_qty) / i128::from(sold_qty.max(1))).max(0) + 1;
-    let cumulative = i128::from(booked.max(0)) + 1 - i128::from(prior_claimed);
+    let cumulative = i128::from(booked.max(0)) + 1 - i128::from(prior_claimed.max(0));
     let ceiling = refund_line_claim_ceiling(booked, sold_qty, refund_qty, prior_claimed);
     assert_eq!(
         ceiling,
