@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 19910,
+   "lines": 19932,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16848,7 +16848,8 @@
     "Round 420 — 2026-12-30 · seed the precondition, and two PSK arms fall",
     "Round 421 — 2026-12-30 · foreign ciphertext reaches the arm that says \"unreadable\"",
     "Round 422 — 2026-12-30 · a flake repaired mid-pair, and the floor to 88.5",
-    "Round 423 — 2026-12-30 · providers that lived inside the handshake get names"
+    "Round 423 — 2026-12-30 · providers that lived inside the handshake get names",
+    "Round 424 — 2026-12-30 · a pair at 90.74 %; the floor to 88.7"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },

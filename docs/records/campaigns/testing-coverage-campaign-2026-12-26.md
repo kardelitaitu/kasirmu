@@ -19907,3 +19907,25 @@ wiring changed.
 **Measured with the witnessed pair** (test count and covered both move): 104 tests / 878 of 966 →
 **106 tests / 902 of 975**. +24 covered lines, denominator +9 from the two new function bodies.
 `setup_lan.rs` is now 92.6 % under this filter, up from 79.4 % when the round-401 extraction began.
+
+## Round 424 — 2026-12-30 · a pair at 90.74 %; the floor to 88.7
+
+Rounds 422-423 carried the crate up (the flake repair plus the two named LAN providers). Re-measured:
+
+| run | covered / total | % | tests |
+|---|---|---|---|
+| A | 10961 / 12080 | 90.74 | 1101 passed / 1 skipped |
+| B | 10962 / 12080 | 90.75 | 1101 passed / 1 skipped |
+
+Denominators identical at 12080 over 87 files; **one file differs by one line** (`setup_cloud.rs` 41 vs 42,
+the attestation coroutine). The spread is back down to a single line, from thirteen at round 422 — so
+the extractions that moved logic into spawned tasks did not make the probe noisier overall.
+
+**Ratchet**: `kasirmu-app` 88.5 → **88.7**, from the lower run (90.74 − 2.0 = 88.74, truncated). The
+block records the measurement, the differing file and the observation that the floor followed the
+*lower* reading.
+
+**Where the crate stands.** `kasirmu-app` has gone 63.0 % → 90.7 % across this campaign's command
+slices, and the remaining statement-dark lines are almost entirely the concrete `AppHandle<Wry>` wall:
+`AppState::new`'s constructor body, `app_setup::configure`, `app_builder::run`, and the enabled-LAN boot
+path. Every one of those needs the boot-order split (seam 3) that changes how the app starts.
