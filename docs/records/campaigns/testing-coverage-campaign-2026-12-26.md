@@ -19138,3 +19138,18 @@ The split is not cosmetic and the code says so: `Store` borrows the guard and is
 Measured on a same-filter pair (`-- 'setup_daemons'`): `setup_daemons.rs` **152/257 = 59.1% -> 179/260 = 68.8%** (+27 lines).
 
 **Fixture note:** `memos.duration` is CHECK-constrained to `('12h','24h','3d','7d','30d')` — a `'custom'` row is refused at INSERT with `extended_code 275`, which is the same class of trap this campaign keeps hitting: the schema knows more about valid rows than the test author does.
+### Round 398 — the audit-retention rule, lifted out of the 900 s loop (2026-12-30)
+
+The audit retention daemon sweeps expired `audit_log` rows against the install's **tier**, and the rule that matters is inverted fail-closed: no valid subscription row, no sweep — because deleting audit evidence under a tier you cannot prove would be the dangerous default. That decision lived inside a loop that first waits 900 s, so nothing could check it.
+
+Two small functions now carry it (`62b3c181b`): `audit_retention_tier_for(conn)` resolves the tier from a connection, and `audit_sweep_with_tier(conn, tier, now)` sweeps one connection with an already-resolved tier. The loop keeps resolving **once per tick** and reusing it across the global DB and every open store, which is the behaviour the comment always claimed.
+
+**Three cases** (module 21 -> 24):
+
+* a database with no subscription row answers `None` — fail-closed, nothing swept;
+* a provisioned baseline resolves the tier and sweeps an empty `audit_log` to `Ok(0)`;
+* a dropped `audit_log` table answers `Err`, so the daemon reports and keeps ticking instead of dying.
+
+Measured on a same-filter pair (`-- 'setup_daemons'`): `setup_daemons.rs` **179/260 = 68.8% -> 193/272 = 71.0%** (+14 lines).
+
+Together with round 397's memo seam, `setup_daemons.rs` has gone from 59.1% to 71.0% in two rounds by the same move: name the phase, hand it the connection, and test the rule instead of the timer.
