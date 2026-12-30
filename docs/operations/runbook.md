@@ -1616,7 +1616,7 @@ The request is a file beside the live database:
   candidate whose bytes changed since the restore was prepared, is
   refused rather than promoted. The mobile boot path verifies the
   same pin since `1851df0bb`, so an unpinned request is refused on
-  both shells. `confirmed_store_name` is compared **exactly as written**, never trimmed (a store name may carry surrounding whitespace; reproduce it byte-for-byte or the candidate is refused at every boot); blank means none recorded and skips the check.
+  both shells. `confirmed_store_name` is compared **exactly as written**, never trimmed (a store name may carry surrounding whitespace; reproduce it byte-for-byte or the candidate is refused at every boot); blank means none recorded and skips the check. On both shells, `verify_candidate_pin` also refuses a candidate carrying a non-empty `<candidate>-wal` sidecar: the pin hashes only the main file, so an uncheckpointed WAL could promote bytes nobody confirmed — checkpoint the candidate into the pinned file and re-prepare.
 
 ### 11.2 How a restore is requested
 
@@ -1820,8 +1820,8 @@ compose: the file §10 protects is a legal restore candidate under §11.
 
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
-`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:309`; tablet twin
-`apps/mobile-tauri/src/recovery.rs:314`). The lock lives as long as the boot's open handle:
+`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:322`; tablet twin
+`apps/mobile-tauri/src/recovery.rs:327`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
