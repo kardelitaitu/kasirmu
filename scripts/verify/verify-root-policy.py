@@ -507,8 +507,26 @@ def _shell_ladder_body() -> int:
                   % (rc, said[-400:]), file=sys.stderr)
             return 1
         shell += 1
+
+        # rung 6 -- strict argv. An unrecognised argument must REFUSE (rc 2)
+        # before any grading: a mistyped --self-tset used to be ignored and
+        # the ordinary verdict returned instead, so a clean tree reported
+        # rc 0 for a self-test that never ran -- a green for a check nobody
+        # ran. The fixture root here is DIRTY (r285 is back), so an ignored
+        # argument cannot hide behind a clean verdict either: it would exit
+        # 1 with findings, never the rc 2 refusal naming the argument.
+        for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                         ("some-positional",), ("--self-test", "--bogus-flag")):
+            rc, said = grade(root, bad_argv)
+            if rc != 2 or "unrecognised argument" not in said or "clean" in said:
+                print("  x rung 6: unrecognised argv %r must refuse rc 2 naming "
+                      "it, before grading (rc=%r said=%r)"
+                      % (bad_argv, rc, said[-400:]), file=sys.stderr)
+                return 1
+        shell += 1
     print("LADDER OK (%d shell rungs through main(): stray verdict, empty-dir "
-          "second detector, clean roster, nested --self-test, scope refusal)" % shell)
+          "second detector, clean roster, nested --self-test, scope refusal, "
+          "strict argv)" % shell)
     return 0
 
 
@@ -530,8 +548,19 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
         except (AttributeError, ValueError):
             pass  # a wrapped or already-configured stream; carry on with what we have
 
-    if "--self-test" in (sys.argv[1:] if argv is None else argv):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["--self-test"]:
         return self_test()
+    if args:
+        # Strict argv, never ignored: this gate implements exactly one flag.
+        # Grading the tree under an unrecognised argument -- worst case a
+        # mistyped --self-tset -- returns the ordinary verdict for a check
+        # nobody ran, and on a clean tree that verdict is rc 0.
+        print(f"verify-root-policy: REFUSED -- unrecognised argument {args[0]!r}. "
+              "This gate implements no such argument.", file=sys.stderr)
+        print("  usage: python3 scripts/verify/verify-root-policy.py [--self-test]",
+              file=sys.stderr)
+        return 2
 
     root_path = ROOT if root is None else Path(root).resolve()
     if not root_path.is_dir():
