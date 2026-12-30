@@ -5,3 +5,10 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e5851dd96fe8bcdce5c0bbca818bb08e2a5560fc15d2e33e93b1892e5a5f6e5a # shrinks to a = 1603149009292134369, b = -4599873314512174845, cc = -4623498722342600964, c = Currency([85, 83, 68])
+cc 4a198d3f7a0c3c2c3ffdf6a509def167f39971dbf156c01d91fa498f465b107f # shrinks to booked = 0, sold_qty = 34, refund_qty = 1, prior = 0, prior_growth = 0
+cc d5de3e762212696836d634c7b00b13fa0cda47cd7330aae371ad9afeef86c1d3 # shrinks to minor = -1, c = Currency([75, 87, 68])
+cc da666b52f9c6945bf7bc9dc54c067019f0c26ad4893c34dc72db658050353272 # shrinks to minor = 0, pct = 100, c = Currency([85, 83, 68])
+cc cdada6eb9facec58e3327186e2c90d695cb5f81b4f42a646c8fac23c0797da48 # shrinks to minor = 0, pct = 100, c = Currency([85, 83, 68])
+cc ef33528c57d05cfbc0953d26fdce9ec8719ec8c57813a24710af3308ba483c4b # shrinks to minor = -2, pct = 0, c = Currency([85, 83, 68])
+cc ea7ed3f01fbf9b9d1b6ace402e11d7c5c8f6099945be368f0fb52291a2d57d2c # shrinks to minor = -383, pct = 18, c = Currency([85, 83, 68])
+cc 99f2e0f9419c17d1db59a724b50e476deedd40b8e7366ca20afdaf7ed81c8b17 # shrinks to minor = -161551971504508590, pct = 11, c = Currency([85, 83, 68])

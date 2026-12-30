@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc f03254d550a5bb46657d48483f930d3b8c272129fe20533b8a1bf229c8a3fa1f # shrinks to n = -9822, d = 9823
 cc 40376c087b927b98af15368ed882958a03d85e8fc02a982450948470f209b599 # shrinks to q = 0, d = 11208, r_raw = 1641456765
+cc f986cd0a56a2d04ed7e681a57e5cf533a8cb753c3b4c26ca9170419bdfc7f4eb # shrinks to q = 0, d = 3, r_raw = 1828733438
