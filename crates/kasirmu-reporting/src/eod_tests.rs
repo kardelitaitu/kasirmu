@@ -806,7 +806,7 @@ fn eod_exact_discount_receivable_hourly_and_mixed_figures() {
 
 /// Mutation pin: equal tender totals order by method name ascending,
 /// so the sheet order is a function of the data alone (the fold
-/// comes out of a BTreeMap keyed by method, then sorts by total).
+/// comes out of a `BTreeMap` keyed by method, then sorts by total).
 #[test]
 fn eod_fold_orders_equal_tender_totals_by_method_name() {
     let rows = fold_method_rows(

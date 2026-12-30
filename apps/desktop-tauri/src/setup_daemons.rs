@@ -140,9 +140,9 @@ pub(crate) fn sweep_kds_health(db_manager: &platform_core::StoreDatabaseManager)
 
 /// Spawn every background daemon this shell runs.
 ///
-/// Generic over the runtime (R: tauri::Runtime) so a test can drive the
-/// real body over tauri::test::MockRuntime: the daemons only use App::state
-/// and App::handle, both of which every runtime provides, so the concrete
+/// Generic over the runtime (`R: tauri::Runtime`) so a test can drive the
+/// real body over `tauri::test::MockRuntime`: the daemons only use `App::state`
+/// and `App::handle`, both of which every runtime provides, so the concrete
 /// Wry type was an accident of the call site rather than a requirement.
 /// Boot order and behaviour are unchanged.
 /// Phase 2 of the memo daemon: the outbound push.
@@ -176,22 +176,54 @@ async fn memo_sweep_phase_one(
 )> {
     let conn = db.lock().await;
     let store = kasirmu_core::db::Store::new(&conn);
-    match store.sweep_all_expired(now) {
-        Ok(n) if n > 0 => tracing::info!("memo expiry sweep: expired {n} memo(s)"),
+    log_memo_sweep(
+        store.sweep_all_expired(now),
+        "memo expiry sweep: expired",
+        "memo(s)",
+        "memo expiry sweep failed",
+    );
+    log_memo_sweep(
+        store.sweep_ended_to_archived(now),
+        "memo retention sweep: archived",
+        "memo(s)",
+        "memo retention sweep failed",
+    );
+    log_memo_sweep(
+        store.sweep_expired_archives(now, kasirmu_core::memo::RETENTION_WINDOW_DAYS),
+        "memo retention sweep: deleted",
+        "archived memo(s)",
+        "memo retention delete failed",
+    );
+    memo_snapshot(&store)
+}
+
+/// Log one memo sweep's outcome: a non-empty sweep is news, an empty one
+/// is not, and a failure must not pass silently. The caller passes its
+/// exact log phrases so the three sweeps stay distinguishable in the log
+/// (the retention delete's failure line names the delete, not the sweep).
+fn log_memo_sweep(
+    result: Result<usize, kasirmu_core::CoreError>,
+    done: &str,
+    unit: &str,
+    failed: &str,
+) {
+    match result {
+        Ok(n) if n > 0 => tracing::info!("{done} {n} {unit}"),
         Ok(_) => {}
-        Err(e) => tracing::warn!(error = %e, "memo expiry sweep failed"),
+        Err(e) => tracing::warn!(error = %e, "{failed}"),
     }
-    match store.sweep_ended_to_archived(now) {
-        Ok(n) if n > 0 => tracing::info!("memo retention sweep: archived {n} memo(s)"),
-        Ok(_) => {}
-        Err(e) => tracing::warn!(error = %e, "memo retention sweep failed"),
-    }
-    match store.sweep_expired_archives(now, kasirmu_core::memo::RETENTION_WINDOW_DAYS) {
-        Ok(n) if n > 0 => tracing::info!("memo retention sweep: deleted {n} archived memo(s)"),
-        Ok(_) => {}
-        Err(e) => tracing::warn!(error = %e, "memo retention delete failed"),
-    }
-    match kasirmu_core::sync_client::SyncConfig::from_settings(&store) {
+}
+
+/// The outbound memo snapshot, when sync is configured: no config (or an
+/// unreadable one) means nothing to push, and a failed snapshot collect
+/// is logged rather than pushed as an empty batch.
+fn memo_snapshot(
+    store: &kasirmu_core::db::Store<'_>,
+) -> Option<(
+    kasirmu_core::sync_client::SyncConfig,
+    Vec<kasirmu_core::sync_client::MemoPushRow>,
+)> {
+    match kasirmu_core::sync_client::SyncConfig::from_settings(store) {
         Ok(Some(config)) => match store.collect_memo_sync_snapshot() {
             Ok(snapshot) => Some((config, snapshot)),
             Err(e) => {
@@ -609,7 +641,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
 /// `apps/mobile-tauri/src/audit_retention.rs` (0f61a9581); keep
 /// the two decisions identical.
 /// Resolve the retention tier from a connection, the same fail-closed rule
-/// audit_retention_tier owns: no valid subscription row, no sweep.
+/// `audit_retention_tier` owns: no valid subscription row, no sweep.
 pub(crate) fn audit_retention_tier_for(
     conn: &rusqlite::Connection,
 ) -> Option<kasirmu_core::SubscriptionTier> {

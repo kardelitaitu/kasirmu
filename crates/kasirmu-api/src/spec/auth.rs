@@ -427,7 +427,7 @@ fn classify_non_map(method: &str, path: &str, mount: MountSurface) -> Option<Aut
 /// READ_KEY_MAP / WRITE_KEY_MAP / the census above — documenting a
 /// route without stating its auth is exactly the drift ADR-87 D6
 /// forbids. The cloud server calls this over its cloud-only paths
-/// (MountSurface::Cloud) before merging them, so a new cloud route
+/// (`MountSurface::Cloud`) before merging them, so a new cloud route
 /// without a census entry fails the same way.
 pub fn annotate_auth(paths: &mut Value, mount: MountSurface) {
     let Some(items) = paths.as_object_mut() else {

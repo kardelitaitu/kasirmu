@@ -3170,6 +3170,42 @@ fn complete_sale_with_resolved_shortfalls_rejects_negative_line_qty() {
     }
 }
 
+/// Same class as the negative-qty refusals above, one field over: the
+/// settlement doors insert the sale row directly and never pass through
+/// `validate_sale_money`, so a hand-built sale with a positive qty/total
+/// but a negative subtotal (or line total / tax) used to settle and store
+/// the negative amount verbatim, poisoning every report that sums it.
+/// `create_sale` and the cloud materializer refuse this shape; the
+/// settlement choke point (`validate_sale_charges`) must too.
+#[test]
+fn complete_sale_deduction_rejects_negative_subtotal_with_positive_qty() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "COFFEE", 10);
+
+    let mut sale = make_single_line_sale("COFFEE", 2, 350);
+    sale.subtotal = price(-700);
+    let result = s.complete_sale_deduction(&sale, None, &tender(700), "cashier-1", None);
+
+    match result {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(
+                field, "subtotal",
+                "expected field 'subtotal', got '{field}'"
+            );
+            assert!(
+                message.contains("must be non-negative"),
+                "expected a non-negative-subtotal message, got: {message}"
+            );
+        }
+        other => panic!("negative subtotal must not complete the sale, got: {other:?}"),
+    }
+    assert!(
+        s.get_sale(&sale.id).unwrap().is_none(),
+        "a refused sale must not reach the ledger"
+    );
+}
+
 // ── complete_sale_with_resolved_shortfalls (ADR-19 §6b) ─────
 
 /// Resolution with sufficient stock at an alternative location success.

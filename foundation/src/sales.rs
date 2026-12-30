@@ -512,6 +512,15 @@ pub struct SalesByHourRow {
 
 /// Validate the non-negative money/qty class guarded by MONEY-06/MONEY-07
 /// (shared by kasirmu-core's `create_sale` and `create_sale_in_tx` doors).
+///
+/// Only the quantity rule lives here. Every amount sign (header, line,
+/// tender, surcharge) is checked by `validate_sale_charges` below, which
+/// this function calls last and every settlement door calls directly.
+/// The amount signs used to be checked here as well, and that second copy
+/// is exactly how the settlement doors drifted: they insert the sale row
+/// directly, never pass through this function, and so settled a sale with
+/// a positive qty/total but a negative subtotal or line total verbatim
+/// (measured 2026-12-30) while this door refused the same shape.
 pub fn validate_sale_money(sale: &Sale) -> Result<(), ValidationError> {
     for line in &sale.lines {
         if line.qty <= 0 {
@@ -520,58 +529,8 @@ pub fn validate_sale_money(sale: &Sale) -> Result<(), ValidationError> {
                 message: format!("sale line quantity must be positive, got {}", line.qty),
             });
         }
-        if line.line_total.minor_units < 0 {
-            return Err(ValidationError {
-                field: "line_total",
-                message: format!(
-                    "sale line total must be non-negative, got {}",
-                    line.line_total.minor_units
-                ),
-            });
-        }
-        if line.tax_amount.minor_units < 0 {
-            return Err(ValidationError {
-                field: "tax_amount",
-                message: format!(
-                    "sale line tax must be non-negative, got {}",
-                    line.tax_amount.minor_units
-                ),
-            });
-        }
     }
-    if sale.total.minor_units < 0 {
-        return Err(ValidationError {
-            field: "total",
-            message: format!(
-                "sale total must be non-negative, got {}",
-                sale.total.minor_units
-            ),
-        });
-    }
-    if sale.subtotal.minor_units < 0 {
-        return Err(ValidationError {
-            field: "subtotal",
-            message: format!(
-                "sale subtotal must be non-negative, got {}",
-                sale.subtotal.minor_units
-            ),
-        });
-    }
-    if sale.tax_total.minor_units < 0 {
-        return Err(ValidationError {
-            field: "tax_total",
-            message: format!(
-                "sale tax total must be non-negative, got {}",
-                sale.tax_total.minor_units
-            ),
-        });
-    }
-    // TENDER-NEGATIVE-01: the tender sign is checked by `validate_sale_charges`
-    // below, which this function calls last and every settlement door calls
-    // directly. It used to be checked here as well; two copies of one rule is how
-    // the settlement doors drifted away from it in the first place.
-    validate_sale_charges(sale)?;
-    Ok(())
+    validate_sale_charges(sale)
 }
 
 /// NEGATIVE-CHARGE-UNDERCHARGE-01: the surcharge fields are ADDED to the sale
@@ -585,7 +544,14 @@ pub fn validate_sale_money(sale: &Sale) -> Result<(), ValidationError> {
 ///
 /// Shared by every settlement door: the legacy deduction door and the
 /// shortfall-resolution door insert the sale row directly and never pass
-/// through `validate_sale_money`, so each calls this at its entry.
+/// through `validate_sale_money`, so each calls this at its entry. That is
+/// why the whole amount-sign class lives here and not only in
+/// `validate_sale_money`: a negative total/subtotal/tax/line amount is a
+/// ledger row no till could produce, whichever door it arrives through,
+/// and the cloud materializer already refuses the same shape. (A negative
+/// total alone was also refused late by the payment-coverage check, as a
+/// `payments` overage; the header/line amounts beside a positive total
+/// were not refused at all.)
 pub fn validate_sale_charges(sale: &Sale) -> Result<(), ValidationError> {
     // MONEY-BOUNDS: sane upper ceiling on every amount a crafted sale can
     // carry in (IPC/sync/import). Sign checks alone accepted i64::MAX,
@@ -607,9 +573,25 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), ValidationError> {
             })
         }
     };
+    // Amount signs, header first: a negative-qty hand-built sale carries
+    // negative totals too, and the settlement doors run this before their
+    // per-line quantity loop, so the refusal names the total.
+    let non_negative = |field: &'static str, label: &str, minor: i64| {
+        if minor < 0 {
+            Err(ValidationError {
+                field,
+                message: format!("{label} must be non-negative, got {minor}"),
+            })
+        } else {
+            Ok(())
+        }
+    };
     over("total", sale.total.minor_units)?;
+    non_negative("total", "sale total", sale.total.minor_units)?;
     over("subtotal", sale.subtotal.minor_units)?;
+    non_negative("subtotal", "sale subtotal", sale.subtotal.minor_units)?;
     over("tax_total", sale.tax_total.minor_units)?;
+    non_negative("tax_total", "sale tax total", sale.tax_total.minor_units)?;
     over("tip_minor", sale.tip_minor)?;
     over("service_charge_minor", sale.service_charge_minor)?;
     if let Some(tendered) = sale.tendered_minor {
@@ -617,6 +599,10 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), ValidationError> {
     }
     if let Some(base_total) = sale.base_total_minor {
         over("base_total_minor", base_total)?;
+        // The conversion check below tolerates one minor unit of rounding,
+        // so a base total of -1 beside a zero total would pass it; the sign
+        // is not rounding.
+        non_negative("base_total_minor", "base total", base_total)?;
     }
     for line in &sale.lines {
         // A negative unit price under a positive line_total is not a
@@ -631,7 +617,9 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), ValidationError> {
         }
         over("unit_price", unit_price)?;
         over("line_total", line.line_total.minor_units)?;
+        non_negative("line_total", "sale line total", line.line_total.minor_units)?;
         over("tax_amount", line.tax_amount.minor_units)?;
+        non_negative("tax_amount", "sale line tax", line.tax_amount.minor_units)?;
     }
     if sale.tip_minor < 0 {
         return Err(ValidationError {

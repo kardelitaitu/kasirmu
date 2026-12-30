@@ -196,6 +196,11 @@ impl<'a> SalesRepository<'a> {
     /// can name precisely, instead of a stored lie or a raw FK failure
     /// after the header INSERT has already landed in the transaction.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
+        // The money/qty sign-and-ceiling class, shared with every other
+        // sale door rather than restated: coherence alone (parts agreeing
+        // with each other) let a negative total land verbatim.
+        foundation::sales::validate_sale_money(sale)
+            .map_err(|e| SalesError::validation(e.field, e.message))?;
         if sale.line_count != i64::try_from(sale.lines.len()).unwrap_or(-1) {
             return Err(SalesError::validation(
                 "line_count",

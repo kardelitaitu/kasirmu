@@ -1834,7 +1834,7 @@ fn menu_engineering_keeps_a_zero_volume_row_with_nonzero_net_margin() {
     );
 }
 
-/// Mutation pins: revenue ties break on sku, then product_id, then
+/// Mutation pins: revenue ties break on `sku`, then `product_id`, then
 /// currency — each key in turn, so equal-revenue rows for one sku
 /// (reused sku, two currencies) still print in data order.
 #[test]

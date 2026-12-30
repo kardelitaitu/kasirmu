@@ -694,7 +694,7 @@ fn permission_serde_spelling_is_the_canonical_name() {
 
 /// The declaration caps refuse one PAST the cap (pinned above); the
 /// boundary itself is legitimate for every capped list, including
-/// required_permissions. A cap tightened by one must not silently
+/// `required_permissions`. A cap tightened by one must not silently
 /// refuse a manifest the documented limits allow.
 #[test]
 fn manifest_declarations_at_exact_caps_are_accepted() {

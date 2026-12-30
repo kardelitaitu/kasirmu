@@ -482,34 +482,50 @@ fn collect_table_states(
 ) -> Vec<kasirmu_core::Table> {
     let mut all_tables = Vec::new();
     for store_id in db_manager.open_store_ids() {
-        let conn = match db_manager.open_store(&store_id) {
-            Ok(conn) => conn,
-            Err(e) => {
-                tracing::warn!(store_id, error = ?e, "table discovery: store db unavailable; serving the other stores");
-                continue;
-            }
-        };
-        let db = match conn.lock() {
-            Ok(db) => db,
-            Err(_) => {
-                tracing::warn!(
-                    store_id,
-                    "table discovery: store db lock poisoned; serving the other stores"
-                );
-                continue;
-            }
-        };
-        let store = kasirmu_core::db::Store::new(&db);
-        match store.list_tables(None) {
-            Ok(tables) => all_tables.extend(tables),
-            Err(e) => {
-                tracing::warn!(store_id, error = %e, "table discovery: listing tables failed; serving the other stores");
-            }
+        all_tables.extend(store_table_states(db_manager, &store_id));
+    }
+    retain_unambiguous_tables(&mut all_tables);
+    all_tables
+}
+
+/// One store's tables for [`collect_table_states`]: a store that cannot
+/// be opened, locked or listed contributes none, with the reason logged
+/// (see the caller's doc for why silence here served a partial floor
+/// plan).
+fn store_table_states(
+    db_manager: &platform_core::StoreDatabaseManager,
+    store_id: &str,
+) -> Vec<kasirmu_core::Table> {
+    let conn = match db_manager.open_store(store_id) {
+        Ok(conn) => conn,
+        Err(e) => {
+            tracing::warn!(store_id, error = ?e, "table discovery: store db unavailable; serving the other stores");
+            return Vec::new();
+        }
+    };
+    let Ok(db) = conn.lock() else {
+        tracing::warn!(
+            store_id,
+            "table discovery: store db lock poisoned; serving the other stores"
+        );
+        return Vec::new();
+    };
+    let store = kasirmu_core::db::Store::new(&db);
+    match store.list_tables(None) {
+        Ok(tables) => tables,
+        Err(e) => {
+            tracing::warn!(store_id, error = %e, "table discovery: listing tables failed; serving the other stores");
+            Vec::new()
         }
     }
+}
+
+/// Drop every copy of a table id claimed by more than one store (see
+/// [`collect_table_states`]).
+fn retain_unambiguous_tables(all_tables: &mut Vec<kasirmu_core::Table>) {
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut duplicated: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for table in &all_tables {
+    for table in all_tables.iter() {
         if !seen.insert(table.id.as_str()) {
             duplicated.insert(table.id.clone());
         }
@@ -521,7 +537,6 @@ fn collect_table_states(
         );
         all_tables.retain(|table| !duplicated.contains(table.id.as_str()));
     }
-    all_tables
 }
 
 /// Whether an uplink frame's peer re-broadcast must wait for its

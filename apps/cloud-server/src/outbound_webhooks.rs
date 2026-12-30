@@ -536,7 +536,7 @@ pub struct AcceptedItem<'a> {
 /// endpoint lookup into the push fast/fallback paths; not worth
 /// the coupling until delivery proves loss-sensitive. Within the
 /// fan-out each (item, endpoint) enqueue is independent: one
-/// failure does not starve the rest (see fanout_inner).
+/// failure does not starve the rest (see `fanout_inner`).
 ///
 /// Returns the number of outbox entries enqueued.
 pub async fn fanout(

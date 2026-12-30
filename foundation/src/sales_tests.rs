@@ -535,6 +535,41 @@ fn validate_sale_charges_refuses_amounts_over_the_money_ceiling() {
 }
 
 #[test]
+fn validate_sale_charges_refuses_negative_header_and_line_money() {
+    // The settlement doors call only this validator, so the sign class
+    // `validate_sale_money` guards on the create doors must refuse here
+    // too — header amounts first, so a negative-qty sale (whose totals are
+    // negative as well) is refused naming the total.
+    let mut sale = valid_sale();
+    sale.total.minor_units = -1;
+    sale.lines[0].line_total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "total");
+
+    let mut sale = valid_sale();
+    sale.subtotal.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "subtotal");
+
+    let mut sale = valid_sale();
+    sale.tax_total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "tax_total");
+
+    let mut sale = valid_sale();
+    sale.lines[0].line_total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "line_total");
+
+    let mut sale = valid_sale();
+    sale.lines[0].tax_amount.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "tax_amount");
+
+    let mut sale = valid_sale();
+    sale.base_total_minor = Some(-1);
+    assert_eq!(
+        refusal_field(validate_sale_charges(&sale)),
+        "base_total_minor"
+    );
+}
+
+#[test]
 fn validate_sale_charges_refuses_negative_unit_price_but_allows_zero() {
     let mut sale = valid_sale();
     sale.lines[0].unit_price.minor_units = -100;

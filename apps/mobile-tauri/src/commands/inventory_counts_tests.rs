@@ -43,7 +43,7 @@ const SHIM_SKU: &str = "COUNT-SHIM-1";
 /// A second product, because a count holds at most one line per SKU.
 const SHIM_SKU_2: &str = "COUNT-SHIM-2";
 
-async fn counts_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+fn counts_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     let dir = tempdir();
     let conn = migrations::fresh_db();
     kasirmu_core::migrations::seed_provisioned_baseline(&conn);
@@ -156,7 +156,7 @@ fn line_args_for(
 
 #[tokio::test]
 async fn the_count_doors_create_read_list_and_edit_lines() {
-    let (app, _dir) = counts_state().await;
+    let (app, _dir) = counts_state();
     let state = app.state::<crate::state::AppState>();
     let token = SHIM_TOKEN.to_string();
 
@@ -239,7 +239,7 @@ async fn the_count_doors_create_read_list_and_edit_lines() {
 
 #[tokio::test]
 async fn the_local_status_door_refuses_a_no_op_draft_transition() {
-    let (app, _dir) = counts_state().await;
+    let (app, _dir) = counts_state();
     let state = app.state::<crate::state::AppState>();
     let token = SHIM_TOKEN.to_string();
 
@@ -322,7 +322,7 @@ async fn the_local_status_door_refuses_a_no_op_draft_transition() {
 
 #[tokio::test]
 async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
-    let (app, _dir) = counts_state().await;
+    let (app, _dir) = counts_state();
     let state = app.state::<crate::state::AppState>();
     let token = SHIM_TOKEN.to_string();
 
@@ -407,7 +407,7 @@ async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
 
 #[tokio::test]
 async fn every_count_door_refuses_a_session_without_the_grant() {
-    let (app, _dir) = counts_state().await;
+    let (app, _dir) = counts_state();
     let state = app.state::<crate::state::AppState>();
     let viewer = VIEWER_TOKEN.to_string();
 

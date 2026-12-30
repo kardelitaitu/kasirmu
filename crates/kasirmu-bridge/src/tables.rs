@@ -270,18 +270,15 @@ pub async fn publish_table_sync(ctx: &BridgeCtx<'_>, table: &Table) {
 
 /// Resolve the human label for this terminal (falling back to `"terminal"`).
 async fn local_terminal_label(ctx: &BridgeCtx<'_>) -> String {
-    ctx.terminal_id
-        .lock()
-        .await
-        .clone()
+    // Normalise the cached identity like the LAN daemon and tablet lease
+    // doors: the cache can hold a legacy provisioning row verbatim, and
+    // the lease tracker (like every peer) refuses blank/padded identity.
+    foundation::identity::trimmed_identity(ctx.terminal_id.lock().await.clone())
         .unwrap_or_else(|| "terminal".to_string())
 }
 
 async fn local_terminal_id(ctx: &BridgeCtx<'_>) -> String {
-    ctx.terminal_id
-        .lock()
-        .await
-        .clone()
+    foundation::identity::trimmed_identity(ctx.terminal_id.lock().await.clone())
         .unwrap_or_else(|| "local-terminal".to_string())
 }
 

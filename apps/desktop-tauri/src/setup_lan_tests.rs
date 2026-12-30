@@ -1576,7 +1576,7 @@ fn a_claim_is_announced_only_in_the_producer_identity_shape() {
         ),
         (
             "tbl-7".to_string(),
-            "".to_string(),
+            String::new(),
             "2026-12-30T03:00:00.000Z",
         ),
         ("tbl-7".to_string(), "term-b".to_string(), "not-a-stamp"),
