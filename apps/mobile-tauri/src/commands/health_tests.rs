@@ -162,6 +162,54 @@ async fn resolve_device_id_caches_in_app_state() {
     assert_eq!(cached.as_deref(), Some(resolved.as_str()));
 }
 
+#[tokio::test]
+async fn resolve_device_id_repairs_a_padded_cached_identity() {
+    // Every other cache consumer (table leases, LAN dial, stock stamps)
+    // normalises the cached terminal identity; the health door returned
+    // it verbatim, so get_device_id could name a padded terminal the
+    // lease tracker refuses and the next boot reads back trimmed --
+    // one tablet, two bindings. The trimmed spelling is returned and
+    // written back so raw cache readers agree.
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let state = crate::state::AppState::for_test_with_conn(conn);
+    *state.terminal_id.lock().await = Some("  tablet-01  ".to_string());
+
+    assert_eq!(resolve_device_id(&state).await.unwrap(), "tablet-01");
+    assert_eq!(
+        state.terminal_id.lock().await.as_deref(),
+        Some("tablet-01"),
+        "the cache itself must be repaired, not just the answer"
+    );
+}
+
+#[tokio::test]
+async fn resolve_device_id_never_returns_a_blank_or_garbled_cached_identity() {
+    // Boot seeding trims but keeps internal control characters, and a
+    // blank cache read as a hit: either spelling returned verbatim is
+    // an identity every such tablet shares or the lease tracker
+    // refuses, and the strict persistent resolve (which repairs or
+    // mints) never ran. A cache that names no terminal must fall
+    // through to that resolve and be overwritten by its answer.
+    for garbled in ["", "   ", "tablet\u{1}-01"] {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+        let state = crate::state::AppState::for_test_with_conn(conn);
+        *state.terminal_id.lock().await = Some(garbled.to_string());
+
+        let resolved = resolve_device_id(&state).await.unwrap();
+        assert!(
+            !resolved.trim().is_empty() && !resolved.chars().any(char::is_control),
+            "cached {garbled:?} must not be returned as the device id: {resolved:?}"
+        );
+        assert_eq!(
+            state.terminal_id.lock().await.as_deref(),
+            Some(resolved.as_str()),
+            "the garbled cache must be overwritten by the resolved identity"
+        );
+    }
+}
+
 #[test]
 fn memory_pressure_level_is_clamped_to_the_android_maximum() {
     // Gate-debt batch 2: the door is unauthenticated (OS trim event via
