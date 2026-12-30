@@ -2755,3 +2755,94 @@ fn a_row_sealed_for_one_family_opens_under_no_other_family_or_near_key() {
         failures.join("; ")
     );
 }
+
+/// Mutation survivor (envelope pre-check in `decrypt_with_candidates`
+/// removed): with a non-empty candidate list the per-candidate `decrypt`
+/// refuses an unknown/malformed envelope identically, so only the empty
+/// list exposes the pre-check. The documented contract is that envelope
+/// refusals surface before any candidate is tried — a caller handed an
+/// empty list must still learn the row is a future/malformed envelope,
+/// not a generic missing-key failure it might retry as legacy plaintext.
+#[test]
+fn decrypt_with_candidates_refuses_unknown_envelope_before_any_candidate() {
+    let sealed = encrypt("future-secret", &[7u8; 32]).expect("seal");
+    let future = sealed.replacen("kasirmu.v2.", "kasirmu.v3.", 1);
+    let err = decrypt_with_candidates(&future, &[])
+        .expect_err("unknown version must refuse even with no candidates");
+    assert!(
+        matches!(err, CryptoError::Internal(_))
+            && err.to_string().contains("unsupported")
+            && err.to_string().contains("v3"),
+        "empty candidate list must not mask the version refusal: {err}"
+    );
+
+    let malformed = "kasirmu.v2.nothexnothexnot1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let err = decrypt_with_candidates(malformed, &[])
+        .expect_err("malformed envelope must refuse even with no candidates");
+    assert!(
+        matches!(err, CryptoError::Internal(_)) && err.to_string().contains("malformed"),
+        "empty candidate list must not mask the malformed refusal: {err}"
+    );
+
+    // A well-formed row with no candidates is the missing-key error, so
+    // the two refusals above are envelope verdicts, not list verdicts.
+    assert!(decrypt_with_candidates(&sealed, &[]).is_err());
+}
+
+/// Mutation survivor (ciphertext-shape gate in
+/// `is_current_license_api_key_seal` removed): a v1 row transcoded to
+/// STANDARD base64 (carrying `+`/`/`) still opens under the current key
+/// through the decoder fallback, but it is not in any envelope shape
+/// this crate writes. It must answer "not current" so a sweep reseals
+/// it into the surveyable v2 form instead of reporting a clean no-op
+/// over a non-canonical row.
+#[test]
+fn standard_base64_license_row_is_readable_but_not_current_and_reseals() {
+    use base64::Engine;
+    if master_key_from_env_checked().is_err() {
+        return; // ambient malformed key: writers refuse; covered by the env-process suite
+    }
+    let key = portable_key(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static"));
+    let cipher = Aes256Gcm::new(&Array::from(key));
+    let mut encoded = None;
+    for i in 0..=255u8 {
+        let nonce_bytes = [i; 12];
+        let ciphertext = cipher
+            .encrypt(
+                &Array::from(nonce_bytes),
+                Payload {
+                    msg: b"oz-live-standard-dialect",
+                    aad: b"",
+                },
+            )
+            .expect("craft v1 payload");
+        let mut combined = nonce_bytes.to_vec();
+        combined.extend_from_slice(&ciphertext);
+        let candidate = base64::engine::general_purpose::STANDARD.encode(&combined);
+        if candidate.contains('+') || candidate.contains('/') {
+            encoded = Some(candidate);
+            break;
+        }
+    }
+    let encoded = encoded.expect("some nonce yields a + or / in standard base64");
+    assert!(
+        !has_ciphertext_shape(&encoded),
+        "fixture must be outside every envelope shape this crate writes"
+    );
+    assert_eq!(
+        decrypt_license_api_key(&encoded, "machine-a").expect("standard-dialect row must read"),
+        "oz-live-standard-dialect"
+    );
+    assert!(
+        !is_current_license_api_key_seal(&encoded),
+        "a readable non-canonical row is not a current seal"
+    );
+    let resealed = rewrap_license_api_key(&encoded, Some("machine-a"))
+        .expect("reseal must succeed")
+        .expect("a non-canonical row must be rewritten, not skipped");
+    assert!(is_current_license_api_key_seal(&resealed));
+    assert_eq!(
+        decrypt_license_api_key(&resealed, "machine-a").expect("resealed row reads"),
+        "oz-live-standard-dialect"
+    );
+}
