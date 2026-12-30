@@ -1214,3 +1214,62 @@ fn persist_rolls_back_the_url_when_the_key_write_fails_partway() {
     );
     assert!(conn.is_autocommit(), "the transaction was rolled back");
 }
+
+#[tokio::test]
+async fn a_stored_pairing_naming_another_terminals_row_is_not_reused() {
+    // The reuse guard must bind the pairing to THIS device, not merely
+    // to some row that exists: a database copied from another till (or a
+    // pairing saved for a different terminal) carries an id that still
+    // resolves -- to the OTHER terminal's row. Reusing it mints tokens
+    // whose terminal_id claim names that other terminal, so memo
+    // fan-out and per-terminal reads deliver this device's traffic to
+    // the wrong recipient. The bootstrap must re-pair under this
+    // device's own row instead.
+    let (url, paths, _bodies, server) = spawn_recording_server().await;
+
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let device = kasirmu_bridge::health::get_device_id().await.unwrap();
+    let (own_row_id, other_row_id) = {
+        let conn = db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        let own = kasirmu_core::Terminal::new("Front counter", &device);
+        store.create_terminal(&own).unwrap();
+        let other = kasirmu_core::Terminal::new("Back counter", "some-other-device");
+        store.create_terminal(&other).unwrap();
+        // Premise: the other terminal's row genuinely resolves, so a
+        // guard that only asks "does the stored id resolve?" passes.
+        assert_eq!(
+            store
+                .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &other.id)
+                .unwrap()
+                .as_deref(),
+            Some(other.id.as_str()),
+            "premise: the other terminal's row must resolve"
+        );
+        Settings::set_sync_terminal_id(&conn, &other.id).unwrap();
+        Settings::set_sync_terminal_secret(&conn, "other-secret").unwrap();
+        (own.id, other.id)
+    };
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|p| p == "/api/v1/terminals"),
+        "a pairing for another terminal must be re-paired, not reused: {seen:?}"
+    );
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some(own_row_id.as_str()),
+        "the replacement pairing must name this device's own row, not {other_row_id}"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("dev-secret-rec"),
+        "the re-pair must store the freshly registered secret"
+    );
+}
