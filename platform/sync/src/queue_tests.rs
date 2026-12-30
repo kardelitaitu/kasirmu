@@ -1971,6 +1971,84 @@ fn merged_multi_sku_union_redelivered_with_swapped_sides_dedupes() {
     assert_eq!(inventory_qty(&store, "BAGEL"), 27, "no second -3");
 }
 
+/// Numeric spelling is serialisation, not identity — the same rule the
+/// canonical hash already applies to key order and slot order. A merged
+/// union redelivered after a relay that re-serialises numbers through a
+/// float-typed layer (PG jsonb numeric scale, a JS/Python hop) can come
+/// back with `delta:10` respelled `10.0`/`1e1`, or an ignored numeric
+/// field respelled `1` -> `1.0`. Hashing the verbatim number text minted
+/// a different effect key, the receipt missed, and the union applied a
+/// second time (ignored-field spelling) or quarantined instead of
+/// deduping (delta spelling). Stock must move exactly once.
+#[test]
+fn merged_union_redelivered_with_respelled_numbers_dedupes() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let first = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":10,"seq":1},"remote":{"sku":"COFFEE","delta":-3}}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 57, "50 + 10 - 3");
+
+    // Same union, only the ignored numeric field respelled (seq 1 ->
+    // 1.0): the arm ignores it and applies, so a verbatim-number hash
+    // double-applies the whole union. Must dedupe.
+    let seq_respelled = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":10,"seq":1.0},"remote":{"sku":"COFFEE","delta":-3}}"#,
+    );
+    assert!(
+        !queue.apply_remote_atomic(&store, &seq_respelled).unwrap(),
+        "an ignored-field numeric respelling must dedupe, not double-apply"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 57, "no second +10 -3");
+
+    // Same union, the quantities themselves respelled by a float-typed
+    // relay: 10 -> 1e1, -3 -> -3.00. Same effect; must dedupe rather
+    // than miss the receipt and quarantine on the i64 arm.
+    let respelled = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":1e1,"seq":1.0},"remote":{"sku":"COFFEE","delta":-3.00}}"#,
+    );
+    assert_ne!(respelled.id, first.id, "the merge winner id is fresh");
+    assert!(
+        !queue.apply_remote_atomic(&store, &respelled).unwrap(),
+        "a numerically respelled redelivery of the same union must dedupe"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 57, "no second +10 -3");
+
+    // A genuinely different quantity is a different effect and applies.
+    let distinct = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":11,"seq":1},"remote":{"sku":"COFFEE","delta":-3}}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &distinct).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 65, "57 + 11 - 3");
+
+    // Folding must not COLLIDE distinct values: a large integer and
+    // the nearest float are different numbers, so their unions are
+    // different effects and both apply.
+    let big_int = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":10,"seq":9007199254740993},"remote":{"sku":"COFFEE","delta":-3}}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &big_int).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 72, "65 + 10 - 3");
+    let nearest_float = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":10,"seq":9007199254740992.0},"remote":{"sku":"COFFEE","delta":-3}}"#,
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &nearest_float).unwrap(),
+        "9007199254740993 and 9007199254740992.0 are distinct values, not one effect"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 79, "72 + 10 - 3");
+}
+
 #[test]
 fn apply_remote_consumes_crdt_merge_stock_movement() {
     let store_conn = migrations::fresh_db();

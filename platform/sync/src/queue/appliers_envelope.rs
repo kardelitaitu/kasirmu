@@ -126,7 +126,13 @@ fn push_envelope_side(
     if side.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta") {
         return collect_envelope_deltas(side, seen, out);
     }
-    if seen.insert(side.to_string()) {
+    // The dedup key is the CANONICAL form, not the verbatim side: two
+    // spellings of the same side (key order, numeric spelling) are one
+    // fact, and keying on the verbatim text let a respelled repeat
+    // through to apply twice inside one envelope.
+    let mut canonical = String::default();
+    write_canonical_json(side, &mut canonical);
+    if seen.insert(canonical) {
         out.push(side.clone());
     }
     Ok(())
@@ -198,7 +204,11 @@ fn collect_envelope_deltas(
 
 /// Canonical JSON for hashing: object keys sorted recursively, so key
 /// order and whitespace — serialisation, not meaning — cannot mint a
-/// second identity for the same merged payload.
+/// second identity for the same merged payload. Numbers are canonical
+/// too (see `write_canonical_number`): a relay that re-serialises
+/// through a float-typed layer respells `10` as `10.0`/`1e1`, and
+/// hashing the verbatim text made that redelivery miss its receipt
+/// and apply the union a second time (measured 2026-12-30).
 fn write_canonical_json(value: &Value, out: &mut String) {
     match value {
         Value::Object(map) => {
@@ -225,8 +235,54 @@ fn write_canonical_json(value: &Value, out: &mut String) {
             }
             out.push(']');
         }
+        Value::Number(number) => write_canonical_number(number, out),
         other => out.push_str(&other.to_string()),
     }
+}
+
+/// One canonical spelling per numeric VALUE: integers verbatim (every
+/// legitimate producer emits i64 quantities, so existing keys are
+/// byte-identical), integral floats folded to the integer they equal
+/// (`10.0`, `1e1`, `-0.0` -> `10`, `10`, `0`), and non-integral floats
+/// in serde_json shortest round-trip form, which depends only on the
+/// f64 value, never on the input spelling. The fold is exactness-
+/// checked both ways, so a large integer and the nearest float
+/// (9007199254740993 vs 9007199254740992.0) stay distinct identities —
+/// folding must never merge two different quantities into one receipt.
+fn write_canonical_number(number: &serde_json::Number, out: &mut String) {
+    if let Some(int) = number.as_i64() {
+        out.push_str(&int.to_string());
+        return;
+    }
+    if let Some(uint) = number.as_u64() {
+        out.push_str(&uint.to_string());
+        return;
+    }
+    let Some(float) = number.as_f64() else {
+        out.push_str(&number.to_string());
+        return;
+    };
+    if float == 0.0 {
+        out.push('0');
+        return;
+    }
+    if float.fract() == 0.0 {
+        if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float) {
+            let int = float as i64;
+            if int as f64 == float {
+                out.push_str(&int.to_string());
+                return;
+            }
+        }
+        if (0.0..18_446_744_073_709_551_616.0).contains(&float) {
+            let uint = float as u64;
+            if uint as f64 == float {
+                out.push_str(&uint.to_string());
+                return;
+            }
+        }
+    }
+    out.push_str(&number.to_string());
 }
 
 /// ADR-78 / G3.4: the receipt key for a MERGED stock payload.
