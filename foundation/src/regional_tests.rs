@@ -561,3 +561,266 @@ fn statutory_tax_rate_bps_unmapped_returns_none() {
         None
     );
 }
+
+// -- mutation-sweep pins (2026-12-30, Coding Agent #3 slice B) --------
+// A 40-mutant manual sweep of this module killed only 14; the survivors
+// clustered on the write-boundary validators (no direct tests at all),
+// preset field values (asserted non-empty only), and single-axis
+// is_unconfigured. The tests below kill those survivors.
+
+#[test]
+fn bcp47_locale_shape_boundaries() {
+    for ok in [
+        "id",          // bare 2-letter language
+        "fil",         // 3-letter primary language
+        "id-ID",       // language-region
+        "zh-Hans",     // 4-letter script subtag
+        "es-419",      // 3-digit region: subtags may be alphanumeric
+        "de-CH-1901",  // variant subtag
+        "en-abcdefgh", // 8-char subtag: the accepted maximum
+        "EN-us",       // BCP-47 is case-insensitive
+    ] {
+        assert!(is_valid_bcp47_locale(ok), "{ok:?} must be accepted");
+    }
+    for bad in [
+        "",             // no language at all
+        "i",            // language below the 2-letter minimum
+        "indo",         // language above the 3-letter maximum
+        "i1",           // language must be alphabetic, not alphanumeric
+        "1d",           // ditto, digit first
+        "en-X",         // 1-char subtag below the 2-char minimum
+        "en-abcdefghi", // 9-char subtag above the 8-char maximum
+        "id-",          // trailing separator leaves an empty subtag
+        "id_ID",        // underscore is not the BCP-47 separator
+        "id-I!",        // punctuation is not alphanumeric
+    ] {
+        assert!(!is_valid_bcp47_locale(bad), "{bad:?} must be rejected");
+    }
+}
+
+#[test]
+fn iso3166_alpha2_shape_boundaries() {
+    for ok in ["ID", "id", "Sg"] {
+        assert!(is_valid_iso3166_alpha2(ok), "{ok:?} must be accepted");
+    }
+    for bad in ["", "I", "IDN", "I1", "1D", "I "] {
+        assert!(!is_valid_iso3166_alpha2(bad), "{bad:?} must be rejected");
+    }
+}
+
+#[test]
+fn validate_axis_blank_means_inherit_on_every_axis() {
+    for axis in ["locale", "timezone", "currency", "country"] {
+        assert_eq!(
+            validate_regional_axis_value(axis, "").unwrap(),
+            "",
+            "{axis}"
+        );
+        assert_eq!(
+            validate_regional_axis_value(axis, "   ").unwrap(),
+            "",
+            "{axis}: whitespace-only is blank, not a value"
+        );
+    }
+}
+
+#[test]
+fn validate_axis_canonicalises_and_trims() {
+    assert_eq!(
+        validate_regional_axis_value("locale", " id-ID ").unwrap(),
+        "id-ID"
+    );
+    assert_eq!(
+        validate_regional_axis_value("currency", " idr ").unwrap(),
+        "IDR",
+        "currency is stored uppercase however it was typed"
+    );
+    assert_eq!(
+        validate_regional_axis_value("country", " id ").unwrap(),
+        "ID",
+        "country is stored uppercase however it was typed"
+    );
+    assert_eq!(
+        validate_regional_axis_value("timezone", " Asia/Jakarta ").unwrap(),
+        "Asia/Jakarta"
+    );
+}
+
+#[test]
+fn validate_axis_timezone_is_the_closed_preset_set_plus_utc() {
+    for ok in [
+        "Asia/Jakarta",
+        "Asia/Makassar",
+        "Asia/Jayapura",
+        "UTC",
+        "utc",
+    ] {
+        assert_eq!(
+            validate_regional_axis_value("timezone", ok).unwrap(),
+            ok,
+            "{ok:?} must be accepted as supplied"
+        );
+    }
+    // Free-text IANA names and fixed offsets are refused at this boundary
+    // (ADR #48 Decision 2), even though the resolver can read them.
+    for bad in ["Europe/Berlin", "+07:00", "Asia/Singapore", "GMT"] {
+        let err = validate_regional_axis_value("timezone", bad).unwrap_err();
+        assert_eq!(err.field, "timezone", "{bad:?}");
+    }
+}
+
+#[test]
+fn validate_axis_refusals_name_the_axis() {
+    for (axis, bad) in [
+        ("locale", "i"),
+        ("locale", "id_ID"),
+        ("currency", "ID"),
+        ("currency", "IDR1"),
+        ("country", "IDN"),
+        ("country", "I1"),
+    ] {
+        let err = validate_regional_axis_value(axis, bad).unwrap_err();
+        assert_eq!(
+            err.field, axis,
+            "{axis} {bad:?} must refuse naming the axis"
+        );
+    }
+    // An axis this boundary does not know is a programming error, never a
+    // silently stored value.
+    let err = validate_regional_axis_value("language", "id").unwrap_err();
+    assert_eq!(err.field, "language");
+}
+
+#[test]
+fn a_single_configured_axis_is_not_unconfigured() {
+    // is_unconfigured is a conjunction: any one answered axis (or a
+    // declared market) means the tenant has configured something.
+    let country_only = RegionalConfig::resolve(
+        "loc-1",
+        None,
+        &[layer(
+            ConfigScope::LegalEntity,
+            None,
+            None,
+            None,
+            Some("ID"),
+        )],
+    );
+    assert!(!country_only.is_unconfigured(), "declared market counts");
+    let currency_only = RegionalConfig::resolve(
+        "loc-1",
+        None,
+        &[layer(ConfigScope::Location, None, None, Some("IDR"), None)],
+    );
+    assert!(!currency_only.is_unconfigured(), "currency alone counts");
+    let locale_only = RegionalConfig::resolve(
+        "loc-1",
+        None,
+        &[layer(
+            ConfigScope::Location,
+            Some("id-ID"),
+            None,
+            None,
+            None,
+        )],
+    );
+    assert!(!locale_only.is_unconfigured(), "locale alone counts");
+    let timezone_only = RegionalConfig::resolve(
+        "loc-1",
+        None,
+        &[layer(
+            ConfigScope::Location,
+            None,
+            Some("Asia/Jakarta"),
+            None,
+            None,
+        )],
+    );
+    assert!(!timezone_only.is_unconfigured(), "timezone alone counts");
+}
+
+#[test]
+fn tax_regime_carries_the_rounding_directive_through() {
+    use crate::tax::{RoundingMode, TaxRateScope};
+    let cfg = RegionalConfig::resolve(
+        "loc-1",
+        None,
+        &[layer(
+            ConfigScope::LegalEntity,
+            None,
+            None,
+            None,
+            Some("ID"),
+        )],
+    );
+    let r = rate("rate-1", "PBJT", 1000);
+    let scope = TaxRateScope::Global;
+    let regime = cfg.tax_regime(Some((&r, &scope, Some(RoundingMode::Truncate))));
+    assert_eq!(
+        regime.rate.expect("resolved rate").rounding,
+        Some(RoundingMode::Truncate),
+        "the winning row's rounding directive must survive derivation"
+    );
+}
+
+#[test]
+fn tax_regime_scope_wire_names_are_stable() {
+    assert_eq!(TaxRegimeScope::Location.as_str(), "location");
+    assert_eq!(TaxRegimeScope::LegalEntity.as_str(), "legal_entity");
+    assert_eq!(TaxRegimeScope::Global.as_str(), "global");
+}
+
+#[test]
+fn sea_preset_fields_are_the_published_market_facts() {
+    // Exact fields, not non-emptiness: a swapped currency or timezone in
+    // this table would seed a new tenant with another market's facts.
+    let expected = [
+        ("ID", "IDR", "id-ID", "Asia/Jakarta", "PB1"),
+        ("SG", "SGD", "en-SG", "Asia/Singapore", "GST"),
+        ("MY", "MYR", "ms-MY", "Asia/Kuala_Lumpur", "SST"),
+        ("TH", "THB", "th-TH", "Asia/Bangkok", "VAT"),
+        ("PH", "PHP", "en-PH", "Asia/Manila", "VAT"),
+        ("VN", "VND", "vi-VN", "Asia/Ho_Chi_Minh", "VAT"),
+    ];
+    for (cc, currency, locale, tz, regime) in expected {
+        let p = regional_preset_for_country(cc).expect("preset exists");
+        assert_eq!(
+            (
+                p.currency,
+                p.default_locale,
+                p.default_timezone,
+                p.tax_regime
+            ),
+            (currency, locale, tz, regime),
+            "{cc} preset fields"
+        );
+    }
+    // Lookup trims and folds case like the other country entry points,
+    // and an unmapped market stays unmapped.
+    assert_eq!(
+        regional_preset_for_country(" sg ").map(|p| p.country_code),
+        Some("SG")
+    );
+    assert!(regional_preset_for_country("DE").is_none());
+    assert!(regional_preset_for_country("").is_none());
+}
+
+#[test]
+fn statutory_rate_lookup_trims_the_country_code() {
+    assert_eq!(
+        statutory_tax_rate_bps_for_country(" id ", StatutoryTaxCategory::Standard),
+        Some(1100)
+    );
+}
+
+#[test]
+fn organization_layer_has_no_market_and_trims_what_it_keeps() {
+    let l = RegionalLayer::organization(Some(" id-ID ".into()), Some(" idr ".into()));
+    assert_eq!(l.locale.as_deref(), Some("id-ID"));
+    assert_eq!(l.currency.as_deref(), Some("idr"));
+    assert_eq!(
+        l.country_code, None,
+        "the organization scope declares no market; inventing one would \
+         apply a country's fiscal expectations unchosen"
+    );
+}
