@@ -21,6 +21,14 @@ use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
 use tauri::{Emitter, Manager};
 
+/// How often a live LAN session re-reads its stored configuration.
+/// The client task reconnects internally forever and nothing on
+/// mobile ever stops it, so without a recheck the address and key
+/// captured at boot are dialled for the life of the process: moving
+/// the desktop, rotating the PSK, or clearing the pairing would
+/// silently do nothing until the app restarts.
+const LAN_CONFIG_RECHECK: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
     // ── Background image download daemon (spec 0046b §3.7) ──
@@ -92,65 +100,38 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 .as_millis() as u64
         };
         loop {
-            let config_opt = if let Some(state) = lan_app_handle.try_state::<AppState>() {
-                let db = state.db.lock().await;
-                // Trim before dialling: a pasted address with surrounding
-                // whitespace passed the blank filter but failed every
-                // TcpStream::connect verbatim, leaving LAN sync dead.
-                let server_addr = trimmed_identity(
-                    kasirmu_core::Settings::get(&db, "lan_client.server_addr")
-                        .ok()
-                        .flatten(),
-                );
-                // LAN-PSK-BLANK-01: one classifier, shared with the desktop's
-                // bind guard, so the two halves of the handshake cannot
-                // disagree about whether a key exists.
-                let psk = platform_core::settings::Settings::lan_psk_state(&db);
-                // Normalize, never verbatim: the cache can hold a
-                // blank/padded legacy provisioning id adopted after
-                // boot, which as device_id would share a blank LAN
-                // identity or never match the trimmed id peers pin.
-                let terminal_id =
-                    crate::state::normalize_terminal_id(state.terminal_id.lock().await.clone());
-                // Stable Noise identity for noise-psk-v2 (the only LAN
-                // transport since v1 removal): generated once, sealed
-                // at rest, presented on every handshake so the desktop
-                // can pin this tablet. The store salt is announced by
-                // the responder, so no pairing step provisions it.
-                let noise_static_secret_hex = load_or_create_noise_static(&db);
-                drop(db);
-                // The dial decision (fail-closed on an unreadable key,
-                // log-once per streak) lives in `lan_dial`, where it is
-                // testable; this loop only reads settings and logs.
-                let decision = crate::lan_dial::decide_lan_dial(
-                    server_addr,
-                    psk,
-                    terminal_id,
-                    noise_static_secret_hex,
-                    unreadable_psk_logged,
-                );
-                unreadable_psk_logged = decision.unreadable_psk_logged;
-                if decision.log_unreadable_psk {
-                    tracing::error!(
-                        "lan_client: the stored LAN pre-shared key exists but cannot be \
-                         decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
-                         so retrying would silently downgrade this keyed store LAN to an \
-                         unauthenticated one. Re-enter or clear lan_server.psk."
-                    );
-                }
-                decision.config
-            } else {
-                None
-            };
+            let config_opt = read_lan_config(&lan_app_handle, &mut unreadable_psk_logged).await;
 
             let had_config = config_opt.is_some();
             let attempt_started = std::time::Instant::now();
+            let mut config_changed = false;
             if let Some(config) = config_opt {
-                let (client_handle, mut rx) = kasirmu_lan::start_lan_client(config);
+                let (client_handle, mut rx) = kasirmu_lan::start_lan_client(config.clone());
                 if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
-                    *guard = Some(client_handle);
+                    *guard = Some(client_handle.clone());
                 }
-                while let Some(event) = next_lan_event(&mut rx).await {
+                let mut recheck = tokio::time::interval(LAN_CONFIG_RECHECK);
+                recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                recheck.tick().await;
+                'events: loop {
+                    let event = tokio::select! {
+                        event = next_lan_event(&mut rx) => match event {
+                            Some(event) => event,
+                            None => break 'events,
+                        },
+                        _ = recheck.tick() => {
+                            let current = read_lan_config(
+                                &lan_app_handle,
+                                &mut unreadable_psk_logged,
+                            )
+                            .await;
+                            if lan_config_changed(&config, current.as_ref()) {
+                                config_changed = true;
+                                break 'events;
+                            }
+                            continue 'events;
+                        }
+                    };
                     match event {
                         kasirmu_lan::LanEvent::Table(
                             kasirmu_lan::TableSyncEvent::StatusChanged(sc),
@@ -457,16 +438,113 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         }
                     }
                 }
+                if config_changed {
+                    // Stop the old client before the next pass dials:
+                    // left running it would keep reconnecting with the
+                    // stale configuration beside its replacement, and
+                    // the uplink handle would point at whichever of
+                    // the two was stored last.
+                    client_handle.stop();
+                    if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
+                        *guard = None;
+                    }
+                    tracing::info!(
+                        "lan_client: stored configuration changed; restarting the LAN session"
+                    );
+                }
             }
 
             // A session that lasted decides the next wait: healthy resets the
             // ladder, a flap doubles it, and "nothing configured" holds it at the
             // base so a later configuration is picked up within seconds.
-            backoff = reconnect_delay(backoff, had_config, attempt_started.elapsed());
+            backoff = if config_changed {
+                LAN_BACKOFF_BASE
+            } else {
+                reconnect_delay(backoff, had_config, attempt_started.elapsed())
+            };
             tokio::time::sleep(backoff).await;
         }
     });
     Ok(())
+}
+
+/// Read the stored LAN configuration and run the dial decision.
+/// `None` is "sit this pass out": no AppState (defensive only --
+/// state is managed before this daemon spawns), no server
+/// configured, or the unreadable-key refusal. Pass top and
+/// in-session recheck share this, so a live session is judged
+/// against exactly the bytes a fresh dial would use.
+async fn read_lan_config(
+    app_handle: &tauri::AppHandle,
+    unreadable_psk_logged: &mut bool,
+) -> Option<kasirmu_lan::LanClientConfig> {
+    let state = app_handle.try_state::<AppState>()?;
+    let db = state.db.lock().await;
+    // Trim before dialling: a pasted address with surrounding
+    // whitespace passed the blank filter but failed every
+    // TcpStream::connect verbatim, leaving LAN sync dead.
+    let server_addr = trimmed_identity(
+        kasirmu_core::Settings::get(&db, "lan_client.server_addr")
+            .ok()
+            .flatten(),
+    );
+    // LAN-PSK-BLANK-01: one classifier, shared with the desktop's
+    // bind guard, so the two halves of the handshake cannot
+    // disagree about whether a key exists.
+    let psk = platform_core::settings::Settings::lan_psk_state(&db);
+    // Normalize, never verbatim: the cache can hold
+    // blank/padded legacy provisioning id adopted after
+    // boot, which as device_id would share a blank LAN
+    // identity or never match the trimmed id peers pin.
+    let terminal_id = crate::state::normalize_terminal_id(state.terminal_id.lock().await.clone());
+    // Stable Noise identity for noise-psk-v2 (the only LAN
+    // transport since v1 removal): generated once, sealed
+    // at rest, presented on every handshake so the desktop
+    // can pin this tablet. The store salt is announced by
+    // the responder, so no pairing step provisions it.
+    let noise_static_secret_hex = load_or_create_noise_static(&db);
+    drop(db);
+    // The dial decision (fail-closed on an unreadable key,
+    // log-once per streak) lives in `lan_dial`, where it is
+    // testable; this loop only reads settings and logs.
+    let decision = crate::lan_dial::decide_lan_dial(
+        server_addr,
+        psk,
+        terminal_id,
+        noise_static_secret_hex,
+        *unreadable_psk_logged,
+    );
+    *unreadable_psk_logged = decision.unreadable_psk_logged;
+    if decision.log_unreadable_psk {
+        tracing::error!(
+            "lan_client: the stored LAN pre-shared key exists but cannot be \
+             decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
+             so retrying would silently downgrade this keyed store LAN to an \
+             unauthenticated one. Re-enter or clear lan_server.psk."
+        );
+    }
+    decision.config
+}
+
+/// Whether the stored configuration no longer matches the one a
+/// live session dialled. Only stored fields compare:
+/// `station_ids`/`want_queue`/`want_tables` are dial-decision
+/// constants. A missing current configuration (pairing cleared, or
+/// key turned unreadable) ends the session too -- a cleared
+/// pairing must not stay connected applying LAN traffic.
+fn lan_config_changed(
+    session: &kasirmu_lan::LanClientConfig,
+    current: Option<&kasirmu_lan::LanClientConfig>,
+) -> bool {
+    match current {
+        None => true,
+        Some(current) => {
+            session.server_addr != current.server_addr
+                || session.psk != current.psk
+                || session.noise_static_secret_hex != current.noise_static_secret_hex
+                || session.device_id != current.device_id
+        }
+    }
 }
 
 /// The next LAN event, or `None` when the client task has ended.
