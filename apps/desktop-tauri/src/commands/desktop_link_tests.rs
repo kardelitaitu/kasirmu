@@ -707,6 +707,59 @@ mod doors {
                     "http://127.0.0.1:5173/pair?code=ABCD-1234",
                 ),
             ),
+            // The host check must judge the host a browser would dial,
+            // not the text between the first two slashes: a fragment,
+            // query or backslash ends the authority in every URL
+            // parser, so each of these dials evil.example while the
+            // allowlisted name sits in a part no browser treats as
+            // the host. The QR is rendered for the operator's phone,
+            // so passing one through sends the phone to claim the
+            // session on a foreign origin.
+            (
+                "qr fragment-smuggled host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://evil.example#.kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr query-smuggled host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://evil.example?.kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr backslash-smuggled host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    r"https://evil.example\\.kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr credentialed host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://operator@kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr padded url",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    " https://kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
         ];
         let responses = cases
             .iter()
