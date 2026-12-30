@@ -254,3 +254,97 @@ fn wipe_without_a_settings_table_is_zero_for_lan_tls_identity() {
     assert_eq!(wiped.api_keys, 2);
     assert_eq!(wiped.total(), 2);
 }
+
+/// SQLite identifiers are case-insensitive but `sqlite_master.name`
+/// preserves the spelling the table was created with, and the
+/// existence probe compared it binary. A copy whose credential
+/// tables were created as `API_KEYS` / `Settings` therefore read as
+/// "no table" to the wipe while every reader (`SELECT FROM
+/// api_keys`, the settings predicates) still resolves and reads the
+/// rows — the same near-miss transplant the settings-row fold
+/// already refuses, one level up. The wipe must fold table names
+/// the same way.
+#[test]
+fn wipe_folds_case_variant_credential_table_names() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE API_KEYS (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL);\
+         CREATE TABLE Webhook_Endpoints_Local (id TEXT PRIMARY KEY, secret_ciphertext TEXT NOT NULL);\
+         CREATE TABLE SETTINGS (key TEXT PRIMARY KEY, value TEXT NOT NULL);\
+         INSERT INTO api_keys VALUES ('key-1', 'hash-transplant');\
+         INSERT INTO webhook_endpoints_local VALUES ('wh-1', 'cipher-transplant');\
+         INSERT INTO settings VALUES ('local_api.lan_tls_key', 'sealed-key');\
+         INSERT INTO settings VALUES ('store.name', 'Kafe Lima');",
+    )
+    .unwrap();
+
+    let wiped = wipe_credentials(&mut conn).unwrap();
+    assert_eq!(wiped.api_keys, 1);
+    assert_eq!(wiped.webhook_endpoints, 1);
+    assert_eq!(wiped.lan_tls_identity, 1);
+    for table in ["api_keys", "webhook_endpoints_local"] {
+        let left: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "{table} must be empty after the wipe");
+    }
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM settings WHERE lower(trim(key)) = 'local_api.lan_tls_key'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0, "LAN TLS identity must be gone after the wipe");
+}
+
+/// A view named `api_keys` over a renamed backing table resolves for
+/// every reader exactly like the table, but holds no rows the wipe
+/// can delete. Reporting zero removed would let the copy travel
+/// with a live credential behind the view; the wipe must refuse
+/// instead of succeeding.
+#[test]
+fn wipe_refuses_a_credential_name_held_by_a_view() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE hidden_keys (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL);\
+         CREATE VIEW api_keys AS SELECT id, key_hash FROM hidden_keys;\
+         INSERT INTO hidden_keys VALUES ('key-1', 'hash-transplant');",
+    )
+    .unwrap();
+
+    let result = wipe_credentials(&mut conn);
+    assert!(
+        matches!(result, Err(PlatformError::Internal(_))),
+        "a view masquerading as api_keys must refuse the wipe, got {result:?}"
+    );
+}
+
+/// A `BEFORE DELETE ... RAISE(IGNORE)` trigger silently skips the
+/// delete: `DELETE` reports zero rows and no error, so a wipe that
+/// trusts the delete count reports success while the credential
+/// rows remain. The wipe must verify emptiness inside the same
+/// transaction and refuse — rolling back the tables it already
+/// stripped — rather than let the copy travel.
+#[test]
+fn wipe_refuses_when_a_delete_trigger_keeps_credential_rows() {
+    let mut conn = conn_with_webhooks();
+    conn.execute_batch(
+        "CREATE TRIGGER keep_keys BEFORE DELETE ON api_keys \
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+
+    let result = wipe_credentials(&mut conn);
+    assert!(
+        matches!(result, Err(PlatformError::Internal(_))),
+        "rows surviving the delete must refuse the wipe, got {result:?}"
+    );
+    // Rollback: the refusal must not leave a half-stripped copy
+    // behind a success-shaped state — earlier tables keep their
+    // rows because the whole wipe transaction aborted.
+    let events: i64 = conn
+        .query_row("SELECT COUNT(*) FROM webhook_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(events, 1, "refused wipe must roll back every delete");
+}
