@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use tauri::{Emitter, State};
 
+use foundation::identity::trimmed_identity_strict_control;
 use kasirmu_core::KdsOrder;
 use kasirmu_lan::{
     KdsLineItemBumped, KdsOrderPlaced, KdsOrderReady, KdsOrderRecalled, KdsQueueSnapshot,
@@ -321,7 +322,11 @@ pub async fn update_kds_status_scoped(
         let stations = resolve_kds_targets(&ctx, &session_token, &order.id)
             .await
             .unwrap_or_default();
-        let bumped_by = ctx.terminal_id().await;
+        // Normalise the cached identity like the table-lease doors:
+        // the cache can hold a legacy provisioning row verbatim, and
+        // peers bind the claimed bumper exactly, so a padded spelling
+        // names no bound terminal while blank/garbled is absent.
+        let bumped_by = trimmed_identity_strict_control(ctx.terminal_id().await);
         let occurred_at = chrono::Utc::now().to_rfc3339();
         let event = if order.status == "ready" {
             KdsSyncEvent::OrderReady(KdsOrderReady {
@@ -506,7 +511,7 @@ pub async fn update_kds_line_item_status_scoped(
                 line_item_id: item.id.clone(),
                 stations,
                 to_status: item.item_status.clone(),
-                bumped_by: ctx.terminal_id().await,
+                bumped_by: trimmed_identity_strict_control(ctx.terminal_id().await),
                 occurred_at: chrono::Utc::now().to_rfc3339(),
             });
             publish_kds_sync(&state, event).await;

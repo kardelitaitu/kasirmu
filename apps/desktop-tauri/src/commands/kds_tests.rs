@@ -1112,3 +1112,99 @@ async fn a_scoped_refresh_preserves_foreign_snapshot_tickets() {
         );
     }
 }
+
+/// The cached terminal identity can hold a legacy provisioning row
+/// verbatim (padded, blank, or garbled), while peers bind the claimed
+/// `bumped_by` identity exactly: a padded spelling names no bound
+/// terminal and a blank/control spelling is not an identity at all.
+/// The bump doors must normalise the cache before publishing, reading
+/// blank/garbled as absent (an unattributed bump still publishes),
+/// exactly as the table-lease doors already do.
+#[tokio::test]
+async fn bump_doors_normalise_cached_terminal_identity() {
+    struct Capture(Arc<std::sync::Mutex<Vec<KdsSyncEvent>>>);
+    impl foundation::contracts::EventHandler<KdsSyncEvent> for Capture {
+        fn handle(&self, event: &KdsSyncEvent) -> foundation::contracts::ModuleResult {
+            self.0.lock().unwrap().push(event.clone());
+            Ok(())
+        }
+    }
+
+    let (state, _temp_dir) = kds_state();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    state
+        .kernel
+        .lock()
+        .await
+        .event_bus()
+        .subscribe("kds.sync", Box::new(Capture(captured.clone())));
+    let app = kds_mock_app(state);
+    let state = app.state::<AppState>();
+    let bumped_by = |captured: &Arc<std::sync::Mutex<Vec<KdsSyncEvent>>>| {
+        captured
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                KdsSyncEvent::OrderReady(e) => Some(e.bumped_by.clone()),
+                KdsSyncEvent::LineItemBumped(e) => Some(e.bumped_by.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    *state.inner().terminal_id.lock().await = Some("  desktop-7  ".to_string());
+    kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "ready".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    assert_eq!(
+        bumped_by(&captured),
+        vec![Some("desktop-7".to_string())],
+        "order_ready must carry the trimmed identity peers can bind"
+    );
+
+    *state.inner().terminal_id.lock().await = Some("   ".to_string());
+    kds_ok(
+        "update_kds_line_item_status_scoped",
+        update_kds_line_item_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-l1".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    *state.inner().terminal_id.lock().await = Some("desk\u{7}top".to_string());
+    kds_ok(
+        "update_kds_line_item_status_scoped",
+        update_kds_line_item_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-l2".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    assert_eq!(
+        bumped_by(&captured),
+        vec![Some("desktop-7".to_string()), None, None],
+        "a blank or garbled cached identity is absent, never a named bumper"
+    );
+}
