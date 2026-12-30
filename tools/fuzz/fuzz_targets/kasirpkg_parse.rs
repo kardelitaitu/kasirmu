@@ -39,6 +39,20 @@
 //!   accessors, entry bytes by exact name, `scripts()`/
 //!   `migrations()`, the parsed manifest value, and the archive
 //!   path.
+//! * The extraction doors and the `open(path)` twin are checked
+//!   for reference-valid archives small enough to materialise
+//!   (at most 64 entries, 256 KiB total, 512-byte names — the caps
+//!   themselves are pinned by the reference verdict, and writing
+//!   64 MiB per fuzz exec would only slow the search): the same
+//!   bytes written to a file must open identically through
+//!   `open`, `extract_to` must materialise exactly the reference
+//!   entry tree (names and bytes, no extras, no symlinks), and
+//!   `extract_scripts_and_migrations` must materialise exactly
+//!   the flattened script/migration winners the lookup doors
+//!   answer with. Entry-name rules therefore also refuse what no
+//!   extraction filesystem can create: a component over 255
+//!   bytes, and the Windows superscript-digit device spellings
+//!   (`COM\u{b9}`, `LPT\u{b2}`, ...).
 //! * Both lookup doors are checked against the documented
 //!   semantics for a battery of queries per entry (exact name,
 //!   bare filename, backslash form, foreign-prefixed filename,
@@ -112,6 +126,7 @@ fn reference_sanitise(name: &str) -> Option<String> {
     }
     for component in normalised.split('/') {
         if matches!(component, "" | "." | "..")
+            || component.len() > 255
             || component.ends_with('.')
             || component.ends_with(' ')
             || component.contains(':')
@@ -128,7 +143,11 @@ fn reference_sanitise(name: &str) -> Option<String> {
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
         ) || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
+            && stem.as_bytes()[3].is_ascii_digit())
+            || matches!(
+                stem.as_str(),
+                "COM\u{b9}" | "COM\u{b2}" | "COM\u{b3}" | "LPT\u{b9}" | "LPT\u{b2}" | "LPT\u{b3}"
+            );
         if reserved {
             return None;
         }
@@ -545,6 +564,149 @@ fuzz_target!(|data: &[u8]| {
             );
         }
     }
+
+    // A clone must answer every door identically to the original.
+    let cloned = archive.clone();
+    assert_eq!(cloned.entries(), archive.entries(), "clone entries");
+    assert_eq!(cloned.manifest(), archive.manifest(), "clone manifest");
+    assert_eq!(cloned.path(), archive.path(), "clone path");
+    for stored in &expected.entries {
+        assert_eq!(
+            cloned.read_entry(&stored.filename),
+            archive.read_entry(&stored.filename),
+            "clone filename lookup: {:?}",
+            stored.filename
+        );
+    }
+
+    // Extraction and `open(path)` twin, gated to archives small
+    // enough to materialise per exec. The reference verdict above
+    // already pins the size caps; this door pins that a valid
+    // archive actually lands on disk as exactly the reference
+    // tree, and that the file door agrees with the bytes door.
+    let total_bytes: usize = expected.entries.iter().map(|e| e.data.len()).sum();
+    if expected.entries.len() > 64
+        || total_bytes > 256 * 1024
+        || expected.entries.iter().any(|e| e.name.len() > 512)
+    {
+        return;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "kasirpkg-fuzz-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    std::fs::create_dir_all(&root).expect("create fuzz extraction root");
+
+    // `open(path)` twin: same bytes through the file door.
+    let input_path = root.join("input.kasirpkg");
+    std::fs::write(&input_path, data).expect("write fuzz input archive");
+    let opened = KasirpkArchive::open(&input_path)
+        .expect("reference-valid archive must open through the file door");
+    assert_eq!(opened.path(), input_path.as_path(), "open path fidelity");
+    assert_eq!(opened.entries(), archive.entries(), "open entries fidelity");
+    assert_eq!(
+        opened.manifest(),
+        archive.manifest(),
+        "open manifest fidelity"
+    );
+    for stored in &expected.entries {
+        assert_eq!(
+            opened.read_entry_exact(&stored.name),
+            Some(stored.data.as_slice()),
+            "open entry bytes: {:?}",
+            stored.name
+        );
+    }
+
+    // Walk a materialised tree into relative-name -> bytes,
+    // refusing symlinks outright: extraction creates regular
+    // files only.
+    fn walk(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fn visit(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            out: &mut std::collections::BTreeMap<String, Vec<u8>>,
+        ) {
+            for item in std::fs::read_dir(dir).expect("read extracted dir") {
+                let item = item.expect("extracted dir entry");
+                let path = item.path();
+                let meta = std::fs::symlink_metadata(&path).expect("extracted metadata");
+                assert!(
+                    !meta.file_type().is_symlink(),
+                    "extraction must not create symlinks: {path:?}"
+                );
+                if meta.is_dir() {
+                    visit(root, &path, out);
+                } else {
+                    let relative = path
+                        .strip_prefix(root)
+                        .expect("extracted file under root")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let bytes = std::fs::read(&path).expect("read extracted file");
+                    assert!(
+                        out.insert(relative.clone(), bytes).is_none(),
+                        "extracted tree has a duplicate file: {relative}"
+                    );
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        if root.exists() {
+            visit(root, root, &mut out);
+        }
+        out
+    }
+
+    let extract_dest = root.join("extract");
+    archive
+        .extract_to(&extract_dest)
+        .expect("reference-valid archive must extract");
+    let expected_tree: std::collections::BTreeMap<String, Vec<u8>> = expected
+        .entries
+        .iter()
+        .map(|e| (e.name.clone(), e.data.clone()))
+        .collect();
+    assert_eq!(
+        walk(&extract_dest),
+        expected_tree,
+        "extract_to tree fidelity"
+    );
+
+    let flat_dest = root.join("flat");
+    archive
+        .extract_scripts_and_migrations(&flat_dest)
+        .expect("reference-valid archive must extract scripts/migrations");
+    let mut expected_flat: std::collections::BTreeMap<String, Vec<u8>> =
+        std::collections::BTreeMap::new();
+    for stored in &expected.entries {
+        let subdir = match stored.kind {
+            RefKind::Script => "scripts",
+            RefKind::Migration => "migrations",
+            _ => continue,
+        };
+        // The flattened winner is whatever the lookup door answers
+        // for the bare filename — exact-name entry first, else the
+        // first duplicate — never a later duplicate's bytes.
+        let winner = ref_read_entry(&stored.filename)
+            .expect("script/migration filename must resolve through read_entry");
+        expected_flat.insert(format!("{subdir}/{}", stored.filename), winner.to_vec());
+    }
+    assert_eq!(
+        walk(&flat_dest),
+        expected_flat,
+        "extract_scripts_and_migrations tree fidelity"
+    );
 });
 
 #[cfg(not(feature = "kasirmu-plugin-fuzz"))]

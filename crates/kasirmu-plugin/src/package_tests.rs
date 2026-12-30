@@ -2046,3 +2046,58 @@ fn archive_total_uncompressed_at_exact_cap_is_accepted() {
         .expect("archive at the total uncompressed cap must load");
     assert_eq!(archive.len(), 6);
 }
+
+/// Entry components no extraction filesystem can create are refused
+/// at parse time, like the Windows-illegal/reserved shapes above: a
+/// component over 255 bytes cannot be created on APFS, ext4, or NTFS
+/// at all, so an archive carrying one validates here and then fails
+/// part-way through `extract_to`, leaving a run-dependent
+/// half-extracted plugin. The cap is on UTF-8 bytes, not chars, so a
+/// multibyte component under 255 chars but over 255 bytes refuses
+/// too. Windows also reserves the superscript-digit device spellings
+/// `COM¹`/`COM²`/`COM³` and `LPT¹`/`LPT²`/`LPT³`, which the ASCII
+/// digit check alone misses. Exactly-255-byte components and
+/// superscript lookalikes Windows does not reserve stay legal.
+#[test]
+fn archive_with_uncreatable_entry_components_is_rejected() {
+    let manifest = br#"{"id": "long", "name": "Long", "version": "1.0.0"}"#;
+    let overlong = format!("{}.lua", "a".repeat(252));
+    assert_eq!(overlong.len(), 256);
+    let multibyte_overlong = format!("{}.lua", "é".repeat(126));
+    assert!(multibyte_overlong.chars().count() < 255);
+    assert_eq!(multibyte_overlong.len(), 256);
+    let nested_overlong = format!("{}/main.lua", "d".repeat(256));
+    for (label, name) in [
+        ("overlong component", overlong.as_str()),
+        ("multibyte overlong component", multibyte_overlong.as_str()),
+        ("nested overlong component", nested_overlong.as_str()),
+        ("superscript COM1", "COM\u{b9}.lua"),
+        ("superscript lpt2", "sub/lpt\u{b2}.sql"),
+        ("superscript COM3 bare", "COM\u{b3}"),
+        ("superscript LPT1 directory", "LPT\u{b9}/"),
+    ] {
+        let bytes = build_kasirpkg(&[("manifest.json", manifest), (name, b"-- x")]);
+        let err = KasirpkArchive::from_bytes(&bytes, "long.kasirpkg")
+            .expect_err("uncreatable entry component must refuse")
+            .to_string();
+        assert!(
+            err.contains("rejected"),
+            "{label}: refusal must name the rejection, got: {err}"
+        );
+    }
+
+    let exact = format!("{}.lua", "a".repeat(251));
+    assert_eq!(exact.len(), 255);
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        (exact.as_str(), b"-- exact"),
+        ("COM\u{2074}.lua", b"-- superscript four is not reserved"),
+        (
+            "COM\u{b9}0.lua",
+            b"-- superscript then zero is not reserved",
+        ),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "exact.kasirpkg")
+        .expect("255-byte component and reserved lookalikes must stay legal");
+    assert_eq!(archive.len(), 4);
+}

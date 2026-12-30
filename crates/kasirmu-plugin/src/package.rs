@@ -144,6 +144,19 @@ pub(crate) fn sanitise_entry_name(name: &str) -> Result<String, PluginError> {
             }
             _ => {}
         }
+        // A component over 255 bytes cannot be created on APFS, ext4,
+        // or NTFS at all, so an archive carrying one validates here
+        // and then fails part-way through extraction, leaving a
+        // run-dependent half-extracted plugin — the same hole the
+        // Windows-illegal refusal above closes. The cap is on UTF-8
+        // bytes, not chars: the filesystems count bytes (or UTF-16
+        // units, never more), so a multibyte component under 255
+        // chars can still be uncreatable.
+        if component.len() > 255 {
+            return Err(PluginError::Archive(format!(
+                "entry name '{name}' has a component over 255 bytes — rejected"
+            )));
+        }
         // Windows silently rewrites these, so the extracted name would not
         // be the validated name: trailing dot/space are stripped, a colon
         // opens an alternate data stream, and the reserved device names
@@ -167,13 +180,20 @@ pub(crate) fn sanitise_entry_name(name: &str) -> Result<String, PluginError> {
         // COM0/LPT0 are refused with the numbered ports: a component
         // that addresses a device on any Windows variant must not
         // validate here and then fail (or worse, write to the
-        // device) at extraction time.
+        // device) at extraction time. Windows also reserves the
+        // superscript-digit spellings COM\u{b9}/COM\u{b2}/COM\u{b3}
+        // and LPT\u{b9}/LPT\u{b2}/LPT\u{b3}, which an ASCII-digit
+        // check alone misses.
         let reserved = matches!(
             stem.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
         ) || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
+            && stem.as_bytes()[3].is_ascii_digit())
+            || matches!(
+                stem.as_str(),
+                "COM\u{b9}" | "COM\u{b2}" | "COM\u{b3}" | "LPT\u{b9}" | "LPT\u{b2}" | "LPT\u{b3}"
+            );
         if reserved {
             return Err(PluginError::Archive(format!(
                 "entry name '{name}' uses a reserved device name — rejected"
