@@ -912,8 +912,8 @@ fn create_sale_roundtrips_every_header_money_column_distinctly() {
     sale.tip_minor = 33;
     sale.service_charge_minor = 44;
     sale.base_currency = Some("EUR".to_string());
-    sale.base_total_minor = Some(999);
-    sale.tender_rate_millionths = Some(123_456);
+    sale.base_total_minor = Some(1_000);
+    sale.tender_rate_millionths = Some(1_200_000);
 
     let tx = conn.transaction().unwrap();
     SalesRepository::new(&tx)
@@ -932,8 +932,8 @@ fn create_sale_roundtrips_every_header_money_column_distinctly() {
     assert_eq!(fetched.tip_minor, 33);
     assert_eq!(fetched.service_charge_minor, 44);
     assert_eq!(fetched.base_currency.as_deref(), Some("EUR"));
-    assert_eq!(fetched.base_total_minor, Some(999));
-    assert_eq!(fetched.tender_rate_millionths, Some(123_456));
+    assert_eq!(fetched.base_total_minor, Some(1_000));
+    assert_eq!(fetched.tender_rate_millionths, Some(1_200_000));
 }
 
 #[test]
@@ -1134,4 +1134,126 @@ fn update_sale_status_bumps_updated_at() {
         "updated_at must advance on a status write: {}",
         fetched.updated_at
     );
+}
+
+/// Money conservation at this door must match the core twin: every
+/// settlement door in kasirmu-core runs `validate_sale_charges` (sign,
+/// ceiling, discount range, tender-conversion coherence) and
+/// `validate_sale_money` additionally refuses non-positive line
+/// quantities, but this module's coherence guard checked only
+/// line_count/currency/sale_id — so a negative total, a discount past
+/// 100, an over-ceiling amount that poisons aggregates, or a partial
+/// base-currency claim (which loyalty reads on its own) persisted
+/// verbatim here, and a non-positive qty reached the schema CHECK only
+/// after the header INSERT, leaving an orphan header if the caller
+/// committed the transaction after the error. Each mutation below must
+/// refuse as Validation on the named field before any row is written.
+#[test]
+fn create_sale_tx_refuses_money_the_core_twin_refuses() {
+    type SaleMutation = Box<dyn Fn(&mut Sale)>;
+    let mutations: Vec<(&str, &str, SaleMutation)> = vec![
+        ("total", "total", Box::new(|s| s.total.minor_units = -1)),
+        (
+            "subtotal",
+            "subtotal",
+            Box::new(|s| s.subtotal.minor_units = -1),
+        ),
+        (
+            "tax_total",
+            "tax_total",
+            Box::new(|s| s.tax_total.minor_units = -1),
+        ),
+        ("tip", "tip_minor", Box::new(|s| s.tip_minor = -1)),
+        (
+            "service charge",
+            "service_charge_minor",
+            Box::new(|s| s.service_charge_minor = -1),
+        ),
+        (
+            "tendered",
+            "tendered_minor",
+            Box::new(|s| s.tendered_minor = Some(-1)),
+        ),
+        (
+            "discount over 100",
+            "discount_percent",
+            Box::new(|s| s.discount_percent = 101),
+        ),
+        (
+            "discount negative",
+            "discount_percent",
+            Box::new(|s| s.discount_percent = -1),
+        ),
+        (
+            "line unit_price",
+            "unit_price",
+            Box::new(|s| s.lines[0].unit_price.minor_units = -1),
+        ),
+        (
+            "line line_total",
+            "line_total",
+            Box::new(|s| s.lines[0].line_total.minor_units = -1),
+        ),
+        (
+            "line tax_amount",
+            "tax_amount",
+            Box::new(|s| s.lines[0].tax_amount.minor_units = -1),
+        ),
+        (
+            "total over ceiling",
+            "total",
+            Box::new(|s| s.total.minor_units = foundation::money::MAX_MINOR_UNITS + 1),
+        ),
+        ("qty zero", "qty", Box::new(|s| s.lines[0].qty = 0)),
+        ("qty negative", "qty", Box::new(|s| s.lines[0].qty = -3)),
+        (
+            "partial base conversion",
+            "tender_rate_millionths",
+            Box::new(|s| s.base_total_minor = Some(999)),
+        ),
+        (
+            "incoherent base conversion",
+            "base_total_minor",
+            Box::new(|s| {
+                s.base_currency = Some("EUR".to_string());
+                s.base_total_minor = Some(999);
+                s.tender_rate_millionths = Some(123_456);
+            }),
+        ),
+    ];
+
+    for (seat, field, mutate) in mutations {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        mutate(&mut sale);
+
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("money the core twin refuses must be refused here");
+        // Committing after the refusal must leave nothing behind:
+        // validation precedes the first INSERT.
+        tx.commit().unwrap();
+
+        assert!(
+            matches!(&err, SalesError::Validation { field: got, .. } if *got == field),
+            "{seat}: expected a Validation error on `{field}`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{seat}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{seat}: lines written");
+    }
+
+    // Boundary control: the ceiling itself and a 100% discount are
+    // legitimate, so the guard must not refuse at-or-inside values.
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.total.minor_units = foundation::money::MAX_MINOR_UNITS;
+    sale.discount_percent = 100;
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect("ceiling-exact total and 100% discount must persist");
+    tx.commit().unwrap();
+    assert_eq!(count_rows(&conn, "sales"), 1);
+    assert_eq!(count_rows(&conn, "sale_lines"), 2);
 }

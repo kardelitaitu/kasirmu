@@ -195,7 +195,24 @@ impl<'a> SalesRepository<'a> {
     /// read back as the sale's own count. Each is a caller bug the door
     /// can name precisely, instead of a stored lie or a raw FK failure
     /// after the header INSERT has already landed in the transaction.
+    ///
+    /// Money bounds are the core twin's, delegated rather than copied:
+    /// every kasirmu-core settlement door runs `validate_sale_charges`
+    /// (non-negative header/line money, the aggregate-poisoning ceiling,
+    /// discount 0-100, non-negative tip/service/tender, and a coherent
+    /// all-or-none base-currency conversion), so this door must refuse
+    /// exactly what those doors refuse instead of persisting it verbatim.
+    /// Non-positive line quantities are refused here too — the core
+    /// twin's `validate_sale_money` checks them, and the schema CHECK
+    /// alone fires only after the header INSERT, stranding an orphan
+    /// header if the caller commits after the error.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
+        kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
+            kasirmu_core::CoreError::Validation { field, message } => {
+                SalesError::Validation { field, message }
+            }
+            other => SalesError::validation("sale", other.to_string()),
+        })?;
         if sale.line_count != i64::try_from(sale.lines.len()).unwrap_or(-1) {
             return Err(SalesError::validation(
                 "line_count",
@@ -218,6 +235,12 @@ impl<'a> SalesRepository<'a> {
             }
         }
         for line in &sale.lines {
+            if line.qty <= 0 {
+                return Err(SalesError::validation(
+                    "qty",
+                    format!("sale line quantity must be positive, got {}", line.qty),
+                ));
+            }
             if line.sale_id != sale.id {
                 return Err(SalesError::validation(
                     "sale_id",
