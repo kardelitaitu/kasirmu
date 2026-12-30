@@ -1332,3 +1332,49 @@ async fn stripe_refund_against_an_uncaptured_intent_is_refused_before_submitting
         assert_eq!(reqs.len(), 1, "{status}: only the lookup may run");
     }
 }
+
+// ── Phase parity (PAYMENT-REFUND-STATE-GUARD-PARITY-01) ───────
+// A non-success result reported `phase: Confirmed` — money
+// "definitively confirmed" — for a capture still in
+// `requires_capture`, a void of an already-succeeded intent, and
+// an authorize still needing action. The refund twin already
+// rules unconfirmed is Issued; QRIS capture/void either succeed
+// Confirmed or error. Only success is Confirmed here.
+
+#[tokio::test]
+async fn stripe_non_success_intent_ops_are_issued_not_confirmed() {
+    for (op, status) in [
+        ("capture", "requires_capture"),
+        ("capture", "canceled"),
+        ("cancel", "succeeded"),
+        ("cancel", "requires_capture"),
+    ] {
+        let result = stripe_intent_op(op, status).await;
+        assert!(!result.success, "{op} {status}");
+        assert_eq!(result.phase, PaymentPhase::Issued, "{op} {status}");
+        assert_eq!(result.message.as_deref(), Some(status), "{op} {status}");
+    }
+    for (op, status) in [("capture", "succeeded"), ("cancel", "canceled")] {
+        let result = stripe_intent_op(op, status).await;
+        assert!(result.success, "{op} {status}");
+        assert_eq!(result.phase, PaymentPhase::Confirmed, "{op} {status}");
+    }
+}
+
+#[tokio::test]
+async fn stripe_authorize_still_needing_action_is_issued_not_confirmed() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payment_intents"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_action","amount":1000,"amount_received":0,"currency":"usd","status":"requires_action"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let result = proc.authorize(&stripe_request(1000)).await.unwrap();
+    assert!(!result.success);
+    assert_eq!(result.phase, PaymentPhase::Issued);
+}

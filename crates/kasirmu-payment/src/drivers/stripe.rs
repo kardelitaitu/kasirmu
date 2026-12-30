@@ -579,7 +579,14 @@ impl PaymentProcessor for StripePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(intent.id),
             auth_code: None,
             amount_charged: amount,
@@ -608,7 +615,14 @@ impl PaymentProcessor for StripePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(intent.id),
             auth_code: None,
             amount_charged: amount,
@@ -770,7 +784,14 @@ impl PaymentProcessor for StripePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(intent.id),
             auth_code: None,
             amount_charged: amount,

@@ -980,3 +980,57 @@ async fn square_refund_against_an_uncaptured_payment_is_refused_before_submittin
         assert_eq!(reqs.len(), 1, "{status}: only the lookup may run");
     }
 }
+
+// ── Phase parity (PAYMENT-REFUND-STATE-GUARD-PARITY-01) ───────
+// A non-success result reported `phase: Confirmed` — money
+// "definitively confirmed" — for a capture still APPROVED, a void
+// of a COMPLETED payment, and a FAILED authorize. The refund twin
+// already rules unconfirmed is Issued; QRIS capture/void either
+// succeed Confirmed or error. Only success is Confirmed here.
+
+#[tokio::test]
+async fn square_non_success_payment_ops_are_issued_not_confirmed() {
+    for (op, status) in [
+        ("complete", "APPROVED"),
+        ("complete", "CANCELED"),
+        ("cancel", "COMPLETED"),
+        ("cancel", "APPROVED"),
+    ] {
+        let result = square_payment_op(op, status).await;
+        assert!(!result.success, "{op} {status}");
+        assert_eq!(result.phase, PaymentPhase::Issued, "{op} {status}");
+        assert_eq!(result.message.as_deref(), Some(status), "{op} {status}");
+    }
+    for (op, status) in [("complete", "COMPLETED"), ("cancel", "CANCELED")] {
+        let result = square_payment_op(op, status).await;
+        assert!(result.success, "{op} {status}");
+        assert_eq!(result.phase, PaymentPhase::Confirmed, "{op} {status}");
+    }
+}
+
+#[tokio::test]
+async fn square_failed_authorize_is_issued_not_confirmed() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payments"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"sq_failed","status":"FAILED","amount_money":{"amount":2500,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let mut request = charge_request(None);
+    request.amount = Money {
+        minor_units: 2500,
+        currency: "USD".parse().unwrap(),
+    };
+    let result = proc.authorize(&request).await.unwrap();
+    assert!(!result.success);
+    assert_eq!(result.phase, PaymentPhase::Issued);
+}
