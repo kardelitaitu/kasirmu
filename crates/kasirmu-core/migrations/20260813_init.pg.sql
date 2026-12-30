@@ -967,6 +967,23 @@ BEGIN
             ('webhook_disabled_intervals', 'store_id', 'TEXT', NULL::text, true),
             ('webhook_disabled_intervals', 'disabled_from', 'TEXT', NULL::text, true),
             ('webhook_disabled_intervals', 'disabled_until', 'TEXT', NULL::text, false),
+            ('ledger_accounts', 'id', 'TEXT', NULL::text, true),
+            ('ledger_accounts', 'tenant_id', 'TEXT', NULL::text, true),
+            ('ledger_accounts', 'code', 'TEXT', NULL::text, true),
+            ('ledger_accounts', 'name', 'TEXT', NULL::text, true),
+            ('ledger_accounts', 'account_type', 'TEXT', NULL::text, true),
+            ('ledger_accounts', 'currency', 'TEXT', NULL::text, true),
+            ('ledger_accounts', 'parent_id', 'TEXT', NULL::text, false),
+            ('ledger_accounts', 'active', 'BIGINT', '1', true),
+            ('ledger_accounts', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('ledger_accounts', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('ledger_journals', 'id', 'TEXT', NULL::text, true),
+            ('ledger_journals', 'tenant_id', 'TEXT', NULL::text, true),
+            ('ledger_journals', 'source_type', 'TEXT', NULL::text, true),
+            ('ledger_journals', 'source_id', 'TEXT', NULL::text, true),
+            ('ledger_journals', 'description', 'TEXT', '''''', true),
+            ('ledger_journals', 'currency', 'TEXT', NULL::text, true),
+            ('ledger_journals', 'posted_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('webhook_events', 'id', 'TEXT', NULL::text, true),
             ('webhook_events', 'type', 'TEXT', NULL::text, true),
             ('webhook_events', 'entity_id', 'TEXT', NULL::text, true),
@@ -1124,6 +1141,13 @@ BEGIN
             ('held_carts', 'bill_type', 'TEXT', '''hold''', true),
             ('held_carts', 'customer_name', 'TEXT', NULL::text, false),
             ('held_carts', 'deduction_location_id', 'TEXT', NULL::text, false),
+            ('ledger_lines', 'id', 'TEXT', NULL::text, true),
+            ('ledger_lines', 'journal_id', 'TEXT', NULL::text, true),
+            ('ledger_lines', 'account_id', 'TEXT', NULL::text, true),
+            ('ledger_lines', 'direction', 'TEXT', NULL::text, true),
+            ('ledger_lines', 'amount_minor', 'BIGINT', NULL::text, true),
+            ('ledger_lines', 'currency', 'TEXT', NULL::text, true),
+            ('ledger_lines', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('webhook_deliveries', 'id', 'TEXT', NULL::text, true),
             ('webhook_deliveries', 'endpoint_id', 'TEXT', NULL::text, true),
             ('webhook_deliveries', 'event_id', 'TEXT', NULL::text, true),
@@ -2028,6 +2052,42 @@ BEGIN
         UPDATE public.kds_routing_rules SET is_active = 0 WHERE is_active NOT IN (0, 1);
         ALTER TABLE public.kds_routing_rules
             ADD CONSTRAINT chk_kds_routing_rules_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- ledger_accounts.active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.ledger_accounts') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'ledger_accounts'
+                      AND column_name = 'active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'ledger_accounts'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
+                   FROM public.ledger_accounts WHERE active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: ledger_accounts.active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.ledger_accounts SET active = 0 WHERE active NOT IN (0, 1);
+        ALTER TABLE public.ledger_accounts
+            ADD CONSTRAINT chk_ledger_accounts_active_boolean CHECK (active IN (0, 1));
     END IF;
 END
 $oz_bool_chk$;
@@ -3643,6 +3703,31 @@ CREATE TABLE IF NOT EXISTS webhook_disabled_intervals (
     CHECK (disabled_until IS NULL OR disabled_until >= disabled_from)
 );
 
+CREATE TABLE IF NOT EXISTS ledger_accounts (
+    id            TEXT PRIMARY KEY,
+    tenant_id     TEXT NOT NULL,
+    code          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    account_type  TEXT NOT NULL CHECK (account_type IN ('asset', 'liability', 'equity', 'revenue', 'cost_of_goods_sold', 'expense')),
+    currency      TEXT NOT NULL CHECK (length(trim(currency)) > 0),
+    parent_id     TEXT REFERENCES ledger_accounts(id),
+    active        BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    UNIQUE (tenant_id, code)
+);
+
+CREATE TABLE IF NOT EXISTS ledger_journals (
+    id            TEXT PRIMARY KEY,
+    tenant_id     TEXT NOT NULL,
+    source_type   TEXT NOT NULL CHECK (length(trim(source_type)) > 0),
+    source_id     TEXT NOT NULL CHECK (length(trim(source_id)) > 0),
+    description   TEXT NOT NULL DEFAULT '',
+    currency      TEXT NOT NULL CHECK (length(trim(currency)) > 0),
+    posted_at     TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    UNIQUE (tenant_id, source_type, source_id)
+);
+
 CREATE TABLE IF NOT EXISTS "webhook_events" (
     id            TEXT PRIMARY KEY,  -- evt_<uuid v7>
     type          TEXT NOT NULL
@@ -3882,6 +3967,16 @@ CREATE TABLE IF NOT EXISTS held_carts (
     created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 , bill_type TEXT NOT NULL DEFAULT 'hold', customer_name TEXT, deduction_location_id TEXT
     REFERENCES inventory_locations(id) ON DELETE RESTRICT);
+
+CREATE TABLE IF NOT EXISTS ledger_lines (
+    id            TEXT PRIMARY KEY,
+    journal_id    TEXT NOT NULL REFERENCES ledger_journals(id),
+    account_id    TEXT NOT NULL REFERENCES ledger_accounts(id),
+    direction     TEXT NOT NULL CHECK (direction IN ('debit', 'credit')),
+    amount_minor  BIGINT NOT NULL CHECK (amount_minor > 0),
+    currency      TEXT NOT NULL CHECK (length(trim(currency)) > 0),
+    created_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+);
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
     id                TEXT PRIMARY KEY,
@@ -5024,6 +5119,14 @@ CREATE INDEX IF NOT EXISTS idx_kds_orders_status_received
 CREATE INDEX IF NOT EXISTS idx_kds_orders_target_instance
     ON kds_orders(target_instance_id);
 
+CREATE INDEX IF NOT EXISTS idx_ledger_accounts_tenant ON ledger_accounts(tenant_id, code);
+
+CREATE INDEX IF NOT EXISTS idx_ledger_journals_tenant_posted ON ledger_journals(tenant_id, posted_at, id);
+
+CREATE INDEX IF NOT EXISTS idx_ledger_lines_account ON ledger_lines(account_id, created_at, id);
+
+CREATE INDEX IF NOT EXISTS idx_ledger_lines_journal ON ledger_lines(journal_id, id);
+
 CREATE INDEX IF NOT EXISTS idx_legal_entities_tenant
     ON legal_entities(tenant_id);
 
@@ -5468,6 +5571,8 @@ ON CONFLICT DO NOTHING;
 -- generator):
 --   document_number_sequences — regional slice 5; desktop-local write paths only (Store CRUD + the checkout claim) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision, and covering a child while the parent is uncovered would be incoherent
 --   fiscal_schemes — regional slice 5; desktop-local write paths only (Store CRUD) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision
+--   ledger_accounts — Phase 8 ledger foundation; no cloud write path exists yet. The terminal schema reserves tenant_id, but ledger account CRUD and posting sync must land before enabling PG RLS; cover when those write paths stamp tenant_id
+--   ledger_journals — Phase 8 ledger foundation; no cloud write path exists yet. Journal posting is terminal-local until the transactional sync path is implemented; cover when journal writes and sync stamp tenant_id
 --   legal_entities — §G slice pending the cloud-sync decision; local CRUD paths exist but no PG write path is audited yet
 --   local_payment_methods — regional slice 6; desktop-local write paths only (Store CRUD via the scoped commands) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision
 --   media_assets — no writer anywhere in the repo — no INSERT/UPDATE exists outside the CREATE TABLE in 20260824_media_edc.sql; the zero-caller PLANNED stub module that named this table was retired 2026-12-25 and the image GC loop only DELETEs. RLS is an isolation guarantee only where the write path stamps tenant_id, so there is nothing for a policy to gate yet — move back to RLS_TABLES when the media pipeline writes it
@@ -5533,7 +5638,7 @@ DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
+    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'ledger_accounts', 'ledger_journals', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
         EXECUTE format('ALTER TABLE %I DISABLE ROW LEVEL SECURITY', t);
