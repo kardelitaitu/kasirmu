@@ -19929,3 +19929,30 @@ block records the measurement, the differing file and the observation that the f
 slices, and the remaining statement-dark lines are almost entirely the concrete `AppHandle<Wry>` wall:
 `AppState::new`'s constructor body, `app_setup::configure`, `app_builder::run`, and the enabled-LAN boot
 path. Every one of those needs the boot-order split (seam 3) that changes how the app starts.
+
+## Round 425 — 2026-12-30 · the uplink handler becomes a function of its parts
+
+**The last closure that only ran inside the peer task.** `setup_lan::configure` built its uplink handler
+inline: three callbacks (emit, broadcast, KDS-changed), an `UplinkContext` assembled from five
+borrowed pieces, and the call into `apply_uplink_message`. Nothing outside a live LAN handshake could
+reach a line of it.
+
+**What moved.** `uplink_handler_from(app_handle, db_manager, kds_cache, table_leases, forwarder_handle)`
+is generic over the runtime and returns the handler. `configure` calls it with the same pieces it
+already had; the wiring is unchanged.
+
+**Two tests** (`setup_lan_db_tests.rs`, 106 → 108 under the `setup_lan::` filter), both building a mock
+app, an empty store manager, a real `LanEventForwarder` for its handle, and then invoking the handler
+directly:
+
+- a frame that is not JSON is dropped silently — the handler runs inside the peer task, so a panic
+  there would kill the connection;
+- well-formed JSON naming an op nothing handles is ignored, not fatal.
+
+**Measured with the witnessed pair** (test count and covered both move): 106 tests / 902 of 975 →
+**108 tests / 930 of 988 = 94.1 %** (+28 covered; denominator +13 from the new function).
+
+`setup_lan.rs` has gone **79.4 % → 94.1 %** across rounds 401-425. What remains is mostly the enabled
+boot path (real listeners, identity, pins) and one arm that looks structurally unreachable: the KDS
+discovery serialisation fallback, because `KdsDiscoverResponse` is all plain types and `serde_json`
+cannot fail on it.
