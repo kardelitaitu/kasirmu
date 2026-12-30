@@ -19070,7 +19070,7 @@ No order change, no daemon added or removed; the call site is unchanged because 
 
 The pattern that paid 162 lines across two rounds was tried on the third wall, `app_setup::configure` (113 dark), and this time it hit something the other two did not: a **field type**, not an argument type.
 
-The attempt was mechanical and complete before measuring: eight signatures flipped to `<R: tauri::Runtime>` in one pass — `AppState::new`, `tauri_logo_picker`, `resolve_db_path` (state.rs) and `configure`, `init_logging_and_panic_hook`, `handle_pending_restore`, `build_and_manage_state`, `spawn_topology_recovery`, `spawn_hardware_bootstrap`, `bring_main_window_to_front` (app_setup.rs), plus the two remaining `configure` entry points. The compiler collapsed the whole cascade to **two errors**, and one of them is the wall:
+The attempt was mechanical and complete before measuring: twelve signatures flipped to `<R: tauri::Runtime>` in one pass — `AppState::new`, `tauri_logo_picker`, `resolve_db_path` (state.rs) and `configure`, `init_logging_and_panic_hook`, `handle_pending_restore`, `build_and_manage_state`, `spawn_topology_recovery`, `spawn_hardware_bootstrap`, `bring_main_window_to_front` (app_setup.rs), plus the two remaining `configure` entry points. The compiler collapsed the whole cascade to **two errors**, and one of them is the wall:
 
 ```
 apps/desktop-tauri/src/state.rs:572  app: Some(app.clone())
@@ -19083,7 +19083,7 @@ Everything was reverted cleanly; the tree compiles and the crate's tests pass. T
 
 **One case landed** (`4d96a261c`): `resolve_local_api_image_dir` had an absolute-accept case and an `Err(_)` case, but never the refusal that actually protects the checkout — a cache dir that resolves **relative**. It now pins the refusal text and the accepted `<dir>/images` shape (the `E` in `Ok::<_, io::Error>` must be annotated or inference overflows into an `IntoIterator`/objc2 chain).
 
-**Crate state after the two generic-runtime rounds:** **10480/11871 = 88.28%** over 86 files; dark leaders are `setup_lan.rs` 209 (the enabled-path half of the boot step), `state.rs` 156, `app_setup.rs` 113 (this wall), `setup_daemons.rs` 109, `setup_local_api.rs` 100.
+**Crate state after the two generic-runtime rounds:** **10480/11871 = 88.28%** over 86 files; dark leaders are `setup_lan.rs` 209 (the enabled-path half of the boot step), `state.rs` 156, `app_setup.rs` 113 (this wall), `setup_daemons.rs` 109, `setup_local_api.rs` 100. Dark-leader counts are full-sweep counts; the same-filter pairs in neighbouring rounds report different per-file remainders (e.g. `setup_lan.rs` 209 here vs 937-744=193 there), so do not subtract across probes.
 ### Round 394 — the floor ratchet, and an honest map of what is left (2026-12-30)
 
 No new tests this round. After the two generic-runtime seams the crate was measured again and the floor was due a ratchet, so the round spent its budget on the measurement rather than on another thin case.
@@ -19109,7 +19109,7 @@ So the honest position is that `kasirmu-app`'s reachable dark is now **spawned a
 
 The webhook daemon's loop body cannot be tested where it lives: it runs inside `platform_startup::spawn_daemon` and only after a timer tick, so every line below the spawn is unreachable from a unit test. One piece of it was worth lifting, because it is a **security rule** rather than loop scaffolding: which ports count as *ours* when the webhook sender refuses an SSRF-looking target.
 
-`webhook_running_ports(&AppState) -> Vec<u16>` now projects the two running handles' **bound** ports. They must join the configured own-ports set, because a handle bound to port 0 — or to a port a restart race left unnamed in the settings — is still our server, and a webhook aimed at it must not be refused.
+`async fn webhook_running_ports(state: &AppState) -> Vec<u16>` now projects the two running handles' **bound** ports. They must join the configured own-ports refusal set, because a handle bound to port 0 — or to a port a restart race left unnamed in the settings — is still our server, and a webhook aimed at it must be refused (`OwnListenerPort`) rather than allowed to call the register itself.
 
 **Two cases** (`11dc33966`): a stopped shell contributes nothing; a running loopback server contributes its bound port (started on port 0, so the number provably differs from the setting).
 
