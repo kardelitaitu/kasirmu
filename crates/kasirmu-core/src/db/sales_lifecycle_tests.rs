@@ -1120,6 +1120,105 @@ fn seed_pending_sale(conn: &Connection, sku: &str) -> Sale {
 /// transaction, and a replay inside a later transaction is a no-op —
 /// exactly one award/audit per sale however often finalize is retried.
 #[test]
+fn finalize_sale_with_ledger_rolls_back_status_when_mapping_missing() {
+    let conn = fresh();
+    let sale = seed_pending_sale(&conn, "FIN-GL-MISSING");
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+         VALUES ('cash-finalize', 'default', '1000', 'Cash', 'asset', 'USD'),
+                ('sales-finalize', 'default', '4000', 'Sales', 'revenue', 'USD');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('payment-finalize', ?1, 'cash', 1000, 'USD', datetime('now'))",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    let error = store(&conn)
+        .finalize_sale_with_ledger(
+            &sale.id,
+            "sales-finalize",
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("ledger"));
+    assert_eq!(sale_status_version(&conn, &sale.id).0, "pending");
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn finalize_sale_with_ledger_posts_once_and_replays_without_duplicate_journal() {
+    let conn = fresh();
+    let sale = seed_pending_sale(&conn, "FIN-GL-SUCCESS");
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+         VALUES ('cash-finalize-ok', 'default', '1000', 'Cash', 'asset', 'USD'),
+                ('sales-finalize-ok', 'default', '4000', 'Sales', 'revenue', 'USD');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('payment-finalize-ok', ?1, 'cash', 1000, 'USD', datetime('now'))",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    let mut tender_accounts = std::collections::BTreeMap::new();
+    tender_accounts.insert("cash".to_string(), "cash-finalize-ok".to_string());
+    let (_, version_before) = sale_status_version(&conn, &sale.id);
+    store(&conn)
+        .finalize_sale_with_ledger(&sale.id, "sales-finalize-ok", &tender_accounts)
+        .unwrap();
+
+    let (status, version) = sale_status_version(&conn, &sale.id);
+    assert_eq!(status, "completed");
+    assert_eq!(version, version_before + 1);
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE source_type = 'sale' AND source_id = ?1",
+            rusqlite::params![sale.id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_lines WHERE journal_id = (SELECT id FROM ledger_journals WHERE source_id = ?1)",
+            rusqlite::params![sale.id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        2
+    );
+
+    store(&conn)
+        .finalize_sale_with_ledger(&sale.id, "sales-finalize-ok", &tender_accounts)
+        .unwrap();
+    assert_eq!(
+        sale_status_version(&conn, &sale.id),
+        ("completed".to_string(), version)
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE source_type = 'sale' AND source_id = ?1",
+            rusqlite::params![sale.id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        1,
+        "completed sale replay must not create another journal"
+    );
+}
+
+#[test]
 fn finalize_sale_in_tx_commits_with_the_caller_and_replays_as_noop() {
     let conn = fresh();
     let s = store(&conn);

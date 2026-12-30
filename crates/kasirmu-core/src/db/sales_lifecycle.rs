@@ -15,6 +15,7 @@ use crate::AuditEntry;
 use crate::SaleStatus;
 use foundation::{time_verdict::Boundary, timestamp::expired_stored_deadline_ids};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
+use std::collections::BTreeMap;
 
 // Cross-vertical write contract for this core-owned path: Phase 5 P5.1, checked by
 // `the_foreign_writes_name_owners_that_sales_declares` in `sales_lifecycle_tests.rs`.
@@ -208,6 +209,44 @@ impl Store<'_> {
             "success",
         );
         Self::log_audit_in_tx(tx, &audit)
+    }
+
+    /// Finalize a pending sale and post its persisted payments to the general ledger.
+    ///
+    /// The revenue account and tender mapping are explicit caller inputs. The sale
+    /// status, loyalty/audit work, and ledger journal share one transaction; a
+    /// missing mapping or invalid ledger account rolls back the entire transition.
+    pub fn finalize_sale_with_ledger(
+        &self,
+        sale_id: &str,
+        revenue_account_id: &str,
+        tender_accounts: &BTreeMap<String, String>,
+    ) -> Result<(), CoreError> {
+        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE sales SET status = 'completed', updated_at = ?1, version = version + 1 \
+             WHERE id = ?2 AND status = 'pending'",
+            rusqlite::params![
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                sale_id
+            ],
+        )?;
+        if changed == 1 {
+            crate::ledger_store::post_sale_journal_from_payments_in_tx(
+                &tx,
+                sale_id,
+                revenue_account_id,
+                tender_accounts,
+            )
+            .map_err(|error| CoreError::Validation {
+                field: "ledger",
+                message: error.to_string(),
+            })?;
+            apply_customer_stats_on_completion(&tx, sale_id);
+            Self::log_sale_completed_on_finalize(&tx, sale_id, "finalize_with_ledger")?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Transition a pending sale's status to `completed` after payment capture is successful.
