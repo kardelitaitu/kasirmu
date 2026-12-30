@@ -180,6 +180,65 @@ pub fn trial_balance(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// One posted line in an account's journal history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountLedgerRow {
+    /// Journal identifier.
+    pub journal_id: String,
+    /// Journal posting timestamp.
+    pub posted_at: String,
+    /// Source event kind.
+    pub source_type: String,
+    /// Source event identifier.
+    pub source_id: String,
+    /// Journal description.
+    pub description: String,
+    /// Debit or credit direction.
+    pub direction: EntryDirection,
+    /// Posted amount in minor units.
+    pub amount_minor: i64,
+    /// Posting currency.
+    pub currency: String,
+}
+
+/// Query one tenant's posted account activity in deterministic order.
+pub fn account_ledger(
+    conn: &Connection,
+    tenant_id: &str,
+    account_id: &str,
+    currency: &str,
+) -> Result<Vec<AccountLedgerRow>, LedgerStoreError> {
+    let mut statement = conn.prepare(
+        "SELECT j.id, j.posted_at, j.source_type, j.source_id, j.description,
+                l.direction, l.amount_minor, l.currency
+         FROM ledger_lines l
+         JOIN ledger_journals j ON j.id = l.journal_id
+         JOIN ledger_accounts a ON a.id = l.account_id
+         WHERE j.tenant_id = ?1 AND a.tenant_id = ?1
+           AND l.account_id = ?2 AND j.currency = ?3 AND l.currency = ?3
+         ORDER BY j.posted_at, j.id, l.id",
+    )?;
+    let rows = statement.query_map(params![tenant_id, account_id, currency.trim()], |row| {
+        let direction: String = row.get(5)?;
+        let direction = match direction.as_str() {
+            "debit" => EntryDirection::Debit,
+            "credit" => EntryDirection::Credit,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok(AccountLedgerRow {
+            journal_id: row.get(0)?,
+            posted_at: row.get(1)?,
+            source_type: row.get(2)?,
+            source_id: row.get(3)?,
+            description: row.get(4)?,
+            direction,
+            amount_minor: row.get(6)?,
+            currency: row.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// Validate and atomically persist one general-ledger journal.
 /// Account checks and all inserts share one transaction; source keys are idempotent.
 pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {

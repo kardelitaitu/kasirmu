@@ -288,3 +288,30 @@ fn trial_balance_is_tenant_and_currency_scoped_and_deterministic() {
     assert!(trial_balance(&conn, "tenant-1", "USD").unwrap().is_empty());
     assert!(trial_balance(&conn, "tenant-2", "IDR").unwrap().is_empty());
 }
+
+#[test]
+fn account_ledger_is_tenant_and_currency_scoped() {
+    let conn = connection();
+    post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
+    let rows = account_ledger(&conn, "tenant-1", "cash", "IDR").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].journal_id, "journal-1");
+    assert_eq!(rows[0].source_type, "sale");
+    assert_eq!(rows[0].source_id, "sale-1");
+    assert_eq!(rows[0].direction, EntryDirection::Debit);
+    assert_eq!(rows[0].amount_minor, 10_000);
+    assert!(
+        account_ledger(&conn, "tenant-1", "cash", "USD")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        account_ledger(&conn, "tenant-2", "cash", "IDR")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        account_ledger(&conn, "tenant-1", "sales", "IDR").unwrap()[0].direction
+            == EntryDirection::Credit
+    );
+}
