@@ -502,10 +502,12 @@ fn create_stamps_whitespace_only_timestamps() {
 fn stamped_timestamps_are_canonical_utc_millis() {
     let conn = fresh();
     let repo = CrmRepository::new(&conn);
+    let before = chrono::Utc::now() - chrono::Duration::seconds(2);
     let tx = conn.unchecked_transaction().unwrap();
     repo.create_customer_tx(&tx, &make_customer("cust-stamp-form", "StampForm"))
         .unwrap();
     tx.commit().unwrap();
+    let after = chrono::Utc::now() + chrono::Duration::seconds(2);
 
     let loaded = repo.get_customer("cust-stamp-form").unwrap().unwrap();
     assert_eq!(loaded.created_at, loaded.updated_at);
@@ -524,7 +526,13 @@ fn stamped_timestamps_are_canonical_utc_millis() {
             3,
             "stamp must carry millisecond precision, got {stamp}"
         );
-        assert!(chrono::DateTime::parse_from_rfc3339(stamp).is_ok());
+        let parsed = chrono::DateTime::parse_from_rfc3339(stamp)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert!(
+            (before..=after).contains(&parsed),
+            "stamp must be the insert instant, not a fixed epoch, got {stamp}"
+        );
     }
 }
 
@@ -595,6 +603,7 @@ fn create_refuses_garbage_supplied_timestamps() {
             "created_at",
         ),
         ("cust-ts-updated", "", "yesterday", "updated_at"),
+        ("cust-ts-both", "junk", "also-junk", "created_at"),
         (
             "cust-ts-impossible",
             "",
@@ -698,4 +707,23 @@ fn get_customer_lookup_is_exact_id() {
     assert!(repo.get_customer("cust-exact").unwrap().is_some());
     assert!(repo.get_customer(" cust-exact ").unwrap().is_none());
     assert!(repo.get_customer("CUST-EXACT").unwrap().is_none());
+}
+
+/// Contact values store verbatim: `Email` trims but preserves case (the
+/// core door stores the same spelling), so a mixed-case address must
+/// round-trip exactly, never lowercased at insert.
+#[test]
+fn email_case_round_trips_verbatim() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let mut c = make_customer("cust-email-case", "Casey");
+    c.email = Some(Email::new("Casey.Sari@Example.COM").unwrap());
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &c).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-email-case").unwrap().unwrap();
+    assert_eq!(
+        loaded.email.as_ref().unwrap().as_str(),
+        "Casey.Sari@Example.COM"
+    );
 }
