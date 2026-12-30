@@ -40,6 +40,8 @@ use tauri::Manager as _;
 const SHIM_TOKEN: &str = "tok-counts-shim";
 const VIEWER_TOKEN: &str = "tok-counts-viewer";
 const SHIM_SKU: &str = "COUNT-SHIM-1";
+/// A second product, because a count holds at most one line per SKU.
+const SHIM_SKU_2: &str = "COUNT-SHIM-2";
 
 async fn counts_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     let dir = tempdir();
@@ -75,6 +77,14 @@ async fn counts_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::Temp
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency)
              VALUES ('p-counts', ?1, 'Counted Widget', 1000, 'IDR')",
             [SHIM_SKU],
+        )
+        .unwrap();
+        // complete refuses a duplicate counted line per SKU, so a fixture
+        // that wants two discrepancies needs a second product.
+        db.execute(
+            "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency)
+             VALUES ('p-counts-2', ?1, 'Second Widget', 500, 'IDR')",
+            [SHIM_SKU_2],
         )
         .unwrap();
     }
@@ -125,6 +135,20 @@ fn line_args(count_id: &str, expected_qty: i64) -> AddCountLineArgs {
         count_id: count_id.into(),
         sku: SHIM_SKU.into(),
         product_name: "Counted Widget".into(),
+        expected_qty,
+    }
+}
+
+fn line_args_for(
+    count_id: &str,
+    sku: &str,
+    product_name: &str,
+    expected_qty: i64,
+) -> AddCountLineArgs {
+    AddCountLineArgs {
+        count_id: count_id.into(),
+        sku: sku.into(),
+        product_name: product_name.into(),
         expected_qty,
     }
 }
@@ -324,7 +348,12 @@ async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
     );
     let exact = counts_ok(
         "add exact line",
-        add_count_line_scoped(token.clone(), line_args(&count.id, 2), state.clone()).await,
+        add_count_line_scoped(
+            token.clone(),
+            line_args_for(&count.id, SHIM_SKU_2, "Second Widget", 2),
+            state.clone(),
+        )
+        .await,
     );
     counts_ok(
         "count exact line",

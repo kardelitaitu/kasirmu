@@ -944,6 +944,21 @@ async fn scoped_user_preferences_rejects_invalid_token() {
 #[tokio::test]
 async fn scoped_user_preferences_roundtrip_targets_session_store_and_user() {
     let conn = kasirmu_core::migrations::fresh_db();
+    // A session is only as live as its account: BridgeCtx::resolve_session
+    // revalidates the token's user against the identity DB and revokes the
+    // session for a missing or inactive row. These two cashiers therefore
+    // have to exist, not just the tokens that name them.
+    {
+        kasirmu_core::Store::new(&conn)
+            .seed_default_roles()
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('cashier-a', 'cashier-a', 'hash', 'Cashier A', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('cashier-b', 'cashier-b', 'hash', 'Cashier B', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
     let temp_dir = tempdir();
     let mut state = AppState::for_test_with_conn(conn);
     state.db_manager =
