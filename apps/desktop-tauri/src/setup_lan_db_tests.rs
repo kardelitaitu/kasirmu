@@ -1257,3 +1257,49 @@ fn table_discovery_publishes_neither_copy_of_a_duplicated_table_id() {
         "a table id read from two stores publishes neither copy: {states:?}"
     );
 }
+
+#[test]
+fn the_loopback_passphrase_refuses_when_the_settings_table_cannot_be_read() {
+    // load_or_create_loopback_psk_v2 reads LOOPBACK_PSK_SETTING first; an
+    // unreadable settings table must answer None (LAN peers refused), never
+    // a fresh passphrase — provisioning a credential over a store whose
+    // settings cannot be read would silently reopen a closed LAN.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    assert!(
+        super::load_or_create_loopback_psk_v2(&conn).is_none(),
+        "an unreadable settings table must refuse the identity"
+    );
+}
+
+#[test]
+fn psk_v2_material_refuses_when_the_sealed_setting_cannot_be_read() {
+    // load_or_create_psk_v2_material reads the sealed setting first; an
+    // unreadable settings table must refuse the identity rather than
+    // deriving a fresh one over a store it cannot inspect.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    assert!(
+        super::load_or_create_psk_v2_material(&conn, "operator-passphrase", "test.setting")
+            .is_none(),
+        "an unreadable settings table must refuse the material"
+    );
+}
+
+#[test]
+fn the_pin_list_refuses_when_the_settings_table_cannot_be_read() {
+    // apply_pinned_peers refuses (None) rather than ignoring a pin list it
+    // cannot read: ignoring it would silently reopen enrolment.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let config =
+        super::load_or_create_psk_v2_material(&conn, "operator-passphrase", "test.setting")
+            .expect("derive the material on a readable store");
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    assert!(
+        super::apply_pinned_peers(&conn, config).is_none(),
+        "an unreadable pin list must refuse the identity"
+    );
+}
