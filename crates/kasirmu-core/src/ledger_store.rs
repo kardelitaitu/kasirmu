@@ -61,6 +61,12 @@ pub enum LedgerStoreError {
         /// Source event identifier already stored on the journal.
         existing_source_id: String,
     },
+    /// A retry reused a journal identity with different immutable content.
+    #[error("ledger journal {journal_id} payload differs from the committed journal")]
+    JournalPayloadMismatch {
+        /// Journal identifier whose payload changed.
+        journal_id: String,
+    },
 }
 
 /// Validate and atomically create one chart-of-accounts entry.
@@ -890,18 +896,62 @@ pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, 
     let currency = journal.lines[0].currency.trim();
     let tx = conn.unchecked_transaction()?;
 
-    let existing_journal: Option<(String, String, String)> = tx.query_row(
-        "SELECT id, source_type, source_id FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2",
+    let existing_journal: Option<(String, String, String, String, String)> = tx.query_row(
+        "SELECT id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2",
         params![journal.id, journal.tenant_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     ).optional()?;
-    if let Some((journal_id, existing_source_type, existing_source_id)) = existing_journal {
+    if let Some((
+        journal_id,
+        existing_source_type,
+        existing_source_id,
+        existing_description,
+        existing_currency,
+    )) = existing_journal
+    {
         if existing_source_type != journal.source_type || existing_source_id != journal.source_id {
             return Err(LedgerStoreError::ConflictingJournal {
                 journal_id,
                 existing_source_type,
                 existing_source_id,
             });
+        }
+        let stored_lines = {
+            let mut lines = Vec::new();
+            let mut statement = tx.prepare(
+                "SELECT account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY rowid",
+            )?;
+            let rows = statement.query_map([journal.id.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                lines.push(row?);
+            }
+            lines
+        };
+        let payload_matches = existing_description == journal.description
+            && existing_currency == currency
+            && stored_lines.len() == journal.lines.len()
+            && stored_lines
+                .iter()
+                .zip(&journal.lines)
+                .all(|(stored, expected)| {
+                    let expected_direction = match expected.direction {
+                        EntryDirection::Debit => "debit",
+                        EntryDirection::Credit => "credit",
+                    };
+                    stored.0 == expected.account_id
+                        && stored.1 == expected_direction
+                        && stored.2 == expected.amount_minor
+                        && stored.3 == expected.currency.trim()
+                });
+        if !payload_matches {
+            return Err(LedgerStoreError::JournalPayloadMismatch { journal_id });
         }
         tx.commit()?;
         return Ok(PostStatus::AlreadyPosted);

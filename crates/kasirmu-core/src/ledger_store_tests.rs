@@ -548,6 +548,42 @@ fn different_journal_cannot_reuse_source_key() {
 }
 
 #[test]
+fn same_journal_identity_rejects_changed_payload() {
+    let conn = connection();
+    post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
+
+    let mut changed_description = journal("journal-1", "sale-1");
+    changed_description.description = "Changed sale".into();
+    assert!(matches!(
+        post_journal(&conn, &changed_description),
+        Err(LedgerStoreError::JournalPayloadMismatch { journal_id })
+            if journal_id == "journal-1"
+    ));
+
+    let mut changed_line = journal("journal-1", "sale-1");
+    changed_line.lines[0].amount_minor = 9_000;
+    changed_line.lines[1].amount_minor = 9_000;
+    assert!(matches!(
+        post_journal(&conn, &changed_line),
+        Err(LedgerStoreError::JournalPayloadMismatch { journal_id })
+            if journal_id == "journal-1"
+    ));
+
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
 fn missing_account_leaves_database_unchanged() {
     let conn = connection();
     let mut journal = journal("journal-1", "sale-1");
