@@ -52,9 +52,25 @@
 //!   plausible-default regression must not invent the field);
 //! - scalar payload fidelity: every scalar field present on a typed
 //!   line reappears verbatim in the re-serialisation, and
-//!   re-serialising the re-parse is byte-identical (nested
-//!   `table`/`items`/`batch` payloads are covered by the byte
-//!   idempotence, not field-by-field);
+//!   re-serialising the re-parse is byte-identical;
+//! - absent-field defaults materialise exactly as documented: an
+//!   absent optional re-serialises as `null`, an absent defaulted
+//!   string/bool/stations as `""`/`false`/`[]`, and an absent
+//!   `lease_ttl_ms` as 300000 (a default silently becoming `0`
+//!   would expire every lease on arrival while every present-field
+//!   check still passed);
+//! - nested payload fidelity, input to first serialisation (byte
+//!   idempotence alone cannot see a field dropped on the first
+//!   parse): `items`/`batch` element counts and each element's
+//!   known scalar fields survive verbatim, nested defaults
+//!   materialise (`tenant_id` -> `"default"`, envelope `v` -> 1,
+//!   `modifiers` -> `[]`), and a `table` object's known scalar
+//!   fields survive verbatim;
+//! - metamorphic demotion: a typed event's own serialisation with
+//!   trailing garbage appended, or truncated by one byte, must
+//!   demote to `RawJson` (and a KDS line's scope must fail open) —
+//!   a parser that started accepting a prefix of a frame would
+//!   otherwise pass every whole-line check;
 //! - duplicate and escaped key spellings are adjudicated, not
 //!   skipped: a repeated known top-level key (plain or `\uXXXX`
 //!   escaped) must refuse a discover line, demote a typed line to
@@ -524,12 +540,260 @@ fn check_scalar_fidelity(trimmed: &str, tag: &str, wire: &str) {
     let output = output
         .as_object()
         .expect("serialised typed event is an object");
-    for (name, _) in spec {
+    for (name, kind) in spec {
         if let Some(expected) = input.get(*name) {
             assert_eq!(
                 output.get(*name),
                 Some(expected),
                 "typed {tag} re-serialisation must preserve {name} verbatim"
+            );
+        } else {
+            // Absent-field defaults are part of the wire contract:
+            // pin the materialised value, not just its presence.
+            let expected = match kind {
+                FieldKind::ReqStr => unreachable!("typed {tag} without required {name}"),
+                FieldKind::OptStr | FieldKind::OptI64 => serde_json::Value::Null,
+                FieldKind::DefStr => serde_json::Value::String(String::new()),
+                FieldKind::DefBool => serde_json::Value::Bool(false),
+                FieldKind::Stations => serde_json::Value::Array(Vec::new()),
+                // The only DefU64 field is lease_ttl_ms, whose
+                // documented default is DEFAULT_TABLE_LEASE_TTL_MS.
+                FieldKind::DefU64 => serde_json::json!(300_000),
+            };
+            assert_eq!(
+                output.get(*name),
+                Some(&expected),
+                "typed {tag} absent {name} must materialise its documented default"
+            );
+        }
+    }
+    check_nested_fidelity(tag, input, output);
+}
+
+/// Known scalar fields of a nested payload object survive the first
+/// parse verbatim. Unknown nested fields are dropped by the struct
+/// deserializers (forward compatibility), so only the known list is
+/// judged; `absent_defaults` pins nested `#[serde(default)]` fields
+/// the same way the top-level oracle pins absent scalars.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn check_nested_object(
+    what: &str,
+    known: &[&str],
+    absent_defaults: &[(&str, serde_json::Value)],
+    input: &serde_json::Map<String, serde_json::Value>,
+    output: &serde_json::Map<String, serde_json::Value>,
+) {
+    for name in known {
+        if let Some(expected) = input.get(*name) {
+            assert_eq!(
+                output.get(*name),
+                Some(expected),
+                "{what} re-serialisation must preserve {name} verbatim"
+            );
+        }
+    }
+    for (name, expected) in absent_defaults {
+        if !input.contains_key(*name) {
+            assert_eq!(
+                output.get(*name),
+                Some(expected),
+                "{what} absent {name} must materialise its documented default"
+            );
+        }
+    }
+}
+
+/// Nested `table` / `items` / `batch` fidelity from the input line
+/// to the first serialisation. Element counts are exact: a parser
+/// dropping or duplicating a ticket item or a CRDT queue item would
+/// still be byte-idempotent from the second serialisation on.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn check_nested_fidelity(
+    tag: &str,
+    input: &serde_json::Map<String, serde_json::Value>,
+    output: &serde_json::Map<String, serde_json::Value>,
+) {
+    use serde_json::Value;
+    match tag {
+        "kds.order_placed" => {
+            let empty = Vec::new();
+            let in_items = match input.get("items") {
+                None => &empty,
+                Some(Value::Array(items)) => items,
+                Some(_) => unreachable!("typed order_placed with non-array items"),
+            };
+            let out_items = output
+                .get("items")
+                .and_then(Value::as_array)
+                .expect("serialised order_placed carries an items array");
+            assert_eq!(
+                out_items.len(),
+                in_items.len(),
+                "order_placed item count must survive the parse"
+            );
+            for (in_item, out_item) in in_items.iter().zip(out_items) {
+                let (Some(in_item), Some(out_item)) = (in_item.as_object(), out_item.as_object())
+                else {
+                    panic!("typed order_placed item must be an object both ways");
+                };
+                check_nested_object(
+                    "kds line item",
+                    &[
+                        "id",
+                        "kds_order_id",
+                        "sku",
+                        "display_name",
+                        "qty",
+                        "course",
+                        "line_position",
+                        "item_status",
+                        "started_at",
+                        "ready_at",
+                        "served_at",
+                        "created_at",
+                    ],
+                    &[
+                        ("modifiers", Value::Array(Vec::new())),
+                        ("item_status", Value::String(String::new())),
+                    ],
+                    in_item,
+                    out_item,
+                );
+                if let Some(Value::Array(in_mods)) = in_item.get("modifiers") {
+                    let out_mods = out_item
+                        .get("modifiers")
+                        .and_then(Value::as_array)
+                        .expect("serialised line item carries a modifiers array");
+                    assert_eq!(
+                        out_mods.len(),
+                        in_mods.len(),
+                        "line item modifier count must survive the parse"
+                    );
+                    for (in_mod, out_mod) in in_mods.iter().zip(out_mods) {
+                        if let (Some(in_mod), Some(out_mod)) =
+                            (in_mod.as_object(), out_mod.as_object())
+                        {
+                            check_nested_object(
+                                "kds modifier",
+                                &["name", "choice", "price_minor"],
+                                &[("price_minor", serde_json::json!(0))],
+                                in_mod,
+                                out_mod,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        "crdt.delta_broadcast" => {
+            let in_batch = input
+                .get("batch")
+                .and_then(Value::as_array)
+                .expect("typed delta_broadcast carries a batch array");
+            let out_batch = output
+                .get("batch")
+                .and_then(Value::as_array)
+                .expect("serialised delta_broadcast carries a batch array");
+            assert_eq!(
+                out_batch.len(),
+                in_batch.len(),
+                "delta_broadcast batch count must survive the parse"
+            );
+            for (in_item, out_item) in in_batch.iter().zip(out_batch) {
+                let (Some(in_item), Some(out_item)) = (in_item.as_object(), out_item.as_object())
+                else {
+                    panic!("typed delta_broadcast item must be an object both ways");
+                };
+                check_nested_object(
+                    "crdt queue item",
+                    &[
+                        "id",
+                        "action",
+                        "payload",
+                        "status",
+                        "retry_count",
+                        "last_error",
+                        "tenant_id",
+                        "created_at",
+                        "synced_at",
+                        "origin_terminal_id",
+                        "sale_id",
+                        "v",
+                    ],
+                    &[
+                        ("tenant_id", Value::String("default".to_owned())),
+                        ("origin_terminal_id", Value::Null),
+                        ("sale_id", Value::Null),
+                        ("v", serde_json::json!(1)),
+                    ],
+                    in_item,
+                    out_item,
+                );
+            }
+        }
+        "table.status_changed" => {
+            let in_table = input
+                .get("table")
+                .and_then(Value::as_object)
+                .expect("typed status_changed carries a table object");
+            let out_table = output
+                .get("table")
+                .and_then(Value::as_object)
+                .expect("serialised status_changed carries a table object");
+            check_nested_object(
+                "table",
+                &[
+                    "id",
+                    "name",
+                    "capacity",
+                    "pos_x",
+                    "pos_y",
+                    "shape",
+                    "width",
+                    "height",
+                    "status",
+                    "active_sale_id",
+                    "section",
+                    "active",
+                    "sort_order",
+                    "created_at",
+                    "updated_at",
+                ],
+                &[
+                    ("id", Value::String(String::new())),
+                    ("active_sale_id", Value::Null),
+                    ("created_at", Value::String(String::new())),
+                    ("updated_at", Value::String(String::new())),
+                ],
+                in_table,
+                out_table,
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Metamorphic demotion of a typed event's own serialisation:
+/// trailing garbage (a second frame glued on, a stray byte) and
+/// one-byte truncation must both demote to `RawJson`, never parse
+/// as a typed prefix. For KDS the station scope must fail open on
+/// the mutated line instead of scoping delivery by a partial read.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn check_wire_mutations(wire: &str, is_kds: bool) {
+    for mutated in [
+        format!("{wire} {{}}"),
+        format!("{wire}x"),
+        wire[..wire.len() - 1].to_owned(),
+    ] {
+        assert!(
+            matches!(LanEvent::parse(&mutated), LanEvent::RawJson(_)),
+            "mutated typed line must demote to RawJson: {mutated:?}"
+        );
+        if is_kds {
+            assert_eq!(
+                event_station_scope(&mutated),
+                None,
+                "mutated kds line scope must fail open: {mutated:?}"
             );
         }
     }
@@ -688,6 +952,7 @@ fn check_line(line: &str) {
                 "serialised table event must lead with its tag"
             );
             check_scalar_fidelity(trimmed, table.tag(), &wire);
+            check_wire_mutations(&wire, false);
             match LanEvent::parse(&wire) {
                 LanEvent::Table(again) => {
                     assert_eq!(
@@ -719,6 +984,7 @@ fn check_line(line: &str) {
                 "serialised kds event must lead with its tag"
             );
             check_scalar_fidelity(trimmed, kds.tag(), &wire);
+            check_wire_mutations(&wire, true);
             match LanEvent::parse(&wire) {
                 LanEvent::Kds(again) => {
                     assert_eq!(
@@ -747,6 +1013,7 @@ fn check_line(line: &str) {
                 "serialised crdt event must lead with its tag"
             );
             check_scalar_fidelity(trimmed, crdt.tag(), &wire);
+            check_wire_mutations(&wire, false);
             match LanEvent::parse(&wire) {
                 LanEvent::Crdt(again) => {
                     assert_eq!(
