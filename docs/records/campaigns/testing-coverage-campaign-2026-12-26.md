@@ -19856,3 +19856,31 @@ logged, PSK treated as unset, external bind refused, boot continues.
 Three arms of that four-arm classifier are now covered by tests that each state what the arm *means*:
 stored (Set), corrupt-looking-like-plaintext (Set, deliberately — the tolerance), and foreign ciphertext
 (Unreadable, loudly). The fourth, `Unset`, was already covered by every fresh install.
+
+## Round 422 — 2026-12-30 · a flake repaired mid-pair, and the floor to 88.5
+
+**A red test appeared on the way to the pair**, and it was not mine: sweep B died 3/3 on
+`setup_daemons::setup_daemons_tests::configure_does_not_report_the_prune_launcher_as_a_dead_daemon`
+(landed by another lane in `d75f77260`). The cause is structural rather than random: the daemon
+registry is **process-global**, and two tests that both call `configure` write the same entries, so
+"prune daemon" flips between `Running` and `Completed` underneath the assertion. A healthy launcher
+reads as dead depending on scheduling.
+
+**The repair** is a test-file mutex — `DAEMON_REGISTRY_TEST_LOCK` — held by both tests that spawn the
+daemons, documented with the reason. It serialises the two spawners without touching production code.
+The edit was swept into another lane's commit before I could record one of my own, which is disclosed
+in the ratchet block: the fix is on `HEAD`, the id is not mine.
+
+**The pair, after the repair:**
+
+| run | covered / total | % | tests |
+|---|---|---|---|
+| A (before the repair) | 10924 / 12071 | 90.50 | 1098 |
+| B (after) | 10937 / 12071 | 90.61 | 1099 |
+
+Denominators identical; covered differs by thirteen lines across `setup_cloud.rs` (42 vs 41) and
+`setup_daemons.rs` (280 vs 294) — spawned daemons that had not all ticked before a sweep ended.
+
+**Ratchet**: `kasirmu-app` 88.4 → **88.5**, taken from the **lower** run (90.50 − 2.0 = 88.50,
+truncated). A floor that followed the higher reading of a noisy pair would be a floor that breaks on
+the next sweep — the noise should never be allowed to raise a gate.
