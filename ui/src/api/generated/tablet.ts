@@ -292,7 +292,7 @@ export const commands = {
 	 *    exists (`crates/kasirmu-core/src/db/products_crud.rs:54`); not adopted here yet.
 	 *  * The precedent for the sibling already exists in core and should be
 	 *    mirrored, not invented: `Store::list_sales_for_customer` does a real
-	 *    `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:706`) and
+	 *    `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:461`) and
 	 *    `Store::search_customers` clamps its page to `[1, 100]`
 	 *    (`crates/kasirmu-core/src/db/customers.rs:165`).
 	 * 
