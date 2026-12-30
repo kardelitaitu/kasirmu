@@ -184,7 +184,7 @@ subset when it is wired):
 | GET | `/api/v1/memos/active?terminal_id=` | any valid token | the memos a terminal should currently display, same DTO shape as the desktop command so the banner consumes one type on every surface |
 | POST | `/api/v1/memos/{memo_id}/ack` | — | **terminal tokens only** — an admin-minted token has no terminal identity and cannot ack |
 | POST | `/api/v1/topology/plan` | — | scoped: `topology:read` (read-class POST, §5.2), **and the tenant must be Pro or above** — validates a desired-state graph and returns a diff preview (`created`/`updated`/`archived`/`type_changed`) without writing. 403 `plan_gate_exceeded` below Pro; 400 `branch_mismatch` when the graph's own branch profile disagrees with `branch_id`; 400 `invalid_topology` from `validate_semantic_json`; 503 `kill_switch_active` when an admin has disabled topology web authoring; 500 `rollout_control_check_failed` when the kill switch setting cannot be read — an unreadable brake refuses, it is not treated as released |
-| POST | `/api/v1/topology/publish` | — | same Pro+ gate; appends an **HMAC-SHA256-signed** revision (`key_id` + `signature` in the response) in one transaction with an immutable audit row. **Optimistic concurrency**: a stale `base_revision` is a 409 `topology_revision_conflict` carrying `current_revision`, not a silent overwrite. Optional step-up auth via `X-Step-Up-PIN` or `step_up_pin`; a blank PIN is 401 `invalid_step_up_pin`. 500 `rollout_control_check_failed` when the kill switch setting cannot be read — same refusal-as-released rule |
+| POST | `/api/v1/topology/publish` | — | same Pro+ gate; appends an **HMAC-SHA256-signed** revision (`key_id` + `signature` in the response) in one transaction with an immutable audit row. **Optimistic concurrency**: a stale `base_revision` is a 409 `topology_revision_conflict` carrying `current_revision`, not a silent overwrite. Optional step-up auth via `X-Step-Up-PIN` or `step_up_pin`; a blank PIN is 401 `invalid_step_up_pin`. 400 `invalid_topology` when `tenant_id`/`org_id`/`branch_id` contains `:` — the signed canonical payload is colon-joined unescaped, so a delimiter-bearing scope is ambiguous and refused whole, minting no revision (checked before the kill switch; the message names the field, never the value). 500 `rollout_control_check_failed` when the kill switch setting cannot be read — same refusal-as-released rule |
 | GET | `/api/v1/topology/revisions/pull` | `topology:write` (not `topology:read`) | terminal replication watermark: `branch_id` plus optional `since_revision` and `limit` (clamped 1–100, default 50), ordered by ascending revision. Returns an **empty list** while shadow mode is active — terminals do not apply revisions in that phase. 500 `rollout_control_check_failed` when the shadow-mode setting cannot be read — an unreadable flag never hands revisions out. A revision row that cannot be decoded answers 500 `database_error` rather than being dropped: a skipped row would sit behind the terminal's advanced watermark forever |
 
 > The three `memos` routes were added by the 2026-09-07 cloud-read ruling, four days
@@ -1110,9 +1110,11 @@ documentation/benchmark, reserved, unspecified, `0.0.0.0/8`,
 embed. Userinfo and fragments are refused; query strings are
 allowed but never logged. Loopback destinations on the desktop's
 own listener ports are refused. Enforcement is **per send, every
-attempt**: resolve fresh, classify every answer (mixed answers
-refuse), pin the vetted addresses, follow no redirects (3xx is a
-failure), use no proxy, 10 s timeout, response capped at 64 KiB
+attempt**: resolve fresh (5 s DNS bound; a lookup that exceeds it
+fails as `unresolvable` and retries like any resolution failure),
+classify every answer (mixed answers refuse), pin the vetted
+addresses, follow no redirects (3xx is a failure), use no proxy,
+10 s send timeout, response capped at 64 KiB
 and discarded. Registration checks what is decidable without DNS,
 so a typo fails early — but DNS can change, and the per-send
 check is the authority. There is no accept-invalid-certificates

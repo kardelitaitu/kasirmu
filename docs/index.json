@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 861,
+   "lines": 864,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2681,7 +2681,7 @@
     "8. Amendment (2026-12-30) — X-OZ-Store-Id is the authoritative store binding",
     "9. Amendment (2026-12-30) — v1.1 stock and product events"
    ],
-   "keywords": "against amplop apps attempt audit body bound cancel cap capture class closed cloud crates create created creation daemon dead default delivery desktop destination disable door endpoint entity envelope every exactly fan global http inside inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan produk read receiver record refund registry resume retur row sale sales seats secret section send sinkronisasi src stok surface sync table terminal toko transaction type v2 void window"
+   "keywords": "against amplop apps attempt audit body bound cancel cap capture class closed cloud crates create created creation daemon dead default delivery desktop destination disable door endpoint entity envelope every exactly failure fan global http inside inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan produk read receiver record refund registry resume retry retur row sale sales seats secret section send sinkronisasi src stok surface sync toko transaction type v2 void window"
   },
   {
    "path": "docs/decisions/README.md",
@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1645,
+   "lines": 1647,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential cursor data days default delete delivery document door empty enable enabled entity envelope error event every exactly exchange expired fails failure fields fingerprint full gated grantable health host http identity images install invalid json kasirmu kategori keep legacy limit list listener live location lokasi loopback memos missing mode must name needs never nothing openapi operations operator opname order pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type updated v1 v7 view writes",
+   "keywords": "above address against amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential cursor data days default delete delivery document door empty enable enabled entity envelope error event every exactly exchange expired fails failure fields fingerprint full gated grantable health host http identity images install invalid kasirmu kategori keep legacy limit list listener live location lokasi loopback memos missing mode must name needs never nothing openapi operations operator opname order pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur revision revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type updated v1 v7 view writes",
    "audited": "2026-12-09"
   },
   {

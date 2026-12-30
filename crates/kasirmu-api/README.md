@@ -66,7 +66,7 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | GET | `/api/v1/memos/active` | JWT | Memos a terminal should currently display (`?terminal_id=`); same DTO as the desktop command so the banner consumes one type everywhere |
 | POST | `/api/v1/memos/{memo_id}/ack` | JWT (terminal only) | Acknowledge a memo. An admin-minted token has no terminal identity and cannot ack |
 | POST | `/api/v1/topology/plan` | JWT + Pro⁴ | Validate a desired-state topology graph and return a diff preview; writes nothing |
-| POST | `/api/v1/topology/publish` | JWT + Pro⁴ | Append an HMAC-SHA256-signed revision under optimistic concurrency (409 on a stale `base_revision`) |
+| POST | `/api/v1/topology/publish` | JWT + Pro⁴ | Append an HMAC-SHA256-signed revision under optimistic concurrency (409 on a stale `base_revision`); 400 `invalid_topology` for a `:`-bearing `tenant_id`/`org_id`/`branch_id` (colon-joined canonical payload), minting no revision |
 | GET | `/api/v1/topology/revisions/pull` | JWT | Terminal replication watermark (`?branch_id=&since_revision=&limit=`, limit clamped 1–100) |
 
 ¹ `X-Admin-Key` header required when the server has an admin key configured (`OZ_ADMIN_KEY` on the cloud server; the per-install secret on the desktop local API); open in dev mode.
