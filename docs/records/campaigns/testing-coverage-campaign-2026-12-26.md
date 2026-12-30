@@ -19024,3 +19024,27 @@ The fresh probe on `state.rs` ranked what is left: the `resolve_scope` family, `
 Measured on a same-filter pair: `state.rs` **439/596 = 73.7% -> 453/599 = 75.6%** (+14 lines).
 
 **Process note:** the first commit attempt aborted on the pre-commit compile step, and not on anything of mine — another lane had left `apps/desktop-tauri/src/setup_lan_tests.rs:718` calling a `kds_queue_snapshot` helper it had just removed (`E0425`), so `cargo check -p kasirmu-app --all-targets` was red for the whole crate. The fix was to wait (`cargo check ... --all-targets` until green, about five minutes) and commit again once that lane landed; the gate was not bypassed, and the break was not mine to repair mid-flight.
+### Round 391 — the seam decision taken, in its reversible form (2026-12-30)
+
+For thirteen rounds the campaign has asked whether to split `configure(&mut tauri::App)` into value-taking stages (which changes boot order) or to generalise it over the runtime (which does not). No answer arrived, and the remaining coverage in this crate is almost entirely those bodies, so under the workspace rule for reversible local decisions I took the second option and am disclosing it here.
+
+**The change** (`d60f21d12`): `setup_daemons::configure` is now
+
+```rust
+pub(crate) fn configure<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+) -> Result<(), Box<dyn std::error::Error>>
+```
+
+Every daemon in the body takes only `App::state` and `App::handle` — both provided by every runtime — so the concrete `Wry` type was an accident of the call site, not a requirement. No daemon was added, removed, reordered or re-parameterised; the call site in `app_builder.rs` is unchanged because inference picks the concrete type. Reverting is one `git revert`.
+
+**The test** that this unlocks: `configure_spawns_every_daemon_over_a_mock_runtime` builds a `MockRuntime` app with `AppState::for_test_with_conn(migrations::fresh_db())` managed, calls the real `configure`, and asserts the state is still managed afterwards. The daemons tick on their own intervals (polling, first tick after the period), so the test does not wait for any of them; the module runs 18/18 green in 8.5 s.
+
+**Measured** on a same-filter pair (`-- 'setup_daemons::'`): `setup_daemons.rs` **74/255 = 29.0% -> 152/257 = 59.1%** (+78 lines). That is the largest single-file gain since the denominator moves of round 375, and it came from being allowed to **call code that already existed** — no production behaviour changed.
+
+**Two commit-path hazards this round, both foreign:**
+
+- `check-write-transactions` was red on the commit tree because `crates/kasirmu-core/src/db/products_categories.rs` had shifted by one line and the baseline still carried the old keys (`95/146/197`); a lane re-banked to `96/147/198` and my commit proceeded once that landed.
+- For about fifteen minutes afterwards the same gate kept failing while another lane held three staged deletions in the index — a pathspec commit materialises its tree from a temporary index, but the shared index was also in play. Waiting for that staging to land cleared it; their work was not touched.
+
+**Next, same treatment:** `setup_lan.rs` (285 dark) and `app_setup.rs` (117) if their `configure` bodies are equally runtime-agnostic. If a body turns out to need `Wry` (a webview window, say), the generic route stops there and the split remains the only option — that is the test each file has to pass.
