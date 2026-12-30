@@ -1637,3 +1637,84 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
         assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
     }
 }
+
+// ── Canonical-payload delimiter repartition ────────────────────────────
+//
+// The canonical payload is colon-joined with no escaping or length
+// prefix (`tenant:org:branch:revision:base:diagram-hash`), and the
+// publish door takes `org_id`/`branch_id` from the request body with
+// no delimiter validation. A revision signed for tenant
+// `tenant-a:hq` / org `west` therefore has byte-identical canonical
+// bytes to tenant `tenant-a` / org `hq:west`: its signature
+// transplants across the tenant boundary onto a terminal configured
+// for the second scope, containment included. Until the canonical
+// format itself is versioned on both signing sides, a scope field
+// carrying the delimiter is ambiguous attribution and must refuse
+// whole (fail closed), leaving the watermark unmoved.
+#[test]
+fn canonical_delimiter_repartition_cannot_transplant_signature_across_tenant_org() {
+    let trusted_keys = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, TEST_KEY.to_vec());
+    let config = TopologyReplicationConfig::new("tenant-a", "hq:west", "branch-main", trusted_keys);
+
+    // Signed for a DIFFERENT tenant/org pair whose colon-joined
+    // canonical payload is identical to this terminal's scope.
+    let signed_elsewhere = create_signed_remote_revision(
+        "branch-main",
+        "tenant-a:hq",
+        "west",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let diagram = signed_elsewhere.diagram.as_deref().unwrap();
+    assert_eq!(
+        canonical_topology_revision_payload("tenant-a:hq", "west", "branch-main", 1, None, diagram,),
+        canonical_topology_revision_payload("tenant-a", "hq:west", "branch-main", 1, None, diagram,),
+        "precondition: the two scopes share one canonical payload"
+    );
+
+    let mut transplanted = signed_elsewhere.clone();
+    transplanted.tenant_id = "tenant-a".to_string();
+    transplanted.org_id = "hq:west".to_string();
+
+    let mut conn = fresh_conn();
+    let err = apply_single_replicated_revision(&mut conn, &transplanted, &config)
+        .expect_err("delimiter-repartitioned signature must not transplant across scopes");
+    assert!(
+        matches!(err, TopologyReplicationError::InvalidTopology { .. }),
+        "expected InvalidTopology refusal, got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0,
+        "refusal must not advance the watermark"
+    );
+
+    // The branch field is part of the same ambiguous join: a
+    // delimiter-bearing branch refuses even when signed for exactly
+    // this terminal's scope.
+    let trusted_keys = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, TEST_KEY.to_vec());
+    let branch_config =
+        TopologyReplicationConfig::new("tenant-a", "org-hq", "branch:main", trusted_keys);
+    let signed_for_branch = create_signed_remote_revision(
+        "branch:main",
+        "tenant-a",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let err = apply_single_replicated_revision(&mut conn, &signed_for_branch, &branch_config)
+        .expect_err("delimiter-bearing branch_id must refuse whole");
+    assert!(
+        matches!(err, TopologyReplicationError::InvalidTopology { .. }),
+        "expected InvalidTopology refusal, got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch:main").unwrap(),
+        0,
+        "refusal must not advance the watermark"
+    );
+}

@@ -397,6 +397,35 @@ fn check_revision_containment(
         });
     }
 
+    // 4. Canonical-payload delimiter check (I5): the signed payload
+    // is colon-joined with no escaping or length prefix
+    // (`tenant:org:branch:revision:base:diagram-hash`, mirrored on
+    // the api signing side), so a scope field carrying ':' makes
+    // the attribution ambiguous -- tenant `a:b`/org `c` and tenant
+    // `a`/org `b:c` share one canonical payload, and a signature
+    // minted for the first scope verifies for the second. The
+    // publish door takes org/branch from the request body with no
+    // delimiter validation, so containment equality alone cannot
+    // distinguish the scopes. Until the canonical format is
+    // versioned on both signing sides, refuse whole any
+    // delimiter-bearing scope field (fail closed); colon-free
+    // scopes keep verifying against existing signatures unchanged.
+    // The reason names the field, never the value.
+    for (field, value) in [
+        ("tenant_id", &item.tenant_id),
+        ("org_id", &item.org_id),
+        ("branch_id", &item.branch_id),
+    ] {
+        if value.contains(':') {
+            return Err(TopologyReplicationError::InvalidTopology {
+                revision: item.revision,
+                reason: format!(
+                    "signed scope field `{field}` contains the canonical payload delimiter"
+                ),
+            });
+        }
+    }
+
     Ok(())
 }
 
