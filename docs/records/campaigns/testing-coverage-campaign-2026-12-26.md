@@ -19775,3 +19775,31 @@ classification arms (51-58), the KDS discovery serialisation fallback (112-117),
 (127-132), the enrolment spawn (154-160) and the uplink handler wiring (172-187).
 
 **No commit beyond this note** — a round that only measured badly should say so and cost nothing.
+
+## Round 419 — 2026-12-30 · the witnessed pair: a mock configure buys zero lines, and that is the fact
+
+Round 418 could not trust its pair. This round repeated the experiment with the witness the last
+round's rule demands — the test count in the run's own output:
+
+| run | tests run (same filter) | setup_lan.rs covered |
+|---|---|---|
+| baseline (no new test) | **101** | 874 / 966 |
+| with the mock-runtime `configure` test | **102** | 874 / 966 |
+
+The count moved, so the binary was rebuilt and the new test really ran; the coverage did not move at
+all. **That is a trustworthy zero.** The conclusion round 418 could only suspect is now established:
+
+- `setup_lan::configure` is **already entered** by existing tests — adding a fresh-install mock call
+  covers no new line, not even the function's entry;
+- the 63 statement-dark lines are therefore not "the body nobody called". They are specific arms
+  behind preconditions: the PSK classification arms need a **stored** `LanPskState::Set` value (a fresh
+  install is `Unset`), the discovery fallback needs a payload that fails to serialise, the lease
+  provider and the enrolment spawn need a listener and a pending peer, and the uplink wiring needs a
+  real handler registration.
+
+So the next attempt at this file must **seed the state each arm requires**, not call the entry point
+harder. The mock test was reverted again rather than committed as coverage it does not buy.
+
+**Method note worth carrying**: the test count is a cheap witness, but it only proves the *binary*
+changed. To prove the *line* changed one needs both — count differs **and** covered differs. Here the
+first held and the second did not, which is what turned "suspicious zero" into "real zero".
