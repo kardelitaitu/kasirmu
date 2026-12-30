@@ -168,7 +168,17 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 				if statusReq.Revoke && !deviceRevoked {
 					machine.Set("revoked_at", time.Now().UTC().Format(time.RFC3339))
 					if err := app.Save(machine); err != nil {
+						// A failed revocation write is not a
+						// not-revoked verdict: falling through would
+						// answer device_revoked=false and mint a
+						// hardware token for the very device the
+						// caller asked to revoke. Fail the request;
+						// a retry either performs the revoke or
+						// observes it already persisted.
 						log.Printf("/status: revoke failed for machine %q: %v", statusReq.MachineID, err)
+						return e.JSON(http.StatusInternalServerError, map[string]any{
+							"error": "machine revoke failed",
+						})
 					} else {
 						deviceRevoked = true
 						revokePerformed = true
