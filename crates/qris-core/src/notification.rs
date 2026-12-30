@@ -211,8 +211,12 @@ fn is_wallet_top_up(lower_text: &str) -> bool {
 /// Rp 50.000 ke BUDI berhasil", the owner paying a merchant by
 /// QRIS scan), spend with no destination ("Pembayaran PLN
 /// Rp 50.000 berhasil", "Belanja QRIS ...", "Isi ulang ..."),
-/// and anda/kamu with an auxiliary ("Anda sudah membayar ...",
-/// "Anda telah melakukan pembayaran ...") all carry the
+/// anda/kamu with an auxiliary ("Anda sudah membayar ...",
+/// "Anda telah melakukan pembayaran ..."), and owner-as-payer
+/// forms with no destination at all (English "You paid ...",
+/// "Your QRIS payment ..."; Indonesian possessives "Pembayaran
+/// QRIS Anda ...", "pembayaranmu ...", where anda/kamu follows
+/// the noun instead of preceding the verb) all carry the
 /// pembayaran/berhasil/qris payment keywords and match no reject
 /// phrase, so without this refusal money that left reads as
 /// money arriving and can auto-confirm a pending sale. The
@@ -232,6 +236,12 @@ fn is_outgoing_payment(lower_text: &str) -> bool {
     let patterns = [
         r"\b(?:dana|uang|saldo) keluar\b|\bpayment sent\b",
         r"\b(?:berbelanja|withdraw(?:al|n)?|cash[ -]?out|isi ulang|cicilan|angsuran)\b|\bbelanja (?:qris|online|di|rp\.?)(?:[^a-z]|$)|\bpembayaran (?:pln|listrik|bpjs|pdam|telkom|indihome|internet|telepon|pascabayar|pajak|kartu kredit)\b",
+        // Owner-as-payer with no destination: you/your forms and
+        // Indonesian possessives. You/your receiving and
+        // destinations naming the owner's own account ("ke
+        // rekening anda", "credited to your account") do not
+        // match and still parse.
+        r"\byou (?:(?:have|just|successfully) ){0,2}(?:paid|pay|sent|send|transferred|transfer)\b|\byour (?:qris )?(?:payment|transfer)\b|\b(?:pembayaran|transfer|pengiriman)(?: qris)? (?:anda|kamu)\b|\b(?:pembayaran|transfer|pengiriman)mu\b",
     ];
     if patterns
         .iter()

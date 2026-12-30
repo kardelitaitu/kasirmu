@@ -854,6 +854,52 @@ fn test_outgoing_subject_and_direction_never_parse_as_payment() {
 }
 
 #[test]
+fn test_outgoing_owner_payer_forms_never_parse_as_payment() {
+    // Twin parity with the Kotlin parser (eb0dfbb69): owner-as-payer
+    // phrasing with no ke/to destination -- the English you/your
+    // forms and the Indonesian possessive forms (pembayaran
+    // anda/kamu, pembayaranmu) -- matched no reject phrase and no
+    // outgoing pattern: the subject pattern anchors anda/kamu
+    // before the verb, and the direction pattern needs a
+    // destination. The owner paying a merchant therefore read as
+    // money arriving and could auto-confirm a pending sale of the
+    // same amount. Refusing is fail-safe: manual confirmation.
+    for (pkg, text) in [
+        ("id.dana", "You paid Rp 50.000 via QRIS. Payment successful"),
+        ("id.dana", "You have sent Rp 50.000 via QRIS successfully"),
+        ("com.bca", "You transferred Rp 50.000 via QRIS successfully"),
+        ("ovo.id", "You just paid Rp 50.000 using QRIS"),
+        ("id.dana", "Your QRIS payment of Rp 50.000 was successful"),
+        (
+            "com.bca",
+            "Your payment Rp 50.000 has been received via QRIS",
+        ),
+        ("id.dana", "Pembayaran QRIS Anda sebesar Rp 50.000 berhasil"),
+        ("com.bca", "Pembayaran Anda sebesar Rp 50.000 berhasil"),
+        ("id.dana", "Transfer kamu sebesar Rp 50.000 berhasil"),
+        ("ovo.id", "Pembayaranmu sebesar Rp 50.000 berhasil"),
+    ] {
+        assert!(
+            parse_notification(pkg, None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // Owner-receiving text still parses: you/your receiving and
+    // possessive destinations naming the owner's own account are
+    // the settled-incoming phrasing, not the payer forms.
+    for text in [
+        "You received Rp 50.000 via QRIS payment from BUDI",
+        "QRIS payment received Rp 50.000, credited to your account",
+        "Pembayaran QRIS Rp 50.000 dari BUDI berhasil diterima ke rekening anda",
+        "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu",
+    ] {
+        let incoming = parse_notification("id.dana", None, text, 1726400000000)
+            .expect("settled incoming text parses");
+        assert_eq!(incoming.amount_minor, 50_000, "{text}");
+    }
+}
+
+#[test]
 fn test_exotic_whitespace_inside_words_never_hides_refusal() {
     // Twin parity with the Android parser's refusal-only third
     // reading: exotic whitespace (NBSP and kin) is ambiguous like a
