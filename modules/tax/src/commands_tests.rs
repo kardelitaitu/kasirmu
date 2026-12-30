@@ -1969,3 +1969,43 @@ fn legacy_update_of_scoped_rate_forwards_name_and_rate_exactly() {
     assert_eq!(row.name, "Preserve after rename");
     assert_eq!(row.rate_bps, 901);
 }
+
+/// When BOTH scope targets are set and one of them is blank, the
+/// refusal names the blank field, not the mutual-exclusion fault:
+/// the blank check used to run only when at most one target was
+/// set, so `legal_entity_id = "ent-1", location_id = ""` reported
+/// a mutual-exclusion error on `legal_entity_id` — sending the
+/// operator to a field they filled in correctly while the garbled
+/// field went unnamed. Both targets blank names the first field;
+/// both targets well-formed keeps the mutual-exclusion refusal.
+#[test]
+fn scoped_scope_names_the_blank_target_when_both_are_set() {
+    let refuse = |legal: Option<&str>, location: Option<&str>| match scoped_scope(legal, location) {
+        Err(CoreError::Validation { field, message }) => (field, message),
+        other => panic!("expected Validation for {legal:?}/{location:?}, got {other:?}"),
+    };
+
+    let (field, message) = refuse(Some("ent-1"), Some(""));
+    assert_eq!(field, "location_id", "blank location must be named");
+    assert!(
+        message.contains("must not be empty"),
+        "blank refusal, not mutual exclusion: {message}"
+    );
+
+    let (field, message) = refuse(Some("  "), Some("default"));
+    assert_eq!(field, "legal_entity_id", "blank entity must be named");
+    assert!(
+        message.contains("must not be empty"),
+        "blank refusal, not mutual exclusion: {message}"
+    );
+
+    let (field, _) = refuse(Some(""), Some(""));
+    assert_eq!(field, "legal_entity_id", "both blank names the first field");
+
+    let (field, message) = refuse(Some("ent-1"), Some("default"));
+    assert_eq!(field, "legal_entity_id");
+    assert!(
+        message.contains("mutually exclusive"),
+        "both well-formed keeps the mutual-exclusion refusal: {message}"
+    );
+}
