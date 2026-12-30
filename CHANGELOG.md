@@ -122,6 +122,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Licence not-yet-valid refusal**: a signed licence payload whose period has not begun (`starts_at` beyond the 300-second clock-skew tolerance), or that was issued in the future (`issued_at` beyond the same tolerance, e.g. a rolled-back clock), is inactive instead of granting early; an empty or unparseable `starts_at`/`issued_at` carries no such bound.
 - **QRIS fixed convenience fee overflow refuses**: a fixed fee (tag 56) past `u64::MAX` now refuses at parse, build, and validate like an overflowing transaction amount, instead of emitting a payload the parser would refuse.
 - **License-server admin addon mutations serialize**: addon add/remove take the per-key activation lock before fetching the key row, so a concurrent activation or second addon change cannot be overwritten by a stale save.
+- **Desktop KDS board refreshes only on applied events**: a received LAN KDS event announces `kds:orders-changed` only when at least one open store actually applied it; a refused bump/recall, a ready or recall the forward-only machine absorbed, a placed echo the desktop does not ingest, a failed apply, and a frame received with no store open no longer force a refetch of an unchanged kitchen board.
 
 ## [0.0.43] — 2026-12-22
 
