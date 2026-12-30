@@ -19066,3 +19066,21 @@ No order change, no daemon added or removed; the call site is unchanged because 
 **The unblock, and a lesson about banks.** HEAD went red mid-round: the refund-journal lane landed `post refund journals atomically` and left `kasirmu-core` db at **+42 over the ceiling** without banking. I tried banking it, and the very next measurement showed db at **+122 and rising** — that lane was still writing, so banking a moving number is futile; that edit was reverted immediately (it never reached a commit). Once the working tree settled at +42 *committed* and the rest uncommitted, the right move was to bank **exactly what HEAD carries** (`db_ceiling 31760 -> 31802`, total `42342 -> 42384`) with a paragraph naming the owning lane and calling the raise debt, and commit it in the same commit as this round's change — the gate grades the commit tree, so a bank alone would have left the working tree red for the neighbours and the change alone would have left the tree red for everyone. HEAD now measures 42384 against 42384.
 
 **Next:** `app_setup::configure` (117 dark) is the last wall of this shape; its own compile will say whether the generic road holds there.
+### Round 393 — the generic-runtime road ends at one concrete field (2026-12-30)
+
+The pattern that paid 162 lines across two rounds was tried on the third wall, `app_setup::configure` (113 dark), and this time it hit something the other two did not: a **field type**, not an argument type.
+
+The attempt was mechanical and complete before measuring: eight signatures flipped to `<R: tauri::Runtime>` in one pass — `AppState::new`, `tauri_logo_picker`, `resolve_db_path` (state.rs) and `configure`, `init_logging_and_panic_hook`, `handle_pending_restore`, `build_and_manage_state`, `spawn_topology_recovery`, `spawn_hardware_bootstrap`, `bring_main_window_to_front` (app_setup.rs), plus the two remaining `configure` entry points. The compiler collapsed the whole cascade to **two errors**, and one of them is the wall:
+
+```
+apps/desktop-tauri/src/state.rs:572  app: Some(app.clone())
+    AppState.app is Option<AppHandle<Wry>>
+```
+
+`AppState` keeps the concrete handle as a field because `bridge_ctx` and every door hand it to bridge functions that take `&AppHandle`. Generalising `AppState` itself would infect the whole shell and the bridge — far beyond a coverage round, and not reversible in the sense the workspace rule allows. So the generic road is **closed** for `app_setup::configure`: the wry-specific field is the boundary, and the only remaining route is the seam-3 split, which changes boot order and still belongs to the owner.
+
+Everything was reverted cleanly; the tree compiles and the crate's tests pass. The finding is the deliverable: two walls were runtime-agnostic and one is not, and now the file says which is which.
+
+**One case landed** (`4d96a261c`): `resolve_local_api_image_dir` had an absolute-accept case and an `Err(_)` case, but never the refusal that actually protects the checkout — a cache dir that resolves **relative**. It now pins the refusal text and the accepted `<dir>/images` shape (the `E` in `Ok::<_, io::Error>` must be annotated or inference overflows into an `IntoIterator`/objc2 chain).
+
+**Crate state after the two generic-runtime rounds:** **10480/11871 = 88.28%** over 86 files; dark leaders are `setup_lan.rs` 209 (the enabled-path half of the boot step), `state.rs` 156, `app_setup.rs` 113 (this wall), `setup_daemons.rs` 109, `setup_local_api.rs` 100.
