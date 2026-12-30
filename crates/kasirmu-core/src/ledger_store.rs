@@ -198,6 +198,66 @@ pub fn trial_balance(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// A signed balance for one chart-of-accounts entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountBalanceRow {
+    /// Account identifier.
+    pub account_id: String,
+    /// Human-facing account code.
+    pub account_code: String,
+    /// Account display name.
+    pub account_name: String,
+    /// Accounting class.
+    pub account_type: crate::ledger::AccountType,
+    /// Balance currency.
+    pub currency: String,
+    /// Balance in the account's normal direction, in minor units.
+    pub balance_minor: i64,
+}
+
+/// Query signed account balances for one tenant and currency.
+/// Balances use the account class's normal direction and include zero-activity accounts.
+pub fn account_balances(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+) -> Result<Vec<AccountBalanceRow>, LedgerStoreError> {
+    let mut statement = conn.prepare(
+        "SELECT a.id, a.code, a.name, a.account_type, a.currency,
+                CASE WHEN a.account_type IN ('asset', 'cost_of_goods_sold', 'expense')
+                     THEN COALESCE(SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
+                     ELSE COALESCE(SUM(CASE WHEN l.direction = 'credit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
+                END
+         FROM ledger_accounts a
+         LEFT JOIN ledger_journals j ON j.tenant_id = a.tenant_id AND j.currency = a.currency
+         LEFT JOIN ledger_lines l ON l.journal_id = j.id AND l.account_id = a.id AND l.currency = a.currency
+         WHERE a.tenant_id = ?1 AND a.currency = ?2
+         GROUP BY a.id, a.code, a.name, a.account_type, a.currency
+         ORDER BY a.code, a.id",
+    )?;
+    let rows = statement.query_map(params![tenant_id, currency.trim()], |row| {
+        let account_type: String = row.get(3)?;
+        let account_type = match account_type.as_str() {
+            "asset" => crate::ledger::AccountType::Asset,
+            "liability" => crate::ledger::AccountType::Liability,
+            "equity" => crate::ledger::AccountType::Equity,
+            "revenue" => crate::ledger::AccountType::Revenue,
+            "cost_of_goods_sold" => crate::ledger::AccountType::CostOfGoodsSold,
+            "expense" => crate::ledger::AccountType::Expense,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok(AccountBalanceRow {
+            account_id: row.get(0)?,
+            account_code: row.get(1)?,
+            account_name: row.get(2)?,
+            account_type,
+            currency: row.get(4)?,
+            balance_minor: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// List a tenant's chart of accounts for one currency.
 /// Inactive accounts remain included so historical reports can resolve their names.
 pub fn list_accounts(

@@ -84,6 +84,109 @@ fn lists_accounts_with_scope_order_and_lifecycle_fidelity() {
 }
 
 #[test]
+fn account_balances_use_normal_direction_and_include_zero_accounts() {
+    let conn = connection();
+    let accounts = [
+        Account {
+            id: "payable".into(),
+            tenant_id: "tenant-1".into(),
+            code: "2000".into(),
+            name: "Payables".into(),
+            account_type: crate::ledger::AccountType::Liability,
+            currency: "IDR".into(),
+            parent_id: None,
+            active: true,
+        },
+        Account {
+            id: "equity".into(),
+            tenant_id: "tenant-1".into(),
+            code: "3000".into(),
+            name: "Owner equity".into(),
+            account_type: crate::ledger::AccountType::Equity,
+            currency: "IDR".into(),
+            parent_id: None,
+            active: true,
+        },
+        Account {
+            id: "rent".into(),
+            tenant_id: "tenant-1".into(),
+            code: "6000".into(),
+            name: "Rent expense".into(),
+            account_type: crate::ledger::AccountType::Expense,
+            currency: "IDR".into(),
+            parent_id: None,
+            active: true,
+        },
+    ];
+    for account in &accounts {
+        create_account(&conn, account).unwrap();
+    }
+    let mut expense = journal("journal-1", "expense-1");
+    expense.lines[0].account_id = "rent".into();
+    expense.lines[0].amount_minor = 700;
+    expense.lines[1].account_id = "payable".into();
+    expense.lines[1].amount_minor = 700;
+    post_journal(&conn, &expense).unwrap();
+
+    let rows = account_balances(&conn, "tenant-1", "IDR").unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            AccountBalanceRow {
+                account_id: "cash".into(),
+                account_code: "1000".into(),
+                account_name: "Cash".into(),
+                account_type: crate::ledger::AccountType::Asset,
+                currency: "IDR".into(),
+                balance_minor: 0,
+            },
+            AccountBalanceRow {
+                account_id: "payable".into(),
+                account_code: "2000".into(),
+                account_name: "Payables".into(),
+                account_type: crate::ledger::AccountType::Liability,
+                currency: "IDR".into(),
+                balance_minor: 700,
+            },
+            AccountBalanceRow {
+                account_id: "equity".into(),
+                account_code: "3000".into(),
+                account_name: "Owner equity".into(),
+                account_type: crate::ledger::AccountType::Equity,
+                currency: "IDR".into(),
+                balance_minor: 0,
+            },
+            AccountBalanceRow {
+                account_id: "sales".into(),
+                account_code: "4000".into(),
+                account_name: "Sales".into(),
+                account_type: crate::ledger::AccountType::Revenue,
+                currency: "IDR".into(),
+                balance_minor: 0,
+            },
+            AccountBalanceRow {
+                account_id: "rent".into(),
+                account_code: "6000".into(),
+                account_name: "Rent expense".into(),
+                account_type: crate::ledger::AccountType::Expense,
+                currency: "IDR".into(),
+                balance_minor: 700,
+            },
+        ]
+    );
+    assert!(
+        account_balances(&conn, "tenant-2", "IDR")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        account_balances(&conn, "tenant-1", "USD")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn posts_header_and_lines_atomically() {
     let conn = connection();
     assert_eq!(
