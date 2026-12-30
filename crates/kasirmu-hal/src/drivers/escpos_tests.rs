@@ -287,3 +287,41 @@ fn qr_module_size_clamp_pins_the_exact_size_byte() {
         );
     }
 }
+
+#[test]
+fn qr_store_length_high_byte_carries_past_255_bytes() {
+    // Mutation survivor: `ph = ((len + 3) >> 7) & 0xFF` passed, because the
+    // only length pin sat at the 65_532 cap where both shifts saturate the
+    // header check that existed. Mid-range payloads expose the high byte.
+    let cmd = qr_code(&vec![b'A'; 300], 4);
+    assert_eq!(
+        &cmd[17..25],
+        &[0x1D, 0x28, 0x6B, 0x2F, 0x01, 0x31, 0x50, 0x30],
+        "303 stored bytes encode pL=0x2F, pH=0x01"
+    );
+    // 253 payload bytes store 256: pL legitimately wraps to 0, pH carries.
+    let cmd = qr_code(&vec![b'A'; 253], 4);
+    assert_eq!(
+        &cmd[17..25],
+        &[0x1D, 0x28, 0x6B, 0x00, 0x01, 0x31, 0x50, 0x30],
+        "256 stored bytes encode pL=0x00, pH=0x01"
+    );
+}
+
+#[test]
+fn sanitize_text_drops_c1_control_characters() {
+    // Mutation survivor: filtering only ASCII controls passed. U+0085 and
+    // U+009F are C1 controls; a printer in a legacy code page can read their
+    // second UTF-8 byte as a command parameter, so they drop like ESC/GS.
+    assert_eq!(sanitize_text("a\u{85}b\u{9f}c\u{7f}d"), "abcd");
+    let data = format_receipt("Tea\u{85}Time\u{9f}");
+    assert!(
+        !data.windows(2).any(|w| w == [0xC2, 0x85]),
+        "U+0085 must not reach the printer"
+    );
+    assert!(
+        !data.windows(2).any(|w| w == [0xC2, 0x9F]),
+        "U+009F must not reach the printer"
+    );
+    assert!(String::from_utf8_lossy(&data).contains("TeaTime"));
+}

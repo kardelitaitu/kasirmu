@@ -2047,3 +2047,254 @@ fn date_and_receipt_number_line_ends_exactly_on_the_margin() {
     assert_eq!(cell_width(&line), 48, "{line:?}");
     assert!(line.ends_with("#REC-001"), "{line:?}");
 }
+
+#[test]
+fn production_ticket_kinds_match_case_insensitively_and_include_kot() {
+    // Mutation survivors: dropping "kot" from the kind list, or matching
+    // case-sensitively, both passed the suite. The kind crosses IPC as free
+    // text, so " KITCHEN " from a shell must still suppress every price.
+    for kind in ["kot", " KITCHEN ", "Bar"] {
+        let mut r = sample_receipt();
+        r.document_kind = Some(kind.into());
+        let text =
+            String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+        assert!(
+            text.contains("QTY   ITEM"),
+            "{kind:?} ticket header:\n{text}"
+        );
+        assert!(
+            !text.contains("TOTAL:"),
+            "{kind:?} must print no total:\n{text}"
+        );
+        assert!(
+            !text.contains("SUBTOTAL:"),
+            "{kind:?} must print no subtotal:\n{text}"
+        );
+    }
+    // A customer document kind keeps its money blocks.
+    let mut r = sample_receipt();
+    r.document_kind = Some("invoice".into());
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+    assert!(text.contains("TOTAL:"), "invoice keeps totals:\n{text}");
+}
+
+#[test]
+fn qr_template_estimated_exactly_at_the_cap_still_prints() {
+    // Mutation survivor: `estimated < MAX_QR_PAYLOAD_BYTES` passed, because
+    // no test sat exactly on the estimate boundary. 16 placeholders against
+    // a 3_840-byte receipt number plus 3_948 padding bytes estimates to
+    // exactly 65_532, the largest QR payload the store command can carry.
+    let mut r = sample_receipt();
+    r.receipt_number = "R".repeat(3_840);
+    let template = format!("{}{}", "{receipt}".repeat(16), "x".repeat(3_948));
+    assert_eq!(template.len(), 4_092);
+    let cfg = ReceiptConfig {
+        payment_link_template: Some(template),
+        ..default_config()
+    };
+    let data = format_sales_receipt(&r, &cfg);
+    // Substituted payload is 16 * 3_840 + 3_948 = 65_388 bytes; the GS ( k
+    // store header carries 65_388 + 3 = 0xFF6F as pL=0x6F, pH=0xFF.
+    let header = [0x1D, 0x28, 0x6B, 0x6F, 0xFF, 0x31, 0x50, 0x30];
+    assert!(
+        data.windows(header.len()).any(|w| w == header),
+        "a QR estimated exactly at the cap must print"
+    );
+
+    // One padding byte more estimates over the cap and the QR is skipped
+    // whole, while the receipt itself still prints.
+    let over = ReceiptConfig {
+        payment_link_template: Some(format!("{}{}", "{receipt}".repeat(16), "x".repeat(3_949))),
+        ..default_config()
+    };
+    let data = format_sales_receipt(&r, &over);
+    assert!(
+        !data.windows(3).any(|w| w == [0x1D, 0x28, 0x6B]),
+        "an over-cap QR estimate must skip the QR whole"
+    );
+    assert!(String::from_utf8_lossy(&data).contains("TOTAL:"));
+}
+
+#[test]
+fn receipt_at_exactly_the_item_cap_prints_and_one_more_is_refused() {
+    // Mutation survivor: `items.len() >= MAX_RECEIPT_ITEMS` passed; the cap
+    // is a maximum, not an exclusive bound.
+    let mut r = sample_receipt();
+    r.items = vec![r.items[0].clone(); MAX_RECEIPT_ITEMS];
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+    assert_eq!(text.matches("Milk 2%").count(), MAX_RECEIPT_ITEMS);
+    assert!(text.contains("TOTAL:"), "at-cap receipt prints in full");
+
+    r.items.push(r.items[0].clone());
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+    assert!(text.contains("DOCUMENT TOO LARGE TO PRINT"), "{text}");
+    assert!(!text.contains("TOTAL:"), "refusal slip names no totals");
+}
+
+#[test]
+fn receipt_at_exactly_the_payment_cap_prints_and_one_more_is_refused() {
+    // Mutation survivor: `payments.len() >= MAX_RECEIPT_PAYMENTS` passed.
+    let mut r = sample_receipt();
+    r.payments = vec![PaymentInfo::new("CASH", usd_money(100), None); MAX_RECEIPT_PAYMENTS];
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+    assert_eq!(text.matches("CASH").count(), MAX_RECEIPT_PAYMENTS);
+    assert!(text.contains("TOTAL:"));
+
+    r.payments
+        .push(PaymentInfo::new("CASH", usd_money(100), None));
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+    assert!(text.contains("DOCUMENT TOO LARGE TO PRINT"), "{text}");
+}
+
+#[test]
+fn receipt_field_at_exactly_the_field_cap_prints_and_one_byte_more_is_refused() {
+    // Mutation survivor: `field.len() >= MAX_RECEIPT_FIELD_BYTES` passed.
+    let cfg = ReceiptConfig {
+        footer: Some("f".repeat(MAX_RECEIPT_FIELD_BYTES)),
+        ..default_config()
+    };
+    let text = String::from_utf8_lossy(&format_sales_receipt(&sample_receipt(), &cfg)).into_owned();
+    assert!(
+        text.contains(&"f".repeat(MAX_RECEIPT_FIELD_BYTES)),
+        "an at-cap footer prints in full"
+    );
+
+    let over = ReceiptConfig {
+        footer: Some("f".repeat(MAX_RECEIPT_FIELD_BYTES + 1)),
+        ..default_config()
+    };
+    let text =
+        String::from_utf8_lossy(&format_sales_receipt(&sample_receipt(), &over)).into_owned();
+    assert!(text.contains("DOCUMENT TOO LARGE TO PRINT"), "{text}");
+    assert!(!text.contains("TOTAL:"), "refusal slip names no totals");
+}
+
+#[test]
+fn refusal_slip_and_receipt_end_with_feed_three_then_full_cut() {
+    // Mutation survivor: the refusal slip feeding 2 lines instead of 3
+    // passed. Both documents must clear the cutter the same way.
+    let mut r = sample_receipt();
+    r.items = vec![r.items[0].clone(); MAX_RECEIPT_ITEMS + 1];
+    let refusal = format_sales_receipt(&r, &default_config());
+    assert_eq!(
+        &refusal[refusal.len() - 6..],
+        &[0x1B, 0x64, 3, 0x1D, 0x56, 0x00],
+        "refusal slip ends feed-3 + full cut"
+    );
+    let normal = format_sales_receipt(&sample_receipt(), &default_config());
+    assert_eq!(
+        &normal[normal.len() - 6..],
+        &[0x1B, 0x64, 3, 0x1D, 0x56, 0x00],
+        "sales receipt ends feed-3 + full cut"
+    );
+}
+
+#[test]
+fn centered_and_bold_centered_lines_restore_alignment_and_bold() {
+    // Mutation survivors: dropping BOLD_OFF after a bold-centred line, or
+    // dropping the ALIGN_LEFT restore after a centred line, both passed —
+    // every following line would inherit bold/centred state on paper.
+    let data = format_sales_receipt(&sample_receipt(), &default_config());
+    let mut bold_center = vec![0x1B, 0x45, 0x01, 0x1B, 0x61, 0x01];
+    bold_center.extend_from_slice(b"OZ MART");
+    bold_center.extend_from_slice(&[0x0A, 0x1B, 0x61, 0x00, 0x1B, 0x45, 0x00]);
+    assert!(
+        data.windows(bold_center.len())
+            .any(|w| w == bold_center.as_slice()),
+        "store name is bold-centred, then left-aligned and unbolded"
+    );
+    let mut center = vec![0x1B, 0x61, 0x01];
+    center.extend_from_slice(b"123 Main Street");
+    center.extend_from_slice(&[0x0A, 0x1B, 0x61, 0x00]);
+    assert!(
+        data.windows(center.len()).any(|w| w == center.as_slice()),
+        "address line is centred, then left alignment is restored"
+    );
+}
+
+#[test]
+fn kasbon_overpaid_remaining_balance_prints_paid_off() {
+    // Mutation survivor: `remaining == 0` in place of `<= 0` passed. An
+    // overpayment leaves a negative remaining balance and is still lunas.
+    let slip = KasbonSettlementReceipt {
+        store: StoreInfo {
+            name: "Warung".into(),
+            address: "Jl. Sudirman".into(),
+            tax_id: None,
+            tax_id_label: None,
+        },
+        date: "2026-10-21".into(),
+        settlement_number: "PAY-2".into(),
+        customer_name: "Ahmad".into(),
+        customer_phone: None,
+        receivable_reference: None,
+        payment_method: "cash".into(),
+        previous_balance: idr_money(50_000),
+        amount_paid: idr_money(60_000),
+        remaining_balance: idr_money(-10_000),
+        cashier_name: None,
+        note: None,
+    };
+    let text = String::from_utf8_lossy(&format_kasbon_settlement_slip(&slip, &default_config()))
+        .into_owned();
+    assert!(text.contains("*** LUNAS / PAID OFF ***"), "{text}");
+}
+
+#[test]
+fn edc_slip_with_blank_message_emits_no_empty_centred_line() {
+    // Mutation survivor: centring the message unconditionally passed the
+    // blank-vs-absent equality pin, because both arms then centred an empty
+    // string. The blank slip must contain no empty centred line at all.
+    let store = StoreInfo {
+        name: "Warung Kopi Mantap".into(),
+        address: "Jl. Sudirman 45, Jakarta".into(),
+        tax_id: None,
+        tax_id_label: None,
+    };
+    let settlement = crate::EdcSettlementResult {
+        success: true,
+        batch_number: None,
+        transaction_count: 14,
+        total_amount: None,
+        message: "   ".into(),
+    };
+    let data = format_edc_settlement_slip(
+        &settlement,
+        &store,
+        "EDC-T1",
+        "2026-10-07",
+        &default_config(),
+    );
+    let empty_center = [0x1B, 0x61, 0x01, 0x0A, 0x1B, 0x61, 0x00];
+    assert!(
+        !data.windows(empty_center.len()).any(|w| w == empty_center),
+        "a blank settlement message prints no line"
+    );
+}
+
+#[test]
+fn a_non_positive_balance_due_prints_no_balance_due_line() {
+    // A settled (zero) or over-tendered (negative) balance_due arriving over
+    // IPC must not print a bold BALANCE DUE marker: discount, service and
+    // tip already guard on > 0 in this formatter, balance_due did not.
+    for due in [0, -7_000] {
+        let mut r = sample_receipt();
+        r.balance_due = Some(idr_money(due));
+        let text =
+            String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+        assert!(
+            !text.contains("BALANCE DUE"),
+            "balance_due {due} must print no marker:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn truncate_to_zero_cells_returns_empty() {
+    // The documented contract is at most `max` cells; max = 0 is reachable
+    // when wide price/total columns squeeze the item-name column to zero,
+    // and returning "…" there printed one cell over the budget.
+    assert_eq!(truncate("Milk", 0), "");
+    assert_eq!(truncate("", 0), "");
+    assert_eq!(truncate("Milk", 1), "…");
+}
