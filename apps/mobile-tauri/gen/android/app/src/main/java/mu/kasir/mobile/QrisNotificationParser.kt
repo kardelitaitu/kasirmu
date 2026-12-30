@@ -136,8 +136,16 @@ object QrisNotificationParser {
         """\b(?:rp\.?|idr)[\s\p{Z}]*$"""
     )
 
+    // The whitespace here is the Unicode set ([\s\p{Z}\u0085], the
+    // Rust twin's \s), not the ASCII-only Java \s: a notification
+    // spelling "dari" + NBSP/NEL + name, or a two-word name joined
+    // by NBSP, extracted no sender at all while the Rust twin
+    // extracted it, so the same payment re-delivered in the other
+    // spelling carried a different sender identity and could
+    // confirm twice. Format characters stay excluded, as in the
+    // twin: "dari" + ZWSP + name is not a sender.
     private val SENDER_REGEX = Regex(
-        """\bdari\s+([A-Za-z0-9\s.\-_]+?)(?:\s+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|\s*$)""",
+        """\bdari[\s\p{Z}\u0085]+([A-Za-z0-9\s\p{Z}\u0085.\-_]+?)(?:[\s\p{Z}\u0085]+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|[\s\p{Z}\u0085]*$)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -718,9 +726,11 @@ object QrisNotificationParser {
 
     /** Extract sender / payer name from notification body if present. */
     fun extractSenderName(text: String): String? {
-        val candidate = SENDER_REGEX.find(text)?.groups?.get(1)?.value?.trim()
+        val candidate = SENDER_REGEX.find(text)?.groups?.get(1)?.value
+            ?.trim { it.isWhitespace() || it == '\u0085' }
             ?: return null
-        val tokens = candidate.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val tokens = candidate.split(Regex("""[\s\p{Z}\u0085]+"""))
+            .filter { it.isNotEmpty() }
         val firstToken = tokens.firstOrNull()?.lowercase() ?: ""
         val notAName = firstToken in NON_SENDER_FIRST_TOKENS ||
             tokens.any { it.equals("rp", ignoreCase = true) || it.equals("idr", ignoreCase = true) }

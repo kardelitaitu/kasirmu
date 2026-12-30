@@ -304,6 +304,41 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun senderNameUnicodeWhitespaceParity() {
+        // Java \s is ASCII-only; the Rust twin's \s is Unicode
+        // whitespace. With the ASCII spelling, "dari" + NBSP/NEL +
+        // name and NBSP-joined two-word names extracted no sender
+        // at all, so a re-delivery in the other spelling carried a
+        // different sender identity and could confirm twice.
+        assertEquals("BUDI", QrisNotificationParser.extractSenderName(
+            "QRIS masuk Rp 50.000 dari\u00A0BUDI"))
+        assertEquals("BUDI SANTOSO", QrisNotificationParser.extractSenderName(
+            "QRIS masuk Rp 50.000 dari\u0085BUDI SANTOSO"))
+        assertEquals("BUDI\u00A0SANTOSO",
+            QrisNotificationParser.extractSenderName(
+                "Transfer masuk Rp 50.000 dari BUDI\u00A0SANTOSO " +
+                    "berhasil diterima"))
+        assertEquals("BUDI\u0085SANTOSO",
+            QrisNotificationParser.extractSenderName(
+                "QRIS masuk Rp 50.000 dari BUDI\u0085SANTOSO"))
+        // A Unicode-space terminator still ends the name, and a
+        // trailing NEL before punctuation does not stay glued on.
+        assertEquals("BUDI", QrisNotificationParser.extractSenderName(
+            "Dana masuk dari BUDI\u00A0telah masuk"))
+        assertEquals("BUDI", QrisNotificationParser.extractSenderName(
+            "Terima dana QRIS Rp25.500 dari BUDI\u0085."))
+        // Widening the whitespace does not widen acceptance: amount
+        // and payment phrasing in the same spelling is still not a
+        // sender, and a format character is not whitespace.
+        assertNull(QrisNotificationParser.extractSenderName(
+            "Pembayaran diterima dari\u00A0Rp\u00A050.000 telah masuk"))
+        assertNull(QrisNotificationParser.extractSenderName(
+            "Transfer masuk dari pembayaran\u00A0QRIS Rp 50.000"))
+        assertNull(QrisNotificationParser.extractSenderName(
+            "QRIS masuk Rp 50.000 dari\u200BBUDI"))
+    }
+
+    @Test
     fun busDedupesIdenticalAndRejectsFuture() {
         val now = System.currentTimeMillis()
         val event = ParsedQrisPayment("BCA", 50000L, "Rp 50.000",
