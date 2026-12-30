@@ -320,6 +320,27 @@ async fn status_door(state: &AppState, token: &str) -> Result<LanStatusDto, AppE
     build_status(state).await
 }
 
+/// Whether an enabling save names the exact config already
+/// running, so it shape-checks only and never bind-tests against
+/// our own listener. The bind is compared as a parsed address,
+/// not text: an IPv6 ULA has many valid spellings (expanded,
+/// upper-case hex) for one address, and a textual compare sent
+/// those saves into `validate_lan_save`'s bind test, which
+/// collided with the running listener and refused a no-change
+/// save as "already in use by another process".
+fn same_as_running(
+    enabled: bool,
+    bind: Option<&str>,
+    port: u16,
+    running: Option<LanConfig>,
+) -> bool {
+    enabled
+        && running.is_some_and(|r| {
+            bind.is_some_and(|b| b.trim().parse::<std::net::IpAddr>() == Ok(r.bind))
+                && port == r.port
+        })
+}
+
 /// Door body of `local_api_lan_update_config_scoped`.
 /// `access_override` is the test seam for tier cases (the debug
 /// caps policy promotes a genuine Free row, so deterministic
@@ -363,10 +384,7 @@ async fn update_config_door(
     // Enabling onto the exact config already running shape-checks
     // only — a bind test would collide with our own listener.
     let bind_ref = bind.as_deref();
-    let same_as_running = enabled
-        && running.is_some_and(|r| {
-            bind_ref.is_some_and(|b| b.trim() == r.bind.to_string()) && port == r.port
-        });
+    let same_as_running = same_as_running(enabled, bind_ref, port, running);
     // Shape first, then tier, then the bind test: a free plan
     // hears the tier remedy, not a bind probe result, and no
     // socket is touched for a save that will refuse anyway.
