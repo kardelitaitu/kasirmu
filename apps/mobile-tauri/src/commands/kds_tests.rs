@@ -434,6 +434,125 @@ async fn create_from_sale_retry_returns_the_same_ticket() {
     assert_eq!(ticket_count(&st), 1, "retry creates no duplicate");
 }
 
+// ── create-from-sale blank/empty contract ───────────────────────────
+//
+// Twin adjudication (desktop 453cb4f61): the desktop item-replacement
+// door had to refresh AppState::kds_queue_cache, the reconnect snapshot
+// its LAN server serves. The tablet has no such cache and serves no
+// snapshot: it is the LAN client (it consumes the discovery
+// active_queue and uplinks events), AppState carries no queue-cache
+// field, and the bridge replacement door already emits
+// kds:orders-changed for local boards. So there is no mobile twin to
+// fix; instead the non-delegated door's remaining unpinned contract is
+// its blank-input refusals, its documented empty-vec retail case, and
+// the announce helper only this door still uses.
+
+#[tokio::test]
+async fn create_from_sale_blank_token_and_blank_sale_are_refused() {
+    // Every other door in this file pins blank tokens; this door pinned
+    // only a bogus one. A blank sale id must likewise refuse as
+    // not-found rather than fan out whatever sale a blank key matched.
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let app = mock_app(state);
+
+    for token in ["", "   "] {
+        let result =
+            create_kds_order_from_sale_scoped(token.into(), "sale-kds-t1".into(), app.state())
+                .await;
+        assert!(
+            matches!(result, Err(AppError::InvalidSession)),
+            "{token:?}: {result:?}"
+        );
+    }
+    for sale_id in ["", "   "] {
+        let result =
+            create_kds_order_from_sale_scoped("tok".into(), sale_id.into(), app.state()).await;
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                    ..
+                })
+            ),
+            "{sale_id:?}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_count(&st), 0, "blank inputs write no ticket");
+}
+
+#[tokio::test]
+async fn create_from_sale_retail_only_sale_returns_empty_and_writes_nothing() {
+    // The door doc promises an empty vec when no restaurant items
+    // exist: a retail checkout on the tablet must neither error nor
+    // fire a kitchen ticket, and a retry must stay empty.
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    {
+        let store_db = state.db_manager.open_store("store-a").unwrap();
+        let db = store_db.lock().unwrap();
+        let s = Store::new(&db);
+        s.create_product(
+            "RETAIL-1",
+            "Retail Item",
+            kasirmu_core::Money {
+                minor_units: 500,
+                currency: "USD".parse().unwrap(),
+            },
+            None,
+            None,
+            10,
+            Some("retail"),
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE sale_lines SET sku = 'RETAIL-1' WHERE sale_id = 'sale-kds-t1'",
+            [],
+        )
+        .unwrap();
+    }
+    let app = mock_app(state);
+
+    for _ in 0..2 {
+        let orders =
+            create_kds_order_from_sale_scoped("tok".into(), "sale-kds-t1".into(), app.state())
+                .await
+                .unwrap();
+        assert!(orders.is_empty(), "retail-only sale fans out no ticket");
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_count(&st), 0, "retail-only sale writes no ticket");
+    let queue = get_kds_queue_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert!(queue.is_empty(), "nothing reaches the kitchen queue");
+}
+
+#[test]
+fn emit_orders_changed_announces_exactly_the_board_event() {
+    // The create door is the last user of this helper; the board
+    // refetch contract is the exact event name with a null payload,
+    // and a missing sink (headless/tests) is a silent skip.
+    #[derive(Default)]
+    struct RecordingSink(std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>);
+    impl kasirmu_bridge::ctx::EventSink for RecordingSink {
+        fn emit(&self, event: &'static str, payload: serde_json::Value) {
+            self.0.lock().unwrap().push((event, payload));
+        }
+    }
+
+    let sink = RecordingSink::default();
+    emit_orders_changed(Some(&sink));
+    emit_orders_changed(None);
+
+    let recorded = sink.0.lock().unwrap();
+    assert_eq!(recorded.len(), 1, "one announce per call with a sink");
+    assert_eq!(recorded[0].0, "kds:orders-changed");
+    assert_eq!(recorded[0].1, serde_json::Value::Null);
+}
+
 // ── line-item doors (get lines / update line status) ────────────────
 //
 // Both doors delegate to the bridge (kds:view to read lines, kds:update
