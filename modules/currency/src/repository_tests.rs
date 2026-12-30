@@ -583,7 +583,15 @@ fn get_default_currency_canonicalizes_legacy_stored_value() {
     // hold " idr "; reading must hand consumers the canonical code so
     // exact-match money buckets line up without a migration.
     let conn = fresh();
-    platform_core::settings::Settings::set_default_currency(&conn, " idr ").unwrap();
+    // Seed the legacy row directly: the typed setter now
+    // canonicalises on write, which would bypass the read-side
+    // canonicalisation under test.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.default', ' idr ') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
     let repo = CurrencyRepository::new(&conn);
     assert_eq!(repo.get_default_currency().unwrap(), Some("IDR".into()));
 }

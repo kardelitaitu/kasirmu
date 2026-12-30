@@ -1193,7 +1193,14 @@ fn product_create_without_currency_falls_back_when_the_default_is_unparseable() 
     use crate::cli::{Cli, Command};
 
     let conn = setup_in_memory_db();
-    kasirmu_core::Settings::set_default_currency(&conn, "NOPE").unwrap();
+    // Seed the unparseable row directly: the typed setter now refuses
+    // malformed codes, so only a legacy/hand-edited row can hold one.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.default', 'NOPE') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
     let store = make_store(&conn);
 
     let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-BADDEF", "Kopi", "15000"])
@@ -1212,7 +1219,15 @@ fn product_create_without_currency_falls_back_when_the_default_is_unparseable() 
         "an unparseable stored default must fall back to USD, not be stored verbatim"
     );
 
-    kasirmu_core::Settings::set_default_currency(&conn, " idr ").unwrap();
+    // Seed the padded lowercase row directly, as a legacy writer
+    // could: the typed setter now canonicalises on write, which
+    // would bypass the stored-value normalisation under test.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.default', ' idr ') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
     let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-LOWDEF", "Teh", "8000"])
         .expect("product create parses without --currency");
     let args = match cli.command {

@@ -6016,7 +6016,14 @@ async fn s20d_start_sale_invalid_stored_default_currency_refused() {
             .open_store("s20d-bad-default")
             .unwrap();
         let db = conn.lock().unwrap();
-        kasirmu_core::Settings::set_default_currency(&db, "NOT-A-CODE").unwrap();
+        // Seed the corrupt row directly: the typed setter now refuses
+        // malformed codes, so only a legacy/hand-edited row can hold one.
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('currency.default', 'NOT-A-CODE') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
     }
     let err = start_sale_scoped(
         &bridge.ctx(),
