@@ -25,8 +25,11 @@ Usage:
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 SECRET_TOKENS = {
@@ -226,18 +229,37 @@ def scan_source(src: str, rel: str) -> list[str]:
     return findings
 
 
-def scan_tree(root: Path) -> list[str]:
-    findings = []
-    for base in ("crates", "apps", "modules", "platform"):
+SCAN_BASES = ("crates", "apps", "modules", "platform")
+
+
+def scan_tree(root: Path) -> tuple[list[str], int, list[str]]:
+    """(findings, files_read, scan_errors).
+
+    A missing scan root or an unreadable file is a scan error, never a
+    silent skip: "no findings" over a tree nobody read is exactly how a
+    renamed directory turns this gate into a green no-op (the census-floor
+    failure check-scratch-leaks.py already refuses). main() fails closed
+    (exit 2) on any scan error or on zero files read.
+    """
+    findings: list[str] = []
+    errors: list[str] = []
+    files_read = 0
+    for base in SCAN_BASES:
         if not (root / base).is_dir():
+            errors.append(f"missing scan root: {root / base}")
             continue
         for path in sorted((root / base).rglob("*.rs")):
             if "target" in path.parts:
                 continue
             rel = str(path.relative_to(root))
-            findings += scan_source(
-                path.read_text(encoding="utf-8", errors="replace"), rel)
-    return findings
+            try:
+                src = path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                errors.append(f"unreadable source: {path}: {exc}")
+                continue
+            files_read += 1
+            findings += scan_source(src, rel)
+    return findings, files_read, errors
 
 
 SELF_TEST_CASES = [
@@ -278,6 +300,56 @@ SELF_TEST_CASES = [
 ]
 
 
+def _make_tree(root: Path, bases: tuple[str, ...],
+               files: dict[str, str]) -> Path:
+    for base in bases:
+        (root / base).mkdir(parents=True, exist_ok=True)
+    for rel, src in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(src, encoding="utf-8")
+    return root
+
+
+def self_test_tree() -> list[str]:
+    """Fail-closed cases: a gate that cannot scan must not report clean."""
+    clean = "#[derive(Debug)]\nstruct Ok { name: String }\n"
+    dirty = "#[derive(Debug)]\nstruct Login { password: String }\n"
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        unreadable = _make_tree(base / "unreadable", SCAN_BASES,
+                                {"crates/ok.rs": clean})
+        (unreadable / "crates" / "x.rs").mkdir()
+        cases = [
+            ("missing root", ["--root", str(base / "does-not-exist")], 2),
+            ("empty root", ["--root", str(_make_tree(
+                base / "empty", (), {}))], 2),
+            ("zero .rs files", ["--root", str(_make_tree(
+                base / "zero", SCAN_BASES, {}))], 2),
+            ("partial roots", ["--root", str(_make_tree(
+                base / "partial", ("crates",),
+                {"crates/x.rs": clean}))], 2),
+            ("unreadable source", ["--root", str(unreadable)], 2),
+            ("clean tree", ["--root", str(_make_tree(
+                base / "clean", SCAN_BASES, {"crates/x.rs": clean}))], 0),
+            ("dirty tree", ["--root", str(_make_tree(
+                base / "dirty", SCAN_BASES, {"crates/x.rs": dirty}))], 1),
+            ("--root without value", ["--root"], 2),
+            ("unknown flag", ["--bogus-flag"], 2),
+            ("--self-test with extra arg", ["--self-test", "extra"], 2),
+        ]
+        for label, argv, expected in cases:
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                got = main(argv)
+            if got != expected:
+                failures.append(
+                    f"tree case {label!r}: expected exit {expected}, "
+                    f"got {got}")
+    return failures
+
+
 def self_test() -> int:
     failures = 0
     for idx, (src, expected) in enumerate(SELF_TEST_CASES):
@@ -286,27 +358,47 @@ def self_test() -> int:
             failures += 1
             print(f"self-test case {idx}: expected {expected} finding(s), "
                   f"got {len(got)}: {got}")
+    tree_failures = self_test_tree()
+    for failure in tree_failures:
+        print(f"self-test {failure}")
+    failures += len(tree_failures)
     if failures:
         print(f"check-secret-debug self-test: {failures} failure(s)")
         return 1
-    print(f"check-secret-debug self-test: {len(SELF_TEST_CASES)} cases ok")
+    print(f"check-secret-debug self-test: {len(SELF_TEST_CASES)} source "
+          f"cases + 10 tree/arg cases ok")
     return 0
 
 
 def main(argv: list[str]) -> int:
-    if "--self-test" in argv:
+    if argv == ["--self-test"]:
         return self_test()
-    root = Path(__file__).resolve().parents[2]
-    if "--root" in argv:
-        root = Path(argv[argv.index("--root") + 1])
-    findings = scan_tree(root)
+    if not argv:
+        root = Path(__file__).resolve().parents[2]
+    elif len(argv) == 2 and argv[0] == "--root":
+        root = Path(argv[1])
+    else:
+        print("usage: check-secret-debug.py [--root DIR | --self-test]",
+              file=sys.stderr)
+        return 2
+    findings, files_read, errors = scan_tree(root)
+    if errors or files_read == 0:
+        print("check-secret-debug: SCAN READ NOTHING OR BROKE -- refusing "
+              "to report a clean tree nobody fully read", file=sys.stderr)
+        for error in errors:
+            print(f"  {error}", file=sys.stderr)
+        if files_read == 0:
+            print(f"  0 .rs file(s) read under {root} "
+                  f"({', '.join(SCAN_BASES)})", file=sys.stderr)
+        return 2
     for f in findings:
         print(f)
     if findings:
         print(f"check-secret-debug: {len(findings)} derived-Debug "
               f"secret field(s) -- redact or allowlist with a reason")
         return 1
-    print("check-secret-debug: no derived Debug on secret-named fields")
+    print("check-secret-debug: no derived Debug on secret-named fields "
+          f"({files_read} .rs files scanned)")
     return 0
 
 
