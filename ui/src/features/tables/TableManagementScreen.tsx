@@ -975,7 +975,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       }
 
       let srcParsed: { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string } = {};
-      let destParsed: { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string } = {};
+      let destParsed: { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string; includedTaxMinor?: number } = {};
       try { srcParsed = JSON.parse(srcFull.cart_data); } catch { srcParsed = {}; }
       try { destParsed = JSON.parse(destFull.cart_data); } catch { destParsed = {}; }
 
@@ -988,6 +988,21 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       destParsed.tableNumber = destTable.name;
       destParsed.lines = combinedLines;
+
+      // The exclusive tax inside the combined total is the SUM of both tabs'
+      // stamps, like the total itself. Keeping only the destination stamp
+      // dropped the source tax from the record, so the merged bill's printed
+      // breakdown could never reconcile to its stored total. Writers stamp
+      // only a positive amount, so a zero sum removes the key rather than
+      // recording a tax that was never charged.
+      const combinedIncludedTaxMinor =
+        Math.max(0, readHeldCartPriceSettings(destFull.cart_data).includedTaxMinor) +
+        Math.max(0, readHeldCartPriceSettings(srcFull.cart_data).includedTaxMinor);
+      if (combinedIncludedTaxMinor > 0) {
+        destParsed.includedTaxMinor = combinedIncludedTaxMinor;
+      } else {
+        delete destParsed.includedTaxMinor;
+      }
 
       const srcPax = parseInt(srcParsed.guestCount || '', 10);
       const destPax = parseInt(destParsed.guestCount || '', 10);
