@@ -395,6 +395,65 @@ fn balance_sheet_scopes_as_of_date_and_balances_equation() {
 }
 
 #[test]
+fn balance_sheet_rejects_total_overflow() {
+    let conn = connection();
+    let inventory = Account {
+        id: "inventory".into(),
+        tenant_id: "tenant-1".into(),
+        code: "1001".into(),
+        name: "Inventory".into(),
+        account_type: crate::ledger::AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    let payable = Account {
+        id: "payable".into(),
+        tenant_id: "tenant-1".into(),
+        code: "2000".into(),
+        name: "Payable".into(),
+        account_type: crate::ledger::AccountType::Liability,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    let payable_two = Account {
+        id: "payable-2".into(),
+        tenant_id: "tenant-1".into(),
+        code: "2001".into(),
+        name: "Payable two".into(),
+        account_type: crate::ledger::AccountType::Liability,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    create_account(&conn, &inventory).unwrap();
+    create_account(&conn, &payable).unwrap();
+    create_account(&conn, &payable_two).unwrap();
+
+    let mut first = journal("asset-max-1", "asset-max-1");
+    first.lines[0].account_id = "cash".into();
+    first.lines[0].amount_minor = i64::MAX;
+    first.lines[1].account_id = "payable".into();
+    first.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &first).unwrap();
+
+    let mut second = journal("asset-max-2", "asset-max-2");
+    second.lines[0].account_id = "inventory".into();
+    second.lines[0].amount_minor = i64::MAX;
+    second.lines[1].account_id = "payable-2".into();
+    second.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &second).unwrap();
+
+    let error = balance_sheet(&conn, "tenant-1", "IDR", "9999-12-31T00:00:00Z").unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::ReportOverflow { report, field }
+            if report == "balance_sheet" && field == "total_assets_minor"
+    ));
+}
+
+#[test]
 fn cash_flow_scopes_accounts_and_period_and_sums_direct_movements() {
     let conn = connection();
     let mut payment = journal("payment-journal", "payment-1");

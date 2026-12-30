@@ -643,13 +643,28 @@ pub fn balance_sheet(
     for row in &rows {
         match row.account_type {
             crate::ledger::AccountType::Asset => {
-                total_assets_minor = total_assets_minor.saturating_add(row.balance_minor);
+                total_assets_minor = total_assets_minor.checked_add(row.balance_minor).ok_or(
+                    LedgerStoreError::ReportOverflow {
+                        report: "balance_sheet",
+                        field: "total_assets_minor",
+                    },
+                )?;
             }
             crate::ledger::AccountType::Liability => {
-                total_liabilities_minor = total_liabilities_minor.saturating_add(row.balance_minor);
+                total_liabilities_minor = total_liabilities_minor
+                    .checked_add(row.balance_minor)
+                    .ok_or(LedgerStoreError::ReportOverflow {
+                        report: "balance_sheet",
+                        field: "total_liabilities_minor",
+                    })?;
             }
             crate::ledger::AccountType::Equity => {
-                total_equity_minor = total_equity_minor.saturating_add(row.balance_minor);
+                total_equity_minor = total_equity_minor.checked_add(row.balance_minor).ok_or(
+                    LedgerStoreError::ReportOverflow {
+                        report: "balance_sheet",
+                        field: "total_equity_minor",
+                    },
+                )?;
             }
             _ => unreachable!("balance sheet query only returns balance-sheet accounts"),
         }
@@ -657,8 +672,12 @@ pub fn balance_sheet(
     let current_net_income_minor =
         income_statement(conn, tenant_id, currency, "", as_of_posted_at)?.net_income_minor;
     let total_liabilities_and_equity_minor = total_liabilities_minor
-        .saturating_add(total_equity_minor)
-        .saturating_add(current_net_income_minor);
+        .checked_add(total_equity_minor)
+        .and_then(|value| value.checked_add(current_net_income_minor))
+        .ok_or(LedgerStoreError::ReportOverflow {
+            report: "balance_sheet",
+            field: "total_liabilities_and_equity_minor",
+        })?;
     Ok(BalanceSheet {
         rows,
         total_assets_minor,
