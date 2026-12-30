@@ -53,9 +53,13 @@ pub fn minor_within_ceiling(minor_units: i64) -> bool {
 ///   refund absorbs the residual instead.
 ///
 /// A negative booked value (legacy/corrupt row) conserves against
-/// zero. The result may be negative when prior claims already
-/// exceed the booked value; callers compare against `max(0)` so a
-/// zero claim, which worsens nothing, is never refused. Exact in
+/// zero, and a negative `prior_claimed` (a corrupt SUM over legacy
+/// rows) conserves like zero prior claims — it must never expand
+/// the cumulative arm, or an over-quantity refund against corrupt
+/// rows would mint value above `booked + 1`. The result may be
+/// negative when prior claims already exceed the booked value;
+/// callers compare against `max(0)` so a zero claim, which
+/// worsens nothing, is never refused. Exact in
 /// `i128` (an `i64 * i64` product cannot overflow it); no float.
 #[must_use]
 pub fn refund_line_claim_ceiling(
@@ -66,7 +70,7 @@ pub fn refund_line_claim_ceiling(
 ) -> i128 {
     let booked = i128::from(booked);
     let per_refund = (booked * i128::from(refund_qty) / i128::from(sold_qty).max(1)).max(0) + 1;
-    per_refund.min(booked.max(0) + 1 - i128::from(prior_claimed))
+    per_refund.min(booked.max(0) + 1 - i128::from(prior_claimed.max(0)))
 }
 
 /// A monetary amount in the smallest unit of a currency.

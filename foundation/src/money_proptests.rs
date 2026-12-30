@@ -511,3 +511,38 @@ proptest! {
         );
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Hostile-domain conservation: for ANY inputs — corrupt
+    /// non-positive sold qty, over-quantity or negative refund qty,
+    /// negative prior claims from a corrupt SUM — the ceiling never
+    /// exceeds the sequence cap `max(booked, 0) + 1`, and a negative
+    /// prior claim conserves exactly like zero prior claims. The
+    /// gated strategies above only draw sold >= 1, refund <= sold,
+    /// prior >= 0; the helper is documented as the last defense
+    /// that must still never mint when those gates read corrupt
+    /// rows, so the invariant is pinned over the full domain.
+    #[test]
+    fn refund_claim_ceiling_hostile_inputs_never_mint(
+        booked in prop_oneof![3 => -1_000_i64..=1_000_000, 1 => any::<i64>()],
+        sold_qty in prop_oneof![3 => -50_i64..=50, 1 => any::<i64>()],
+        refund_qty in prop_oneof![3 => -50_i64..=100, 1 => any::<i64>()],
+        prior in prop_oneof![3 => -10_000_i64..=10_000, 1 => any::<i64>()],
+    ) {
+        let ceiling = refund_line_claim_ceiling(booked, sold_qty, refund_qty, prior);
+        let cap = i128::from(booked.max(0)) + 1;
+        prop_assert!(
+            ceiling <= cap,
+            "ceiling {ceiling} mints above cap {cap}              (booked {booked}, sold {sold_qty}, refund {refund_qty}, prior {prior})"
+        );
+        if prior < 0 {
+            prop_assert_eq!(
+                ceiling,
+                refund_line_claim_ceiling(booked, sold_qty, refund_qty, 0),
+                "negative prior conserves like zero prior"
+            );
+        }
+    }
+}
