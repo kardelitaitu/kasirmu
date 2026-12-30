@@ -40,7 +40,8 @@ pub struct MediaLimits {
     pub max_pixels: u64,
     /// Maximum file size in bytes before decoding. Default 20 MiB.
     pub max_input_bytes: u64,
-    /// Maximum output side length in pixels. Default 8192.
+    /// Maximum input side length in pixels, enforced from the header
+    /// before decode. Default 8192.
     pub max_side: u32,
 }
 
