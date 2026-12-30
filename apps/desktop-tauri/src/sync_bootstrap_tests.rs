@@ -823,11 +823,14 @@ async fn a_failed_secret_persist_never_leaves_a_half_written_pairing() {
 }
 
 /// A three-request loopback sync server: /health answers ok, then
-/// /api/v1/terminals answers register_status (2xx carries a device secret),
-/// and any remaining path answers token_json. Used by the failure-arm tests
-/// that must reach the network and then refuse to persist.
+/// /api/v1/terminals answers register_status (2xx carries a device secret,
+/// echoing the requested terminal id like the real server unless
+/// echo_terminal_id is false), and any remaining path answers token_json.
+/// Used by the failure-arm tests that must reach the network and then
+/// refuse to persist.
 async fn spawn_sync_server(
     register_status: u16,
+    echo_terminal_id: bool,
     token_json: &'static str,
 ) -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -852,10 +855,21 @@ async fn spawn_sync_server(
                 (200u16, "{\"status\":\"ok\"}".to_string())
             } else if path == "/api/v1/terminals" {
                 if (200..300).contains(&register_status) {
+                    let paired_id = if echo_terminal_id {
+                        request
+                            .split("\r\n\r\n")
+                            .nth(1)
+                            .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+                            .and_then(|v| v["terminal_id"].as_str().map(str::to_owned))
+                            .unwrap_or_default()
+                    } else {
+                        "server-row".to_string()
+                    };
                     (
                         register_status,
-                        "{\"terminal_id\":\"server-row\",\"device_secret\":\"dev-secret-xyz\"}"
-                            .to_string(),
+                        format!(
+                            "{{\"terminal_id\":\"{paired_id}\",\"device_secret\":\"dev-secret-xyz\"}}"
+                        ),
                     )
                 } else {
                     (
@@ -906,6 +920,7 @@ async fn a_rejected_registration_falls_back_to_the_open_mint() {
     // half-pairing (no terminal id, no device secret) beside the URL.
     let (url, server) = spawn_sync_server(
         500,
+        true,
         r#"{"token":{"token":"jwt-open","expires_at":null,"token_id":"t2"}}"#,
     )
     .await;
@@ -948,6 +963,7 @@ async fn an_unreadable_stored_secret_is_repaired_by_a_fresh_pairing() {
 
     let (url, server) = spawn_sync_server(
         200,
+        true,
         r#"{"token":{"token":"jwt-paired","expires_at":null,"token_id":"t3"}}"#,
     )
     .await;
@@ -980,10 +996,21 @@ async fn an_unreadable_stored_secret_is_repaired_by_a_fresh_pairing() {
         Some("dev-secret-xyz"),
         "an unreadable stored secret must be replaced by the fresh pairing"
     );
+    let paired_id = Settings::get_sync_terminal_id(&conn)
+        .unwrap()
+        .expect("the fresh pairing must store its terminal id");
+    assert_ne!(
+        paired_id, "terminal-unreadable",
+        "the unreadable pairing id must be replaced"
+    );
+    let store = kasirmu_core::Store::new(&conn);
     assert_eq!(
-        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
-        Some("server-row"),
-        "the server's canonical pairing id wins"
+        store
+            .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &paired_id)
+            .unwrap()
+            .as_deref(),
+        Some(paired_id.as_str()),
+        "the echoed pairing id must name this device's terminals row"
     );
 }
 
@@ -1377,5 +1404,45 @@ async fn an_unresolvable_terminal_row_never_re_pairs_over_a_stored_pairing() {
             .as_deref(),
         Some("kept-secret"),
         "the stored secret must not be rotated by a resolve error"
+    );
+}
+
+#[tokio::test]
+async fn a_registration_that_does_not_echo_the_terminal_id_is_not_persisted() {
+    // The real server echoes the requested terminal_id (trimmed; ours is
+    // exact), and the reuse arm only accepts a stored pairing equal to this
+    // device's resolved row id. Persisting a DIFFERENT id the server returns
+    // therefore guarantees the next bootstrap discards it and re-registers,
+    // rotating the secret every time, while the minted claim names a
+    // terminal no local row answers for. Refuse the pairing whole and fall
+    // back to the open mint, like a rejected registration.
+    // spawn_sync_server with echo_terminal_id=false answers registration
+    // with a fixed "server-row" id, never the requested row id.
+    let (url, server) = spawn_sync_server(
+        200,
+        false,
+        r#"{"token":{"token":"jwt-open","expires_at":null,"token_id":"t9"}}"#,
+    )
+    .await;
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("jwt-open"),
+        "the fallback open mint must still provision sync"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "a non-echoing registration must not persist its foreign terminal id"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn).unwrap(),
+        None,
+        "a non-echoing registration must not persist its device secret"
     );
 }

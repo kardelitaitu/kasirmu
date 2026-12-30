@@ -405,11 +405,20 @@ async fn resolve_terminal_credentials(
         return None;
     }
 
-    // The server's canonical id for this pairing wins: it echoes the id back
-    // and that is what future claims will carry.
+    // A non-echoing registration names a terminal this device's row is
+    // not: the reuse arm would discard it and re-register (rotating the
+    // secret) every bootstrap. Refuse whole; the caller label-mints.
     let paired_id = registration
         .terminal_id
         .unwrap_or_else(|| terminal_id.clone());
+    if paired_id != terminal_id {
+        tracing::warn!(
+            paired = %paired_id,
+            requested = %terminal_id,
+            "sync bootstrap: registration did not echo the terminal id; not persisting the pairing"
+        );
+        return None;
+    }
     let device_secret = registration.device_secret?;
     let mut conn = db.lock().await;
     // Registration took network time: an operator who configured sync
