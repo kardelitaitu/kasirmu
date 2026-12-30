@@ -32,6 +32,10 @@ OZ_DB_PATH=/data/kasir.db OZ_API_PORT=3099 kasirmu-cloud
 | `OZ_SYNC_REDIRECT_URL` | — | New server URL. `/api/sync/*` returns HTTP 421 `server_migrated`. |
 | `OZ_WORKER_THREADS` | `2` | Tokio worker threads (`0` = logical CPU count). |
 | `RUST_LOG` | `info` | Log filter. |
+| `OZ_SMTP_HOST` | — | Quota-alert SMTP host. Unset = no quota-alert email. |
+| `OZ_SMTP_PORT` | `587` | Quota-alert SMTP port. |
+| `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` | — | Quota-alert SMTP credentials; either half present makes the relay TLS (below). |
+| `OZ_SMTP_FROM` | `no-reply@kasir.mu` | Quota-alert From address. |
 
 `config.rs` is the only place that reads the environment; every module receives
 a `CloudServerConfig`.
@@ -56,6 +60,7 @@ a `CloudServerConfig`.
   at startup with a clear message, not with a panic later.
 - **TLS is required for PostgreSQL when `OZ_PRODUCTION=1`.** A `database_url`
   without `sslmode=require` fails rather than silently falling back to plaintext.
+- **Credentialed alert SMTP is always TLS.** `alert_smtp_config` derives `use_tls` as port 465 (implicit TLS) **or any credential half present** — credentialed submission on 587 (or any non-465 port) is required STARTTLS, never plaintext; a half credential pair derives TLS and is refused by name at send time rather than downgraded. Only an unauthenticated relay on a non-465 port stays plaintext (the local-relay shape). This differs from the license server's sender, where the port alone chooses and every non-465 port requires STARTTLS.
 - **No secrets in code.** Configuration comes from the environment (AGENTS.md §4).
 - **No production `unsafe`.** The only `unsafe` is test-only `std::env::set_var`
   in `db_tests.rs`.
