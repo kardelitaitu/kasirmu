@@ -868,9 +868,11 @@ fn create_sale_tx_duplicate_sale_id_refuses_and_keeps_original() {
     assert_eq!(count_rows(&conn, "sale_lines"), 2);
 }
 
-/// A line insert that fails mid-sale (duplicate line id) surfaces as an
-/// error and, once the caller rolls the transaction back, leaves no
-/// orphan header behind: header and lines land together or not at all.
+/// A duplicate line id is refused before any row is written, so even
+/// a caller that commits after the error leaves no orphan header or
+/// partial lines behind: header and lines land together or not at
+/// all. (This pin previously relied on rollback after a raw UNIQUE
+/// Db error mid-insert.)
 #[test]
 fn create_sale_tx_duplicate_line_id_leaves_no_orphan_header() {
     let mut conn = fresh();
@@ -881,11 +883,11 @@ fn create_sale_tx_duplicate_line_id_leaves_no_orphan_header() {
     let err = SalesRepository::new(&tx)
         .create_sale_tx(&tx, &sale)
         .expect_err("a duplicate line id must be refused");
-    tx.rollback().unwrap();
+    tx.commit().unwrap();
 
     assert!(
-        matches!(err, SalesError::Db(_)),
-        "expected a Db refusal, got {err:?}"
+        matches!(&err, SalesError::Validation { field: "id", .. }),
+        "expected a Validation refusal on id, got {err:?}"
     );
     assert_eq!(count_rows(&conn, "sales"), 0);
     assert_eq!(count_rows(&conn, "sale_lines"), 0);
@@ -1253,6 +1255,69 @@ fn create_sale_tx_refuses_money_the_core_twin_refuses() {
     SalesRepository::new(&tx)
         .create_sale_tx(&tx, &sale)
         .expect("ceiling-exact total and 100% discount must persist");
+    tx.commit().unwrap();
+    assert_eq!(count_rows(&conn, "sales"), 1);
+    assert_eq!(count_rows(&conn, "sale_lines"), 2);
+}
+
+/// Line identity must be refused before any row is written, like the
+/// qty guard: a duplicate `line_position` hits the schema
+/// UNIQUE(sale_id, line_position) only after the header INSERT (and
+/// the first line) have landed in the transaction, so a caller that
+/// commits after the error keeps an orphan header with partial
+/// lines. A non-positive position is not a 1-indexed ordinal at all
+/// and silently reorders the sale every reader loads by position.
+/// Each shape must refuse as Validation on `line_position` with
+/// nothing written; distinct positions with gaps stay legitimate.
+#[test]
+fn create_sale_tx_refuses_duplicate_or_non_positive_line_position() {
+    type SaleMutation = Box<dyn Fn(&mut Sale)>;
+    let mutations: Vec<(&str, SaleMutation)> = vec![
+        (
+            "duplicate position",
+            Box::new(|s| s.lines[1].line_position = s.lines[0].line_position),
+        ),
+        ("zero position", Box::new(|s| s.lines[0].line_position = 0)),
+        (
+            "negative position",
+            Box::new(|s| s.lines[1].line_position = -2),
+        ),
+    ];
+
+    for (seat, mutate) in mutations {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        mutate(&mut sale);
+
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("duplicate or non-positive line_position must be refused");
+        tx.commit().unwrap();
+
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "line_position",
+                    ..
+                }
+            ),
+            "{seat}: expected Validation on line_position, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{seat}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{seat}: lines written");
+    }
+
+    // Control: distinct positions need not be contiguous.
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.lines[0].line_position = 2;
+    sale.lines[1].line_position = 7;
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect("distinct gapped positions must persist");
     tx.commit().unwrap();
     assert_eq!(count_rows(&conn, "sales"), 1);
     assert_eq!(count_rows(&conn, "sale_lines"), 2);

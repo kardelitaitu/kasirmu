@@ -205,7 +205,11 @@ impl<'a> SalesRepository<'a> {
     /// Non-positive line quantities are refused here too — the core
     /// twin's `validate_sale_money` checks them, and the schema CHECK
     /// alone fires only after the header INSERT, stranding an orphan
-    /// header if the caller commits after the error.
+    /// header if the caller commits after the error. Duplicate line
+    /// ids/positions and non-positive positions are the same class:
+    /// the UNIQUE constraints fire mid-insert, after the header and
+    /// earlier lines have landed, and a position below 1 is not the
+    /// 1-indexed ordinal every reader orders by.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
             kasirmu_core::CoreError::Validation { field, message } => {
@@ -234,7 +238,32 @@ impl<'a> SalesRepository<'a> {
                 ));
             }
         }
+        let mut seen_line_ids: Vec<&str> = Vec::with_capacity(sale.lines.len());
+        let mut seen_positions: Vec<i64> = Vec::with_capacity(sale.lines.len());
         for line in &sale.lines {
+            if seen_line_ids.contains(&line.id.as_str()) {
+                return Err(SalesError::validation(
+                    "id",
+                    format!("duplicate sale line id {}", line.id),
+                ));
+            }
+            seen_line_ids.push(&line.id);
+            if line.line_position <= 0 {
+                return Err(SalesError::validation(
+                    "line_position",
+                    format!(
+                        "sale line position must be positive, got {}",
+                        line.line_position
+                    ),
+                ));
+            }
+            if seen_positions.contains(&line.line_position) {
+                return Err(SalesError::validation(
+                    "line_position",
+                    format!("duplicate sale line position {}", line.line_position),
+                ));
+            }
+            seen_positions.push(line.line_position);
             if line.qty <= 0 {
                 return Err(SalesError::validation(
                     "qty",
