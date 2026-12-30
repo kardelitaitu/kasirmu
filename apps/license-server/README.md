@@ -99,7 +99,14 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   which code minted the key), and tenant email in the web
   register/OTP/password-reset, enterprise-trial, and contact log lines (the
   contact forwarded line no longer logs the submitter name; the Discord
-  payload is unchanged). `safePrefix` (admin reason, PEM-decode error) escapes
+  payload is unchanged), the superuser/admin email in password-rotation
+  hook and scanner log lines, and buyer/tenant email in Paddle and
+  Midtrans webhook/checkout log lines (receipt-failure, revenue
+  tenant-not-found, Midtrans Snap intent/token failures, and the shared
+  webhook tenant upsert — created/concurrent-adopt/phone-backfill, also
+  serving trial), plus the masked emails in the upsert save/reload errors
+  and the Midtrans `custom_field2` mismatch error. This is not yet every
+  email-bearing log line; remaining raw sites are tracked in findings. `safePrefix` (admin reason, PEM-decode error) escapes
   CR/LF literally and renders every other non-graphic rune or invalid UTF-8
   byte as `?`, never splitting a rune.
 - **Field names on the wire are frozen.** A rename is a client break, not a
