@@ -1053,7 +1053,7 @@ pub fn list_accounts(
             account_type,
             currency: row.get(5)?,
             parent_id: row.get(6)?,
-            active: active != 0,
+            active: crate::db::exact_bool_row("active", active)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
