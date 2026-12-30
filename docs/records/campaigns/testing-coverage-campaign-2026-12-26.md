@@ -18912,3 +18912,18 @@ A single case now pins all four: **+9 lines** on a same-filter pair (`setup_loca
 That is the third move across this crate in one day — **12207 -> 11767** (round 375, out), **11767 -> 12506** (round 379, in), **12506 -> 11839** (here, out again) — so the floor follows measurement rather than intent: `kasirmu-app` **79.6 -> 84.3** (`_ratchet_app_2026_12_30e`), the lower of the two readings minus 2.0.
 
 **Where the crate stands** (dark lines, 86 files): `setup_lan.rs` 285, `state.rs` 173, `setup_daemons.rs` 172 (all `configure`), `app_setup.rs` 117, `setup_local_api.rs` 100 — and then every command shim at 91-94% whose remaining lines are `#[tauri::command]` decorators and `.await` continuations, which no test can execute. The reachable work left inside `kasirmu-app` is essentially the `configure` bodies, which is the seam decision still waiting on the owner.
+### Round 384 — the boot-time restore decision now has a test of its own (2026-12-30)
+
+`app_setup::handle_pending_restore` runs the one moment a database swap is safe: after the path resolves and before `AppState::new` opens the file. It also needed a live `&tauri::App` for that resolution, so the decision itself had never been driven from the shell — only `recovery` one layer below, whose own suite exercises `consume_pending_restore` directly.
+
+`consume_pending_restore_logged(db_path: &Path)` now owns the consume-and-log half, and the boot helper only resolves the path and calls it. Same order, same logging, no boot change.
+
+**Three cases** (`0d9675a89`, module 12 -> 15 tests):
+
+* nothing pending is a quiet no-op — no request file invented, the live file untouched;
+* a refused request is left in place for the operator — a parent-dir candidate path is refused, and both the request file and the live database survive;
+* an unreadable request does not fail the boot — malformed JSON is reported, and the file is left as evidence.
+
+Measured on a same-filter pair (`-- 'app_setup'`): `app_setup.rs` **35/159 = 22.0% -> 41/162 = 25.3%** (+6 lines, denominator +3 for the moved doc block). The remainder of the file is `configure` itself and the three spawn helpers, which take `&tauri::App` — the same wall, one level further out.
+
+**Method note:** this is the third seam of the same shape (media root, log dir, boot database, now the restore decision) — find the half of a handle-taking body that only needs a value, make it a function of that value, and leave the handle-taking half alone. None of them changed what the shell does at boot; they changed what can be *proved* about it.
