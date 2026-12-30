@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 88.3,
+    "kasirmu-app": 88.4,
     "kasirmu-mobile": 60.9
   },
   "_measured_kitchen_2026_12_30": {
@@ -1641,6 +1641,13 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_app_2026_12_30k": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.3 -> 88.4 (measured minus 2.0, rounded down). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --json sweeps (clean --profraw-only before each): A 10896/12055 = 90.39%, B 10903/12055 = 90.44%, both 1091 passed / 1 skipped over 87 files. Denominators IDENTICAL at 12055; covered differs by SEVEN lines across two spawned-task files (setup_cloud.rs 38 vs 41, setup_daemons.rs 260 vs 264) - daemon and attestation work that had not run when the sweep ended.",
+    "gained_by": "rounds 413-414: the chain tick's sound-store and poisoned-guard arms, and the memo expiry tick (with its MemoTickOutcome enum).",
+    "open_observation": "The coverage-probe race is now quantified: three spawned-task files (setup_cloud.rs, setup_daemons.rs, and the previously noted line at setup_daemons.rs:481) can move by up to seven covered lines between identical sweeps. Denominators never move; that is why the pair protocol uses them."
   },
   "_ratchet_app_2026_12_30j": {
     "date": "2026-12-30",
