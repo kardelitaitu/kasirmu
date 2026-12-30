@@ -7,7 +7,6 @@
 
 use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
-use kasirmu_bridge::ctx::EventSink as _;
 use tauri::Manager;
 
 mod uplink;
