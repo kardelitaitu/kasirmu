@@ -629,3 +629,64 @@ func TestFeatureGrants_SerializesOnTenantLockAndKeepsFreshFields(t *testing.T) {
 		t.Errorf("feature_grants not persisted: %s", b)
 	}
 }
+
+// Unknown/future subscription statuses must fail closed on the
+// feature-grants authoring path, mirroring the tier-override/renew
+// refusal (admin_dashboard.go) and mapPaddleStatus: this handler had
+// no status gate at all, so a row carrying an unrecognised status
+// (future schema value such as "suspended"/"canceled", a
+// legacy/imported row, or empty) was persisted with admin grants and
+// immediately RE-SIGNED into a fresh signed payload carrying those
+// grants -- minting a signed entitlement artefact for a status nobody
+// has mapped. Known statuses keep their current behaviour (grants on
+// grace_period are live through the grace window). The unknown status
+// is written by direct SQL because the PocketBase select field would
+// refuse it on Save -- exactly the future-schema/legacy-row shape the
+// guard exists for.
+func TestFeatureGrants_RefusesUnknownSubscriptionStatus(t *testing.T) {
+	for _, tc := range []struct{ name, status string }{
+		{"suspended", "suspended"},
+		{"canceled", "canceled"},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, mux := dashboardMux(t)
+			defer app.Cleanup()
+			t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+			subID := grantSubID(t, app, "fg-unknown-status-"+tc.name+"@test.com")
+
+			sub, err := app.FindRecordById("subscriptions", subID)
+			if err != nil {
+				t.Fatalf("seed sub lookup: %v", err)
+			}
+			signedBefore := sub.GetString("signed_payload")
+			if _, err := app.DB().NewQuery(
+				"UPDATE subscriptions SET status = {:status} WHERE id = {:id}",
+			).Bind(map[string]any{"status": tc.status, "id": subID}).Execute(); err != nil {
+				t.Fatalf("write unknown status %q: %v", tc.status, err)
+			}
+
+			rec := doJSON(mux, http.MethodPost,
+				"/api/v1/admin/subscriptions/"+subID+"/feature-grants",
+				"Bearer secret-admin-key", `{"grants":{"supports_analytics":true}}`)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("feature-grants on unknown-status (%q) sub: expected 409, got %d: %s",
+					tc.status, rec.Code, rec.Body.String())
+			}
+
+			got, err := app.FindRecordById("subscriptions", subID)
+			if err != nil {
+				t.Fatalf("reload sub: %v", err)
+			}
+			if got.GetString("status") != tc.status {
+				t.Errorf("status = %q, want unchanged %q", got.GetString("status"), tc.status)
+			}
+			if b, _ := json.Marshal(got.Get("feature_grants")); strings.Contains(string(b), "supports_analytics") {
+				t.Errorf("feature_grants persisted by refused request: %s", b)
+			}
+			if got.GetString("signed_payload") != signedBefore {
+				t.Errorf("signed_payload re-signed by refused feature-grants request")
+			}
+		})
+	}
+}

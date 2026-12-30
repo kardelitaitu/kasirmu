@@ -252,6 +252,22 @@ func handleAdminSetFeatureGrants(app core.App) func(e *core.RequestEvent) error 
 		}
 		sub = fresh
 
+		// Fail closed on an unrecognised status (future schema
+		// value, legacy/imported row, empty): persisting grants and
+		// immediately re-signing would mint a fresh signed payload
+		// carrying those grants for a status nobody has mapped --
+		// the same resurrection-by-spelling the tier-override/renew
+		// default arms refuse (admin_dashboard.go), mirroring
+		// mapPaddleStatus. Known statuses keep their current
+		// behaviour (grants on grace_period are live through the
+		// grace window; a withhold on a known non-active status is
+		// a deliberate admin instruction).
+		switch sub.GetString("status") {
+		case "active", "grace_period", "paused", "expired", "revoked":
+		default:
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to set feature grants"})
+		}
+
 		// Persist the canonical source. Store exactly what was requested so a
 		// re-POST of the same map is idempotent (same persisted value).
 		sub.Set("feature_grants", cleaned)
