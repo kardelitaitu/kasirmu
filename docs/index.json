@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 19179,
+   "lines": 19233,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16825,7 +16825,8 @@
     "Round 364 — both enable-audit rollback arms, and a red shell-size gate on HEAD (2026-12-30)",
     "Round 365 — the LAN boot refusal arms, and the tier arm that debug cannot reach (2026-12-30)",
     "Round 366 — the LAN rollback arms, and the deadlock a coverage test exposed (2026-12-30)",
-    "Round 367 — the served-change restart and the double-start failure (2026-12-30)"
+    "Round 367 — the served-change restart and the double-start failure (2026-12-30)",
+    "Round 401 — 2026-12-30 · the uplink frame arms leave the boot closure"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk target tauri tmp toko v1"
   },

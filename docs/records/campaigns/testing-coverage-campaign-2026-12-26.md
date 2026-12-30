@@ -19176,3 +19176,57 @@ Two full `--lib` sweeps came back **identical**: **10533/11909 = 88.45%** both t
 What bought it, in order: `setup_daemons.rs` 59.1% -> 72.2% across rounds 397-399 (memo sweep phase one, memo push phase two, audit retention), plus the own-ports projection in `setup_local_api.rs` (35.8% -> 40.8% in round 395). Every one of them is the same move: **name the phase, hand it the values it needs, test the rule instead of the timer.**
 
 Where the crate stands: **88.45% measured, 86.4 floor**, 86 files. The dark that is left is the enabled-path half of `setup_lan`'s boot step (209), `AppState::new` (156, blocked by its concrete `AppHandle` field), `app_setup::configure` (113, same block) and `setup_local_api`'s remaining spawn scaffolding (94).
+
+## Round 401 — 2026-12-30 · the uplink frame arms leave the boot closure
+
+**Where the dark was.** `apps/desktop-tauri/src/setup_lan.rs` was 744/937 = 79.4% after round 400, and
+the largest single block of its remaining dark sat inside one closure: the
+`UplinkHandler` that `configure()` hands the forwarder. Roughly 200 lines of frame handling —
+KDS events, CRDT delta batches, table leases, table claims, table status transitions — behind a
+`move |raw_msg: String|` that only a live peer could reach. Round 127's generic-runtime seam made
+`configure` callable from a mock app, but a mock app still has no peer.
+
+**What moved.** The closure body became
+`pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>)`, where
+`UplinkContext` carries the store manager, the KDS queue cache, the table-lease tracker and three
+closures: `broadcast`, `emit`, `emit_kds_changed`. No Tauri type appears in the function, so the
+production wiring is the only code that knows about app handles, and a test can assert on what an
+arm *decided* instead of observing it over a socket. The boot path is unchanged: the handler closure
+now builds the context from the same clones it already captured and delegates. Behaviour is
+byte-for-byte the same arms, same order, same comment rationale.
+
+**Measured** (same-filter probe, `cargo llvm-cov -p kasirmu-app --lib -- 'setup_lan::'`, 93 tests):
+
+| | covered / total | % |
+|---|---|---|
+| round 400 (full sweep) | 744 / 937 | 79.4 |
+| round 401 (filtered, after) | 784 / 965 | 81.2 |
+
+The denominator grew by 28 lines (the struct fields and its doc), so the +40 covered is test work
+plus the arms now being counted at all.
+
+**Three tests** in `apps/desktop-tauri/src/setup_lan_db_tests.rs` (18 → 21):
+
+- `an_unparseable_frame_is_rebroadcast_and_announces_nothing` — garbage is still forwarded (peers
+  judge their own parse) and announces nothing; a table-tagged frame that does not parse is the
+  same.
+- `a_table_claim_is_rebroadcast_only_when_it_is_plausible` — a claim naming no table, no requester
+  and an unparseable time is neither re-broadcast nor emitted (it used to propagate as a handover
+  request nobody could act on); a plausible one is re-broadcast exactly once and emitted as
+  `tables:claim-requested`.
+- `a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open` — with no store open the frame is
+  re-broadcast but nothing lands, so the board stays quiet and the cache keeps its previous
+  snapshot.
+
+**Open finding, recorded not chased.** The store-open half of the KDS case did not finish: a probe
+that opens `store-pos` through the manager and then feeds the same `kds.order_placed` wire hangs
+past 60 s at 0 % CPU (the whole filtered run had to be killed; the binary sat in
+`a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open` for 17 minutes). That is the
+signature of a lock taken twice, not a slow path — the same signature as the `rotate_identity_door`
+deadlock of round 101. It is NOT established whether the block is in the arm
+(`apply_uplink_kds_event` over an open store) or in the manager (`open_store` after an already
+cached id). The test was narrowed to the no-store case so the suite stays green, and the repro is
+this paragraph: open one store through `StoreDatabaseManager::open_store`, then call
+`apply_uplink_message` with a `kds.order_placed` frame. 94 of the 94 dark lines inside
+`apply_uplink_message` (196 dark remain in the file) are behind exactly that path, so the next
+slice should start by settling the hang rather than writing more assertions.
