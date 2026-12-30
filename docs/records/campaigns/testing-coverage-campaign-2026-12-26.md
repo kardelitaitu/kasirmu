@@ -19362,7 +19362,7 @@ webhook daemon's spawn closure.
 cache dir) and delegates the rest, so the Wry-only surface shrank to the part that genuinely needs
 an app.
 
-**Six tests** in `apps/desktop-tauri/src/setup_local_api_tests.rs` (12 → 19):
+**Seven tests** in `apps/desktop-tauri/src/setup_local_api_tests.rs` (12 → 19):
 
 - the two toggles read independently (both off, loopback only, both on), and an unreadable settings
   table answers `(false, false)` rather than blocking boot;
