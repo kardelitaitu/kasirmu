@@ -365,6 +365,16 @@ fn set_stamps_a_current_updated_at_on_insert_and_overwrite() {
         parsed.timestamp() >= earliest,
         "insert must stamp the current time, got {inserted}"
     );
+    // Mutation (2026-12-30): SecondsFormat::Secs and a non-Z offset
+    // both survived the parse-and-current checks above. Canonical
+    // writers stamp this column as 24-char millis-Z
+    // (strftime('%Y-%m-%dT%H:%M:%fZ')), and stamps are compared as
+    // strings: a secs stamp sorts after a millis stamp from the
+    // same second ('Z' > '.'), inverting freshness order.
+    assert!(
+        inserted.len() == 24 && inserted.ends_with('Z') && inserted.as_bytes()[19] == b'.',
+        "insert stamp must be canonical millis-Z, got {inserted}"
+    );
 
     conn.execute(
         "UPDATE settings SET updated_at = '2000-01-01T00:00:00.000Z' WHERE key = 'store.name'",
@@ -382,6 +392,10 @@ fn set_stamps_a_current_updated_at_on_insert_and_overwrite() {
     assert!(
         parsed.timestamp() >= earliest,
         "overwrite must stamp the current time, got {restamped}"
+    );
+    assert!(
+        restamped.len() == 24 && restamped.ends_with('Z') && restamped.as_bytes()[19] == b'.',
+        "overwrite stamp must be canonical millis-Z, got {restamped}"
     );
 }
 
@@ -470,9 +484,13 @@ fn set_asks_the_canonical_typed_and_bounds_gate() {
         let err = repo
             .set(key, value)
             .expect_err("typed garbage / malformed key must refuse");
+        // Mutation (2026-12-30): mapping every gate refusal to field
+        // "key" survived — the loop matched any Validation. The gate
+        // refuses these on the value, and callers highlight by field,
+        // so the propagated field is part of the refusal.
         assert!(
-            matches!(err, SettingsError::Validation { .. }),
-            "expected validation refusal for {key}={value:?}, got {err:?}"
+            matches!(err, SettingsError::Validation { field: "value", .. }),
+            "expected value-field validation refusal for {key}={value:?}, got {err:?}"
         );
     }
     let long_key = "k".repeat(129);
