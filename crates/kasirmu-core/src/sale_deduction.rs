@@ -227,7 +227,11 @@ pub fn allocate_stock_in_route_order(
 
 /// Plan the per-location deductions for one cashier-resolved shortfall (P5.2).
 ///
-/// Pure: validates the allocation sum, skips non-positive entries, and refuses with
+/// Pure: validates the allocation sum (in `i128`, so an overflowing sum
+/// cannot wrap into a match), refuses any negative entry — it would be
+/// skipped below, laundering extra deduction past the sum check, e.g.
+/// `[10, -5]` against a request of 5 deducting 10 — skips zero entries,
+/// and refuses with
 /// [`CoreError::InsufficientStockAtLocation`] when a location cannot cover its share and
 /// negative stock is not allowed there. The two closures supply the DB reads, so the
 /// decision logic is unit-testable without a connection.
@@ -242,21 +246,19 @@ where
     A: FnMut(&LocationId) -> Result<i64, CoreError>,
     N: FnMut(&LocationId) -> Result<bool, CoreError>,
 {
-    let alloc_sum: i64 = resolution.allocations.iter().map(|a| a.qty).sum();
-    if alloc_sum != requested_qty {
+    let allocs = &resolution.allocations;
+    let alloc_sum: i128 = allocs.iter().map(|a| i128::from(a.qty)).sum();
+    if alloc_sum != i128::from(requested_qty) || allocs.iter().any(|a| a.qty < 0) {
         return Err(CoreError::Validation {
             field: "resolutions",
             message: format!(
-                "SKU {sku}: allocation sum {alloc_sum} does not match requested qty {requested_qty}"
+                "SKU {sku}: non-negative allocation sum {alloc_sum} does not match requested qty {requested_qty}"
             ),
         });
     }
 
     let mut deductions = Vec::new();
-    for alloc in &resolution.allocations {
-        if alloc.qty <= 0 {
-            continue;
-        }
+    for alloc in allocs.iter().filter(|a| a.qty > 0) {
         let available = available_at(&alloc.location_id)?;
         if available < alloc.qty && !allow_negative_at(&alloc.location_id)? {
             return Err(CoreError::InsufficientStockAtLocation {

@@ -722,3 +722,99 @@ fn plan_deductions_skips_non_positive_allocations() {
     assert_eq!(planned.len(), 1);
     assert_eq!(planned[0].location_id.as_str(), "loc-a");
 }
+
+// ── Allocation conservation: negative / overflowing entries ────────────────
+
+#[test]
+fn plan_deductions_refuses_a_negative_allocation_that_launders_extra_stock() {
+    // Sum matches the request (10 + -5 == 5), but the negative entry is
+    // skipped when deductions are built, so accepting this plan would
+    // deduct 10 units for a 5-unit sale line.
+    let r = resolution("CHO-001", 5, vec![alloc("loc-a", 10), alloc("loc-b", -5)]);
+    let err = plan_resolution_deductions("CHO-001", 5, &r, |_| Ok(100), |_| Ok(false)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "resolutions",
+                ..
+            }
+        ),
+        "expected Validation, got {err:?}"
+    );
+}
+
+#[test]
+fn plan_deductions_refuses_an_overflowing_allocation_sum() {
+    // MAX + MAX + 7 wraps to 5 under wrapping i64 arithmetic: the sum
+    // check must see the true total, never the wrap.
+    let r = resolution(
+        "CHO-001",
+        5,
+        vec![
+            alloc("loc-a", i64::MAX),
+            alloc("loc-b", i64::MAX),
+            alloc("loc-c", 7),
+        ],
+    );
+    let err =
+        plan_resolution_deductions("CHO-001", 5, &r, |_| Ok(i64::MAX), |_| Ok(true)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "resolutions",
+                ..
+            }
+        ),
+        "expected Validation, got {err:?}"
+    );
+}
+
+mod allocation_proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Conservation over generated resolutions: a plan is accepted only
+        /// when every allocation is non-negative and the deductions it
+        /// builds sum to exactly the requested quantity — no entry may
+        /// create or destroy stock relative to the sale line, however the
+        /// quantities combine. Any negative entry refuses the whole plan.
+        #[test]
+        fn plan_deductions_conserves_requested_qty_or_refuses(
+            qtys in prop::collection::vec(-20_i64..=20, 0..=6),
+            requested in -5_i64..=30,
+        ) {
+            let allocations: Vec<LocationAllocation> = qtys
+                .iter()
+                .enumerate()
+                .map(|(i, &qty)| alloc(&format!("loc-{i}"), qty))
+                .collect();
+            let r = resolution("CHO-001", requested, allocations);
+            let result =
+                plan_resolution_deductions("CHO-001", requested, &r, |_| Ok(1_000), |_| Ok(false));
+            if qtys.iter().any(|&qty| qty < 0) {
+                prop_assert!(
+                    matches!(result, Err(CoreError::Validation { field: "resolutions", .. })),
+                    "negative allocation must refuse: {result:?}"
+                );
+            } else if qtys.iter().sum::<i64>() == requested {
+                let planned = result.unwrap();
+                prop_assert!(planned.iter().all(|d| d.delta < 0));
+                prop_assert_eq!(
+                    planned.iter().map(|d| -d.delta).sum::<i64>(),
+                    requested,
+                    "deductions conserve the requested quantity"
+                );
+            } else {
+                prop_assert!(
+                    matches!(result, Err(CoreError::Validation { field: "resolutions", .. })),
+                    "sum mismatch must refuse: {result:?}"
+                );
+            }
+        }
+    }
+}
