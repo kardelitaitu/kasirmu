@@ -144,8 +144,9 @@ delivered: core sales pipeline, security hardening, transaction lifecycle,
 multi-store cloud sync, analytics and i18n, restaurant ecosystem, and the
 zero-compute cloud. Phase 8, the financial ledger, has started: the
 general-ledger foundation (chart of accounts, balanced double-entry
-journals, reversals, trial balance, account balances and statements, and income
-statement / balance sheet / cash flow queries in `kasirmu-core`) has landed, but
+journals, reversals, trial balance, account balances, statements incl.
+opening balances, account hierarchy, and income statement / balance sheet /
+cash flow queries in `kasirmu-core`) has landed, but
 automated posting from sales/refunds and any merchant-facing
 accounting UI have not.
 
@@ -168,7 +169,8 @@ accounting UI have not.
   and receivables/payables exist, and Phase 8's core foundation is in
   (tenant-scoped chart of accounts, atomic balanced journal posting
   with idempotent source keys, reversals, trial balance, signed
-  account balances, income statement, balance sheet and cash flow queries,
+  account balances and statements, account hierarchy, income statement,
+  balance sheet and cash flow queries,
   SQLite + Postgres-mirrored schema). Nothing posts to it
   automatically yet — no sale/refund/void journal creation and no
   UI or API surface.
