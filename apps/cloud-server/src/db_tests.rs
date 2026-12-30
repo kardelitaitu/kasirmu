@@ -501,7 +501,7 @@ async fn non_postgres_database_url_refuses_instead_of_sqlite_fallback() {
         "mysql://user:secret@localhost/db",
         "POSTGRES://localhost/db",
         "postgres:/localhost",
-        "sqlite:///tmp/kasir.db",
+        "sqlite:///data/kasir.db",
     ] {
         let mut config = base.clone();
         config.database_url = Some(url.to_string());

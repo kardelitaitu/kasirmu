@@ -234,8 +234,13 @@ fn a_refused_request_is_left_in_place_for_the_operator() {
     let dir = restore_scratch("refused");
     let db_path = dir.path().join("kasir.db");
     std::fs::write(&db_path, b"").expect("create the live file");
+    // A traversing candidate escaping the scratch dir toward a system
+    // file: recovery must refuse it on the `..` segment alone, without
+    // ever following it. Built from the scratch dir so the fixture
+    // names no hardcoded temporary path.
+    let escaping = dir.path().join("..").join("etc").join("passwd");
     let request = serde_json::json!({
-        "candidate_path": "/tmp/../etc/passwd",
+        "candidate_path": escaping.display().to_string(),
         "requested_at": "2026-01-01T00:00:00.000Z",
         "verdict": "Acceptable",
         "candidate_schema": null,

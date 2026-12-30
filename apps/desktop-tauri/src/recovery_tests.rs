@@ -530,8 +530,12 @@ fn refuses_an_oversized_request() {
     let dir = scratch("oversized");
     let db = dir.path().join("kasir.db");
     migrated_db(&db, "Live Store");
-    // Valid JSON prefix, then padding past MAX_RESTORE_REQUEST_BYTES (64 KiB).
-    let mut body = Vec::from(br#"{"candidate_path":"/tmp/x.db"#);
+    // Valid JSON naming a scratch-dir candidate, then padding past
+    // MAX_RESTORE_REQUEST_BYTES (64 KiB): refused on size before parsing.
+    let request = serde_json::json!({
+        "candidate_path": dir.path().join("x.db").display().to_string(),
+    });
+    let mut body = serde_json::to_vec(&request).expect("encode request");
     body.resize(64 * 1024 + 1, b' ');
     std::fs::write(request_path_for(&db), &body).expect("write request");
 
