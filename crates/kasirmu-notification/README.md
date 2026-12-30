@@ -31,6 +31,8 @@ number: an unset recipient skips its handler rather than messaging a placeholder
 
 - **Credential-bearing clients refuse redirects and proxies.** WhatsApp sends do not follow redirects or honour environment/system proxies.
 - **No recipient, no message.** A handler with an unset phone number skips.
+- **Dedupe claims release unless the provider accepted.** A handler panic, cancellation, or dropped send task releases its dedupe claim, so a retry is not suppressed by a send that never landed; only provider acceptance keeps the claim.
+- **WhatsApp `Retry-After` HTTP-dates need a four-digit year.** A date with any other year shape is malformed and the caller default applies, rather than an unbounded year being parsed.
 - **The webhook is HMAC-verified** (`whatsapp.rs`) before a payload is trusted.
 - **A mock driver exists for every capability** (AGENTS.md §6.4).
 - `#![deny(unsafe_code)]`; the only `unsafe` is the test-only

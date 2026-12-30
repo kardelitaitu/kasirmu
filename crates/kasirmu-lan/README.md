@@ -120,7 +120,9 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   or a plain line of 65,535 bytes or more (the newline counts, so
   65,534 bytes is the largest carryable plain payload). Such an event is
   dropped with a `tracing::warn!` naming the peer and byte count, at
-  replay flush and in the live broadcast loops alike; the queue behind
+  replay flush, in the live broadcast loops, and on the client uplink
+  alike (an oversized uplink is dropped, never a disconnect; the
+  session and queued lines survive); the queue behind
   it still flushes and the connection stays up. Buffering it instead
   would park an undeliverable line at the head of the replay queue and
   wedge every reconnect behind it. Carryable lines that fail
