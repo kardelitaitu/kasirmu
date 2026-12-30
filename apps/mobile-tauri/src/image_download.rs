@@ -629,9 +629,6 @@ impl ImageDownloadManager {
                 let Ok(ft) = entry.file_type().await else {
                     continue;
                 };
-                if !ft.is_file() {
-                    continue;
-                }
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
@@ -639,6 +636,26 @@ impl ImageDownloadManager {
                     continue;
                 };
                 if !referenced_valid.contains(hash) {
+                    continue;
+                }
+                if !ft.is_file() {
+                    // A directory (or other non-regular entry)
+                    // squatting on a referenced content-addressed
+                    // name wedged the cache forever: it read as
+                    // missing, the image was downloaded, and the
+                    // atomic rename onto a directory failed every
+                    // cycle. Nothing legitimate lives there, so
+                    // retire it and let the download land.
+                    tracing::warn!(
+                        hash,
+                        "image download: non-regular entry squatting on referenced hash, retiring it"
+                    );
+                    if ft.is_dir() {
+                        let _ = tokio::fs::remove_dir_all(entry.path()).await;
+                    } else {
+                        let _ = tokio::fs::remove_file(entry.path()).await;
+                    }
+                    self.lru.remove(hash);
                     continue;
                 }
                 if cached_image_verifies(&entry.path(), hash).await {

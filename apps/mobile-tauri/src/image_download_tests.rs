@@ -1465,3 +1465,41 @@ async fn run_cycle_present_scan_failure_neither_downloads_nor_evicts() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn run_cycle_retires_a_directory_squatting_on_a_referenced_hash() {
+    // A directory named `{hash}.webp` wedged the cache forever: the
+    // seed scan skips non-files, the present scan skipped it too, so
+    // the hash read as missing and was downloaded -- but the atomic
+    // rename of the temp file onto a directory fails, the temp was
+    // deleted, and every later cycle repeated the same doomed GET,
+    // burning a cycle-cap slot while the image never landed. A
+    // non-regular entry squatting on a referenced content-addressed
+    // name is poison (nothing legitimate lives there): retire it in
+    // the present scan so the download can land in the same cycle.
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body.clone()).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("junk"), b"not an image").unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    let served = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    assert!(
+        served.is_ok(),
+        "the cycle never asked the server for the squatted hash"
+    );
+
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        body,
+        "the squatting directory must be retired and the image cached in its place"
+    );
+    assert_eq!(mgr.lru.len(), 1, "the landed image enters the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
