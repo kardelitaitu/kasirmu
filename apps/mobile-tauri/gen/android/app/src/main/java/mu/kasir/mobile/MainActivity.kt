@@ -80,14 +80,9 @@ class MainActivity : TauriActivity() {
     qrisSubscription = QrisNotificationBus.subscribe { event ->
       runOnUiThread {
         val webView = findWebView(window.decorView) ?: return@runOnUiThread
-        val json = JSONObject().apply {
-          put("provider", event.provider)
-          put("amountMinor", event.amountMinor)
-          put("amountFormatted", event.amountFormatted)
-          put("rawText", event.rawText)
-          put("packageName", event.packageName)
-          put("timestamp", event.timestamp)
-        }.toString()
+        val json = JSONObject(
+          QrisNotificationBus.forwardingPayload(event)
+        ).toString()
 
         webView.evaluateJavascript(
           "(function() { window.dispatchEvent(new CustomEvent('kasirmu:qrisPaymentNotification', { detail: $json })); })()",
@@ -375,14 +370,7 @@ class MainActivity : TauriActivity() {
     fun getRecentQrisPayments(): String {
       val list = JSONArray()
       for (event in QrisNotificationBus.getRecent()) {
-        val obj = JSONObject()
-        obj.put("provider", event.provider)
-        obj.put("amountMinor", event.amountMinor)
-        obj.put("amountFormatted", event.amountFormatted)
-        obj.put("rawText", event.rawText)
-        obj.put("packageName", event.packageName)
-        obj.put("timestamp", event.timestamp)
-        list.put(obj)
+        list.put(JSONObject(QrisNotificationBus.forwardingPayload(event)))
       }
       return list.toString()
     }

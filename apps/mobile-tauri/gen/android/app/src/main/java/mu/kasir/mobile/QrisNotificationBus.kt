@@ -106,4 +106,25 @@ object QrisNotificationBus {
         }.distinct()
 
     fun getRecent(): List<ParsedQrisPayment> = recentPayments.toList()
+
+    // The one forwarding shape for both activity sites (live event
+    // and recent-payments bridge), so the two can never drift apart
+    // field by field. senderName is part of the identity, not
+    // decoration: the WebView auto-confirm fingerprint includes it,
+    // and this bus deliberately lets distinct same-amount,
+    // same-millisecond payments from different senders both pass --
+    // forwarding without the sender collapsed those two payments
+    // into one UI fingerprint, so the second sale could never
+    // auto-confirm. A missing sender stays an explicit null entry,
+    // matching the Rust DTO; JSONObject(Map) wraps it as JSON null,
+    // where a hand-built put(name, null) would drop the key.
+    fun forwardingPayload(event: ParsedQrisPayment): Map<String, Any?> = mapOf(
+        "provider" to event.provider,
+        "amountMinor" to event.amountMinor,
+        "amountFormatted" to event.amountFormatted,
+        "rawText" to event.rawText,
+        "packageName" to event.packageName,
+        "senderName" to event.senderName,
+        "timestamp" to event.timestamp
+    )
 }

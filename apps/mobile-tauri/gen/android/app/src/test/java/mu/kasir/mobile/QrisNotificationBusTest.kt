@@ -336,4 +336,34 @@ class QrisNotificationBusTest {
             unsub()
         }
     }
+
+    // The WebView auto-confirm fingerprint includes senderName, and
+    // the bus deliberately lets distinct same-amount/same-millisecond
+    // payments from different senders both pass. The forwarding
+    // payload must therefore carry the sender: when the activity
+    // built the JSON by hand without it, both payments collapsed to
+    // one fingerprint in the UI and the second sale could never
+    // auto-confirm. A missing sender stays an explicit null entry,
+    // matching the Rust DTO, never a dropped key.
+    @Test
+    fun forwardingPayloadCarriesSenderIdentity() {
+        val raw = uniqueRaw("FWD")
+        val now = System.currentTimeMillis()
+        val siti = QrisNotificationBus.forwardingPayload(
+            event(raw, timestamp = now, senderName = "SITI")
+        )
+        val budi = QrisNotificationBus.forwardingPayload(
+            event(raw, timestamp = now, senderName = "BUDI")
+        )
+        assertEquals("SITI", siti["senderName"])
+        assertEquals("BUDI", budi["senderName"])
+        assertTrue(siti != budi)
+        assertEquals(50000L, siti["amountMinor"])
+        assertEquals(now, siti["timestamp"])
+        val anonymous = QrisNotificationBus.forwardingPayload(
+            event(raw, timestamp = now)
+        )
+        assertTrue(anonymous.containsKey("senderName"))
+        assertEquals(null, anonymous["senderName"])
+    }
 }
