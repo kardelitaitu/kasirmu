@@ -35,6 +35,33 @@ fn the_shm_sidecar_path_is_the_full_file_name_plus_shm() {
 }
 
 #[test]
+fn the_shm_sidecar_path_follows_a_symlinked_database_file() {
+    // SQLite canonicalizes the database file it opens, so for a symlinked
+    // store.db the -wal/-shm sidecars live beside the REAL file, not beside
+    // the link. Deriving the cleanup path lexically deleted a nonexistent
+    // (or unrelated) link-side "-shm" and never the stale sidecar, so the
+    // CANTOPEN recovery could not recover a symlinked database at all.
+    let dir = scratch("symlink");
+    let real_dir = dir.join("real");
+    let link_dir = dir.join("link");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    std::fs::create_dir_all(&link_dir).unwrap();
+    let real = real_dir.join("store.db");
+    std::fs::write(&real, b"").unwrap();
+    let link = link_dir.join("store.db");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    assert_eq!(
+        shm_path_for(&link),
+        std::fs::canonicalize(&real_dir)
+            .unwrap()
+            .join("store.db-shm"),
+        "cleanup must target the sidecar SQLite actually creates"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_healthy_database_opens_and_reopens_in_wal() {
     let dir = scratch("healthy");
     let path = dir.join("store.db");

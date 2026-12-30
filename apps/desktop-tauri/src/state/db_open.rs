@@ -134,13 +134,18 @@ pub(crate) fn open_store_connection(db_path: &std::path::Path) -> Result<Connect
 /// `to_str()`: a non-UTF-8 database name (legal on Linux) used to
 /// collapse to a bare `-shm` in the same directory, so the stale-sidecar
 /// cleanup deleted an unrelated file and never the real sidecar.
+/// Canonicalized first when the file exists: SQLite opens the real file
+/// behind a symlinked database path and puts its sidecars beside that,
+/// so a lexical derivation cleaned up beside the link instead. A path
+/// that does not exist yet cannot be canonicalized and stays lexical.
 pub(crate) fn shm_path_for(db_path: &std::path::Path) -> std::path::PathBuf {
-    let mut name = db_path
+    let resolved = std::fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_owned());
+    let mut name = resolved
         .file_name()
         .map(|n| n.to_os_string())
         .unwrap_or_default();
     name.push("-shm");
-    db_path.with_file_name(name)
+    resolved.with_file_name(name)
 }
 
 /// Whether the SQLite file header at `path` declares WAL.
