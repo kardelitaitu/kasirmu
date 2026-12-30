@@ -521,6 +521,62 @@ async fn a_token_not_yet_valid_is_refused() {
     );
 }
 
+/// A token whose `iat` is far in the future must not validate now:
+/// jsonwebtoken never checks `iat`, so `iat = now + 10y, exp = iat + 24h`
+/// satisfied the lifetime cap (exp - iat = 24h) while living a decade,
+/// and its future `iat` also sat past every revocation cutoff, so
+/// revoke-all could not kill it. A small skew tolerance remains for a
+/// mint clock running slightly ahead of the validator.
+#[tokio::test]
+async fn a_token_issued_far_in_the_future_is_refused() {
+    let secret = "future-iat-secret-0005";
+    let now = chrono::Utc::now().timestamp();
+    let claims = ApiTokenClaims {
+        sub: "future-iat".into(),
+        jti: uuid::Uuid::now_v7().to_string(),
+        iat: (now + 10 * 365 * 24 * 3600) as usize,
+        exp: (now + 10 * 365 * 24 * 3600 + 3600) as usize,
+        tenant_id: None,
+        terminal_id: None,
+        permissions: None,
+    };
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
+    )
+    .expect("hand-encoding a test token");
+    let err = validate_token_with_secret(&token, Some(secret))
+        .await
+        .expect_err("a token issued a decade from now must not validate today");
+    assert!(
+        matches!(
+            err.kind(),
+            jsonwebtoken::errors::ErrorKind::ImmatureSignature
+        ),
+        "future iat is the nbf twin (not yet valid), got {err}"
+    );
+    // A mint clock a few seconds ahead is skew, not a pre-minted
+    // credential: still accepted.
+    let skewed = ApiTokenClaims {
+        iat: (now + 5) as usize,
+        exp: (now + 3600) as usize,
+        ..claims
+    };
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &skewed,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
+    )
+    .expect("hand-encoding a test token");
+    assert!(
+        validate_token_with_secret(&token, Some(secret))
+            .await
+            .is_ok(),
+        "a few seconds of mint-clock skew must not refuse a live token"
+    );
+}
+
 #[test]
 fn a_terminal_mint_is_clamped_to_the_device_ceiling() {
     let resp = create_token_full("till", Some(87_600), None, Some("till-1"), None, None).unwrap();
