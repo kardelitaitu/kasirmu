@@ -1422,3 +1422,24 @@ fn a_kds_bump_for_an_unknown_line_is_refused_before_any_write() {
         "a bump naming a line the ticket does not have moves nothing"
     );
 }
+
+#[tokio::test]
+async fn a_contended_terminal_id_lock_falls_back_loudly_to_an_empty_identity() {
+    // The discovery payload is built once at startup, so a momentary holder
+    // used to bake an empty POS identity into every response silently. The
+    // bounded retry now falls back only after the budget, and says so.
+    let slot: std::sync::Arc<tokio::sync::Mutex<Option<String>>> =
+        std::sync::Arc::new(tokio::sync::Mutex::new(Some("term-1".to_string())));
+    {
+        // Hold the slot for longer than the retry budget.
+        let held = slot.clone();
+        tokio::spawn(async move {
+            let _guard = held.lock().await;
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        });
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    let id = discovery_terminal_id(&slot, 10, std::time::Duration::from_millis(2));
+    assert_eq!(id, "", "the fallback must be the empty identity");
+}

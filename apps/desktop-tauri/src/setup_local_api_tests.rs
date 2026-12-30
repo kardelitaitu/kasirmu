@@ -624,3 +624,23 @@ fn a_tick_logs_the_stores_that_did_something() {
     )])));
     log_webhook_tick_outcome(Err("registry unreadable".to_string()));
 }
+
+#[tokio::test]
+async fn an_unreadable_settings_table_skips_both_surfaces_without_a_handle() {
+    // A boot that cannot re-read the toggles must skip, not guess: neither
+    // surface may come up and neither lock may be left holding a handle.
+    let dir = std::env::temp_dir().join(format!("kasirmu-lapi-nosettings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+
+    let state = state_with(&[]);
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE settings;").unwrap();
+    }
+
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+
+    assert!(state.local_api.lock().await.is_none());
+    assert!(state.local_api_lan.lock().await.is_none());
+}
