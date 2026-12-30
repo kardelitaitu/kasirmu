@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -502,5 +503,48 @@ func TestGenerateEnterpriseTrialKey_UsesEntropySeam(t *testing.T) {
 	// ABCDEFGHJKLMNPQR, split 5/11 after the OZ-ENTR- prefix.
 	if got, want := generateEnterpriseTrialKey(), "OZ-ENTR-ABCDE-FGHJKLMNPQR"; got != want {
 		t.Errorf("key under stubbed entropy = %q, want %q", got, want)
+	}
+}
+
+// TestEnterpriseTrial_ApprovalCodeMaskedInNotesAndLog pins twin parity
+// with handleGenerateEnterpriseCode, which logs approval codes through
+// maskLicenseKey (fully "***" at generated/custom-minimum length). The
+// redeem handler instead wrote ApprovalCode[:4]+"****" into the minted
+// key's notes and the success log line: harmless for generated codes
+// (the constant "ENT-"), but custom codes may be as short as 8
+// characters, so the prefix disclosed half the bearer secret into a
+// stored field and the log stream.
+func TestEnterpriseTrial_ApprovalCodeMaskedInNotesAndLog(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedApprovalCode(t, app, "QZXW99AB", "masked-code@test.com", "unused")
+
+	var logBuf strings.Builder
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	rec := servePost(t, se, "/api/v1/license/enterprise-trial", "", nil,
+		`{"approval_code":"QZXW99AB","email":"masked-code@test.com"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("redemption: got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	keys, err := app.FindRecordsByFilter("license_keys", "", "", 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 {
+		t.Fatalf("license_keys = %d, want 1", len(keys))
+	}
+	notes := keys[0].GetString("notes")
+	if strings.Contains(notes, "QZXW") || strings.Contains(notes, "99AB") {
+		t.Errorf("minted key notes disclose approval-code material: %q", notes)
+	}
+	if !strings.Contains(notes, "approval code ***;") {
+		t.Errorf("minted key notes = %q, want fully masked approval code", notes)
+	}
+	if strings.Contains(logBuf.String(), "QZXW") || strings.Contains(logBuf.String(), "99AB") {
+		t.Errorf("success log discloses approval-code material: %q", logBuf.String())
 	}
 }
