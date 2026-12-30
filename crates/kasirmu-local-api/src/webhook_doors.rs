@@ -624,6 +624,12 @@ fn delivery_db_err(e: rusqlite::Error) -> WebhookDoorError {
 /// The delivery log for one store DB, newest first, optionally
 /// narrowed to one endpoint. `limit` defaults to 50 and clamps to
 /// 1..=200 — a log read can never become an unbounded scan.
+///
+/// Raw store-DB read: it cannot see the endpoint registry, so a
+/// row naming an endpoint bound to another store (migration,
+/// restored backup, writer drift) lists here. Callers serving a
+/// branch-scoped reader must use
+/// [`list_webhook_deliveries_bound`] instead.
 pub fn list_webhook_deliveries(
     store: &Connection,
     endpoint_id: Option<&str>,
@@ -642,6 +648,34 @@ pub fn list_webhook_deliveries(
         .query_map(rusqlite::params![endpoint_id, limit], delivery_from_row)
         .map_err(delivery_db_err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(delivery_db_err)
+}
+
+/// The delivery log authorized by each endpoint's BOUND store,
+/// not just the DB holding the row: a row in `store_id`'s DB
+/// naming another store's endpoint hides from a `store_id`
+/// reader, filtered or not. An orphaned row (endpoint deleted)
+/// stays — delete retains dead letters for the log, and no other
+/// branch claims a deleted endpoint. Fetches the max first so
+/// foreign rows cannot crowd own rows out of the caller's limit,
+/// then truncates to it (same clamp as the raw log).
+pub fn list_webhook_deliveries_bound(
+    global: &Connection,
+    store: &Connection,
+    store_id: &str,
+    endpoint_id: Option<&str>,
+    limit: Option<i64>,
+) -> Result<Vec<WebhookDeliveryDto>, WebhookDoorError> {
+    let store_id = normalize_store_id(store_id)?;
+    let rows = list_webhook_deliveries(store, endpoint_id, Some(200))?;
+    let mut log = Vec::new();
+    for row in rows {
+        let bound = get_webhook(global, &row.endpoint_id)?;
+        if bound.is_none_or(|e| e.store_id == store_id) {
+            log.push(row);
+        }
+    }
+    log.truncate(limit.unwrap_or(50).clamp(1, 200) as usize);
+    Ok(log)
 }
 
 /// One delivery by id in its store DB, or `None` when unknown.

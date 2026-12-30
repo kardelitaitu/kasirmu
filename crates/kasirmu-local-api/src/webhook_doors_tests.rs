@@ -517,6 +517,59 @@ fn delivery_log_is_bounded_newest_first_and_carries_no_secret_or_query() {
 }
 
 #[test]
+fn delivery_log_bound_hides_rows_whose_endpoint_is_bound_elsewhere() {
+    // Twin of the desktop delivery-log fix, at the shared door: a
+    // row in store-1's DB naming a store-b endpoint (migration,
+    // restored backup, writer drift) is another branch's delivery
+    // metadata and must not list for a store-1 reader, filtered or
+    // not. An orphaned row stays: delete retains dead letters for
+    // the log, and no other branch claims a deleted endpoint.
+    // Foreign rows must not crowd own rows out of a small limit.
+    let global = conn();
+    let store = conn();
+    let own = create(&global, "store-1", Some(5)).unwrap();
+    let foreign = create(&global, "store-b", Some(5)).unwrap();
+    for (id, endpoint, at) in [
+        (
+            "del-own",
+            own.endpoint.id.as_str(),
+            "2026-12-30T12:00:00.000Z",
+        ),
+        ("del-orphaned", "endpoint-gone", "2026-12-30T12:01:00.000Z"),
+        (
+            "del-mismatched",
+            foreign.endpoint.id.as_str(),
+            "2026-12-30T12:02:00.000Z",
+        ),
+    ] {
+        seed_delivery(
+            &store,
+            id,
+            endpoint,
+            &format!("evt-{id}"),
+            "dead_letter",
+            at,
+        );
+    }
+    let log = list_webhook_deliveries_bound(&global, &store, "store-1", None, Some(2)).unwrap();
+    assert_eq!(
+        log.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["del-orphaned", "del-own"]
+    );
+    let filtered =
+        list_webhook_deliveries_bound(&global, &store, "store-1", Some(&foreign.endpoint.id), None)
+            .unwrap();
+    assert!(filtered.is_empty(), "{filtered:?}");
+    let own_only =
+        list_webhook_deliveries_bound(&global, &store, "store-1", Some(&own.endpoint.id), None)
+            .unwrap();
+    assert_eq!(
+        own_only.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["del-own"]
+    );
+}
+
+#[test]
 fn requeue_only_dead_letter_and_resets_window() {
     let store = conn();
     seed_delivery(
@@ -774,6 +827,13 @@ async fn blank_and_control_store_refused_by_every_store_addressed_door() {
         let err = assert_invalid(create(&global, bad_store, Some(5)));
         assert!(err.to_string().contains("store_id"), "{err}");
         assert_invalid(list_webhooks(&global, bad_store));
+        assert_invalid(list_webhook_deliveries_bound(
+            &global,
+            &conn(),
+            bad_store,
+            None,
+            None,
+        ));
         assert_invalid(update_webhook(
             &global,
             bad_store,
