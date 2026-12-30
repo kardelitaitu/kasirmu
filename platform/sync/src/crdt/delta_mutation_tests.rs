@@ -42,6 +42,10 @@ fn a_replayed_movement_applies_once() {
     );
     assert_eq!(outcome.total_quantity, -2);
     assert_eq!(outcome.duplicates, vec!["m1".to_string()]);
+    assert!(
+        outcome.divergent.is_empty(),
+        "an exact replay is not divergence"
+    );
     assert!(outcome.had_replays());
 }
 
@@ -256,4 +260,47 @@ fn huge_merge_with_itself_applies_each_delta_once() {
     assert_eq!(outcome.duplicates.len(), 5_000);
     assert_eq!(outcome.total_quantity, 5_000);
     assert!(outcome.had_replays());
+}
+
+/// A divergent copy of a movement — same `movement_id`, different
+/// quantity — is not a replay. Keeping the first occurrence made the
+/// applied quantity depend on arrival order, so two replicas merging
+/// the same pair in opposite orders diverged. The canonical copy
+/// (earliest clock, then sku/quantity/terminal) must survive from
+/// either side, and the id must be reported as divergent so the
+/// disagreement is auditable rather than silently absorbed.
+#[test]
+fn a_divergent_copy_of_a_movement_converges_and_is_reported() {
+    let local = vec![delta("m1", "SKU-A", -2, 1, "t1")];
+    let remote = vec![delta("m1", "SKU-A", -5, 1, "t2")];
+
+    let forward = merge_deltas(&local, &remote);
+    let reversed = merge_deltas(&remote, &local);
+
+    assert_eq!(forward, reversed, "arrival order must not pick the copy");
+    assert_eq!(forward.applied.len(), 1);
+    assert_eq!(forward.applied[0].quantity, -2, "canonical copy survives");
+    assert_eq!(forward.total_quantity, -2);
+    assert_eq!(forward.duplicates, vec!["m1".to_string()]);
+    assert_eq!(
+        forward.divergent,
+        vec!["m1".to_string()],
+        "divergence is reported, not absorbed as a benign replay"
+    );
+}
+
+/// Identity-less deltas share the empty movement_id, so a sort keyed
+/// only on (clock, movement_id) ordered same-clock anonymous deltas
+/// by input side. The applied order must be a function of content.
+#[test]
+fn identity_less_deltas_order_by_content_not_by_side() {
+    let a = delta("", "SKU-A", 5, 1, "t1");
+    let b = delta("", "SKU-B", 7, 1, "t1");
+
+    let forward = merge_deltas(&[a.clone()], &[b.clone()]);
+    let reversed = merge_deltas(&[b], &[a]);
+
+    assert_eq!(forward, reversed);
+    assert_eq!(forward.applied.len(), 2, "both anonymous deltas apply");
+    assert_eq!(forward.applied[0].sku, "SKU-A");
 }

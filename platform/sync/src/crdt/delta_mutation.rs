@@ -11,6 +11,13 @@ i64::MAX/MIN rather than wrapping into a plausible wrong number. Payload
 parsing fails closed — a delta missing any required field is an error, never a
 silently zeroed delta.
 next: none | perf: N/A
+FIXED 2026-12-30: dedupe kept the FIRST occurrence, so a divergent copy of a
+movement (same movement_id, different content) resolved to whichever side
+arrived first and replicas merging the same pair in opposite orders applied
+different quantities. The winner is now the canonical copy under a total
+content order, divergent ids are reported separately from benign replays,
+and the applied sort is total over every field (identity-less deltas sharing
+a clock previously ordered by input side).
 NOT ADOPTED 2026-10-04, and the reason changed: the crdt_delta blob was NOT retired - instead the blob was made safe (dedupe, idempotence, null-side skip, self-merge collapse: 5ac248e75..36127a9c4) and the appliers were routed through appliers::envelope_deltas. This typed merge is still the better shape, but swapping it in is a redesign of the four queue arms, not a pending cleanup.
 */
 //!
@@ -23,7 +30,7 @@ NOT ADOPTED 2026-10-04, and the reason changed: the crdt_delta blob was NOT reti
 //! Money and counts are `i64` minor units throughout. There is no float in
 //! this module and there must never be one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -104,6 +111,13 @@ pub struct MergeOutcome {
     /// `movement_id`s that arrived more than once — the replays that were
     /// collapsed. Recorded so callers can log or audit them.
     pub duplicates: Vec<String>,
+    /// `movement_id`s whose copies DISAGREED in content — divergence,
+    /// not replay. The applied copy is the canonical one (see
+    /// [`merge_deltas`]) so replicas converge, but the disagreement is
+    /// reported here rather than silently absorbed: a caller that can
+    /// quarantine or audit should treat these ids as suspect. A subset
+    /// of `duplicates`, in the same sorted order.
+    pub divergent: Vec<String>,
     /// Exact sum of [`DeltaMutation::quantity`] over `applied`,
     /// clamped to the i64 range once at the end.
     pub total_quantity: i64,
@@ -135,11 +149,23 @@ pub enum DeltaError {
 /// **idempotency**: a `movement_id` present on both sides (or twice on one)
 /// yields a single delta.
 ///
-/// The result is sorted by `(clock, movement_id)`, so every replica applies
-/// the same set in the same order regardless of arrival order.
+/// Copies of one `movement_id` that disagree in content are divergence,
+/// not replay. Keeping the first occurrence made the outcome depend on
+/// arrival order — replicas merging the same pair in opposite orders
+/// applied different quantities. The surviving copy is therefore the
+/// canonical one under a total content order (`clock`, then `sku`,
+/// `quantity`, `terminal_id`), identical on every replica, and the id
+/// is reported in [`MergeOutcome::divergent`] so the disagreement is
+/// visible instead of silently absorbed.
+///
+/// The result is sorted by `(clock, movement_id, sku, quantity,
+/// terminal_id)` — total over every field, so identity-less deltas
+/// sharing a clock also order identically on every replica regardless
+/// of arrival order.
 pub fn merge_deltas(local: &[DeltaMutation], remote: &[DeltaMutation]) -> MergeOutcome {
-    let mut first_seen: BTreeMap<String, DeltaMutation> = BTreeMap::new();
+    let mut winners: BTreeMap<String, DeltaMutation> = BTreeMap::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut divergent: BTreeSet<String> = BTreeSet::new();
     // An empty movement id names no movement, so there is no identity to
     // dedupe on: collapsing distinct empty-id movements into one would
     // silently drop stock facts. They are kept individually (parsing
@@ -152,19 +178,36 @@ pub fn merge_deltas(local: &[DeltaMutation], remote: &[DeltaMutation]) -> MergeO
             continue;
         }
         *counts.entry(delta.movement_id.clone()).or_insert(0) += 1;
-        // First occurrence wins; the deltas are the same movement, so there is
-        // nothing to reconcile — only a duplicate to drop.
-        first_seen
-            .entry(delta.movement_id.clone())
-            .or_insert_with(|| delta.clone());
+        match winners.get_mut(&delta.movement_id) {
+            None => {
+                winners.insert(delta.movement_id.clone(), delta.clone());
+            }
+            Some(winner) => {
+                if winner != delta {
+                    // Divergence, not replay: report it, and keep the
+                    // canonical copy so the outcome cannot depend on
+                    // which side arrived first.
+                    divergent.insert(delta.movement_id.clone());
+                    if canonical_key(delta) < canonical_key(winner) {
+                        *winner = delta.clone();
+                    }
+                }
+            }
+        }
     }
 
-    let mut applied: Vec<DeltaMutation> = first_seen.into_values().collect();
+    let mut applied: Vec<DeltaMutation> = winners.into_values().collect();
     applied.extend(anonymous);
+    // Total over every field: identity-less deltas share the empty
+    // movement_id, so (clock, movement_id) alone left their order to
+    // input side via sort stability.
     applied.sort_by(|a, b| {
         a.clock
             .cmp(&b.clock)
             .then_with(|| a.movement_id.cmp(&b.movement_id))
+            .then_with(|| a.sku.cmp(&b.sku))
+            .then_with(|| a.quantity.cmp(&b.quantity))
+            .then_with(|| a.terminal_id.cmp(&b.terminal_id))
     });
 
     let duplicates = counts
@@ -185,10 +228,28 @@ pub fn merge_deltas(local: &[DeltaMutation], remote: &[DeltaMutation]) -> MergeO
     MergeOutcome {
         applied,
         duplicates,
+        divergent: divergent.into_iter().collect(),
         total_quantity,
     }
+}
+
+/// The total content order that picks the surviving copy of a movement:
+/// earliest clock first, then sku, quantity and terminal. Every field
+/// that can differ between copies participates, so two distinct copies
+/// never tie and every replica picks the same one.
+fn canonical_key(delta: &DeltaMutation) -> (LamportClock, &str, i64, &str) {
+    (
+        delta.clock.clone(),
+        delta.sku.as_str(),
+        delta.quantity,
+        delta.terminal_id.as_str(),
+    )
 }
 
 #[cfg(test)]
 #[path = "delta_mutation_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "delta_mutation_proptests.rs"]
+mod proptests;
