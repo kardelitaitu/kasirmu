@@ -18789,3 +18789,29 @@ The three failures were real, and fixed:
 3. **`kasirmu-core migrations::tests::existing_db_with_legacy_rows_upgrades_idempotently` and `init_sql_creates_complete_schema_surface`** — 138 tables against a 135 pin, 215 indexes against 211. `20261230_general_ledger.sql` adds `ledger_accounts`, `ledger_journals`, `ledger_lines` (+3) and four named indexes (+4). The ledger lane re-pinned both itself in `c34da546a` while this round was in flight; my working-tree edit was byte-identical, so it was discarded rather than duplicated.
 
 **Lessons banked:** a shared `CARGO_TARGET_DIR` is fine for compiling and fatal for `llvm-cov report` (it reads what it finds, not what this run built) — a canonical probe takes its own target dir; and a red-test sweep is worth running even when its report is garbage, because the failure list is independent of the report.
+### Round 377 — two probe attempts, and why neither produced the canonical artifact (2026-12-30)
+
+Goal: confirm the 84.5 floor under the real CI command with a **private** target dir (`/Volumes/External/cache/cargo-target-canon112`, `OZ_TEST_PG_URL` pointing at the local `oz-pg-test-15432`).
+
+**Attempt 1** (cold, 28 min): `cargo llvm-cov nextest --workspace --all-features --exclude kasirmu-mobile --no-fail-fast --json` ran **19,106 tests** and exited 100 on three failures — `platform-core database::credential_strip` twice, which pass 12/12 in isolation (with and without `--all-features`) and 612/612 as a bare `cargo nextest run -p platform-core`, including with `OZ_TEST_PG_URL` set.
+
+**Attempt 2** (warm target dir, 32 min): the same command failed on a **different** set — `kasirmu-core regional::tests::location_disable_overrides_entity_enable_in_market_profile`, `kasirmu-core::integration credential_storage_form::census_covers_the_deny_list_except_the_documented_five`, and `kasirmu-cloud sync_store::tests::pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_optionals` (the last inside the serialized `shared-postgres` group).
+
+Different casualties in two runs of the same tree means **flakes, not red tests** — the carrier is the environment: `.config/nextest.toml` already documents that the shared dev Postgres is one resource with tests that apply and assert on the same `public` schema, and this container has carried state from many lanes for hours. CI runs the same command against a fresh service, which is exactly the difference.
+
+Neither attempt produced a JSON report: `cargo llvm-cov` writes the artifact only when the run finishes green, so a workspace probe on this machine cannot confirm the floor until the PG-backed flakes are excluded or the database is reset — and resetting it would break the lanes using it right now.
+
+**Attempt 3** (crate scope, private dir, `-p kasirmu-app --all-features`): failed on `gate_audit` census pins instead — and that one is real. A foreign refactor has removed the in-shim `require_session_permission(` gate from several command modules while moving the LAN and webhook gates in:
+
+| module | pin | on disk |
+|---|---|---|
+| `terminals` | 17 | 2 |
+| `payables` / `receivables` / `refunds` / `shifts` / `void` | 5 / 8 / 3 / 7 / 1 | **0** |
+| `local_api` | 6 | 14 |
+| `workspaces` | 9 | 10 (adds `TERMINALS_READ`) |
+| `offline` | keys `[SYNC_MANAGE]` | `[SALES_PROCESS, SETTINGS_READ, SYNC_MANAGE]` |
+| `local_api_lan` / `local_api_webhooks` | unpinned | 5 / 18 gate calls |
+
+Re-pinning is mechanical but wrong to do **now**: the migration is in flight (an uncommitted `analytics_tests.rs` sits beside it), so a pin frozen mid-move would have to be re-frozen within the hour. Recorded here so the owning lane re-pins once, with attribution; this round does not collide with it.
+
+**What the floor rests on today:** the identical lib pair from round 375 (`10181/11767 = 86.52%`, twice, 86 files) under the 84.5 floor — unchanged by this round, because a probe that cannot finish is not evidence.
