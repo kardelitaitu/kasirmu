@@ -405,22 +405,34 @@ fn extract_table_references(sql: &str) -> Vec<String> {
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
-            // `TABLE IF [NOT] EXISTS name` -> skip the two qualifier words.
+            // `TABLE IF [NOT] EXISTS name` -> skip the qualifier words.
+            // The name starts AFTER them: slicing from the keyword
+            // named the qualifiers themselves ("if not exists sales"),
+            // which refused every legitimate CREATE TABLE IF NOT
+            // EXISTS as an unknown table. A qualifier must be a whole
+            // word, so a table named `iffy` is read as itself.
             if kw == "table" {
-                for qual in ["if", "not", "exists"] {
-                    if lower[j..].starts_with(qual) {
+                for (index, qual) in ["if", "not", "exists"].into_iter().enumerate() {
+                    if lower[j..].starts_with(qual)
+                        && lower[j + qual.len()..].starts_with(char::is_whitespace)
+                    {
                         j += qual.len();
                         while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                             j += 1;
                         }
+                    } else if index == 0 {
+                        // No IF, so no qualifier sequence: a table
+                        // named `exists` is read as itself.
+                        break;
                     }
                 }
             }
+            let name_start = j;
             while j < bytes.len() && is_ident_continue(bytes[j]) {
                 j += 1;
             }
             if j > after {
-                let name = lower[skip_ws_start(&lower, after)..j].to_string();
+                let name = lower[name_start..j].to_string();
                 if !name.is_empty() {
                     if !cte_names.contains(&name) {
                         out.push(name);
@@ -603,3 +615,7 @@ fn extract_cte_names(lower: &str) -> Vec<String> {
 fn is_ident_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
+
+#[cfg(test)]
+#[path = "namespaced_tests.rs"]
+mod tests;

@@ -427,3 +427,272 @@ fn a_single_row_cannot_amplify_past_the_node_budget() {
     assert_eq!(actual, 65_537, "the node refusal must land at cap + 1");
     assert_eq!(cap, 65_536);
 }
+
+// ── Bounded deserialisation: value fidelity and malformed shapes ────
+//
+// The budgeted parser is a hand-written Visitor stack, so every JSON
+// value kind a real row can carry has its own arm. These cases pin
+// that each arm round-trips the value unchanged (a parser that
+// quietly turned a float or a negative into null would corrupt a
+// restored catalogue while reporting success), and that malformed
+// shapes are refused as typed errors naming the expected shape
+// rather than panicking or importing a half-read payload.
+
+#[test]
+fn every_json_scalar_kind_survives_the_bounded_parser_unchanged() {
+    // Raw JSON, not a serialized payload: the escaped string below
+    // must arrive through the owned-string arm (serde_json cannot
+    // borrow a string it had to unescape), and the float/negative/
+    // bool/null arms only exist if a fixture actually carries them.
+    let json = br#"{"products":[{"sku":"A-1","active":true,"retired":false,"stock":-7,"price":12.5,"note":null,"label":"caf\u00e9\nline","tags":["x",1]}],"categories":[]}"#;
+    let archive = archive_around("password", FORMAT_VERSION, json);
+
+    let (_header, payload) =
+        import_kasirpkg(&archive, "password").expect("a scalar-rich row must import");
+    let row = &payload.products[0];
+    assert_eq!(row["active"], serde_json::json!(true));
+    assert_eq!(row["retired"], serde_json::json!(false));
+    assert_eq!(row["stock"], serde_json::json!(-7));
+    assert_eq!(row["price"], serde_json::json!(12.5));
+    assert_eq!(row["note"], serde_json::Value::Null);
+    assert_eq!(row["label"], serde_json::json!("café\nline"));
+    assert_eq!(row["tags"], serde_json::json!(["x", 1]));
+}
+
+#[test]
+fn malformed_payload_shapes_are_refused_by_name_not_imported() {
+    // Each shape breaks a different Visitor's contract: the payload
+    // itself not an object, a required collection not an array, an
+    // optional collection neither array nor null, and duplicate
+    // arms (required and optional) that must not overwrite the
+    // first copy a restore would have read.
+    let cases: &[(&[u8], &str)] = &[
+        (br#"[]"#, "a kasirpkg payload object"),
+        (
+            br#"{"products":{},"categories":[]}"#,
+            "a collection of rows",
+        ),
+        (
+            // A non-null optional arm delegates to the collection
+            // visitor, so its refusal names that shape.
+            br#"{"products":[],"categories":[],"sales":42}"#,
+            "a collection of rows",
+        ),
+        (
+            br#"{"products":[],"products":[],"categories":[]}"#,
+            "duplicate field `products`",
+        ),
+        (
+            br#"{"products":[],"categories":[],"sales":null,"sales":[]}"#,
+            "duplicate field `sales`",
+        ),
+    ];
+    for (json, expected) in cases {
+        let archive = archive_around("password", FORMAT_VERSION, json);
+        let err = import_kasirpkg(&archive, "password")
+            .expect_err("a malformed payload shape must not import");
+        match err {
+            ExportError::Internal(msg) => assert!(
+                msg.contains(expected),
+                "the refusal must name the expected shape {expected:?}, got {msg:?}"
+            ),
+            other => panic!("expected ExportError::Internal, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_null_optional_collection_and_an_unknown_arm_import_as_absent() {
+    // `sales: null` is how a package with no sales arm can arrive
+    // from a writer that emits every key; it must read as absent,
+    // not as a malformed collection. An unknown top-level arm is
+    // skipped unmaterialised so a newer writer's extra collection
+    // does not brick an older reader.
+    let json = br#"{"products":[],"categories":[],"sales":null,"future_arm":{"nested":[1,2,3]}}"#;
+    let archive = archive_around("password", FORMAT_VERSION, json);
+
+    let (_header, payload) =
+        import_kasirpkg(&archive, "password").expect("null optional + unknown arm must import");
+    assert_eq!(payload.sales, None);
+    assert!(payload.products.is_empty());
+}
+
+#[test]
+fn sale_lines_exactly_at_the_budget_import() {
+    // The lines budget is inclusive like every other bound here:
+    // the parser peeks for a crossing line at the cap, finds the
+    // array ended, and accepts. One more line is the refusal the
+    // nested-lines case above already pins.
+    let json = br#"{"products":[],"categories":[],"sales":[{"lines":[{"sku":"A"},{"sku":"B"}]}]}"#;
+    let archive = archive_around("password", FORMAT_VERSION, json);
+    let limits = ImportLimits {
+        rows_per_collection: 2,
+        ..ImportLimits::default()
+    };
+
+    let (_header, payload) = import_kasirpkg_with_limits(&archive, "password", limits)
+        .expect("exactly at the sale-lines budget must import");
+    let sales = payload.sales.expect("the sales arm must be present");
+    assert_eq!(sales[0]["lines"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn the_post_parse_row_count_check_refuses_by_collection_name() {
+    // Belt-and-braces invariant behind the budgeted parser: if the
+    // parser ever regressed and let an over-cap collection through,
+    // this check is the refusal that still fires, naming the
+    // collection that crossed.
+    let mut payload = payload_with_products(1);
+    payload.settings = Some(vec![
+        serde_json::json!({"key": "a"}),
+        serde_json::json!({"key": "b"}),
+    ]);
+
+    let err = check_row_counts(&payload, 1).expect_err("two settings rows past a one-row cap");
+    let (actual, cap) = expect_limit(err, "settings", 1);
+    assert_eq!(actual, 2);
+    assert_eq!(cap, 1);
+    assert!(check_row_counts(&payload, 2).is_ok(), "at the cap is legal");
+}
+
+#[cfg(feature = "fuzz")]
+#[test]
+fn the_fuzz_seam_opens_a_fixed_key_package_and_refuses_garbage() {
+    // The fuzz harness builds envelopes encrypted to the fixed key;
+    // the seam must run the same import path (header, AAD, bounded
+    // decode, budgeted parse) and return the payload, while bytes
+    // that are not a package at all refuse as a typed error.
+    let payload = payload_with_products(2);
+    let json = serde_json::to_vec(&payload).expect("serialize payload");
+    let compressed = zstd::encode_all(std::io::Cursor::new(&json), 3).expect("compress fixture");
+
+    let header = KasirpkgHeader {
+        version: FORMAT_VERSION,
+        store_name: "Kopi Senja".to_owned(),
+        app_version: "0.0.43".to_owned(),
+        created_at: "2026-12-30T00:00:00Z".to_owned(),
+        data_types: vec!["products".to_owned()],
+        salt: hex::encode([11u8; SALT_LEN]),
+        nonce: hex::encode([5u8; NONCE_LEN]),
+        features: HashMap::new(),
+        header_authenticated: true,
+    };
+    let header_json = serde_json::to_vec(&header).expect("serialize fixture header");
+    let mut padded = vec![b' '; HEADER_LEN];
+    padded[..header_json.len()].copy_from_slice(&header_json);
+
+    let cipher = Aes256Gcm::new_from_slice(&FUZZ_KASIRPKG_KEY).expect("aes key");
+    let ciphertext = cipher
+        .encrypt(
+            &aes_gcm::aead::array::Array::from([5u8; NONCE_LEN]),
+            Payload {
+                msg: compressed.as_ref(),
+                aad: &padded,
+            },
+        )
+        .expect("encrypt fixture");
+    let mut archive = padded;
+    archive.extend_from_slice(&ciphertext);
+
+    let (got_header, got_payload) =
+        fuzz_import_kasirpkg(&archive).expect("a fixed-key package must open through the seam");
+    assert_eq!(got_header.store_name, "Kopi Senja");
+    assert!(got_header.header_authenticated);
+    assert_eq!(got_payload.products.len(), 2);
+    assert!(
+        fuzz_import_kasirpkg(b"not a package").is_err(),
+        "garbage must refuse, not panic"
+    );
+}
+
+#[test]
+fn the_bounded_visitors_name_the_shape_they_expect() {
+    // These strings are what an operator reads when a package is
+    // refused for shape; pin them so a refactor cannot turn a
+    // named refusal into a generic one. Two of the four are only
+    // reachable through serde's invalid-type reporting, so they
+    // are pinned at the visitor rather than through a package.
+    fn budget() -> Rc<ParseBudget> {
+        Rc::new(ParseBudget {
+            rows_cap: 1,
+            node_cap: 1,
+            nodes: Cell::new(0),
+            sale_lines: Cell::new(0),
+            limit_error: RefCell::new(None),
+        })
+    }
+    macro_rules! expecting {
+        ($visitor:expr) => {{
+            struct Shown<V>(V);
+            impl<V> std::fmt::Display for Shown<V>
+            where
+                V: for<'de> Visitor<'de>,
+            {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    self.0.expecting(f)
+                }
+            }
+            Shown($visitor).to_string()
+        }};
+    }
+
+    assert_eq!(
+        expecting!(BoundedValueVisitor {
+            budget: budget(),
+            context: ValueContext::Generic,
+        }),
+        "any JSON value"
+    );
+    assert_eq!(
+        expecting!(CollectionVisitor {
+            budget: budget(),
+            name: "products",
+            sales: false,
+        }),
+        "a collection of rows"
+    );
+    assert_eq!(
+        expecting!(OptionalCollectionVisitor {
+            budget: budget(),
+            name: "sales",
+            sales: true,
+        }),
+        "an optional collection of rows"
+    );
+    assert_eq!(
+        expecting!(PayloadVisitor { budget: budget() }),
+        "a kasirpkg payload object"
+    );
+}
+
+#[test]
+fn an_optional_collection_reads_none_and_unit_both_as_absent() {
+    // serde drives an absent optional arm through visit_none and
+    // an explicit null through visit_unit depending on the
+    // deserializer; both must mean the same absent collection.
+    fn visitor() -> OptionalCollectionVisitor {
+        OptionalCollectionVisitor {
+            budget: Rc::new(ParseBudget {
+                rows_cap: 1,
+                node_cap: 1,
+                nodes: Cell::new(0),
+                sale_lines: Cell::new(0),
+                limit_error: RefCell::new(None),
+            }),
+            name: "sales",
+            sales: true,
+        }
+    }
+    assert_eq!(
+        visitor()
+            .visit_none::<serde_json::Error>()
+            .expect("visit_none is absent"),
+        None
+    );
+    assert_eq!(
+        visitor()
+            .visit_unit::<serde_json::Error>()
+            .expect("visit_unit is absent"),
+        None
+    );
+}

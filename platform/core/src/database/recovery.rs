@@ -1029,3 +1029,7 @@ pub fn rollback_restore(snapshot: &Path, db_path: &Path, had_live: bool) -> Resu
 fn temp_sibling(path: &Path, tag: &str) -> PathBuf {
     sibling_with_suffix(path, &format!(".{tag}-{}", uuid::Uuid::now_v7()))
 }
+
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod tests;
