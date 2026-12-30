@@ -330,3 +330,25 @@ fn generate_thumbnail_refuses_bad_box_before_decoding() {
     let result = generate_thumbnail(b"not-an-image", ImageDimensions::new(64, 64));
     assert!(matches!(result, Err(MediaError::InvalidImage(_))));
 }
+
+#[test]
+fn thumbnail_scaled_side_may_exceed_the_other_box_side() {
+    // Mutation survivor: clamping the scaled height to the box WIDTH
+    // (instead of the box height) passed every pin, because no case
+    // had a scaled side larger than the other box side. A tall source
+    // in a tall narrow box binds on width and scales to 50x100 — the
+    // height legitimately exceeds the 50px box width.
+    let img =
+        image::DynamicImage::ImageRgb8(RgbImage::from_pixel(100, 200, image::Rgb([10, 20, 30])));
+    let (thumb, dims) = thumbnail_img(&img, ImageDimensions::new(50, 200)).unwrap();
+    assert_eq!(dims, ImageDimensions::new(50, 100));
+    assert_eq!((thumb.width(), thumb.height()), (50, 100));
+
+    // Mirror: a wide source in a wide short box binds on height and
+    // scales to 100x50, the width exceeding the 50px box height.
+    let img =
+        image::DynamicImage::ImageRgb8(RgbImage::from_pixel(200, 100, image::Rgb([10, 20, 30])));
+    let (thumb, dims) = thumbnail_img(&img, ImageDimensions::new(200, 50)).unwrap();
+    assert_eq!(dims, ImageDimensions::new(100, 50));
+    assert_eq!((thumb.width(), thumb.height()), (100, 50));
+}

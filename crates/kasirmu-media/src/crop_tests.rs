@@ -617,3 +617,27 @@ fn auto_crop_refuses_degenerate_target_before_decoding() {
     );
     assert!(matches!(result, Err(MediaError::InvalidImage(_))));
 }
+
+#[test]
+fn centre_crop_window_side_may_exceed_the_other_source_side() {
+    // Mutation survivor: clamping the crop window width to the source
+    // HEIGHT (instead of the source width) passed every pin, because
+    // no window side exceeded the other source side. A 240x60 source
+    // cropped to 2:1 keeps a 120x60 window — wider than the source is
+    // tall — centred at column 60.
+    let img = image::DynamicImage::ImageRgb8(col_colour_image(240, 60));
+    let cropped =
+        auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(2, 1))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (120, 60));
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 60);
+    assert_eq!(cropped.to_rgb8().get_pixel(119, 0).0[0], 179);
+
+    // Mirror: a 60x240 source cropped to 1:2 keeps a 60x120 window —
+    // taller than the source is wide — centred at row 60.
+    let img = image::DynamicImage::ImageRgb8(row_colour_image(60, 240));
+    let cropped =
+        auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(1, 2))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (60, 120));
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 60);
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 119).0[0], 179);
+}
