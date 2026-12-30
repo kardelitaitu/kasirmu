@@ -288,3 +288,91 @@ fn hal2_kds_neutralises_control_bytes_in_user_text() {
         chit.text
     );
 }
+
+// ── Mutation pins (2026-12-30): exact chit shape ────────────────────
+// Contains-only assertions let feed count, LF emission, ESC command
+// order, the 80mm default width, ITEMS:/CUT HERE wording, odd-width
+// centering side, and padded table/timestamp trimming all mutate
+// without a test noticing. The kitchen reads this chit as the order,
+// so its exact lines and byte framing are the behaviour.
+
+#[test]
+fn chit_exact_standard_text_and_escpos_framing() {
+    let chit = format_kds_chit(
+        Some(7),
+        Some(" T5 "),
+        "Steak x2, Salad x1",
+        3,
+        " no onion ",
+        " 2026-07-30T12:00:00Z ",
+        "B",
+    );
+    let sep = "─".repeat(48);
+    let expected = [
+        sep.as_str(),
+        // 13 cells in 48: floor division puts the spare cell right.
+        "                 KITCHEN ORDER                  ",
+        sep.as_str(),
+        "",
+        "Order: #B7",
+        "Table: T5",
+        "Items: 3",
+        "",
+        sep.as_str(),
+        "ITEMS:",
+        "  • Steak x2",
+        "  • Salad x1",
+        sep.as_str(),
+        "NOTES: no onion",
+        sep.as_str(),
+        "",
+        "Received: 2026-07-30T12:00:00Z",
+        sep.as_str(),
+        "",
+        "                <<< CUT HERE >>>                ",
+    ]
+    .join("\n");
+    assert_eq!(chit.text, expected);
+
+    // Init, line spacing, font A — in that order — then every text
+    // line LF-terminated (blank lines included), feed 3, full cut.
+    let mut expected_data = Vec::new();
+    expected_data.extend_from_slice(&[0x1B, 0x40, 0x1B, 0x32, 0x1B, 0x4D, 0x00]);
+    for line in expected.lines() {
+        expected_data.extend_from_slice(line.as_bytes());
+        expected_data.push(0x0A);
+    }
+    expected_data.extend_from_slice(&[0x1B, 0x64, 3, 0x1D, 0x56, 0x00]);
+    assert_eq!(chit.data, expected_data);
+}
+
+#[test]
+fn chit_item_split_needs_comma_space_and_skips_blank_segments() {
+    // Item names may carry a bare comma; only ", " separates items,
+    // and a blank segment between separators prints no bullet.
+    let chit = format_kds_chit(
+        Some(1),
+        None,
+        "Nasi,Spesial, , Es Teh",
+        2,
+        "",
+        "2026-07-30T12:00:00Z",
+        "",
+    );
+    let bullets: Vec<&str> = chit
+        .text
+        .lines()
+        .filter(|line| line.contains('•'))
+        .collect();
+    assert_eq!(bullets, ["  • Nasi,Spesial", "  • Es Teh"]);
+}
+
+#[test]
+fn center_text_exact_padding_sides() {
+    // Odd spare cell goes right; exact-width text is untouched.
+    assert_eq!(
+        center_text("HELLO", 48),
+        format!("{}HELLO{}", " ".repeat(21), " ".repeat(22))
+    );
+    assert_eq!(center_text(&"A".repeat(48), 48), "A".repeat(48));
+}
