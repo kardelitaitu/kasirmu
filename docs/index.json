@@ -99,7 +99,7 @@
    "path": "docs/architecture/module-namespace-firewall.md",
    "class": "claims",
    "title": "Module namespace firewall — completion criteria",
-   "lines": 214,
+   "lines": 217,
    "headings": [
     "Module namespace firewall — completion criteria",
     "1. One table, one owner",
@@ -111,7 +111,7 @@
     "7. What is NOT yet true",
     "8. Gate index"
    ],
-   "keywords": "above baseline bridge buffer check crates dependency file foreign gates grant growth inventory json kasirmu kernel lines live manifest map measured modules named opname ownership raise ratchet scripts shell size src stock stok verify write",
+   "keywords": "above baseline bridge buffer check crates dependency file foreign gates grant growth inventory json kasirmu kernel lines manifest map measured modules namespaced opname ownership platform raise ratchet scripts shell size src stock stok verify write",
    "audited": "2026-10-19"
   },
   {

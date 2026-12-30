@@ -895,7 +895,7 @@ Both Tauri apps initialise logging near the top of their `setup` closure
 resolves `app.path().app_log_dir()`, runs the LOG-2 writability pre-flight and
 starts an hourly rolling file sink with 30-day retention; if the directory
 cannot be prepared it reports on stderr and falls back to stdout rather than
-going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1450`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
+going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1480`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
 
 | Client | Log directory |
 |---|---|
@@ -1458,9 +1458,9 @@ what actually shipped.
 ## 10. Desktop SQLite — pre-upgrade pre-flight (C11b)
 
 The desktop and tablet stores are one SQLite file each, and **every app start runs the
-migration runner before anything else** — `migrations::run` is called from `AppState::new`
-before a UI exists (desktop `apps/desktop-tauri/src/state.rs:419`, tablet
-`apps/mobile-tauri/src/state.rs:177`, the `Tickets` doc comment). "Upgrading" this product therefore means "opening the
+migration runner before anything else** — `migrations::run` runs inside the
+database-open helper `AppState::new` calls, before a UI exists (desktop
+`apps/desktop-tauri/src/state.rs:655`, tablet `apps/mobile-tauri/src/state.rs:502`). "Upgrading" this product therefore means "opening the
 database with a newer build", and the runner is the only component that touches live data
 before the app can refuse anything.
 
@@ -1538,7 +1538,7 @@ first one.
 1. **Quit the app completely** — not just close the window. The snapshot is taken by the app's
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
-   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1177`, tablet
+   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1207`, tablet
    `resolve_db_path` at `apps/mobile-tauri/src/state.rs:638`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
@@ -1578,7 +1578,7 @@ through a normal business day **and** a fresh `<db>.backup.db` exists from the n
 archive it off-machine rather than deleting it.
 
 **If it failed**, the app refuses to boot — a migration error propagates out of
-`AppState::new` (impl at `apps/desktop-tauri/src/state.rs:372`). Do **not** re-run the upgrade and
+`AppState::new` (impl at `apps/desktop-tauri/src/state.rs:437`). Do **not** re-run the upgrade and
 do not keep re-opening the app. Quit it, then restore:
 
 ```bash
@@ -1798,7 +1798,7 @@ A `Refused` reason always carries the verdict name and the validator's own sente
 
 ### 11.4 The verdict enum — never a bare bool
 
-`CandidateVerdict` (`crates/kasirmu-core/src/db/recovery.rs:124-134`) has exactly four values,
+`CandidateVerdict` (`platform/core/src/database/recovery.rs:137-146`, re-exported by `kasirmu_core::db::recovery`) has exactly four values,
 each carrying a human-readable `reason`. The wire names are spelled out rather than derived
 from `Debug`, so a refactor cannot silently change what the file and the IPC surface say
 (`crates/kasirmu-bridge/src/data/restore.rs:101-108`).
@@ -1811,13 +1811,13 @@ from `Debug`, so a refactor cannot silently change what the file and the IPC sur
 | `Corrupt` | Could not be opened, or failed `PRAGMA integrity_check`. | **no** | Refuses. |
 
 `OlderButAcceptable` is what keeps a **pre-migration snapshot restorable**
-(`crates/kasirmu-core/src/db/recovery.rs:31-34`) — which is the reason §10 and this section
+(`platform/core/src/database/recovery.rs:28-40`) — which is the reason §10 and this section
 compose: the file §10 protects is a legal restore candidate under §11.
 
 ### 11.5 The pre-restore snapshot and the lock
 
-- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `crates/kasirmu-core/src/db/recovery.rs:56`,
-  path derived at `:680-682`. Taken after the candidate is staged, **before** the swap, and
+- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `platform/core/src/database/recovery.rs:65`,
+  path derived by `pre_restore_snapshot_path` at `platform/core/src/database/recovery.rs:698-700`. Taken after the candidate is staged, **before** the swap, and
   only when a live database existed, so it is the rollback source *and* the copy that survives a **successful**
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
@@ -1856,11 +1856,11 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
   WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:812-963`). Those are plain filesystem operations with
+  (`restore_from` at `platform/core/src/database/recovery.rs:822-977`; the `kasirmu_core::db::recovery` shim supplies this build's candidate policy). Those are plain filesystem operations with
   **no retry and no wait**: a failure before the rename removes the staged candidate and
   leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
   read-only directory, a permissions problem — rolls the swap back from
-  `<db>.pre-restore.db` and returns an error (`:914-948`, rollback helper `:960-993`),
+  `<db>.pre-restore.db` and returns an error (`platform/core/src/database/recovery.rs:943-976`, rollback helper `rollback_restore` at `platform/core/src/database/recovery.rs:990-1025`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.
@@ -1868,7 +1868,7 @@ cases, and they are not the same:
 ### 11.7 When a restore is refused
 
 A refusal changes **not one byte** of the live database or its sidecars — the module's stated
-invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20-21` <!-- dead-ref: ok: the invariant is prose in a module doc; no symbol lives there -->), pinned on both shells
+invariant (the `//!` module header at `platform/core/src/database/recovery.rs:22-23` <!-- dead-ref: ok: the invariant is prose in a module doc; no symbol lives there -->), pinned on both shells
 (`consumes_a_request_and_restores_the_candidate` at `apps/desktop-tauri/src/recovery_tests.rs:108-146`,
 `apps/mobile-tauri/src/recovery_tests.rs:89-134`).
 
