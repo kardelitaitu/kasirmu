@@ -771,8 +771,20 @@ struct HealthResponse {
 /// new field would sweep files this change has no business touching. Inserted
 /// once by `build_router_with_plan_cache`, absent everywhere else, so the
 /// handler cannot disagree with the boot config.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct MetricsAdminKey(Option<String>);
+
+/// Manual: the tuple holds the admin credential itself; a derived
+/// Debug would print it into any stray `{:?}` log/panic. Presence
+/// stays visible (`Some(<redacted>)` vs `None`) for boot diagnostics.
+impl std::fmt::Debug for MetricsAdminKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(_) => f.write_str("MetricsAdminKey(Some(<redacted>))"),
+            None => f.write_str("MetricsAdminKey(None)"),
+        }
+    }
+}
 
 /// Whether a `/metrics` request may proceed (M4).
 ///

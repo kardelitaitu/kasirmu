@@ -69,7 +69,7 @@ pub fn is_event_action(action: &str) -> bool {
 /// at creation time; listings omit it entirely rather than returning a
 /// redacted copy (there is no `WebhookEndpoint::redacted` — the list
 /// handlers simply do not select the column).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct WebhookEndpoint {
     pub id: String,
     pub tenant_id: String,
@@ -79,6 +79,24 @@ pub struct WebhookEndpoint {
     pub active: bool,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// Manual: `url` may carry a tokenised path/query (the local-API
+/// webhook twins redact theirs) -- it must not reach a log line
+/// through a stray `{:?}`. Serialization is unchanged: the admin
+/// listing still returns the URL to the key holder who registered it.
+impl std::fmt::Debug for WebhookEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookEndpoint")
+            .field("id", &self.id)
+            .field("tenant_id", &self.tenant_id)
+            .field("url", &"<redacted>")
+            .field("events", &self.events)
+            .field("active", &self.active)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 /// One row decoded from `webhook_endpoints` (secret included — internal
@@ -94,13 +112,14 @@ struct EndpointRow {
     updated_at: String,
 }
 
-/// Redacted: secret-named fields never print (check-secret-debug gate).
+/// Redacted: secret-named fields and the tokenisable `url` never
+/// print (check-secret-debug gate).
 impl std::fmt::Debug for EndpointRow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EndpointRow")
             .field("id", &self.id)
             .field("tenant_id", &self.tenant_id)
-            .field("url", &self.url)
+            .field("url", &"<redacted>")
             .field("secret", &"<redacted>")
             .field("events", &self.events)
             .field("active", &self.active)

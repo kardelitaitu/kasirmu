@@ -2154,3 +2154,12 @@ async fn health_with_unreachable_postgres_reports_unknown_not_idle() {
         "an unreadable queue depth is -1, never the idle-healthy 0"
     );
 }
+
+#[test]
+fn metrics_admin_key_debug_never_prints_the_key() {
+    let printed = format!("{:?}", MetricsAdminKey(Some("admin-do-not-print".into())));
+    assert!(!printed.contains("admin-do-not-print"), "{printed}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    let empty = format!("{:?}", MetricsAdminKey(None));
+    assert!(empty.contains("None"), "{empty}");
+}
