@@ -2762,7 +2762,7 @@ fn sandbox_keeps_legitimate_pattern_use_working() {
 }
 
 /// Repeated individually-admitted pattern calls must not outrun
-/// the hook deadline: the counting hook only fires every 1 000
+/// the hook deadline: the counting hook only fires every 10
 /// instructions, so a loop of C calls could otherwise run far
 /// past the budget before any check. The pattern door itself
 /// checks the deadline before delegating. A zero hook budget
@@ -3013,7 +3013,7 @@ fn expensive_stdlib_calls_check_the_hook_deadline_before_running() {
 /// The deadline doors must cover every stdlib C call whose cost
 /// scales with a plugin-controlled input size, not only the
 /// constructors guarded first (`string.format`/`rep`,
-/// `table.concat`). The counting hook fires every 1 000
+/// `table.concat`). The counting hook fires every 10
 /// instructions, so a loop of unguarded C calls runs far past the
 /// hook deadline before any check: measured with a zero hook
 /// budget, a loop of `os.date` over a 100 KB format string ran
@@ -3794,5 +3794,51 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
     assert!(
         result.is_ok(),
         "legitimate numeric-coercion door use must work: {result:?}"
+    );
+}
+
+/// Arithmetic operators coerce numeric strings inside the VM, with
+/// no wrappable door to deadline-check like `tonumber`/`math.*`:
+/// parsing a 1 MB digit string costs about 5 ms in C per operator
+/// (about 17 ms at 3 MB), executing almost no Lua instructions.
+/// At a 1 000-instruction hook interval a 200-iteration `-big`
+/// loop stayed under the interval, so the counting hook never
+/// fired and the loop ran about 3.3 s past a zero hook budget to
+/// completion -- far past the 250 ms hook budget (even a
+/// 100-instruction interval lets about 25 coercions through,
+/// over 400 ms). The hook interval must be small enough that
+/// the deadline check lands within a few coercions: a
+/// zero-budget hook aborts this loop within the budget instead
+/// of completing it. The elapsed bound is deliberately generous
+/// (the fixed loop aborts in about 33 ms); the error assertion
+/// is the deterministic half.
+#[test]
+fn operator_coercion_loop_aborts_at_the_hook_deadline() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "big = string.rep(\"9\", 3000000) \
+         function validate_order(_, _, _) \
+           for i = 1, 200 do local x = -big end \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = lua.validate_order(&[], 0, "USD");
+    let elapsed = started.elapsed();
+    assert!(
+        result.is_err(),
+        "operator-coercion loop past the hook deadline must abort, got {result:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "operator-coercion loop must abort within the hook budget, took {elapsed:?}"
+    );
+    // Ordinary operator coercion inside budget is unaffected.
+    let lua = runtime();
+    let result = lua.load_str("assert(-\"42\" == -42) assert(\"1.5\" + 1 == 2.5)");
+    assert!(
+        result.is_ok(),
+        "legitimate operator coercion must work: {result:?}"
     );
 }

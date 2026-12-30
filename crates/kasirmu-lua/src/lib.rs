@@ -143,10 +143,20 @@ pub use error::LuaError;
 /// Prevents infinite loops and runaway CPU from buggy or malicious scripts.
 const INSTRUCTION_LIMIT: u64 = 100_000;
 
-/// Instructions between deadline/counter checks in the VM hook. Small
-/// enough that a breached budget stops promptly, large enough that the
-/// Rust callback cost is negligible against the instruction cap.
-const HOOK_INTERVAL: u32 = 1_000;
+/// Instructions between deadline/counter checks in the VM hook. The
+/// interval bounds how far work with no wrappable deadline door can
+/// outrun the wall-clock budget between checks -- above all operator
+/// coercion of numeric strings, which parses a plugin-sized digit
+/// string in C per arithmetic instruction (about 5 ms for 1 MB,
+/// about 17 ms for 3 MB, measured). At 1 000 a 200-iteration `-big`
+/// loop over a 1 MB digit string never tripped the hook and ran
+/// about 1.1 s past a zero budget to completion; at 10 the same loop
+/// aborts in about 14 ms (about 33 ms at 3 MB, about 21 ms
+/// unrolled). The callback cost stays negligible: a near-cap
+/// ~90 000-instruction script measured about 2.3 ms per invocation
+/// at this interval against about 0.8 ms at 1 000 -- about 1.5 ms
+/// worst case against the 250 ms hook budget.
+const HOOK_INTERVAL: u32 = 10;
 
 /// Wall-clock budget for one business-rule hook invocation. Pure Lua is
 /// already bounded by [`INSTRUCTION_LIMIT`]; this bounds C-call-heavy
