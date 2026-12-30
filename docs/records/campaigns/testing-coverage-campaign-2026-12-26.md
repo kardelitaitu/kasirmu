@@ -19084,3 +19084,24 @@ Everything was reverted cleanly; the tree compiles and the crate's tests pass. T
 **One case landed** (`4d96a261c`): `resolve_local_api_image_dir` had an absolute-accept case and an `Err(_)` case, but never the refusal that actually protects the checkout — a cache dir that resolves **relative**. It now pins the refusal text and the accepted `<dir>/images` shape (the `E` in `Ok::<_, io::Error>` must be annotated or inference overflows into an `IntoIterator`/objc2 chain).
 
 **Crate state after the two generic-runtime rounds:** **10480/11871 = 88.28%** over 86 files; dark leaders are `setup_lan.rs` 209 (the enabled-path half of the boot step), `state.rs` 156, `app_setup.rs` 113 (this wall), `setup_daemons.rs` 109, `setup_local_api.rs` 100.
+### Round 394 — the floor ratchet, and an honest map of what is left (2026-12-30)
+
+No new tests this round. After the two generic-runtime seams the crate was measured again and the floor was due a ratchet, so the round spent its budget on the measurement rather than on another thin case.
+
+**Pair** (both full `--lib` sweeps, 1040 tests passed / 1 skipped): **10480/11871 = 88.28%** and **10473/11885 = 88.12%**. The denominators differ by 14 lines in files a foreign lane was editing between the two runs, so it is a near-pair; the floor takes the **lower** reading minus 2.0.
+
+**Ratchet** (`2660fbad9`, block `_ratchet_app_2026_12_30f`): `kasirmu-app` **84.3 -> 86.1**. 86.1 is a ratchet below measurement, not a target — and it is 1.8 points of unpaid floor that would otherwise have sat there while the gate kept grading against a stale number.
+
+**Where the crate actually stands** (86 files, 11885 instrumented lines):
+
+| file | dark | what the dark is |
+|---|---|---|
+| `setup_lan.rs` | 209 | the ENABLED-path half of the boot step (real listener, identity, pins) |
+| `state.rs` | 156 | `AppState::new` itself — takes `&AppHandle`, one concrete field away from generic |
+| `app_setup.rs` | 113 | `configure` + spawns, blocked by `AppState.app: Option<AppHandle<Wry>>` |
+| `setup_daemons.rs` | 109 | daemon bodies after their first interval tick |
+| `setup_local_api.rs` | 100 | `spawn_webhook_daemon` and the loop body |
+
+Everything below that band is command shims at 90-95%, whose remaining lines are `#[tauri::command]` decorators and `.await` continuations — measured repeatedly, never executable by a test.
+
+So the honest position is that `kasirmu-app`'s reachable dark is now **spawned async bodies** (they only run after a timer or a real listener exists) and **one handle-typed field**. Neither is a test-writing problem: the first needs fixtures with real listeners and shortened timers, the second needs the seam-3 split that changes boot order. Both are decisions the owner has not answered, which is why this round went to the floor instead of another 1-line case.
