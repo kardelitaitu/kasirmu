@@ -52,6 +52,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Receipts print no balance-due marker when settled**: `BALANCE DUE:` prints only for a strictly positive balance due; zero/negative balances print no marker, and a zero-cell truncation budget yields empty text instead of an ellipsis.
+- **Plugin archives refuse uncreatable entry components**: `.kasirpkg` entry components over 255 UTF-8 bytes and superscript reserved device names (`COM¹`–`COM³`, `LPT¹`–`LPT³`) are refused at open instead of failing part-way through extraction.
+- **Corrupt stored API-key identity fails closed**: local-API key verification re-judges the stored id/name/store binding mint-equivalently; a blank, padded, control-carrying, or over-long stored identity refuses as `invalid_token` instead of authenticating with a blank `jti`/`sub`.
+- **Disk-space checks measure a dangling symlink's target volume**: a backup/export destination symlinked onto another drive reports that drive's capacity, not the link parent's.
 - **Legacy lifetime-spend reversal clamps a negative prior**: on a non-positive sale total, a corrupt negative prior cumulative refund now reads as zero, so the reversal delta never exceeds the cumulative refund itself and a still-negative cumulative deducts nothing; honest inputs are unchanged.
 - **Android QRIS signed figure behind a format character refused**: a minus hidden behind a zero-width/format character (`-`+ZWSP+`Rp 50.000`) now reads as money leaving and falls back to manual confirmation instead of auto-confirming a pending sale; a spaced dash stays punctuation.
 - **LAN identity mints atomically on first use (both shells)**: concurrent first-use callers mint one sealed identity under `BEGIN IMMEDIATE` and the loser adopts the winner instead of overwriting it, so no session presents a pinnable key that silently changes next start; a corrupt winner is never overwritten, and lock/commit failure fails closed on desktop / falls back to ephemeral on tablet.
