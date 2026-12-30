@@ -20479,3 +20479,24 @@ requested config
 rollback never runs; to fail the new start while the old one still succeeds the fixture needs a second
 assigned interface, which the host does not have. The fixture was written, run, and reverted — the
 assertion failed on the pre-bind refusal, which is the evidence.
+
+## Round 446 — 2026-12-30 · a pair at 91.32-91.43, and the floor holds again
+
+| run | covered / total | % | tests |
+|---|---|---|---|
+| A | 11075 / 12128 | 91.318 | 1133 passed / 1 skipped |
+| B | 11089 / 12128 | 91.433 | 1133 passed / 1 skipped |
+
+Denominators identical; the whole 14-line spread is `setup_daemons.rs` (288 vs 302 of 341) — the spawned
+daemons that had not all ticked when A ended, the same race every pair in this file shows.
+
+**Floor: unchanged at 89.3.** Measured minus two from the lower run is 89.318, which truncates to 89.3 —
+exactly the current rung. So the round's measurement confirms the floor rather than moving it, which is
+the right outcome after a +18 round: the floor is a ratchet, and a ratchet that moves on every pair is a
+ratchet that will eventually be moved by noise.
+
+**A test attempted and withdrawn**: `kds_health_skips_a_store_whose_database_cannot_be_opened` (an
+unopenable store must not stop the sweep). It compiled and passed, but the filtered before/after came back
+302 / 341 on both sides — the arm was already reached through another fixture. Reverted rather than kept
+as an unproven claim, per the standard this campaign has held since round 145: a test that cannot be shown
+to move the metric is not evidence, whatever else it may be worth.
