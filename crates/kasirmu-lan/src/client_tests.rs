@@ -584,3 +584,94 @@ fn discovery_reply_event_classifies_first_frame() {
         other => panic!("expected raw json event, got {other:?}"),
     }
 }
+
+/// Twin of the peer-side oversized drop (3ebcfe418): an uplink line
+/// past the transport cap can never be delivered — Noise cannot
+/// encrypt it into one frame, and the server's bounded plain reader
+/// drops the connection on it. The client must drop that one line
+/// loudly and keep the session, so the line queued behind it still
+/// arrives on the same connection (no second discovery). Treating
+/// it as a write failure disconnects the terminal and silently
+/// loses the oversized message the sender was told was queued.
+async fn oversized_uplink_is_dropped_without_disconnecting(
+    port: u16,
+    psk: Option<&str>,
+    oversized: String,
+) {
+    let bind_addr = format!("127.0.0.1:{port}");
+    let (uplink_tx, mut uplink_rx) = tokio::sync::mpsc::channel(10);
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec![],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    let mut forwarder = LanEventForwarder::new(bind_addr.clone(), psk.map(str::to_string))
+        .with_discovery(serde_json::to_string(&discover).unwrap())
+        .with_uplink_handler(Arc::new(move |msg| {
+            let _ = uplink_tx.try_send(msg);
+        }));
+    if let Some(psk) = psk {
+        forwarder = forwarder
+            .with_psk_v2(PskV2Config::generate(psk).unwrap().0)
+            .with_require_psk(true);
+    }
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let config = LanClientConfig {
+        server_addr: bind_addr,
+        psk: psk.map(str::to_string),
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-oversized".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (client_handle, mut event_rx) = start_lan_client(config);
+    let first = timeout(Duration::from_secs(8), event_rx.recv())
+        .await
+        .expect("timed out waiting for discovery")
+        .expect("channel error");
+    assert!(matches!(first, LanEvent::Discovery(_)), "got {first:?}");
+
+    client_handle.send(oversized).expect("queue oversized");
+    client_handle
+        .send(r#"{"type":"kds.after_oversized"}"#.to_string())
+        .expect("queue after");
+
+    let received = timeout(Duration::from_secs(8), uplink_rx.recv())
+        .await
+        .expect("line behind the oversized uplink never arrived")
+        .expect("uplink channel closed");
+    assert_eq!(received, r#"{"type":"kds.after_oversized"}"#);
+    // Same connection: a disconnect/reconnect would have queued a
+    // second discovery before the surviving line could be sent.
+    assert!(
+        matches!(
+            event_rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "oversized uplink disconnected the client (second discovery queued)"
+    );
+    client_handle.stop();
+}
+
+#[tokio::test]
+async fn oversized_noise_uplink_is_dropped_without_disconnecting() {
+    // One byte past the Noise plaintext cap (frame cap minus tag).
+    let oversized = "x".repeat(crate::noise::NOISE_MAX_FRAME - 15);
+    oversized_uplink_is_dropped_without_disconnecting(19188, Some("secret-oversized"), oversized)
+        .await;
+}
+
+#[tokio::test]
+async fn oversized_plain_uplink_is_dropped_without_disconnecting() {
+    // The appended newline counts against the bounded reader's cap,
+    // so a line this long can never be read by the server.
+    let oversized = "x".repeat(crate::noise::PLAIN_MAX_LINE);
+    oversized_uplink_is_dropped_without_disconnecting(19189, None, oversized).await;
+}
