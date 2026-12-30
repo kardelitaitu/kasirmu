@@ -606,7 +606,10 @@ pub(crate) async fn authorize_store_target(
 /// `permission` on the session store AND the served store (running
 /// handle's, else persisted selection): lifecycle/mint doors drive or
 /// credential that store and status names it with port/base URL, so
-/// branch-scoped holders need the grant inside its branches too.
+/// branch-scoped holders need the grant inside its branches too. The
+/// served id is stored/resolved, never caller-supplied, so it is
+/// authorized verbatim like a bound store (LAN twin): a padded
+/// primary names no branch while downstream keys it verbatim.
 async fn require_permission_on_served_store(
     state: &AppState,
     token: &str,
@@ -615,7 +618,7 @@ async fn require_permission_on_served_store(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permission).await?;
     let served = state.local_api_served_store_id().await;
-    authorize_store_target(state, &session, &served, permission, true).await
+    authorize_store_target(state, &session, &served, permission, false).await
 }
 
 /// Choose which store the local API serves. Empty string resets to the

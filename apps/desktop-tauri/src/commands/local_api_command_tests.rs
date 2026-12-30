@@ -1733,6 +1733,52 @@ async fn status_wrapper_refuses_served_store_outside_assignment_branches() {
     assert_eq!(s.store_id, "store-1");
 }
 
+/// A padded primary id is a stored (resolved) served store, not a
+/// caller-supplied target: downstream serves/opens it verbatim
+/// (`resolve_store_id` returns the primary row as-is, unlike a
+/// configured selection it trims), so authorizing its trimmed form
+/// would let a store-1 branch holder mint/read status for a
+/// different store database than their branch — the LAN gate
+/// already authorizes the served store verbatim. A padded served
+/// store names no branch; an unrestricted reader still reads it.
+#[tokio::test]
+async fn served_padded_primary_names_no_branch() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES (' store-1 ', 'Padded', '', '', 'USD', 'UTC', 1, 'x', 'x');",
+        )
+        .unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    let refused = local_api_status_scoped("branch-token".into(), app.state()).await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "branch reader must not read status for a padded served store: {refused:?}"
+    );
+    let refused = local_api_mint_token_scoped(
+        "branch-token".into(),
+        "padded".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "branch editor must not mint for a padded served store: {refused:?}"
+    );
+    let s = local_api_status_scoped("reader-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, " store-1 ");
+}
+
 // ── Mutating doors: session/permission gates ───────────────────────
 
 /// Persisted local-API intent + secret, for no-mutation assertions.
