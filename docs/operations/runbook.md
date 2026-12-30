@@ -1207,9 +1207,9 @@ rate sync, LAN server), type the credential in again and save. The save goes
 through the typed setter, which encrypts on the way in, so this is a single-key
 targeted conversion with no migration, no batch mutation and no downtime. The five
 setters that do it are `set_sync_api_key`
-(`platform/core/src/settings/typed.rs:485`, encrypting at `:486`),
-`set_sync_terminal_secret` (`:535`, `:536`), `set_pg_sync_password` (`:627`, `:628`),
-`set_rate_sync_api_key` (`:786`, `:787`) and `set_lan_server_psk` (`:923`, `:932`) —
+(`platform/core/src/settings/typed.rs:517`, encrypting at `:518`),
+`set_sync_terminal_secret` (`:567`, `:568`), `set_pg_sync_password` (`:659`, `:660`),
+`set_rate_sync_api_key` (`:818`, `:819`) and `set_lan_server_psk` (`:955`, `:964`) —
 and they are the only production call sites of their `encrypt_*` functions, which is
 why following the save is the conversion and no other route is. Re-run
 step 1 afterwards: it is read-only and idempotent, and it is the only evidence that
@@ -1234,8 +1234,8 @@ caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
-is `platform/core/src/settings/typed.rs:789` <!-- dead-ref: ok: verified 2026-12-29; :789 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
-`platform/core/src/settings/typed.rs:934`, inside setters nobody invokes, while both
+is `platform/core/src/settings/typed.rs:821` <!-- dead-ref: ok: verified 2026-12-30; :821 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
+`platform/core/src/settings/typed.rs:966`, inside setters nobody invokes, while both
 keys are refused by the generic funnel as manager-owned. Debug builds never derive the sync URL from the attested production origin; the loopback auto-provision owns the unconfigured state. If an operator saves sync settings while bootstrap probing/pairing is in flight, the operator configuration wins and bootstrap writes nothing. Credential/body-bearing sync and desktop-link clients ignore environment/system proxies, do not follow redirects, treat 3xx as refusal, and fail closed if the hardened client cannot be built; configure the final origin directly. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1

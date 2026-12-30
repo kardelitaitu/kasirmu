@@ -281,7 +281,7 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 
 - **`currency_info`** [D+T] — Currency info. Session-free pure lookup: the code parse is shape-only (three ASCII letters, upper-normalized — a well-formed unknown code is accepted, a malformed one refuses `Invalid`); exponents are table values (IDR 0, USD 2).
 - **`get_default_currency`** [D+T] — Get default currency. A legacy padded/lowercase stored code reads back canonicalised (trimmed, uppercased); a malformed stored value is returned verbatim.
-- **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7. Requires `settings:read`; an unset store default reads `None` (the unscoped `get_default_currency` reads the global database instead).
+- **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7. Requires `settings:read`; an unset store default reads `None` (the unscoped `get_default_currency` reads the global database instead). A legacy padded/lowercase stored code reads back canonicalised; a malformed stored value is returned verbatim.
 - **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7. Requires `sales:process` or `settings:read` on both shells (every preset holds at least one).
 - **`set_default_currency_scoped`** [D+T] — Set the default currency in the store resolved from a session token. ADR #7. Requires `settings:edit`; the shape-only code validation runs before the permission gate and refuses `Invalid`; the code is stored canonicalised (trimmed, uppercased), and the repository refuses a non-three-letter code with `Validation` on `code` as a backstop, previous value untouched.
 
