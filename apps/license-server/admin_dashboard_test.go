@@ -297,8 +297,8 @@ func TestAdminRenew_SerializesOnTenantLockAndExtendsFreshExpiry(t *testing.T) {
 // without concurrency a paused sub lost its freeze credit and a
 // revoked sub came back active.
 
-func TestAdminTierOverride_RefusesPausedRevokedOrExpiredSubscription(t *testing.T) {
-	for _, status := range []string{"paused", "revoked", "expired"} {
+func TestAdminTierOverride_RefusesPausedRevokedExpiredOrGracePeriodSubscription(t *testing.T) {
+	for _, status := range []string{"paused", "revoked", "expired", "grace_period"} {
 		t.Run(status, func(t *testing.T) {
 			app, mux := dashboardMux(t)
 			defer app.Cleanup()
@@ -311,7 +311,7 @@ func TestAdminTierOverride_RefusesPausedRevokedOrExpiredSubscription(t *testing.
 				t.Fatalf("seed sub lookup: %v", err)
 			}
 			subs[0].Set("status", status)
-			if status == "expired" {
+			if status == "expired" || status == "grace_period" {
 				// A lapsed period: expiry in the past, inside what
 				// would be the new tier grace window if the override
 				// flipped the row back to active and re-signed it.

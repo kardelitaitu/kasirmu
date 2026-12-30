@@ -580,6 +580,17 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			// unpaid period. Renew alone may revive expired,
 			// because it moves expiry into the future.
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is expired; renew or grant-subscription to revive"})
+		case "grace_period":
+			// Grace is the unpaid tail of a failed/canceled
+			// payment: /status reports it not-active and the
+			// signed payload carries grace_period. Forcing
+			// active here would resurrect it at the new tier
+			// quotas without extending expires_at or collecting
+			// payment, and would hide it from the grace-period
+			// dunning/expiry sweeps that key on this status.
+			// Renew first (it moves expiry into the future and
+			// reactivates), then change tier.
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is in grace period; renew or grant-subscription before changing tier"})
 		}
 
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
