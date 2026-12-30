@@ -3725,3 +3725,74 @@ fn sandbox_refuses_metatable_tables_at_table_loop_doors() {
         "plain-array table doors must keep working: {result:?}"
     );
 }
+
+/// Numeric-string coercion is a size-scaled C cost the deadline
+/// doors missed: `tonumber`, `select`, the `math.*` functions,
+/// and `string.char`/`utf8.char` parse a plugin-controlled string
+/// argument in C, executing no Lua instructions for the counting
+/// hook to count. Measured past a zero hook budget, a 200-call
+/// loop over a 1 MB digit string ran about 650 ms for `tonumber`
+/// (about 1.3 s with an explicit base), about 570-730 ms for
+/// `math.floor`/`abs`/`sqrt`/`tointeger`, and about 225-280 ms
+/// for the leading-zero forms that succeed at
+/// `string.char`/`utf8.char`/`select`/`math.ult`/`math.random` --
+/// the same overshoot class the size-scaled doors already close.
+/// Each door below checks the invocation deadline before
+/// delegating, so the overshoot is the single call in flight. A
+/// zero hook budget makes the first call already past deadline,
+/// while the few instructions before it never trip the counting
+/// hook.
+#[test]
+fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
+    for (name, call) in [
+        ("tonumber", "local n = tonumber(\"42\")"),
+        ("tonumber base", "local n = tonumber(\"ff\", 16)"),
+        ("select", "local v = select(1, 10, 20)"),
+        ("math.floor", "local n = math.floor(1.9)"),
+        ("math.abs", "local n = math.abs(-1)"),
+        ("math.sqrt", "local n = math.sqrt(4)"),
+        ("math.tointeger", "local n = math.tointeger(3.0)"),
+        ("math.max", "local n = math.max(1, 2)"),
+        ("math.ult", "local b = math.ult(1, 2)"),
+        ("math.random", "local n = math.random(1, 6)"),
+        ("string.char", "local s = string.char(65)"),
+        ("utf8.char", "local s = utf8.char(65)"),
+    ] {
+        let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+        lua.load_str(&format!(
+            "function validate_order(lines, total_minor, currency) \
+               {call} return {{}} \
+             end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            result.is_err(),
+            "a {name} call past the hook deadline must abort, got {result:?}"
+        );
+    }
+    // Ordinary use is unaffected inside budget, including the
+    // string-coercion forms plugins legitimately use and the
+    // multi-return `math.modf` door.
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(tonumber(\"42\") == 42) \
+         assert(tonumber(\"ff\", 16) == 255) \
+         assert(select(2, 10, 20) == 20) \
+         assert(select(\"#\", 10, 20) == 2) \
+         assert(math.floor(\"1.9\") == 1) \
+         assert(math.abs(-1) == 1) \
+         assert(math.sqrt(4) == 2) \
+         assert(math.tointeger(\"3\") == 3) \
+         assert(math.max(1, 2) == 2 and math.min(1, 2) == 1) \
+         assert(math.ult(1, 2) == true) \
+         local r = math.random(1, 6) assert(r >= 1 and r <= 6) \
+         assert(string.char(65) == \"A\") \
+         assert(utf8.char(65) == \"A\") \
+         local ip, fp = math.modf(2.5) assert(ip == 2 and fp == 0.5)",
+    );
+    assert!(
+        result.is_ok(),
+        "legitimate numeric-coercion door use must work: {result:?}"
+    );
+}

@@ -72,8 +72,11 @@ next: none — crate stable | perf: N/A
 //! - **Deadline-checked size-scaled calls**: every stdlib C call
 //!   whose cost scales with a plugin-controlled input size
 //!   (`string.format`/`rep`/`upper`/`lower`/`reverse`/`sub`/
-//!   `byte`/`pack`/`packsize`/`unpack`/`dump`,
-//!   `utf8.len`/`codepoint`/`offset`, `os.date`) is linear in an
+//!   `byte`/`pack`/`packsize`/`unpack`/`dump`/`char`,
+//!   `utf8.len`/`codepoint`/`offset`/`char`, `os.date`, and the
+//!   numeric-string coercion doors `tonumber`, `select`, and
+//!   `math.*`, whose C argument parser scans a plugin-sized
+//!   digit string) is linear in an
 //!   input or output the memory cap bounds, so it needs no work
 //!   budget; its door still checks the invocation deadline
 //!   before delegating, so a loop of individually
@@ -126,7 +129,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod bridge;
+mod deadline_guards;
 pub mod error;
+
+#[cfg(test)]
+use deadline_guards::MAX_OS_DATE_DIRECTIVES;
+use deadline_guards::install_deadline_guards;
 
 pub use bridge::LuaEventBridge;
 pub use error::LuaError;
@@ -158,7 +166,7 @@ const LOAD_BUDGET: Duration = Duration::from_secs(2);
 /// an inner abort could be caught and the outer script would resume
 /// with a fresh budget.
 #[derive(Default)]
-struct InvocationState {
+pub(crate) struct InvocationState {
     depth: usize,
     instructions: u64,
     deadline: Option<Instant>,
@@ -372,7 +380,7 @@ fn check_pattern_budget(subject_len: usize, pattern: &[u8], plain: bool) -> mlua
 /// invocation deadline before any check. Checking here bounds the
 /// overshoot to the single call already in flight. A breach
 /// poisons the invocation exactly as the hook's does.
-fn check_invocation_deadline(state: &Arc<Mutex<InvocationState>>) -> mlua::Result<()> {
+pub(crate) fn check_invocation_deadline(state: &Arc<Mutex<InvocationState>>) -> mlua::Result<()> {
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
     if state.poisoned {
         return Err(mlua::Error::RuntimeError(
@@ -406,7 +414,7 @@ fn coercible_string_len(lua: &mlua::Lua, value: &mlua::Value) -> Option<usize> {
 
 /// Bytes of a coercible pattern argument; see
 /// [`coercible_string_len`].
-fn coercible_string_bytes(lua: &mlua::Lua, value: &mlua::Value) -> Option<Vec<u8>> {
+pub(crate) fn coercible_string_bytes(lua: &mlua::Lua, value: &mlua::Value) -> Option<Vec<u8>> {
     lua.coerce_string(value.clone())
         .ok()
         .flatten()
@@ -625,132 +633,6 @@ fn install_sort_guard(
     table_tbl
         .set("sort", wrapper)
         .map_err(|e| LuaError::Init(e.to_string()))?;
-    Ok(())
-}
-
-/// Maximum conversion directives (`%` bytes) one `os.date` call
-/// may expand. Each directive runs a `strftime`-class expansion
-/// in C with no Lua instructions for the hook to count, so the
-/// deadline door alone cannot bound a single call: measured,
-/// 500k `%Y` directives took about 145 ms and 1.25M ran about
-/// 320 ms before the memory cap stopped the call — past the
-/// 250 ms hook budget in one uninterruptible call. This cap
-/// bounds one call to roughly 20 ms of that measured cost while
-/// staying orders of magnitude above any real date format (a
-/// full timestamp uses under a dozen directives). Literal text
-/// is not counted: copying it is memory-cap-bounded and cheap
-/// (2 MB of literals measured about 7 ms).
-const MAX_OS_DATE_DIRECTIVES: usize = 65_536;
-
-/// Refuse an `os.date` format whose directive count exceeds
-/// [`MAX_OS_DATE_DIRECTIVES`], as an ordinary Lua error the
-/// plugin can `pcall`-catch and fall back from.
-fn check_os_date_budget(format: &[u8]) -> mlua::Result<()> {
-    let mut directives = 0usize;
-    for &byte in format {
-        if byte == b'%' {
-            directives += 1;
-            if directives > MAX_OS_DATE_DIRECTIVES {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "os.date refused: format exceeds the sandbox budget ({MAX_OS_DATE_DIRECTIVES} directives); use a shorter date format"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Wrap every remaining stdlib C call whose cost scales with a
-/// plugin-controlled input size — the constructors
-/// (`string.format`, `string.rep`), the string
-/// transforms and codecs (`upper`/`lower`/`reverse`/`sub`/
-/// `byte`/`pack`/`packsize`/`unpack`/`dump`), the `utf8` scans
-/// (`len`/`codepoint`/`offset`), and `os.date` (expands its
-/// format directive by directive) — with the deadline check
-/// alone, in the real library tables before the read-only
-/// proxies seal them. Each is linear in an input or output the
-/// memory cap bounds (`format` width/precision are capped by
-/// Lua itself), so no work estimate is needed; but a loop of
-/// them executes few instructions per call, so the counting
-/// hook can notice a breached deadline far too late (measured
-/// past a zero budget: about 2.1 s for an `os.date` loop over a
-/// 100 KB format, about 550 ms for `utf8.len` over 1 MB, about
-/// 300 ms for a `rep` loop). Checking at the door bounds the
-/// overshoot to the single call in flight, the same deadline
-/// half the pattern and sort guards carry. Scalar-cost doors
-/// (`math.*`, `os.time`/`clock`, `string.len`) and
-/// argument-count-bounded doors (`string.char`, `utf8.char`,
-/// `table.pack`) need no check: the hook counts the Lua loop
-/// around them at the same rate they burn time. Arguments and
-/// results pass through untouched, including method syntax
-/// (`("x"):rep(3)` resolves through the same string table) and
-/// multi-return doors (`string.byte`, `table.unpack`).
-/// `os.date` is the one door that also carries a work budget
-/// (see [`MAX_OS_DATE_DIRECTIVES`]): its per-directive cost is
-/// high enough that a single call can outrun the hook budget
-/// before the memory cap stops it, where the other doors
-/// measured well under budget at the cap.
-fn install_deadline_guards(
-    lua: &mlua::Lua,
-    state: &Arc<Mutex<InvocationState>>,
-) -> Result<(), LuaError> {
-    for (library, name) in [
-        ("string", "format"),
-        ("string", "rep"),
-        ("string", "upper"),
-        ("string", "lower"),
-        ("string", "reverse"),
-        ("string", "sub"),
-        ("string", "byte"),
-        ("string", "pack"),
-        ("string", "packsize"),
-        ("string", "unpack"),
-        ("string", "dump"),
-        ("utf8", "len"),
-        ("utf8", "codepoint"),
-        ("utf8", "offset"),
-        ("os", "date"),
-    ] {
-        let library_tbl: mlua::Table = lua
-            .globals()
-            .get(library)
-            .map_err(|e| LuaError::Init(e.to_string()))?;
-        let original: mlua::Function = library_tbl
-            .get(name)
-            .map_err(|e| LuaError::Init(e.to_string()))?;
-        let state = Arc::clone(state);
-        let is_os_date = library == "os" && name == "date";
-        let wrapper = lua
-            .create_function(
-                move |lua,
-                      args: mlua::Variadic<mlua::Value>|
-                      -> mlua::Result<mlua::Variadic<mlua::Value>> {
-                    check_invocation_deadline(&state)?;
-                    if is_os_date {
-                        // A missing/nil format defaults inside the
-                        // real function; a non-string delegates so
-                        // it raises its own type error. Numbers
-                        // coerce the way Lua coerces them.
-                        match args.first() {
-                            Some(mlua::Value::String(format)) => {
-                                check_os_date_budget(&format.as_bytes())?;
-                            }
-                            Some(value) => {
-                                if let Some(format) = coercible_string_bytes(lua, value) {
-                                    check_os_date_budget(&format)?;
-                                }
-                            }
-                            None => {}
-                        }
-                    }
-                    original.call(args)
-                },
-            )
-            .map_err(|e| LuaError::Init(e.to_string()))?;
-        library_tbl
-            .set(name, wrapper)
-            .map_err(|e| LuaError::Init(e.to_string()))?;
-    }
     Ok(())
 }
 
