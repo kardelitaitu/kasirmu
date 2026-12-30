@@ -296,15 +296,11 @@ def tuple_inner_types(body: str) -> list[str]:
     return out
 
 
-def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
-    """(item, brace_offset, judged fields) for one derive match, or None.
+def _is_debug_derive(derive) -> bool:
+    return "Debug" in [t.strip() for t in derive.group(1).split(",")]
 
-    None covers every bail: not a Debug derive, no struct/enum after
-    the derive, another item kind in between, or a tuple/unit item
-    with no field names to judge.
-    """
-    if "Debug" not in [t.strip() for t in derive.group(1).split(",")]:
-        return None
+
+def _next_item(clean: str, derive):
     # The item the derive decorates: next struct/enum after any
     # intervening attributes. Bail if something else comes first.
     rest = clean[derive.end():derive.end() + 4000]
@@ -313,6 +309,21 @@ def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
         return None
     between = rest[:sm.start()]
     if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b", between):
+        return None
+    return sm
+
+
+def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
+    """(item, brace_offset, judged fields) for one derive match, or None.
+
+    None covers every bail: not a Debug derive, no struct/enum after
+    the derive, another item kind in between, or a tuple/unit item
+    with no field names to judge.
+    """
+    if not _is_debug_derive(derive):
+        return None
+    sm = _next_item(clean, derive)
+    if not sm:
         return None
     if sm.group(3) != "{":
         return None  # tuple/unit items: no field names to judge
@@ -328,62 +339,72 @@ def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
     return item, brace, judged
 
 
+def _matching_paren(clean: str, open_idx: int) -> int:
+    depth = 0
+    for i in range(open_idx, len(clean)):
+        if clean[i] == "(":
+            depth += 1
+        elif clean[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(clean)
+
+
+def _tuple_struct_finding(clean: str, derive, rel: str) -> str | None:
+    # Tuple structs have no field names to judge, so
+    # _judged_fields bails on them; judge the type name
+    # and inner types here instead.
+    if not _is_debug_derive(derive):
+        return None
+    sm = _next_item(clean, derive)
+    if not sm:
+        return None
+    kind, item = sm.group(1), sm.group(2)
+    if sm.group(3) != "(" or kind != "struct" \
+            or not secret_type_name(item):
+        return None
+    open_idx = derive.end() + sm.end() - 1
+    close_idx = _matching_paren(clean, open_idx)
+    inners = tuple_inner_types(clean[open_idx + 1:close_idx])
+    if not any(string_like(t) for t in inners):
+        return None
+    if (rel, item, "(tuple)") in ALLOWLIST:
+        return None
+    line = clean.count("\n", 0, open_idx) + 1
+    return (f"{rel}:{line}: struct {item} derives Debug as a "
+            f"secret-named tuple struct -- write a redacted Debug "
+            f"impl instead (see 068d9674f)")
+
+
+def _named_field_findings(clean: str, rel: str, item: str, brace: int,
+                          judged: list) -> list[str]:
+    findings = []
+    for owner, name, type_text in judged:
+        if not secret_field(name, type_text):
+            continue
+        if (rel, item, name) in ALLOWLIST:
+            continue
+        line = clean.count("\n", 0, brace) + 1
+        findings.append(
+            f"{rel}:{line}: {owner} derives Debug with "
+            f"secret-named field `{name}` -- write a redacted Debug "
+            f"impl instead (see 068d9674f)")
+    return findings
+
+
 def scan_source(src: str, rel: str) -> list[str]:
     clean = strip_comments_and_strings(src)
     findings = []
     for m in DERIVE_RE.finditer(clean):
         resolved = _judged_fields(clean, m)
         if resolved is None:
-            if "Debug" not in [t.strip() for t in m.group(1).split(",")]:
-                continue
-            # Tuple structs have no field names to judge, so
-            # _judged_fields bails on them; judge the type name
-            # and inner types here instead.
-            rest = clean[m.end():m.end() + 4000]
-            sm = ITEM_RE.search(rest)
-            if not sm:
-                continue
-            between = rest[:sm.start()]
-            if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b",
-                         between):
-                continue
-            kind, item = sm.group(1), sm.group(2)
-            if sm.group(3) != "(" or kind != "struct" \
-                    or not secret_type_name(item):
-                continue
-            open_idx = m.end() + sm.end() - 1
-            depth = 0
-            close_idx = len(clean)
-            for i in range(open_idx, len(clean)):
-                if clean[i] == "(":
-                    depth += 1
-                elif clean[i] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        close_idx = i
-                        break
-            inners = tuple_inner_types(clean[open_idx + 1:close_idx])
-            if not any(string_like(t) for t in inners):
-                continue
-            if (rel, item, "(tuple)") in ALLOWLIST:
-                continue
-            line = clean.count("\n", 0, open_idx) + 1
-            findings.append(
-                f"{rel}:{line}: struct {item} derives Debug as a "
-                f"secret-named tuple struct -- write a redacted Debug "
-                f"impl instead (see 068d9674f)")
+            finding = _tuple_struct_finding(clean, m, rel)
+            if finding is not None:
+                findings.append(finding)
             continue
         item, brace, judged = resolved
-        for owner, name, type_text in judged:
-            if not secret_field(name, type_text):
-                continue
-            if (rel, item, name) in ALLOWLIST:
-                continue
-            line = clean.count("\n", 0, brace) + 1
-            findings.append(
-                f"{rel}:{line}: {owner} derives Debug with "
-                f"secret-named field `{name}` -- write a redacted Debug "
-                f"impl instead (see 068d9674f)")
+        findings += _named_field_findings(clean, rel, item, brace, judged)
     return findings
 
 
