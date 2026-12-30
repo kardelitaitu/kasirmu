@@ -1393,3 +1393,71 @@ fn account_statement_with_opening_balance_reports_opening_overflow() {
             if account_id == "cash" && journal_id == "opening-one"
     ));
 }
+
+#[test]
+fn updates_account_parent_with_scope_and_cycle_guards() {
+    let conn = connection();
+    let parent = Account {
+        id: "parent".into(),
+        tenant_id: "tenant-1".into(),
+        code: "5000".into(),
+        name: "Expenses".into(),
+        account_type: crate::ledger::AccountType::Expense,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    let child = Account {
+        id: "child".into(),
+        tenant_id: "tenant-1".into(),
+        code: "5100".into(),
+        name: "Rent".into(),
+        account_type: crate::ledger::AccountType::Expense,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    let foreign = Account {
+        id: "foreign-parent".into(),
+        tenant_id: "tenant-2".into(),
+        code: "5000".into(),
+        name: "Foreign expenses".into(),
+        account_type: crate::ledger::AccountType::Expense,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    create_account(&conn, &parent).unwrap();
+    create_account(&conn, &child).unwrap();
+    create_account(&conn, &foreign).unwrap();
+
+    assert!(set_account_parent(&conn, "tenant-1", "child", Some("parent")).unwrap());
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT parent_id FROM ledger_accounts WHERE id = 'child'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("parent"));
+    assert!(matches!(
+        set_account_parent(&conn, "tenant-1", "parent", Some("child")),
+        Err(LedgerStoreError::AccountHierarchyCycle { account_id, parent_id })
+            if account_id == "parent" && parent_id == "child"
+    ));
+    assert!(matches!(
+        set_account_parent(&conn, "tenant-1", "child", Some("foreign-parent")),
+        Err(LedgerStoreError::MissingAccount { account_id, tenant_id, .. })
+            if account_id == "foreign-parent" && tenant_id == "tenant-1"
+    ));
+    assert!(!set_account_parent(&conn, "tenant-2", "missing", Some("foreign-parent")).unwrap());
+    assert!(set_account_parent(&conn, "tenant-1", "child", None).unwrap());
+    let cleared: Option<String> = conn
+        .query_row(
+            "SELECT parent_id FROM ledger_accounts WHERE id = 'child'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cleared, None);
+}

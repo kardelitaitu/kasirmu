@@ -5,6 +5,7 @@
 //! and lines in one transaction. The source key makes retries idempotent.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
 use thiserror::Error;
 
 use crate::ledger::{Account, EntryDirection, Journal, JournalLine, LedgerError, validate_account};
@@ -129,6 +130,16 @@ pub enum LedgerStoreError {
         /// Journal that caused the overflow.
         journal_id: String,
     },
+    /// Updating an account parent would create a hierarchy cycle.
+    #[error(
+        "ledger account {account_id} cannot be a descendant of itself through parent {parent_id}"
+    )]
+    AccountHierarchyCycle {
+        /// Account being updated.
+        account_id: String,
+        /// Candidate parent that reaches the account.
+        parent_id: String,
+    },
     /// A financial report total exceeded the representable minor-unit range.
     #[error("ledger {report} total {field} overflow")]
     ReportOverflow {
@@ -187,6 +198,70 @@ pub fn create_account(conn: &Connection, account: &Account) -> Result<(), Ledger
     tx.execute("INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, parent_id, active) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![account.id, account.tenant_id, account.code, account.name, account.account_type.as_str(), account.currency.trim(), account.parent_id, account.active])?;
     tx.commit()?;
     Ok(())
+}
+
+/// Change an account's optional parent within its tenant and currency.
+/// The update rejects missing parents and cycles, and returns false when the account is absent.
+pub fn set_account_parent(
+    conn: &Connection,
+    tenant_id: &str,
+    account_id: &str,
+    parent_id: Option<&str>,
+) -> Result<bool, LedgerStoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let currency: Option<String> = tx
+        .query_row(
+            "SELECT currency FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2",
+            params![account_id, tenant_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(currency) = currency else {
+        tx.commit()?;
+        return Ok(false);
+    };
+
+    if let Some(candidate_parent) = parent_id {
+        let parent_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3)",
+            params![candidate_parent, tenant_id, currency],
+            |row| row.get(0),
+        )?;
+        if !parent_exists {
+            return Err(LedgerStoreError::MissingAccount {
+                account_id: candidate_parent.to_owned(),
+                tenant_id: tenant_id.to_owned(),
+                currency,
+            });
+        }
+
+        let mut visited = HashSet::new();
+        let mut ancestor = Some(candidate_parent.to_owned());
+        while let Some(ancestor_id) = ancestor {
+            if ancestor_id == account_id || !visited.insert(ancestor_id.clone()) {
+                return Err(LedgerStoreError::AccountHierarchyCycle {
+                    account_id: account_id.to_owned(),
+                    parent_id: candidate_parent.to_owned(),
+                });
+            }
+            ancestor = tx
+                .query_row(
+                    "SELECT parent_id FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3",
+                    params![ancestor_id, tenant_id, currency],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+        }
+    }
+
+    let changed = tx.execute(
+        "UPDATE ledger_accounts SET parent_id = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ?2 AND tenant_id = ?3",
+        params![parent_id, account_id, tenant_id],
+    )?;
+    tx.commit()?;
+    Ok(changed == 1)
 }
 
 /// Change whether an account may receive new postings.
