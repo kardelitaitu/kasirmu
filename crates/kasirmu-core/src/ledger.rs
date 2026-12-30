@@ -1,6 +1,8 @@
 //! Pure general-ledger posting contracts and double-entry invariants.
 //! Journal validation runs before persistence; amounts are positive integer minor units.
 
+use std::collections::BTreeMap;
+
 use thiserror::Error;
 
 /// General-ledger chart-of-accounts class.
@@ -176,6 +178,103 @@ pub enum LedgerError {
         /// Zero-based line index that overflowed its side total.
         index: usize,
     },
+    /// A sale tender did not name a payment method.
+    #[error("sale tender {index} method must not be empty")]
+    EmptyTenderMethod {
+        /// Zero-based tender index.
+        index: usize,
+    },
+    /// A sale tender amount was not positive.
+    #[error("sale tender {index} amount must be positive")]
+    NonPositiveTender {
+        /// Zero-based tender index.
+        index: usize,
+    },
+    /// No ledger account was configured for a sale tender method.
+    #[error("sale tender account is not configured for method {method}")]
+    MissingTenderAccount {
+        /// Normalized tender method.
+        method: String,
+    },
+    /// Tender amounts did not equal the persisted sale total.
+    #[error("sale total {expected} differs from tender total {tendered}")]
+    SaleTotalMismatch {
+        /// Persisted sale total in minor units.
+        expected: i64,
+        /// Sum of tender amounts in minor units.
+        tendered: i64,
+    },
+}
+
+/// One tender included in a sale settlement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaleTender {
+    /// Payment method key used to resolve the configured ledger account.
+    pub method: String,
+    /// Tender amount in sale currency minor units.
+    pub amount_minor: i64,
+}
+
+/// Build a balanced sale journal from explicit tender-to-account mappings.
+///
+/// Every tender becomes a debit line and the configured revenue account receives
+/// one credit for the persisted sale total. Mapping keys are normalized to
+/// lowercase ASCII before lookup; no account identifier is guessed.
+pub fn sale_journal(
+    tenant_id: &str,
+    sale_id: &str,
+    currency: &str,
+    sale_total_minor: i64,
+    tenders: &[SaleTender],
+    revenue_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+) -> Result<Journal, LedgerError> {
+    let mut tendered_minor = 0_i64;
+    let mut lines = Vec::with_capacity(tenders.len() + 1);
+    for (index, tender) in tenders.iter().enumerate() {
+        let method = tender.method.trim().to_ascii_lowercase();
+        if method.is_empty() {
+            return Err(LedgerError::EmptyTenderMethod { index });
+        }
+        if tender.amount_minor <= 0 {
+            return Err(LedgerError::NonPositiveTender { index });
+        }
+        tendered_minor = tendered_minor
+            .checked_add(tender.amount_minor)
+            .ok_or(LedgerError::AmountOverflow { index })?;
+        let account_id = tender_accounts
+            .get(&method)
+            .filter(|account_id| !account_id.trim().is_empty())
+            .ok_or(LedgerError::MissingTenderAccount { method })?;
+        lines.push(JournalLine {
+            account_id: account_id.clone(),
+            currency: currency.to_owned(),
+            amount_minor: tender.amount_minor,
+            direction: EntryDirection::Debit,
+        });
+    }
+    if sale_total_minor <= 0 || tendered_minor != sale_total_minor {
+        return Err(LedgerError::SaleTotalMismatch {
+            expected: sale_total_minor,
+            tendered: tendered_minor,
+        });
+    }
+    lines.push(JournalLine {
+        account_id: revenue_account_id.to_owned(),
+        currency: currency.to_owned(),
+        amount_minor: sale_total_minor,
+        direction: EntryDirection::Credit,
+    });
+    let journal = Journal {
+        id: format!("sale:{sale_id}"),
+        tenant_id: tenant_id.to_owned(),
+        source_type: "sale".into(),
+        source_id: sale_id.to_owned(),
+        description: format!("Sale {sale_id}"),
+        lines,
+    };
+    journal.validate()?;
+    Ok(journal)
 }
 
 impl Journal {

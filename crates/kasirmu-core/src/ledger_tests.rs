@@ -57,6 +57,91 @@ fn account_validation_accepts_tenant_scoped_entry() {
 }
 
 #[test]
+fn sale_journal_uses_explicit_tender_accounts() {
+    let tenders = vec![
+        SaleTender {
+            method: "cash".into(),
+            amount_minor: 700,
+        },
+        SaleTender {
+            method: "card".into(),
+            amount_minor: 300,
+        },
+    ];
+    let accounts = std::collections::BTreeMap::from([
+        ("cash".into(), "cash-account".into()),
+        ("card".into(), "card-account".into()),
+    ]);
+
+    let journal = sale_journal(
+        "tenant-1",
+        "sale-1",
+        "IDR",
+        1_000,
+        &tenders,
+        "sales-account",
+        &accounts,
+    )
+    .unwrap();
+
+    assert_eq!(journal.id, "sale:sale-1");
+    assert_eq!(journal.source_type, "sale");
+    assert_eq!(journal.source_id, "sale-1");
+    assert_eq!(journal.lines.len(), 3);
+    assert_eq!(journal.lines[0].account_id, "cash-account");
+    assert_eq!(journal.lines[0].direction, EntryDirection::Debit);
+    assert_eq!(journal.lines[0].amount_minor, 700);
+    assert_eq!(journal.lines[1].account_id, "card-account");
+    assert_eq!(journal.lines[1].amount_minor, 300);
+    assert_eq!(journal.lines[2].account_id, "sales-account");
+    assert_eq!(journal.lines[2].direction, EntryDirection::Credit);
+    assert_eq!(journal.lines[2].amount_minor, 1_000);
+    assert_eq!(journal.validate(), Ok(()));
+}
+
+#[test]
+fn sale_journal_rejects_missing_mapping_and_total_mismatch() {
+    let tenders = vec![SaleTender {
+        method: "cash".into(),
+        amount_minor: 1_000,
+    }];
+    let empty = std::collections::BTreeMap::new();
+    assert_eq!(
+        sale_journal(
+            "tenant-1",
+            "sale-1",
+            "IDR",
+            1_000,
+            &tenders,
+            "sales-account",
+            &empty,
+        )
+        .unwrap_err(),
+        LedgerError::MissingTenderAccount {
+            method: "cash".into()
+        }
+    );
+
+    let accounts = std::collections::BTreeMap::from([("cash".into(), "cash-account".into())]);
+    assert_eq!(
+        sale_journal(
+            "tenant-1",
+            "sale-1",
+            "IDR",
+            999,
+            &tenders,
+            "sales-account",
+            &accounts,
+        )
+        .unwrap_err(),
+        LedgerError::SaleTotalMismatch {
+            expected: 999,
+            tendered: 1_000
+        }
+    );
+}
+
+#[test]
 fn balanced_journal_is_valid() {
     let journal = journal(vec![
         line("cash", EntryDirection::Debit, 10_000),
