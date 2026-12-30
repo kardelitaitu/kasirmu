@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announce announces applied apps batch broadcast cannot changed claim crdt desktop device event identity kds lease noise passphrase peer psk received refused shop snapshot src status store table tablet tauri terminal toko transition v1 v2"
+   "keywords": "announce announces applied apps broadcast cannot changed claim crdt desktop device event identity kds lease mobile noise passphrase peer psk refused setup shop snapshot src status store table tablet tauri terminal toko transition v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -20800,7 +20800,7 @@
    "path": "docs/specs/_active/0046b-product-menu-images.md",
    "class": "in-flight",
    "title": "Spec 0046-bis — Product & Menu-Item Images (Optimized for Low-End Android)",
-   "lines": 423,
+   "lines": 427,
    "headings": [
     "Spec 0046-bis — Product & Menu-Item Images (Optimized for Low-End Android)",
     "1. Goal",
@@ -20810,7 +20810,7 @@
     "5. Decision log",
     "6. Risks"
    ],
-   "keywords": "alternatives api bytes cache catalog cloud desktop grid hash image kasirmu never primary produk slot tablet v1 v2 volume",
+   "keywords": "api bytes cache catalog cloud desktop file grid hash image kasirmu never primary produk slot tablet v1 v2 volume",
    "audited": "2026-10-11"
   },
   {

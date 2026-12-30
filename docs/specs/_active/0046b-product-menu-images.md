@@ -206,9 +206,13 @@ mandates against it):
   budget rather than delete a referenced image the tablet already holds;
   the cycle-end eviction, after the present scan refreshed referenced
   recency, enforces the budget without that protection. If the present scan itself fails — opening
-  `images/` for any reason other than NotFound, or an entry error mid-scan — the whole cycle aborts
-  with a warning and retries next cycle, downloading and evicting nothing on partial proof of
-  presence; only NotFound counts as an empty cache. Offline-first holds: missing image degrades to the
+  `images/` for any reason other than NotFound, an entry error mid-scan, a referenced entry whose
+  file type cannot be read, or a referenced cached file that cannot be read (metadata/open/read
+  error other than NotFound) — the whole cycle aborts with a warning and retries next cycle,
+  downloading and evicting nothing on partial proof of presence; only NotFound counts as an empty
+  cache. Unreadable is not corrupt: such a file is left in place, never deleted as poisoned. Only a
+  file proven not to verify — absent, non-regular, out of the size cap, or failing hash/WebP
+  verification — is removed and re-downloaded. Offline-first holds: missing image degrades to the
   existing colored-initial tile. POS tiles only ever need slot 1; the
   manager downloads primary images first, alternatives opportunistically.
 
