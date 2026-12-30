@@ -1242,7 +1242,7 @@ pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:428`; `set_pg_sync_pas
 `set_lan_server_psk` (`platform/core/src/settings/typed.rs:923`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
-`crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
+`crates/kasirmu-core/tests/integration/credential_storage_form.rs:291` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
 is `platform/core/src/settings/typed.rs:789` <!-- dead-ref: ok: verified 2026-12-29; :789 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
 `platform/core/src/settings/typed.rs:934`, inside setters nobody invokes, while both

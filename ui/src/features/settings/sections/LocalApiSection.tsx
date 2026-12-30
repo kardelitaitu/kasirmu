@@ -499,6 +499,14 @@ export default function LocalApiSection() {
   );
 }
 
+function servedStoreName(
+  status: LocalApiStatusDto | null,
+  stores: LocationProfile[],
+): string | null {
+  if (!status) return null;
+  return stores.find((store) => store.id === status.storeId)?.name ?? null;
+}
+
 /** Render-ready derivations from the loaded status and form drafts. */
 function sectionDerived(args: {
   status: LocalApiStatusDto | null;
@@ -514,9 +522,7 @@ function sectionDerived(args: {
     selectedTokenPreset:
       tokenPreset === FULL_ACCESS ? undefined : localApiPresetByName(tokenPreset),
     mintDisabled: tokenPreset === FULL_ACCESS && !fullAccessAck,
-    servedStoreName: status
-      ? (stores.find((store) => store.id === status.storeId)?.name ?? null)
-      : null,
+    servedStoreName: servedStoreName(status, stores),
     // Non-null only for a verified running server, so JSX callbacks
     // never act on a stale snapshot.
     baseUrl: status?.running && !statusLoadError ? status.baseUrl : null,

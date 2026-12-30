@@ -715,7 +715,16 @@ fn insert_batch_on_conn(
             })
             .collect();
     }
-    let tx = match conn.unchecked_transaction() {
+    // IMMEDIATE, not DEFERRED: log_audit_in_tx reads the previous
+    // chain hash (and the rate-limit counter) before inserting, and
+    // the handler connection commits to this same file between
+    // requests. A deferred read-then-write that loses that race
+    // fails its upgrade with SQLITE_BUSY instead of waiting out the
+    // busy_timeout at BEGIN — a counted hole in the audit trail.
+    let tx = match rusqlite::Transaction::new_unchecked(
+        conn,
+        rusqlite::TransactionBehavior::Immediate,
+    ) {
         Ok(tx) => tx,
         Err(e) => return entries.iter().map(|_| Err(e.to_string())).collect(),
     };

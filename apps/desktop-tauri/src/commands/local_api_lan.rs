@@ -256,21 +256,33 @@ pub(crate) async fn restart_lan_for_served_change(state: &AppState) -> Result<()
 /// lands in `last_error` + the log; boot never blocks on LAN.
 /// `start_lan` itself emits `lan_start_failed` / `lan_enabled`.
 pub(crate) async fn boot_start_lan(state: &AppState, image_dir: PathBuf) {
-    let decision = {
-        let running = state.local_api_lan.lock().await.is_some();
-        let db = state.db.lock().await;
-        let settings = match read_lan_settings(&db) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(error = %e, "LAN auto-start: cannot read LAN settings");
-                set_last_error(state, Some(e)).await;
-                return;
-            }
-        };
-        let (_, access) = lan_doors::current_tier(&db);
-        let loopback_port = local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT);
-        lan_doors::boot_decision(&settings, access, running, loopback_port)
+    if let Some(decision) = boot_decision_for(state).await {
+        apply_boot_decision(state, image_dir, decision).await;
+    }
+}
+
+async fn boot_decision_for(state: &AppState) -> Option<LanBootDecision> {
+    let running = state.local_api_lan.lock().await.is_some();
+    let db = state.db.lock().await;
+    let settings = match read_lan_settings(&db) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "LAN auto-start: cannot read LAN settings");
+            set_last_error(state, Some(e)).await;
+            return None;
+        }
     };
+    let (_, access) = lan_doors::current_tier(&db);
+    let loopback_port = local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT);
+    Some(lan_doors::boot_decision(
+        &settings,
+        access,
+        running,
+        loopback_port,
+    ))
+}
+
+async fn apply_boot_decision(state: &AppState, image_dir: PathBuf, decision: LanBootDecision) {
     match decision {
         LanBootDecision::SkipDisabled | LanBootDecision::SkipRunning => {}
         LanBootDecision::RefuseTier(msg) | LanBootDecision::RefuseConfig(msg) => {
@@ -358,11 +370,57 @@ async fn update_config_door(
     // point — neither toggle implies the other (D8).
     let discovery = discovery.unwrap_or(previous.discovery_enabled);
     let toggled = discovery != previous.discovery_enabled;
+    let plan = LanSavePlan {
+        bind_ref: bind.as_deref(),
+        port,
+        discovery,
+        toggled,
+    };
+    let (config, same_as_running) =
+        validate_lan_save_plan(enabled, &plan, running, loopback_port, access)?;
+    if !enabled {
+        // Persist intent first, then stop: a crash between leaves
+        // boot honouring "off" (loopback disable precedent).
+        persist_lan(
+            state,
+            false,
+            plan.bind_ref,
+            plan.port,
+            plan.discovery,
+            plan.toggled,
+        )
+        .await?;
+        let was_on = previous.enabled || running.is_some();
+        stop_lan(state, was_on).await;
+        set_last_error(state, None).await;
+        return build_status(state).await;
+    }
+    // INVARIANT: an enabled save yields Some(config) on both arms
+    // (validate_lan_save returns None only when disabled).
+    let config = config.expect("enabled save validated a config");
+    apply_enabled_lan_save(state, image_dir, config, running, same_as_running, &plan).await?;
+    build_status(state).await
+}
 
+struct LanSavePlan<'a> {
+    bind_ref: Option<&'a str>,
+    port: u16,
+    discovery: bool,
+    toggled: bool,
+}
+
+fn validate_lan_save_plan(
+    enabled: bool,
+    plan: &LanSavePlan<'_>,
+    running: Option<LanConfig>,
+    loopback_port: u16,
+    access: LanTierAccess,
+) -> Result<(Option<LanConfig>, bool), AppError> {
+    let bind_ref = plan.bind_ref;
+    let port = plan.port;
     // Validate BEFORE persist/start; a refusal changes nothing.
     // Enabling onto the exact config already running shape-checks
     // only — a bind test would collide with our own listener.
-    let bind_ref = bind.as_deref();
     let same_as_running = enabled
         && running.is_some_and(|r| {
             bind_ref.is_some_and(|b| b.trim() == r.bind.to_string()) && port == r.port
@@ -387,28 +445,32 @@ async fn update_config_door(
     } else {
         validate_lan_save(enabled, bind_ref, port, loopback_port).map_err(AppError::Invalid)?
     };
-    if !enabled {
-        // Persist intent first, then stop: a crash between leaves
-        // boot honouring "off" (loopback disable precedent).
-        persist_lan(state, false, bind_ref, port, discovery, toggled).await?;
-        let was_on = previous.enabled || running.is_some();
-        stop_lan(state, was_on).await;
-        set_last_error(state, None).await;
-        return build_status(state).await;
-    }
+    Ok((config, same_as_running))
+}
 
-    // INVARIANT: the disabled save returned above, and an enabled
-    // save yields Some(config) on both arms (same-as-running wraps
-    // the validated config; validate_lan_save returns None only
-    // when disabled, and Err when enabling without a bind).
-    let config = config.expect("enabled save validated a config");
+async fn apply_enabled_lan_save(
+    state: &AppState,
+    image_dir: PathBuf,
+    config: LanConfig,
+    running: Option<LanConfig>,
+    same_as_running: bool,
+    plan: &LanSavePlan<'_>,
+) -> Result<(), AppError> {
     if same_as_running {
-        persist_lan(state, true, bind_ref, port, discovery, toggled).await?;
+        persist_lan(
+            state,
+            true,
+            plan.bind_ref,
+            plan.port,
+            plan.discovery,
+            plan.toggled,
+        )
+        .await?;
         if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
-            handle.set_discovery_enabled(discovery);
+            handle.set_discovery_enabled(plan.discovery);
         }
         set_last_error(state, None).await;
-        return build_status(state).await;
+        return Ok(());
     }
 
     match running {
@@ -416,11 +478,22 @@ async fn update_config_door(
             // Start before persist (loopback enable precedent): a
             // failed start persists nothing, so boot never inherits
             // an enabled config that has never bound.
-            if let Err(e) = start_lan_and_store(state, image_dir, config, Some(discovery)).await {
+            if let Err(e) =
+                start_lan_and_store(state, image_dir, config, Some(plan.discovery)).await
+            {
                 set_last_error(state, Some(e.to_string())).await;
                 return Err(e);
             }
-            if let Err(e) = persist_lan(state, true, bind_ref, port, discovery, toggled).await {
+            if let Err(e) = persist_lan(
+                state,
+                true,
+                plan.bind_ref,
+                plan.port,
+                plan.discovery,
+                plan.toggled,
+            )
+            .await
+            {
                 stop_lan(state, false).await;
                 return Err(e);
             }
@@ -431,10 +504,18 @@ async fn update_config_door(
             // back to the old config/handle and surfaces the
             // ORIGINAL error; settings never moved.
             stop_lan(state, false).await;
-            match start_lan_and_store(state, image_dir.clone(), config, Some(discovery)).await {
+            match start_lan_and_store(state, image_dir.clone(), config, Some(plan.discovery)).await
+            {
                 Ok(()) => {
-                    if let Err(e) =
-                        persist_lan(state, true, bind_ref, port, discovery, toggled).await
+                    if let Err(e) = persist_lan(
+                        state,
+                        true,
+                        plan.bind_ref,
+                        plan.port,
+                        plan.discovery,
+                        plan.toggled,
+                    )
+                    .await
                     {
                         // New listener up, settings stale: roll
                         // back to the persisted config's listener.
@@ -461,7 +542,7 @@ async fn update_config_door(
             }
         }
     }
-    build_status(state).await
+    Ok(())
 }
 
 /// Door body of `local_api_lan_rotate_identity_scoped`.

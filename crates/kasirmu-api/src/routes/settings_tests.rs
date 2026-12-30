@@ -332,7 +332,7 @@ async fn null_deletes_scoped_override() {
 
 // ── SMTP keep-on-blank merge (the third door) ─────────────────
 //
-// spec/paths.rs:294 promises "A field that is ABSENT is left untouched".
+// spec/paths.rs:409 promises "A field that is ABSENT is left untouched".
 // That holds per TOP-LEVEL field and did NOT hold per SMTP SUB-field: the
 // handler serialized the whole SmtpConfig and wrote it through
 // Store::set_setting, and SmtpConfig has no serde defaults while

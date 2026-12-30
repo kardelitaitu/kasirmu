@@ -37,6 +37,22 @@ type LanSavePlan = { bind: string | null; port: number } | { errorKey: string };
  * a cleared field clears it. The suggested bind is never silently
  * adopted (D2): enabling with no chosen bind is refused here.
  */
+function resolveLanBindPort(args: {
+  status: LocalApiLanStatusDto;
+  bindDraft: string;
+  portDraft: string;
+  discoveryEnabled: boolean | null;
+}): { bind: string; port: number } {
+  if (args.discoveryEnabled !== null) {
+    return { bind: args.status.bind ?? '', port: args.status.port };
+  }
+  return { bind: args.bindDraft.trim(), port: Number(args.portDraft.trim()) };
+}
+
+function isValidLanPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1024 && port <= 65535;
+}
+
 function planLanSave(args: {
   status: LocalApiLanStatusDto;
   bindDraft: string;
@@ -45,12 +61,9 @@ function planLanSave(args: {
   preserveBind: boolean;
   discoveryEnabled: boolean | null;
 }): LanSavePlan {
-  const { status, enabled, preserveBind, discoveryEnabled } = args;
-  const bind =
-    discoveryEnabled !== null ? (status.bind ?? '') : args.bindDraft.trim();
-  const port =
-    discoveryEnabled !== null ? status.port : Number(args.portDraft.trim());
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+  const { status, enabled, preserveBind } = args;
+  const { bind, port } = resolveLanBindPort(args);
+  if (!isValidLanPort(port)) {
     return { errorKey: 'settings-local-api-port-invalid' };
   }
   if (enabled && !bind && !(preserveBind && status.bind)) {

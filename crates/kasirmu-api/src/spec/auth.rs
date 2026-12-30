@@ -113,7 +113,23 @@ fn scoped_security(mount: MountSurface) -> Value {
 /// Classify one operation, or `None` when neither map nor census
 /// covers it (the caller panics: undocumented auth is drift).
 fn classify(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotation> {
-    let local = mount == MountSurface::Loopback;
+    // `Some(None)` from a map helper means the operation IS in that
+    // map but unreachable/unclassified on this mount: it must not
+    // fall through to the next census.
+    if let Some(result) = classify_scoped_read(method, path, mount) {
+        return result;
+    }
+    if let Some(result) = classify_write(method, path, mount) {
+        return result;
+    }
+    classify_non_map(method, path, mount)
+}
+
+fn classify_scoped_read(
+    method: &str,
+    path: &str,
+    mount: MountSurface,
+) -> Option<Option<AuthAnnotation>> {
     let lan = mount == MountSurface::Lan;
     // Scoped reads, straight from the read gate's map.
     if let Some(entry) = READ_KEY_MAP
@@ -127,21 +143,27 @@ fn classify(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotat
         if lan && path == "/api/v1/topology/revisions/pull" {
             // Gated on `topology:write`, which no key may hold:
             // unreachable on LAN, subtracted from lan_spec.
-            return None;
+            return Some(None);
         }
         let security = if path == "/api/v1/topology/revisions/pull" {
             json!([{ "bearerAuth": [] }])
         } else {
             scoped_security(mount)
         };
-        return Some(AuthAnnotation {
+        return Some(Some(AuthAnnotation {
             class: "scoped-read",
             permissions: vec![entry.key],
             admin_key: false,
             legacy: !lan,
             security,
-        });
+        }));
     }
+    None
+}
+
+fn classify_write(method: &str, path: &str, mount: MountSurface) -> Option<Option<AuthAnnotation>> {
+    let local = mount == MountSurface::Loopback;
+    let lan = mount == MountSurface::Lan;
     // Mutating operations, straight from the write census.
     if let Some(entry) = WRITE_KEY_MAP
         .iter()
@@ -182,7 +204,7 @@ fn classify(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotat
             // `kasir_` key carries.
             // A key carries no terminal identity and terminal
             // JWTs are refused at LAN auth: unreachable there.
-            WriteClass::TerminalChannel if lan => return None,
+            WriteClass::TerminalChannel if lan => return Some(None),
             WriteClass::TerminalChannel => AuthAnnotation {
                 class: "terminal-channel",
                 permissions: Vec::new(),
@@ -194,7 +216,7 @@ fn classify(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotat
             // contract entirely (admin router and mint absent by
             // construction; the protected remainder refuses every
             // key at the gate).
-            WriteClass::AdminOnly if lan => return None,
+            WriteClass::AdminOnly if lan => return Some(None),
             WriteClass::AdminOnly if (method, path) == ("POST", "/api/v1/tokens") => {
                 AuthAnnotation {
                     class: "public-mint",
@@ -245,10 +267,15 @@ fn classify(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotat
             // An AdminOnly operation in none of the factor censuses:
             // unclassified, so the caller fails loudly instead of
             // guessing its handler behaviour.
-            WriteClass::AdminOnly => return None,
+            WriteClass::AdminOnly => return Some(None),
         };
-        return Some(annotation);
+        return Some(Some(annotation));
     }
+    None
+}
+
+fn classify_non_map(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotation> {
+    let lan = mount == MountSurface::Lan;
     // Non-map census: the public surface and the admin-router read.
     match (method, path) {
         ("GET", "/api/openapi.json") if lan => Some(AuthAnnotation {

@@ -4372,8 +4372,11 @@ async fn pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_option
         );
     }
     assert_eq!(
-        bare["price_updated_at"], "",
-        "a null price_updated_at reads as SQLite's empty-string spelling"
+        bare["price_updated_at"],
+        serde_json::Value::Null,
+        "a null price_updated_at stays null: the shared snapshot-stamp seat \
+         serves unstamped as null on both backends (SQLite's blank spelling \
+         normalizes to the same null), never as an empty-string stamp"
     );
 
     // SYNC-10 on Postgres: an undecodable row fails the whole pull.
@@ -5140,8 +5143,10 @@ async fn sqlite_push_refuses_settings_item_with_unbelieved_envelope_stamp() {
 }
 
 /// Snapshot stamps bound at the producer: an offset spelling is
-/// served canonical, a garbage/far-future cloud row fails the
-/// snapshot instead of poisoning every recovering branch.
+/// served canonical, the blank legacy "unstamped" spelling is
+/// served as null (the same value a Postgres NULL yields), and a
+/// garbage/far-future cloud row fails the snapshot instead of
+/// poisoning every recovering branch.
 #[tokio::test]
 async fn sqlite_snapshot_bounds_and_canonicalizes_row_stamps() {
     let conn = fresh_db();
@@ -5163,6 +5168,28 @@ async fn sqlite_snapshot_bounds_and_canonicalizes_row_stamps() {
     assert_eq!(products[0]["created_at"], "2026-01-01T00:00:00.000Z");
     assert_eq!(products[0]["updated_at"], "2026-01-02T00:00:00.000Z");
     assert_eq!(products[0]["price_updated_at"], "2026-01-02T00:00:00.000Z");
+
+    // Blank is SQLite's legacy "unstamped" spelling
+    // (`price_updated_at TEXT DEFAULT ''`): it is served as null, the
+    // same value a Postgres NULL yields at the shared snapshot-stamp
+    // seat, never as an empty-string stamp. Twin of the bare-product
+    // assertion in
+    // `pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_optionals`.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "UPDATE products SET price_updated_at = '' WHERE id = 'p1'",
+                [],
+            )
+            .unwrap();
+    }
+    let (products, ..) = store.snapshot_all("tenant-snap").await.unwrap();
+    assert_eq!(
+        products[0]["price_updated_at"],
+        serde_json::Value::Null,
+        "a blank price_updated_at is served as null, matching Postgres"
+    );
 
     {
         let guard = conn.lock().await;

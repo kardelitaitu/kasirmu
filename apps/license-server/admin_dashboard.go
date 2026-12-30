@@ -151,6 +151,18 @@ func adminAuth(app core.App, e *core.RequestEvent) bool {
 
 // handleAdminListTenants returns a paginated tenant list with summary
 // counts. Supports ?page=, ?perPage=, and ?search= query params.
+// refusePausedOrRevoked is the shared 409 contract for admin writes
+// that must not silently unpause or resurrect a subscription.
+func refusePausedOrRevoked(e *core.RequestEvent, sub *core.Record, action string) (error, bool) {
+	switch sub.GetString("status") {
+	case "paused":
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before " + action}), true
+	case "revoked":
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"}), true
+	}
+	return nil, false
+}
+
 func handleAdminListTenants(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
@@ -368,11 +380,8 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 		// a revoked subscription. Unpausing is resume; revival is
 		// grant-subscription, which also flips the tenant and
 		// clears device revocations.
-		switch sub.GetString("status") {
-		case "paused":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before renewing"})
-		case "revoked":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"})
+		if handledErr, handled := refusePausedOrRevoked(e, sub, "renewing"); handled {
+			return handledErr
 		}
 
 		newExpiry, handled, err := renewExpiry(e, req, sub)
@@ -585,11 +594,8 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		// resume; revival is grant-subscription, which also flips
 		// the tenant and clears device revocations. Same 409
 		// contract as handleAdminRenew.
-		switch sub.GetString("status") {
-		case "paused":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before changing tier"})
-		case "revoked":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"})
+		if handledErr, handled := refusePausedOrRevoked(e, sub, "changing tier"); handled {
+			return handledErr
 		}
 
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
