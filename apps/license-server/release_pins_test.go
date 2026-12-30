@@ -9,9 +9,16 @@ package main
 // pure-function test cannot see.
 
 import (
+	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
 )
 
 // aPin is a syntactically valid fingerprint (64 hex). Its value is arbitrary:
@@ -216,4 +223,95 @@ func splitEvery(s string, n int) []string {
 		out = append(out, s[i:end])
 	}
 	return out
+}
+
+// releasePinLookupFaultApp returns a chosen error, with a nil record,
+// from the release-channel first-row lookup. That nil-plus-error shape
+// is the only one PocketBase itself produces: FindFirstRecordByFilter
+// returns (nil, sql.ErrNoRows) for an absent channel and (nil, err)
+// for a genuine query failure — never a record alongside an error.
+type releasePinLookupFaultApp struct {
+	core.App
+	err error
+}
+
+func (a *releasePinLookupFaultApp) FindFirstRecordByFilter(
+	collectionModelOrIdentifier any, filter string, params ...dbx.Params,
+) (*core.Record, error) {
+	if name, ok := collectionModelOrIdentifier.(string); ok && name == releaseChannelsCollection {
+		return nil, a.err
+	}
+	return a.App.FindFirstRecordByFilter(collectionModelOrIdentifier, filter, params...)
+}
+
+func releasePinEvent(app core.App, method, body string) (*core.RequestEvent, *httptest.ResponseRecorder) {
+	req := httptest.NewRequest(method, "/api/v1/admin/release-channels/android/pins",
+		strings.NewReader(body))
+	req.Header.Set("Authorization", lifecycleAdminKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.SetPathValue("channel", "android")
+	rec := httptest.NewRecorder()
+	e := &core.RequestEvent{App: app}
+	e.Request = req
+	e.Response = rec
+	return e, rec
+}
+
+// A genuine lookup failure must not read as "channel absent": the GET
+// would report a pinned channel as unpinned, and the POST would create
+// a second row for the channel instead of rotating the stored set, so
+// later reads could return either row's pins. Only sql.ErrNoRows means
+// absent.
+func TestReleasePins_LookupFailureIsNotAnAbsentChannel(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	seed := doJSON(mux, http.MethodPost, "/api/v1/admin/release-channels/android/pins",
+		lifecycleAdminKey, `{"pins":["`+aPin+`"],"note":"initial pin"}`)
+	if seed.Code != http.StatusOK {
+		t.Fatalf("seed pins: %d %s", seed.Code, seed.Body.String())
+	}
+
+	fault := &releasePinLookupFaultApp{App: app, err: errors.New("database unavailable")}
+	if rec, err := loadReleaseChannel(fault, "android"); err == nil || rec != nil {
+		t.Errorf("loadReleaseChannel on query failure = (%v, %v), want (nil, error)", rec, err)
+	}
+
+	e, rec := releasePinEvent(fault, http.MethodGet, "")
+	_ = handleAdminGetReleasePins(fault)(e)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("GET with lookup failure: got %d, want 500 (not unpinned): %s",
+			rec.Code, rec.Body.String())
+	}
+
+	e, rec = releasePinEvent(fault, http.MethodPost,
+		`{"pins":["`+anotherPin+`"],"note":"rotation"}`)
+	_ = handleAdminSetReleasePins(fault)(e)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("POST with lookup failure: got %d, want 500 (no duplicate row): %s",
+			rec.Code, rec.Body.String())
+	}
+
+	rows, err := app.FindRecordsByFilter(releaseChannelsCollection,
+		"channel = {:channel}", "", 0, 0, dbx.Params{"channel": "android"})
+	if err != nil {
+		t.Fatalf("count channel rows: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("channel rows = %d, want exactly 1 (lookup failure must not create a duplicate)", len(rows))
+	}
+	if pins := acceptedPinsFromRecord(rows[0]); len(pins) != 1 || pins[0] != aPin {
+		t.Errorf("stored pins = %v, want unchanged [%s]", pins, aPin)
+	}
+
+	// Absence still reads as absence, bare or wrapped: a channel nobody
+	// has pinned is a valid state, not a 500.
+	if rec, err := loadReleaseChannel(app, "ios"); rec != nil || err != nil {
+		t.Errorf("absent channel = (%v, %v), want (nil, nil)", rec, err)
+	}
+	noRows := &releasePinLookupFaultApp{App: app, err: fmt.Errorf("query: %w", sql.ErrNoRows)}
+	if rec, err := loadReleaseChannel(noRows, "android"); rec != nil || err != nil {
+		t.Errorf("wrapped ErrNoRows = (%v, %v), want (nil, nil)", rec, err)
+	}
 }

@@ -28,7 +28,9 @@ package main
 //   nobody has pinned.
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -92,10 +94,14 @@ func loadReleaseChannel(app core.App, channel string) (*core.Record, error) {
 	rec, err := app.FindFirstRecordByFilter(releaseChannelsCollection,
 		"channel = {:channel}", map[string]any{"channel": channel})
 	if err != nil {
-		// Found no record: PocketBase surfaces this as an error with a nil
-		// record, so distinguish "absent" from a genuine query failure by
-		// checking the record rather than the error alone.
-		if rec == nil {
+		// Only sql.ErrNoRows means "absent". PocketBase returns a nil
+		// record alongside EVERY error, so keying absence off the nil
+		// record swallowed genuine query failures as an unpinned
+		// channel: the admin GET reported pinned=false for a pinned
+		// channel, and the write path went on to create a duplicate
+		// channel row (refused only by the unique index, with a
+		// misleading save error) instead of refusing the rotation.
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
