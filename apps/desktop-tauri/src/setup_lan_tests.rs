@@ -1722,3 +1722,125 @@ fn the_live_queue_and_lease_projections_answer_from_an_unpoisoned_guard() {
         "no lease held means an empty list, readable as genuinely empty"
     );
 }
+
+#[test]
+fn concurrent_first_use_mints_one_lan_identity_for_every_caller() {
+    // Two first-use callers on separate connections (a second process
+    // starting against the same store DB) must not each mint an
+    // identity: the loser's sealed material is overwritten in
+    // settings, so it presents a pinnable-looking salt/device key
+    // this session that silently changes on the next start -- the
+    // exact failure the unpersistable-material arm refuses. The
+    // loopback path is worse: a passphrase/material pair minted
+    // under different winners leaves material sealed under a
+    // passphrase that no longer exists, refusing LAN peers on every
+    // later start. Every caller must return the one persisted
+    // identity, and a reload must present that same identity.
+    // Repeated rounds: the race window is the read-to-write gap, so
+    // one round can serialise by luck.
+    let dir = kasirmu_test_support::tempdir_with_prefix("kasirmu_desktop_lan_race_");
+    let path = dir.path().join("identity.db");
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+    }
+    let race = |load: fn(&rusqlite::Connection) -> Option<kasirmu_lan::PskV2Config>| {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let conn = rusqlite::Connection::open(&path).unwrap();
+                    // Match production: state/db_open gives 5 s.
+                    conn.busy_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    barrier.wait();
+                    load(&conn).map(|config| config.salt_hex())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap().expect("identity minted or adopted"))
+            .collect::<Vec<String>>()
+    };
+    for round in 0..10 {
+        let salts = race(|conn| load_or_create_psk_v2(conn, "operator-passphrase"));
+        assert!(
+            salts.windows(2).all(|w| w[0] == w[1]),
+            "round {round}: concurrent first use minted divergent identities: {salts:?}"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            load_or_create_psk_v2(&conn, "operator-passphrase")
+                .expect("persisted identity reloads")
+                .salt_hex(),
+            salts[0],
+            "round {round}: the identity every caller presented must be the persisted one"
+        );
+        kasirmu_core::Settings::remove(&conn, NOISE_V2_SETTING).unwrap();
+    }
+    for round in 0..6 {
+        let salts = race(load_or_create_loopback_psk_v2);
+        assert!(
+            salts.windows(2).all(|w| w[0] == w[1]),
+            "loopback round {round}: concurrent first use minted divergent identities: {salts:?}"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            load_or_create_loopback_psk_v2(&conn)
+                .expect("persisted loopback identity reloads")
+                .salt_hex(),
+            salts[0],
+            "loopback round {round}: presented identity must be the persisted one"
+        );
+        kasirmu_core::Settings::remove(&conn, LOOPBACK_PSK_SETTING).unwrap();
+        kasirmu_core::Settings::remove(&conn, LOOPBACK_NOISE_V2_SETTING).unwrap();
+    }
+}
+
+#[test]
+fn create_sealed_setting_adopts_a_winner_without_rewriting_it() {
+    // The losing first-use caller re-reads under the write lock and
+    // must present the winner's identity, not mint over it.
+    let db = kasirmu_core::migrations::fresh_db();
+    let sealed = kasirmu_core::crypto::encrypt_lan_psk("winner-passphrase").unwrap();
+    kasirmu_core::Settings::set(&db, LOOPBACK_PSK_SETTING, &sealed).unwrap();
+    let (passphrase, minted) = create_sealed_setting(
+        &db,
+        LOOPBACK_PSK_SETTING,
+        decode_loopback_passphrase,
+        || panic!("adopting a winner must not mint"),
+    )
+    .expect("winner adopted");
+    assert_eq!(passphrase, "winner-passphrase");
+    assert!(!minted);
+    assert_eq!(
+        setting(&db, LOOPBACK_PSK_SETTING).as_deref(),
+        Some(sealed.as_str()),
+        "adopting the winner must not rewrite the sealed row"
+    );
+}
+
+#[test]
+fn create_sealed_setting_refuses_to_overwrite_a_corrupt_winner() {
+    // A non-blank row that appeared after the first read may be
+    // recoverable material: refuse, never overwrite it with a fresh
+    // identity that breaks every paired peer.
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&db, LOOPBACK_PSK_SETTING, "not-a-sealed-blob").unwrap();
+    assert!(
+        create_sealed_setting(
+            &db,
+            LOOPBACK_PSK_SETTING,
+            decode_loopback_passphrase,
+            || { panic!("a corrupt winner must not be minted over") }
+        )
+        .is_none()
+    );
+    assert_eq!(
+        setting(&db, LOOPBACK_PSK_SETTING).as_deref(),
+        Some("not-a-sealed-blob")
+    );
+}
