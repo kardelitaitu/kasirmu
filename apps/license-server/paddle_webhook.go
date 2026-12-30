@@ -1345,6 +1345,21 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 // the tenant lock. It returns the minted key when a receipt email is
 // due (subscription.created for an active subscription), else "".
 func paddleProvisionLocked(app core.App, sub *paddleSubscription, tenant *core.Record, tier, bundle, status, startsAt, expiresAt string, sendReceipt bool) (string, error) {
+	receiptKey, bundle, err := paddleMintOrRefreshKey(app, sub, tier, bundle, status, expiresAt, sendReceipt)
+	if err != nil {
+		return "", err
+	}
+	if err := paddleUpsertSubscription(app, sub, tenant, tier, bundle, status, startsAt, expiresAt); err != nil {
+		return receiptKey, err
+	}
+	return receiptKey, nil
+}
+
+// paddleMintOrRefreshKey is paddleProvisionLocked's key phase: mint a
+// fresh license key for a new subscription, or refresh tier/expiry on
+// the existing one. It returns the receipt key ("" unless a receipt
+// email is due) and the bundle after the persisted-bundle fallback.
+func paddleMintOrRefreshKey(app core.App, sub *paddleSubscription, tier, bundle, status, expiresAt string, sendReceipt bool) (string, string, error) {
 	receiptKey := ""
 
 	// ── Mint or refresh the license key ───────────────────────
@@ -1354,11 +1369,11 @@ func paddleProvisionLocked(app core.App, sub *paddleSubscription, tenant *core.R
 	if err != nil {
 		keyColl, collErr := app.FindCollectionByNameOrId("license_keys")
 		if collErr != nil {
-			return "", fmt.Errorf("license_keys collection not found: %w", collErr)
+			return "", bundle, fmt.Errorf("license_keys collection not found: %w", collErr)
 		}
 		key, genErr := generateLicenseKey(tier)
 		if genErr != nil {
-			return "", fmt.Errorf("failed to generate license key: %w", genErr)
+			return "", bundle, fmt.Errorf("failed to generate license key: %w", genErr)
 		}
 		keyRecord = core.NewRecord(keyColl)
 		keyRecord.Set("key", key)
@@ -1375,7 +1390,7 @@ func paddleProvisionLocked(app core.App, sub *paddleSubscription, tenant *core.R
 		keyRecord.Set("paddle_sub_id", sub.ID)
 		keyRecord.Set("payment_provider", "paddle")
 		if saveErr := app.Save(keyRecord); saveErr != nil {
-			return "", fmt.Errorf("failed to save license key for subscription %s: %w", sub.ID, saveErr)
+			return "", bundle, fmt.Errorf("failed to save license key for subscription %s: %w", sub.ID, saveErr)
 		}
 		log.Printf("paddle webhook: minted key %q (tier=%s, bundle=%s) for subscription %s", maskLicenseKey(key), tier, bundle, sub.ID)
 		if sendReceipt && status == "active" {
@@ -1391,7 +1406,7 @@ func paddleProvisionLocked(app core.App, sub *paddleSubscription, tenant *core.R
 		// charged price it wins (plan change).
 		freshKey, unlockKey, lockErr := lockWebhookLicenseKey(app, keyRecord)
 		if lockErr != nil {
-			return "", fmt.Errorf("failed to refresh license key for subscription %s: %w", sub.ID, lockErr)
+			return "", bundle, fmt.Errorf("failed to refresh license key for subscription %s: %w", sub.ID, lockErr)
 		}
 		if bundle == "" {
 			bundle = freshKey.GetString("bundle_id")
@@ -1401,10 +1416,15 @@ func paddleProvisionLocked(app core.App, sub *paddleSubscription, tenant *core.R
 		saveErr := app.Save(freshKey)
 		unlockKey()
 		if saveErr != nil {
-			return "", fmt.Errorf("failed to refresh license key for subscription %s: %w", sub.ID, saveErr)
+			return "", bundle, fmt.Errorf("failed to refresh license key for subscription %s: %w", sub.ID, saveErr)
 		}
 	}
+	return receiptKey, bundle, nil
+}
 
+// paddleUpsertSubscription is paddleProvisionLocked's subscription
+// phase: sign the payload and upsert the subscriptions record.
+func paddleUpsertSubscription(app core.App, sub *paddleSubscription, tenant *core.Record, tier, bundle, status, startsAt, expiresAt string) error {
 	// ── Upsert the RSA-signed subscription ────────────────────
 	// The signed payload carries the bundle-widened allowed types, so the
 	// POS trusts the same payload shape regardless of how the bundle got
@@ -1432,14 +1452,14 @@ func paddleProvisionLocked(app core.App, sub *paddleSubscription, tenant *core.R
 	payload.Features = featureGrantsForTenant(app, tenant.Id)
 	payloadStr, signature, err := signSubscription(payload)
 	if err != nil {
-		return receiptKey, fmt.Errorf("failed to sign subscription: %w", err)
+		return fmt.Errorf("failed to sign subscription: %w", err)
 	}
 
 	subRecord, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", sub.ID)
 	if err != nil {
 		subColl, collErr := app.FindCollectionByNameOrId("subscriptions")
 		if collErr != nil {
-			return receiptKey, fmt.Errorf("subscriptions collection not found: %w", collErr)
+			return fmt.Errorf("subscriptions collection not found: %w", collErr)
 		}
 		subRecord = core.NewRecord(subColl)
 		subRecord.Set("paddle_sub_id", sub.ID)
@@ -1463,10 +1483,10 @@ func paddleProvisionLocked(app core.App, sub *paddleSubscription, tenant *core.R
 	subRecord.Set("signed_payload", payloadStr)
 	subRecord.Set("signature", signature)
 	if saveErr := app.Save(subRecord); saveErr != nil {
-		return receiptKey, fmt.Errorf("failed to save subscription %s: %w", sub.ID, saveErr)
+		return fmt.Errorf("failed to save subscription %s: %w", sub.ID, saveErr)
 	}
 	log.Printf("paddle webhook: provisioned subscription %s (tier=%s, tenant=%s)", sub.ID, tier, tenant.Id)
-	return receiptKey, nil
+	return nil
 }
 
 // mustParseTime parses an RFC 3339 timestamp, falling back to now (the
