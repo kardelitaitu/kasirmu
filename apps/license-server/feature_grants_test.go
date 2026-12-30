@@ -690,3 +690,57 @@ func TestFeatureGrants_RefusesUnknownSubscriptionStatus(t *testing.T) {
 		})
 	}
 }
+
+// TestFeatureGrantsForTenant_GraceAndPausedSubsStillGraft: the graft
+// lookup filtered status='active' only, but the re-sign sites that call
+// it run while the subscription being re-signed is NOT active in the
+// DB: admin renew reactivates a grace_period row in memory and grafts
+// before Save, and resume grafts while the row is still paused. Both
+// silently dropped the admin's grants from the freshly signed payload
+// -- including withhold (false) instructions, re-enabling a feature an
+// admin deliberately turned off until some later re-sign. Grace and
+// paused are live states of the current subscription, so their grants
+// must graft; a revoked subscription's grants must not resurrect.
+func TestFeatureGrantsForTenant_GraceAndPausedSubsStillGraft(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{"grace_period", "grace_period", true},
+		{"paused", "paused", true},
+		{"revoked", "revoked", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, _ := dashboardMux(t)
+			defer app.Cleanup()
+			subID := grantSubID(t, app, "fg-graft-"+tc.name+"@test.com")
+			sub, err := app.FindRecordById("subscriptions", subID)
+			if err != nil {
+				t.Fatalf("find sub: %v", err)
+			}
+			sub.Set("feature_grants", map[string]any{
+				"supports_analytics":  true,
+				"supports_cloud_sync": false,
+			})
+			sub.Set("status", tc.status)
+			if err := app.Save(sub); err != nil {
+				t.Fatalf("save %s sub: %v", tc.status, err)
+			}
+
+			got := featureGrantsForTenant(app, sub.GetString("tenant_id"))
+			if !tc.want {
+				if got != nil {
+					t.Errorf("%s sub: grants = %v, want nil (no resurrection)", tc.status, got)
+				}
+				return
+			}
+			if len(got) != 2 || !got["supports_analytics"] {
+				t.Errorf("%s sub: grants = %v, want analytics grant carried", tc.status, got)
+			}
+			if v, ok := got["supports_cloud_sync"]; !ok || v {
+				t.Errorf("%s sub: cloud_sync = %v (present %v), want explicit withhold carried", tc.status, v, ok)
+			}
+		})
+	}
+}
