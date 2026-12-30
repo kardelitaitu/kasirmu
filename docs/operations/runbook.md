@@ -1568,7 +1568,7 @@ through a normal business day **and** a fresh `<db>.backup.db` exists from the n
 archive it off-machine rather than deleting it.
 
 **If it failed**, the app refuses to boot — a migration error propagates out of
-`AppState::new` (at `apps/desktop-tauri/src/state.rs:517`). Do **not** re-run the upgrade and
+`AppState::new` (impl at `apps/desktop-tauri/src/state.rs:481`). Do **not** re-run the upgrade and
 do not keep re-opening the app. Quit it, then restore:
 
 ```bash
