@@ -50,7 +50,10 @@ pub(crate) fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
     if !clean_field("sale_id") {
         return RawLanEvent::Other;
     }
-    if clean_field("course_id") && valid_items(obj.get("items"), false) {
+    if clean_field("course_id")
+        && valid_items(obj.get("items"), false)
+        && valid_course_optionals(obj)
+    {
         return RawLanEvent::CourseFired(value);
     }
     // `total_minor` is an `i64` of minor units on the producer: a
@@ -106,6 +109,23 @@ fn valid_items(value: Option<&serde_json::Value>, priced: bool) -> bool {
                 }
         })
     })
+}
+
+/// The producer's optional `CourseFired` fields, carried verbatim to
+/// the UI like the required ones: `store_id` is `None` (absent or
+/// explicit null, single-store/legacy) or a clean store identity,
+/// and `display_number` is `None` or a daily-counter number (>= 1).
+/// A present-but-malformed optional is a shape no producer emits.
+fn valid_course_optionals(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let store_ok = match obj.get("store_id") {
+        None => true,
+        Some(v) => v.is_null() || clean_identity(Some(v)),
+    };
+    let display_ok = match obj.get("display_number") {
+        None => true,
+        Some(v) => v.is_null() || v.as_i64().is_some_and(|n| n >= 1),
+    };
+    store_ok && display_ok
 }
 
 #[cfg(test)]
