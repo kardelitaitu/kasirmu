@@ -612,3 +612,55 @@ fn get_terminal_projects_secret_exactly_inactive_and_symbol_only() {
         "a symbol-only secret is credential material, kept verbatim"
     );
 }
+
+/// A stored value of the wrong SQLite type is tampered/restored
+/// material in every projected column, not just `is_active`: a REAL
+/// flag, or a BLOB where the writers land TEXT (name, device
+/// identity, secret, metadata, timestamps), must refuse outright
+/// naming the column, never be cast into a plausible terminal — a
+/// cast secret presents a garbled credential as the stored one, and
+/// a cast name/device identity attributes the secret to a register
+/// no writer produced. Same refusal shape as the text `is_active`
+/// pin above.
+#[test]
+fn get_terminal_refuses_mistyped_stored_columns() {
+    let conn = fresh();
+    // The boolean CHECK refuses planting is_active = 1.5; bypass it
+    // to prove the read door still refuses a tampered/restored row.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute_batch(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-real-flag', 'POS', 'dev-real', 'shared-secret', 1.5);
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-blob-name', x'504f53', 'dev-blob-name', 'shared-secret', 1);
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-blob-device', 'POS', x'6465762d31', 'shared-secret', 1);
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-blob-secret', 'POS', 'dev-blob-secret', x'733363726574', 1);
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, metadata)
+         VALUES ('t-blob-metadata', 'POS', 'dev-blob-meta', 'shared-secret', 1, x'7b7d');
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, created_at)
+         VALUES ('t-blob-created', 'POS', 'dev-blob-created', 'shared-secret', 1, x'32303236');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for (id, column) in [
+        ("t-real-flag", "is_active"),
+        ("t-blob-name", "name"),
+        ("t-blob-device", "device_id"),
+        ("t-blob-secret", "terminal_secret"),
+        ("t-blob-metadata", "metadata"),
+        ("t-blob-created", "created_at"),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Namespace(_) | TerminalError::Db(_))
+                && format!("{err}").contains(column),
+            "{id}: mistyped {column} must refuse naming the column, got {err:?}"
+        );
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+}
