@@ -34,6 +34,28 @@ fn journal(id: &str, source_id: &str) -> Journal {
 }
 
 #[test]
+fn post_journal_in_tx_commits_with_caller_transaction() {
+    let conn = connection();
+    let tx = conn.unchecked_transaction().unwrap();
+
+    post_journal_in_tx(&tx, &journal("journal-in-tx", "sale-in-tx")).unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
 fn lists_accounts_with_scope_order_and_lifecycle_fidelity() {
     let conn = connection();
     let parent = Account {
