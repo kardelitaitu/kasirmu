@@ -698,11 +698,17 @@ fn read_session_ttl_defaults_and_parses() {
     );
     kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "garbage").unwrap();
     assert_eq!(super::read_session_ttl_seconds(&conn), 86400, "unparseable");
+    // A padded value is reachable: session.ttl_seconds is not a typed
+    // key, so the generic settings door (and sync replication of it)
+    // stores an operator paste verbatim. Desktop trims and honours
+    // the 60s the operator asked for; the tablet must not silently
+    // extend that to the 24h default -- longer than asked is the
+    // fail-open direction for a session lifetime.
     kasirmu_core::Settings::set(&conn, "session.ttl_seconds", " 60 ").unwrap();
     assert_eq!(
         super::read_session_ttl_seconds(&conn),
-        86400,
-        "padded value does not parse; default, never a guessed TTL"
+        60,
+        "padded value is trimmed like desktop, never extended to 24h"
     );
 }
 
