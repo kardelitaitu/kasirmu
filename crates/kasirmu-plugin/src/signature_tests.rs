@@ -517,3 +517,32 @@ fn a_weak_rsa_key_is_refused_even_when_the_signature_verifies() {
     );
     assert!(err.to_string().contains("2048"), "got: {err}");
 }
+
+// ── Mutation-survivor pins (Coding Agent #3, 2026-12-30) ──────────
+
+/// The signed payload is a cross-language contract with
+/// `scripts/release/sign-plugin.py`: pin its exact bytes, not just
+/// "starts with the prefix constant" (which moves with the constant).
+/// A prefix change that every in-crate test signs and verifies
+/// self-consistently would silently break every signature the
+/// external tool produces.
+#[test]
+fn the_signed_payload_bytes_are_pinned_exactly() {
+    assert_eq!(
+        signed_payload(&[0u8; 32]),
+        "ozpos-plugin-v1:0000000000000000000000000000000000000000000000000000000000000000"
+    );
+}
+
+/// A signature file written by an editor or the signing helper ends
+/// with a newline; verification reads the file verbatim, so the
+/// trailing whitespace must not turn a valid signature into a
+/// base64 refusal.
+#[test]
+fn a_signature_with_trailing_newline_still_verifies() {
+    let (private, pem) = test_keypair();
+    let digest = plugin_digest("p", "1.0.0", &perms(&["cart:read"]), &[]);
+    let sig = sign(&private, &digest);
+    verify_plugin_signature(&pem, &digest, &format!("{sig}\n"))
+        .expect("newline-terminated signature file must verify");
+}

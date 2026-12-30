@@ -677,3 +677,57 @@ fn permission_serde_spelling_is_the_canonical_name() {
         );
     }
 }
+
+// ── Mutation-survivor pins (Coding Agent #3, 2026-12-30) ──────────
+
+/// The declaration caps refuse one PAST the cap (pinned above); the
+/// boundary itself is legitimate for every capped list, including
+/// required_permissions. A cap tightened by one must not silently
+/// refuse a manifest the documented limits allow.
+#[test]
+fn manifest_declarations_at_exact_caps_are_accepted() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("plugin.toml");
+    let toml = format!(
+        "[plugin]\nname = \"p\"\nversion = \"1.0.0\"\n\
+         [capabilities]\nscripts = [{}]\ndrivers = [{}]\nhooks = [{}]\n\
+         [permissions]\nrequired_permissions = [{}]\n",
+        (0..64)
+            .map(|i| format!("\"s{i}.lua\""))
+            .collect::<Vec<_>>()
+            .join(","),
+        (0..64)
+            .map(|i| format!("\"d{i}.so\""))
+            .collect::<Vec<_>>()
+            .join(","),
+        (0..128)
+            .map(|i| format!("\"hook_{i}\""))
+            .collect::<Vec<_>>()
+            .join(","),
+        vec!["\"cart:read\""; 64].join(","),
+    );
+    std::fs::write(&path, toml).unwrap();
+    let manifest = PluginManifest::load(&path).expect("at-cap declarations must load");
+    assert_eq!(manifest.capabilities.scripts.len(), 64);
+    assert_eq!(manifest.capabilities.drivers.len(), 64);
+    assert_eq!(manifest.capabilities.hooks.len(), 128);
+    assert_eq!(manifest.permissions.required_permissions.len(), 64);
+}
+
+/// An empty hook name names nothing the loader can dispatch to; it
+/// must refuse rather than register a hook under the empty string.
+#[test]
+fn empty_hook_name_is_rejected() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("plugin.toml");
+    std::fs::write(
+        &path,
+        "[plugin]\nname = \"p\"\nversion = \"1.0.0\"\n[capabilities]\nhooks = [\"\"]\n",
+    )
+    .unwrap();
+    let err = PluginManifest::load(&path).expect_err("empty hook name must refuse");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}
