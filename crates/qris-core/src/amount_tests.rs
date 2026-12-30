@@ -200,3 +200,89 @@ fn oversize_amount_refuses_instead_of_wrapping() {
     ));
     assert_eq!(parse_amount("18446744073709551615").unwrap(), u64::MAX);
 }
+
+#[test]
+fn wire_amount_shape_is_exact() {
+    // Tag-54/56 amounts on the wire are digits with an optional ".00"
+    // fraction only: no sign, no surrounding spaces, no empty integer
+    // part, no other fraction. parse_amount is more forgiving for API
+    // callers, so the wire predicate must refuse these on its own —
+    // a payload carrying them is not the format payer apps read.
+    for ok in ["0", "50000", "50000.00", "1.00"] {
+        assert!(is_valid_wire_amount(ok), "{ok:?} must be a wire amount");
+    }
+    for bad in [
+        "",
+        ".00",
+        ".",
+        "+50000",
+        "-50000",
+        " 50000",
+        "50000 ",
+        "50a00",
+        "5,000",
+        "50000.0",
+        "50000.000",
+        "50000.00.00",
+        "50000.0a",
+    ] {
+        assert!(!is_valid_wire_amount(bad), "{bad:?} must be refused");
+    }
+}
+
+#[test]
+fn api_amount_and_percent_trim_but_errors_keep_the_original() {
+    // The API parsers trim surrounding whitespace (the wire predicates
+    // above refuse it), and a refusal names the caller's original
+    // string, not the trimmed form, so logs show what was submitted.
+    assert_eq!(parse_amount(" 50000.00 ").unwrap(), 50_000);
+    assert_eq!(parse_amount("\t50000\n").unwrap(), 50_000);
+    assert_eq!(calculate_percentage_fee(10_000, " 2.5 ").unwrap(), 250);
+    assert!(is_valid_percent_str(" 2.5 "));
+    for original in ["   ", " 5.1 "] {
+        match parse_amount(original) {
+            Err(QrisError::InvalidAmount(named)) => assert_eq!(named, original),
+            other => panic!("{original:?} must refuse naming itself, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn percent_four_fraction_digits_are_exact_and_a_bare_dot_refuses() {
+    // Four fractional digits is the documented precision ceiling:
+    // 0.0001% must compute exactly, not refuse as excess precision.
+    assert!(is_valid_percent_str("0.0001"));
+    assert_eq!(calculate_percentage_fee(1_000_000, "0.0001").unwrap(), 1);
+    assert_eq!(calculate_percentage_fee(999_999, "0.0001").unwrap(), 1);
+    assert_eq!(calculate_percentage_fee(1_000_001, "0.0001").unwrap(), 2);
+    // ".5" and "1." are accepted API forms, but a bare dot carries no
+    // digits at all: it must refuse rather than silently price a fee
+    // at 0% the way an explicit "0" does.
+    for bad in [".", " . ", "1.a"] {
+        assert!(!is_valid_percent_str(bad), "{bad:?} must be refused");
+        assert!(
+            calculate_percentage_fee(100_000, bad).is_err(),
+            "{bad:?} must not price a fee"
+        );
+    }
+}
+
+#[test]
+fn wire_percent_fraction_must_be_digits_and_int_part_must_fit() {
+    // A non-digit fraction is refused even when the integer part is
+    // under 100 (the value check alone would wave it through), and an
+    // integer part too large to parse refuses instead of wrapping
+    // into the accepted range. Leading zeros stay legitimate.
+    for bad in [
+        "2.5a",
+        "99.99a",
+        "100.0a",
+        "0.a",
+        "99999999999999999999",
+        "000101",
+    ] {
+        assert!(!is_valid_wire_percent(bad), "{bad:?} must be refused");
+    }
+    assert!(is_valid_wire_percent("2.50"));
+    assert!(is_valid_wire_percent("000100.0000"));
+}

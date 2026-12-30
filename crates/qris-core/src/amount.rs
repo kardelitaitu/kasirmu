@@ -180,6 +180,11 @@ fn parse_percent(s: &str) -> Result<(u64, u128), QrisError> {
         Some((i, f)) => (i, f),
         None => (t, ""),
     };
+    // ".5" and "1." carry digits on one side; a bare "." carries none
+    // and must refuse instead of pricing a fee at an implicit 0%.
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err(bad());
+    }
     if frac_part.len() > 4 {
         return Err(QrisError::InvalidAmount(format!(
             "fee percentage has more than 4 decimal places: {s}"
