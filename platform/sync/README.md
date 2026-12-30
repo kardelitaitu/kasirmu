@@ -108,7 +108,7 @@ the server the item stays in `offline_queue` and the normal exponential backoff
 handles retry — the wakeup path does not change failure handling.
 
 **Wiring:** `apps/desktop-tauri/src/commands/pos.rs` calls `nudge()` after a
-successful `complete_sale_scoped`. The tablet sync daemon owns the wakeup handle (`sync_daemon.wakeup_handle()`, published to `SYNC_WAKEUP_HOOK` in `apps/mobile-tauri/src/setup_daemons.rs`); commands nudge it via `SyncDaemon::nudge`.
+successful `complete_sale_scoped`. The tablet sync daemon owns the wakeup handle (`sync_daemon.wakeup_handle()`, installed via `install_sync_wakeup_hook` in `apps/mobile-tauri/src/setup_daemons.rs`); the hook is replaceable, so a second in-process configure retargets Android WorkManager nudges to the new daemon instead of the replaced one, and a nudge arriving before setup installs the hook is a no-op. Commands nudge it via `SyncDaemon::nudge`.
 
 A `payment.recorded` consumed before its sale arrives is receipted without
 a payments row; redelivery after the sale lands applies the owed tender
