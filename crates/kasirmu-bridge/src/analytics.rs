@@ -89,7 +89,7 @@ pub async fn get_staff_analytics_scoped(
     to: String,
 ) -> Result<Vec<StaffAnalyticsDto>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::ANALYTICS_VIEW)
+    ctx.require_permission_live(&session, permissions::ANALYTICS_VIEW)
         .await?;
 
     let rows = {
@@ -142,7 +142,7 @@ pub async fn get_staff_analytics_daily_scoped(
     to: String,
 ) -> Result<Vec<StaffAnalyticsDailyDto>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::ANALYTICS_VIEW)
+    ctx.require_permission_live(&session, permissions::ANALYTICS_VIEW)
         .await?;
 
     let conn = ctx
