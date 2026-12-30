@@ -593,6 +593,21 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is in grace period; renew or grant-subscription before changing tier"})
 		}
 
+		// Active-but-lapsed is the same resurrection with a stale
+		// status string: nothing flips an active row to expired at
+		// expires_at (pause.go errPauseSubscriptionExpired), so the
+		// date decides. This handler re-signs status active at the
+		// new tier without extending expires_at, and the client
+		// grace deadline is expires_at + the NEW tier offline grace
+		// (premium 30d / enterprise 60d vs pro 14d) — upgrading a
+		// lapsed row would extend or revive an unpaid period at the
+		// higher quotas. Renew first (it extends from now and
+		// reactivates), then change tier. A missing/zero expiry
+		// fails closed the same way.
+		if !sub.GetDateTime("expires_at").Time().After(time.Now().UTC()) {
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription period has lapsed; renew before changing tier"})
+		}
+
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
 		sub.Set("tier_key", req.TierKey)
 		sub.Set("status", "active")

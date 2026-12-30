@@ -355,6 +355,62 @@ func TestAdminTierOverride_RefusesPausedRevokedExpiredOrGracePeriodSubscription(
 	}
 }
 
+// Active-but-lapsed: nothing flips an active row to expired at
+// expires_at (pause.go errPauseSubscriptionExpired, the expired_active
+// state), so the date, not the status string, decides. Re-signing a
+// lapsed pro row as premium/enterprise would move the client grace
+// deadline (expires_at + new tier offline grace, 30/60d vs pro 14d)
+// and resurrect an unpaid period at the higher quotas, exactly the
+// expired/grace_period shape refused above.
+func TestAdminTierOverride_RefusesActiveButLapsedSubscription(t *testing.T) {
+	for _, tc := range []struct{ name, expires, grace string }{
+		{"within_old_grace", "2026-12-20T00:00:00Z", "2027-01-03T00:00:00Z"},
+		{"beyond_old_grace", "2026-11-01T00:00:00Z", "2026-11-15T00:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, mux := dashboardMux(t)
+			defer app.Cleanup()
+			tenantID, _ := seedDashboardTenant(t, app, "override-active-lapsed-"+tc.name+"@test.com")
+			t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+			subs, err := app.FindRecordsByFilter("subscriptions",
+				"tenant_id = {:tid}", "-starts_at", 1, 0, map[string]any{"tid": tenantID})
+			if err != nil || len(subs) == 0 {
+				t.Fatalf("seed sub lookup: %v", err)
+			}
+			if subs[0].GetString("status") != "active" {
+				t.Fatalf("seed status = %q, want active", subs[0].GetString("status"))
+			}
+			subs[0].Set("expires_at", tc.expires)
+			subs[0].Set("grace_until", tc.grace)
+			if err := app.Save(subs[0]); err != nil {
+				t.Fatalf("lapse sub: %v", err)
+			}
+			signedBefore := subs[0].GetString("signed_payload")
+
+			rec := doJSON(mux, http.MethodPost,
+				"/api/v1/admin/tenants/"+tenantID+"/tier-override",
+				"Bearer secret-admin-key", "{\"tier_key\":\"enterprise\",\"reason\":\"probe\"}")
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("tier-override of active-but-lapsed sub: expected 409, got %d: %s",
+					rec.Code, rec.Body.String())
+			}
+
+			got, err := app.FindRecordById("subscriptions", subs[0].Id)
+			if err != nil {
+				t.Fatalf("reload sub: %v", err)
+			}
+			if got.GetString("status") != "active" || got.GetString("tier_key") != "pro" {
+				t.Errorf("status/tier = %q/%q, want unchanged active/pro",
+					got.GetString("status"), got.GetString("tier_key"))
+			}
+			if got.GetString("signed_payload") != signedBefore {
+				t.Errorf("signed_payload re-signed by refused override")
+			}
+		})
+	}
+}
+
 func TestAdminTierOverride_SerializesOnTenantLockAndKeepsFreshExpiry(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
