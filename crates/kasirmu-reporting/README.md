@@ -10,7 +10,7 @@ Report engines for kasir.mu — menu engineering, margin and the end-of-day shee
 
 Implemented — three report engines live in `src/`:
 
-- `menu_engineering.rs` — menu engineering analysis; refund-day netting can make a row negative, and only an all-zero (volume/revenue/margin) row is dropped, so negative rows still feed the medians
+- `menu_engineering.rs` — menu engineering analysis; refund-day netting can make a row negative, and only an all-zero (volume/revenue/margin) row is dropped, so negative rows still feed the medians; a reversed date range (`start_date` after `end_date`) refuses `Validation` on `end_date` instead of reporting zero medians over days that traded
 - `margin.rs` — margin computation
 - `eod.rs` — end-of-day sheet types and builder (moved from the bridge
   history module 2026-12-28; the bridge re-exports and delegates); the

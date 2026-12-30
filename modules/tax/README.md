@@ -24,7 +24,11 @@ The Tax module owns the tax configuration vertical. It handles tax rate CRUD, pr
 | Permissions  | `tax:view`, `tax:edit` |
 
 Rounding: `RoundingMode::HalfUp` rounds to nearest, ties toward positive
-infinity, including negative bases; near-`i64::MAX` bases refuse.
+infinity, including negative bases; near-`i64::MAX` bases refuse. A
+non-positive divisor returns `None` for both modes — a refusal, never a
+division-by-zero panic or a wrong quotient; the sole pricing caller builds
+`10_000` / `10_000 + bps` from a validated rate, so this guards only against
+a corrupt denominator.
 
 Sale-tax computation (`Store::compute_sale_tax` in `kasirmu-core`) is
 refusal-atomic at the header: exclusive tax and tip/service charges fold
@@ -41,7 +45,9 @@ sale adds the folds again.
 negative `rate_bps` displays truthfully (e.g. `-1.50%`) rather than garbling
 through signed division. `TaxRateScope::classify` refuses a present-but-blank
 entity/location id exactly as it refuses the both-set pair; only NULL means
-tenant-global. `TaxRepository` get/list refuse a stored `rate_bps` outside `0..=1_000_000` outright; `display_rate` sign-awareness covers wire/display values only.
+tenant-global. The command door (`scoped_scope`) names the blank target
+first when both are set, so the operator is sent to the garbled field
+rather than the mutual-exclusion fault. `TaxRepository` get/list refuse a stored `rate_bps` outside `0..=1_000_000` outright; `display_rate` sign-awareness covers wire/display values only.
 
 ## Currently Owns
 
