@@ -20573,3 +20573,34 @@ The four closed lines are exactly :568-:573.
   trigger silently fails to block a restore. Install both.
 - The PEM values carry newlines and quotes; they must be embedded with
   single quotes doubled rather than parameterised.
+
+## Round 443 — two boot skips that must be loud and harmless (2026-12-31)
+
+### What was paid
+
+- `a_contended_terminal_id_lock_falls_back_loudly_to_an_empty_identity`
+  (apps/desktop-tauri/src/setup_lan_db_tests.rs): `discovery_terminal_id`
+  retries a `try_lock` and only then falls back — with a warn. A task holds the
+  slot past the budget, so the fallback (empty identity + warn) runs. The
+  helper takes `attempts` and `delay` as arguments, so the test spends 20 ms,
+  not the production budget.
+- `an_unreadable_settings_table_skips_both_surfaces_without_a_handle`
+  (apps/desktop-tauri/src/setup_local_api_tests.rs): with `settings` dropped,
+  the boot cannot re-read either toggle. It must skip BOTH surfaces (warn,
+  answer false) and leave neither lock holding a handle.
+
+### Evidence
+
+| file | before | after | module tests |
+|---|---|---|---|
+| setup_lan.rs | 959 / 1010 | **961 / 1010** | 115 -> 116 |
+| setup_local_api.rs | 179 / 187 | **183 / 187** | 10 -> 11 |
+
+### Correction to round 441
+
+The bind-failure test paid the START-failure warn, not the re-read fallback I
+attributed it to. `autostart_local_api_surfaces` calls
+`start_and_store(state, dir, 0)` — port 0 means auto-pick, so the port
+persisted in settings is irrelevant to the boot and occupying it makes nothing
+fail at that step. The `is_enabled` read is the way to the `299-304` block:
+drop the settings table.
