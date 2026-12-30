@@ -147,7 +147,19 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 					"tenant_id":  tenantID,
 				},
 			)
-			if err == nil && len(machines) > 0 {
+			if err != nil {
+				// A query failure is not a revocation verdict: falling
+				// through to "not registered" answered 200 with
+				// device_revoked=false and the active subscription
+				// even for a revoked device, which clients cache.
+				// Fail the request, mirroring the subscription query
+				// below; only an empty result means not registered.
+				log.Printf("/status: machine lookup failed for tenant=%q: %v", tenantID, err)
+				return e.JSON(http.StatusInternalServerError, map[string]any{
+					"error": "machine lookup failed",
+				})
+			}
+			if len(machines) > 0 {
 				machine := machines[0]
 				revokedAt := machine.GetDateTime("revoked_at").Time()
 				deviceRevoked = !revokedAt.IsZero()
