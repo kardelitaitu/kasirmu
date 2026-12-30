@@ -39,6 +39,8 @@ pub mod error;
 /// `image_push_queue` to the cloud batch endpoint on a jittered cadence.
 mod image_push;
 pub mod ipc_specta;
+/// Shared KDS queue snapshot cache classification for the scoped refresh.
+mod kds_cache;
 /// LAN event forwarding for multi-terminal setups.
 ///
 /// Multi-terminal: each POS terminal runs its own process with its own

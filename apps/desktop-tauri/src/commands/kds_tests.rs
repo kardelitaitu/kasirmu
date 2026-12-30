@@ -1113,6 +1113,61 @@ async fn a_scoped_refresh_preserves_foreign_snapshot_tickets() {
     }
 }
 
+/// The foreign-ticket carry-over above reads the cached snapshot
+/// through the same lock the write side already recovers from
+/// poison. A poisoned read used to skip the whole cache scan, so
+/// the refresh saw no foreign ticket to carry and replaced the
+/// shared snapshot with this session's tickets alone -- evicting
+/// another instance's ticket exactly as the unscoped replace did,
+/// with the poison then cleared so nothing looked wrong. The
+/// snapshot is replaced whole, so recovering the read guard cannot
+/// publish half-written state.
+#[tokio::test]
+async fn a_poisoned_snapshot_lock_still_preserves_foreign_tickets_on_refresh() {
+    let (state, _temp_dir) = kds_state();
+    let cache = state.kds_queue_cache.clone();
+    {
+        let ctx = state.bridge_ctx();
+        refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+    }
+    {
+        let mut guard = cache.write().unwrap();
+        assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+        let mut ticket = guard.tickets[0].clone();
+        ticket.order.id = "kds-foreign".into();
+        ticket.line_items.truncate(1);
+        ticket.line_items[0].id = "kds-lforeign".into();
+        ticket.line_items[0].kds_order_id = "kds-foreign".into();
+        ticket.order.target_instance_id = Some(OTHER_INSTANCE.into());
+        guard.tickets.push(ticket);
+    }
+    let poison_cache = cache.clone();
+    std::thread::spawn(move || {
+        let _guard = poison_cache.write().unwrap();
+        panic!("poison the snapshot lock on purpose");
+    })
+    .join()
+    .ok();
+    assert!(cache.read().is_err(), "the lock must start poisoned");
+
+    {
+        let ctx = state.bridge_ctx();
+        refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+    }
+
+    let mut ids = snapshot_ids(&state);
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec!["kds-a".to_string(), "kds-foreign".to_string()],
+        "a poisoned cache read must not evict a ticket this session cannot see"
+    );
+    assert!(
+        cache.read().is_ok(),
+        "the poison must be cleared once the whole snapshot is swapped in"
+    );
+}
+
 /// The cached terminal identity can hold a legacy provisioning row
 /// verbatim (padded, blank, or garbled), while peers bind the claimed
 /// `bumped_by` identity exactly: a padded spelling names no bound
