@@ -1533,3 +1533,115 @@ fn directory_resolvers_refuse_relative_and_failed_resolutions() {
         None
     );
 }
+
+// ── open_prepared_db (seam, 2026-12-30) ────────────────────────────────
+//
+// The boot database sequence used to live inside AppState::new, behind a
+// tauri::AppHandle no unit test can build. These cases drive it through a
+// plain path, which is the whole point of the extraction: the migrations,
+// the two boot reconciles, the tenant gate, the primary-store seed and the
+// popularity pass are ordinary database work once the handle is out of the
+// picture.
+
+#[test]
+fn a_fresh_path_is_prepared_into_a_bootable_database() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("data").join("kasir.db");
+    assert!(!path.exists(), "the fixture must start empty");
+
+    let conn = open_prepared_db(&path).expect("a fresh path prepares");
+
+    assert!(path.exists(), "the database file must be created: {path:?}");
+    let versions: i64 = conn
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+        .expect("migrations ran");
+    assert!(versions > 0, "migrations must have been applied");
+
+    let primaries: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM locations WHERE is_primary = 1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("locations readable");
+    assert_eq!(primaries, 1, "exactly one primary store is seeded");
+}
+
+#[test]
+fn preparing_the_same_file_twice_changes_nothing() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("kasir.db");
+
+    let (primary, versions) = {
+        let conn = open_prepared_db(&path).expect("first prepare");
+        (
+            conn.query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .expect("primary id"),
+            conn.query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .expect("version count"),
+        )
+    };
+
+    let conn = open_prepared_db(&path).expect("second prepare is a no-op");
+    let again: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("primary id");
+    let versions_again: i64 = conn
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+        .expect("version count");
+    assert_eq!(again, primary, "the seeded primary must not churn");
+    assert_eq!(versions_again, versions, "migrations must not re-run");
+}
+
+#[test]
+fn a_foreign_tenant_row_refuses_the_boot_with_its_reason() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("kasir.db");
+    {
+        let conn = open_prepared_db(&path).expect("first prepare");
+        // check_tenant_integrity scans products and users, not locations:
+        // those are the two tables a sync/restore mishap has actually
+        // planted foreign rows in. A user row is enough to trip it.
+        conn.execute(
+            "INSERT INTO roles (id, name, description, permissions) \
+             VALUES ('role-foreign', 'foreign', '', '[]')",
+            [],
+        )
+        .expect("a user row needs a role to reference");
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, tenant_id) \
+             VALUES ('foreign-user', 'foreign', '', 'Foreign', 'role-foreign', 'other-tenant')",
+            [],
+        )
+        .expect("plant a foreign tenant row");
+    }
+
+    let err = open_prepared_db(&path).expect_err("a foreign tenant row must refuse the boot");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("tenant integrity"),
+        "the refusal must name the integrity check: {message}"
+    );
+}
+
+#[test]
+fn an_unpreparable_path_reports_the_failure_instead_of_panicking() {
+    let dir = kasirmu_test_support::tempdir();
+    // A DIRECTORY where the file must go: SQLite cannot open it, and the
+    // sequence has to answer Err rather than unwrap.
+    let path = dir.path().join("kasir.db");
+    std::fs::create_dir_all(&path).expect("build the obstruction");
+
+    let err = open_prepared_db(&path).expect_err("a directory cannot be opened as a database");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("kasir.db") || message.contains("Internal"),
+        "the failure must name what it could not open: {message}"
+    );
+}
