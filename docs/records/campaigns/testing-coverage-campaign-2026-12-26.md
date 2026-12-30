@@ -18867,3 +18867,19 @@ The production impact is not test-only: any settle-release that runs in the acqu
 **Verification:** `kasirmu-lan` 298/298 green; two new cases in `table_sync_tests.rs` — a same-millisecond release clears its lease, and a release three seconds early is still refused; the desktop case now runs **0 failures in 30** (was 8 of 30).
 
 **Lesson:** a flake is cheap to characterise by looping the binary with the test filter, and before blaming a thread race, check whether the two values being compared were minted at different precisions.
+### Round 381 — the boot database moved behind a value-taking seam (2026-12-30)
+
+`state.rs` was the largest reachable block left in the crate (188 dark lines), and almost all of it sat inside `AppState::new(app: &AppHandle)` — the constructor takes the Wry handle, so no unit test could enter it. Rather than change the shell's boot order (the seam the owner still has not approved), this round extracted the **database preparation** half of the constructor, which needs no handle at all once it is handed a path.
+
+`pub(crate) fn open_prepared_db(db_path: &Path) -> Result<Connection, AppError>` now owns: create the parent directory, open with the stale-`-shm` recovery, run the migrations, reconcile both boot-time subscription rows, refuse a foreign-tenant file, seed the primary store, and run the popularity full pass. `AppState::new` calls it and keeps only the handle-dependent resolution (`resolve_db_path`, media/log/picker paths). The sequence and its order are byte-for-byte the old inline body — this is an extraction, not a redesign.
+
+**Four cases** (`da8416bec`, state module 67 -> 71 tests, 34 s):
+
+* a fresh path prepares into a bootable database — file created, migrations applied, exactly one primary store seeded;
+* preparing the same file twice changes nothing — same primary id, same migration count (every step is idempotent, which is what makes a second boot safe);
+* a foreign-tenant row refuses the boot with its reason — planted in `users` (the integrity gate scans `products` and `users`, not `locations`, though the gate's message says only "foreign-tenant"), and the error must contain `tenant integrity`;
+* an unpreparable path (a directory where the file must go) answers `Err` rather than panicking.
+
+Measured on a same-filter pair (`-- 'state::tests::'`): `state.rs` **371/581 = 63.9% -> 394/587 = 67.1%** (+23 lines, denominator +6 from the moved signature and doc block). The full-sweep reading after the seam is 418/1025 = 40.8%, but that denominator is not comparable to the previous full sweep's 581 — the two runs disagree on what the file contains, so the same-filter pair is the evidence, not the full sweep.
+
+**Next reachable block:** `app_setup.rs` (117 dark) and `setup_cloud.rs` (39) are the same shape — handle-taking bodies with a value-taking core — but `setup_lan.rs` and `setup_daemons.rs` are currently owned by an in-flight foreign lane, so they are not mine to touch this round.
