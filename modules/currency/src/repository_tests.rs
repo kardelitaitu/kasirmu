@@ -1389,3 +1389,56 @@ fn effective_date_digit_widths_are_exact() {
     ));
     assert!(repo.list_exchange_rates().unwrap().is_empty());
 }
+
+#[test]
+fn pre_1000_effective_year_stays_zero_padded_and_cannot_shadow_current_rate() {
+    // Mutation survivor: dropping the `:04` year padding in the
+    // canonical stored form passed every test, because no case used a
+    // year below 1000. Stored as "999-01-01" the ancient rate sorts
+    // after every 2xxx date lexicographically ('9' > '2'), so
+    // latest-rate selection would apply it over the current rate —
+    // the same stale-rate resurrection the zero-padded canonical
+    // form exists to prevent, one digit to the left.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let ancient = repo
+        .create_exchange_rate("USD", "EUR", 500_000, "ecb", "0999-01-01")
+        .unwrap();
+    assert_eq!(
+        ancient.effective_date, "0999-01-01",
+        "stored form must keep the zero-padded year"
+    );
+    let upserted = repo
+        .upsert_exchange_rate("USD", "EUR", 510_000, "ecb", "0999-1-2")
+        .unwrap();
+    assert_eq!(upserted.effective_date, "0999-01-02");
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-01-01")
+        .unwrap();
+
+    let latest = repo.list_latest_exchange_rates().unwrap();
+    assert_eq!(latest.len(), 1);
+    assert_eq!(
+        latest[0].rate_millionths, 920_000,
+        "the current rate must win over the pre-1000 rate"
+    );
+    let as_of_now = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-06-01")
+        .unwrap()
+        .expect("a rate is effective by 2026");
+    assert_eq!(as_of_now.rate_millionths, 920_000);
+    let as_of_1500 = repo
+        .get_latest_exchange_rate("USD", "EUR", "1500-01-01")
+        .unwrap()
+        .expect("the pre-1000 rate is effective by 1500");
+    assert_eq!(
+        as_of_1500.rate_millionths, 510_000,
+        "as-of between the two rates must select the ancient one,          not fall forward to the future rate"
+    );
+    let as_of_0999 = repo
+        .get_latest_exchange_rate("USD", "EUR", "0999-06-01")
+        .unwrap()
+        .expect("a rate is effective in 0999");
+    assert_eq!(as_of_0999.rate_millionths, 510_000);
+}
