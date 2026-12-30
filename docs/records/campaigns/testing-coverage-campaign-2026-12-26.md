@@ -20500,3 +20500,31 @@ unopenable store must not stop the sweep). It compiled and passed, but the filte
 302 / 341 on both sides — the arm was already reached through another fixture. Reverted rather than kept
 as an unproven claim, per the standard this campaign has held since round 145: a test that cannot be shown
 to move the metric is not evidence, whatever else it may be worth.
+
+## Round 441 — the bind-failure arm and the tick log (2026-12-30)
+
+### What was paid
+
+- `a_loopback_start_that_cannot_bind_is_logged_and_leaves_no_handle`
+  (apps/desktop-tauri/src/setup_local_api_tests.rs): occupy `127.0.0.1:0`,
+  persist its port into `local_api.port`, then autostart with an `Ok` image
+  dir. The start cannot bind, the failure is logged, and no handle is left.
+- `a_tick_logs_the_stores_that_did_something`: `log_webhook_tick_outcome` in
+  all four shapes — the cheap `Ok(None)` skip, a pass that delivered, a
+  per-store `DeliveryError::Invalid`, and an unreadable registry.
+
+### Evidence
+
+Filtered pair on `apps/desktop-tauri/src/setup_local_api.rs`:
+
+| | lines | tests in module |
+|---|---|---|
+| before | 177 / 187 | 8 |
+| after | **179 / 187** | **10** |
+
+### Traps
+
+- The webhook delivery DTOs are `crate::local_api::webhooks::delivery::{DrainReport, DeliveryError}`
+  on this shell. `kasirmu_local_api::webhook_delivery` is not a path and
+  `webhooks::drain` is not a module — that cost three compile rounds.
+- `DeliveryError::Invalid` takes `&str`, not `String`.
