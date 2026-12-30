@@ -134,6 +134,18 @@ fn unbalanced_journal_is_rejected() {
 }
 
 #[test]
+fn journal_amount_totals_reject_integer_overflow() {
+    let error = journal(vec![
+        line("cash", EntryDirection::Debit, i64::MAX),
+        line("expense", EntryDirection::Debit, 1),
+        line("sales", EntryDirection::Credit, i64::MAX),
+    ])
+    .validate()
+    .unwrap_err();
+    assert_eq!(error, LedgerError::AmountOverflow { index: 1 });
+}
+
+#[test]
 fn reversal_inverts_directions_and_remains_balanced() {
     let original = journal(vec![
         line("cash", EntryDirection::Debit, 10_000),

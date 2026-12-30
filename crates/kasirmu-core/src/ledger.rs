@@ -170,6 +170,12 @@ pub enum LedgerError {
         /// Credit total in minor units.
         credits: i64,
     },
+    /// A debit or credit total exceeded the representable minor-unit range.
+    #[error("journal line {index} amount total overflow")]
+    AmountOverflow {
+        /// Zero-based line index that overflowed its side total.
+        index: usize,
+    },
 }
 
 impl Journal {
@@ -241,8 +247,16 @@ impl Journal {
                 return Err(LedgerError::NonPositiveAmount { index });
             }
             match line.direction {
-                EntryDirection::Debit => debits = debits.saturating_add(line.amount_minor),
-                EntryDirection::Credit => credits = credits.saturating_add(line.amount_minor),
+                EntryDirection::Debit => {
+                    debits = debits
+                        .checked_add(line.amount_minor)
+                        .ok_or(LedgerError::AmountOverflow { index })?;
+                }
+                EntryDirection::Credit => {
+                    credits = credits
+                        .checked_add(line.amount_minor)
+                        .ok_or(LedgerError::AmountOverflow { index })?;
+                }
             }
         }
         if debits != credits {
