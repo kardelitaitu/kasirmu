@@ -700,6 +700,41 @@ fn complete_empty_kds_snapshot_rebuild_clears_existing_tickets() {
 }
 
 #[test]
+fn a_poisoned_kds_cache_serves_its_snapshot_and_heals_on_rebuild() {
+    // The LAN queue provider mapped a poisoned read to an empty
+    // snapshot, indistinguishable from an empty queue, and the
+    // uplink rebuild discarded its swap on the same poison -- so
+    // one panic under the guard wedged reconnecting KDS peers to
+    // no tickets for the session, even though commands/kds.rs
+    // already heals its refresh. The snapshot is replaced whole,
+    // so recovering the guard cannot serve half-written state.
+    let cache = seeded_cache();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = cache.write().unwrap();
+        panic!("poison the cache on purpose");
+    }));
+    assert!(cache.read().is_err(), "the fixture must poison the cache");
+
+    let served = kds_queue_snapshot(&cache);
+    assert_eq!(
+        served.tickets.len(),
+        1,
+        "a poisoned cache must not serve empty"
+    );
+    assert_eq!(served.tickets[0].order.id, "kds-line-recall");
+
+    assert!(
+        apply_kds_snapshot_rebuild(&cache, vec![Ok(Vec::new())]),
+        "a complete rebuild must swap through the poisoned lock"
+    );
+    let guard = cache
+        .read()
+        .expect("the poison must be cleared once the snapshot is swapped in");
+    assert!(guard.tickets.is_empty(), "the rebuilt queue must be served");
+    assert_ne!(guard.generated_at, "before");
+}
+
+#[test]
 fn failed_kds_line_read_refuses_the_store_snapshot() {
     let db = kasirmu_core::migrations::fresh_db();
     seed_served_ticket(&db);

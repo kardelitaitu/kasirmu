@@ -115,7 +115,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         });
         let cache = state.kds_queue_cache.clone();
         let provider: crate::lan_server::KdsQueueProvider =
-            std::sync::Arc::new(move || cache.read().ok().as_deref().cloned().unwrap_or_default());
+            std::sync::Arc::new(move || kds_queue_snapshot(&cache));
         let table_db_manager = state.db_manager.clone();
         let table_provider: crate::lan_server::TableStateProvider =
             std::sync::Arc::new(move || collect_table_states(&table_db_manager));
@@ -635,6 +635,26 @@ fn table_claim_should_announce(claim: &crate::lan_server::TableClaimRequested) -
 enum TableLeaseAnnouncement {
     Acquired(crate::lan_server::TableLockAcquired),
     Released(crate::lan_server::TableLockReleased),
+}
+
+/// The cached KDS queue snapshot for a reconnecting peer, recovering
+/// a poisoned guard for the same reason `active_table_leases` does:
+/// the provider used to map a poisoned read to an empty snapshot,
+/// which a peer cannot tell from a genuinely empty queue. The
+/// snapshot is replaced whole under the write guard, so a panic
+/// there cannot leave a ticket half-written.
+fn kds_queue_snapshot(
+    cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
+) -> crate::lan_server::KdsQueueSnapshot {
+    match cache.read() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => {
+            tracing::warn!(
+                "kds-sync queue cache lock poisoned; recovering guard to serve snapshot"
+            );
+            poisoned.into_inner().clone()
+        }
+    }
 }
 
 /// Active leases for the discovery payload, recovering a poisoned
@@ -1725,19 +1745,21 @@ fn apply_kds_snapshot_rebuild(
             return false;
         }
     }
-    match cache.write() {
-        Ok(mut guard) => {
-            *guard = crate::lan_server::KdsQueueSnapshot {
-                generated_at: chrono::Utc::now().to_rfc3339(),
-                tickets,
-            };
-            true
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "kds-sync cache refresh: write lock failed");
-            false
-        }
-    }
+    // Recover a poisoned guard instead of discarding the rebuild,
+    // mirroring commands/kds.rs: the snapshot is replaced whole, so
+    // no half-written state survives, while discarding wedged the
+    // cache for the session. Clearing the poison under the write
+    // guard heals the provider read with the swap.
+    let mut guard = cache.write().unwrap_or_else(|poisoned| {
+        tracing::warn!("kds-sync cache refresh: snapshot lock poisoned; recovering guard");
+        poisoned.into_inner()
+    });
+    *guard = crate::lan_server::KdsQueueSnapshot {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        tickets,
+    };
+    cache.clear_poison();
+    true
 }
 
 #[cfg(test)]
