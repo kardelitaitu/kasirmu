@@ -728,6 +728,25 @@ async fn a_receipt_for_an_unsettled_transaction_is_refused() {
 }
 
 #[tokio::test]
+async fn a_receipt_named_by_transaction_id_is_returned() {
+    // capture() hands the caller the Midtrans transaction_id, and
+    // capture/refund/void all accept either echoed id as linkage.
+    // receipt() alone demanded order_id, so the id capture returned
+    // could never receipt the settled payment it proved.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-r3","order_id":"order-mine","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let receipt = processor
+        .receipt("tx-r3")
+        .await
+        .expect("receipt by the transaction id capture returned");
+    assert_eq!(receipt.transaction_id, "tx-r3");
+    assert_eq!(receipt.amount.minor_units, 50_000);
+}
+
+#[tokio::test]
 async fn a_receipt_for_another_order_is_refused() {
     let addr = spawn_gateway(
         r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-r2","order_id":"order-other","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,

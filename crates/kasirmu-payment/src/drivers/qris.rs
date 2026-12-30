@@ -1302,7 +1302,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// (unpaid) QR produced a receipt indistinguishable from a paid one.
     async fn receipt(&self, transaction_id: &str) -> Result<PaymentReceipt, PaymentError> {
         let tx = self.fetch_status(transaction_id).await?;
-        if tx.order_id != transaction_id {
+        // Linkage by either echoed id, as in capture/refund/void:
+        // capture hands the caller the Midtrans transaction_id, so
+        // demanding order_id here made that id unreceiptable.
+        if tx.order_id != transaction_id && tx.transaction_id != transaction_id {
             return Err(PaymentError::InvalidResponse(format!(
                 "status response is for order {:?}, not {transaction_id}",
                 tx.order_id
