@@ -110,6 +110,25 @@
 //! round-trip through `serde_json::Value` (`to_value`/`from_value`
 //! twin door), not only through text.
 //!
+//! Mutation-door oracle (added 2026-12-30): a deserialized cart is
+//! not read-only in production — a held cart is reloaded and then
+//! edited through `add_line` / `remove_sku` / the discount setters /
+//! `set_overridden_price` and the course/status/modifier/note
+//! setters. The read oracle above cannot see a door that mutates on
+//! refusal, appends by rewriting existing lines, removes only the
+//! first duplicate SKU, matches a padded SKU against the trimmed
+//! stored one, leaves a fixed discount beside a fresh percentage
+//! (or a stale label beside no discount), or lets a
+//! foreign-currency line or override in. Every accepted cart is
+//! therefore cloned through each door deterministically: refusals
+//! must leave the clone identical, successes must change exactly
+//! the documented fields, and totals after every door must still
+//! equal the exact oracle — a corrupt line keeps the whole cart
+//! fail-closed until it is removed. Setter normalisation is
+//! asserted only where the setter documents it (`drinks` ->
+//! `beverage`, status trim/lowercase, blank clears);
+//! deserialization itself remains verbatim, as noted below.
+//!
 //! Deliberately NOT asserted, because production does not claim
 //! them (flagged for the coordinator, not invented here): unknown
 //! fields are accepted and dropped at every level — there is no
@@ -123,16 +142,25 @@
 //! normalisation (`drinks` → `beverage`, trimming, lowercasing,
 //! empty-clears) is bypassed by deserialization, and
 //! `modifiers_json` is not validated as JSON. Any three ASCII
-//! letters are a currency, ISO-4217 or not.
+//! letters are a currency, ISO-4217 or not. Foundation-level
+//! `add_line`/`set_overridden_price` check currency only; the
+//! negative-price refusal lives in the POS helper layer above
+//! them, so this oracle pins neither acceptance nor refusal of a
+//! negative price at the foundation door — totals fail closed
+//! either way, which the money oracle does assert.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 
 #[cfg(feature = "kasirmu-core-fuzz")]
-use foundation::cart::{Cart, CartLine};
+use foundation::cart::{Cart, CartError, CartLine, CartLineError};
 #[cfg(feature = "kasirmu-core-fuzz")]
-use foundation::money::Money;
+use foundation::money::{Currency, Money};
+#[cfg(feature = "kasirmu-core-fuzz")]
+use foundation::percentage::Percentage;
+#[cfg(feature = "kasirmu-core-fuzz")]
+use foundation::sku::Sku;
 
 /// Exact reference line total in minor units, or `None` when the
 /// line must fail closed. Computed in `i128`: a product of two
@@ -735,20 +763,10 @@ fn check_raw_fidelity(input: &str, cart: &Cart) {
     assert_serialised_keys(cart);
 }
 
+/// Exact total/discount oracle for any cart state, deserialized or
+/// reached through a mutation door below.
 #[cfg(feature = "kasirmu-core-fuzz")]
-fn check_cart(cart: &Cart) {
-    for line in cart.lines() {
-        assert_eq!(
-            line.total(),
-            expected_line_minor(line).map(|minor_units| Money {
-                minor_units,
-                currency: line.unit_price.currency,
-            }),
-            "line total must be exactly effective_price * qty, \
-             refusing corrupt lines: {line:?}"
-        );
-    }
-
+fn assert_totals_exact(cart: &Cart) {
     let (expected_total, expected_discount) = expected_cart_minor(cart);
     assert_eq!(
         cart.total(),
@@ -767,6 +785,275 @@ fn check_cart(cart: &Cart) {
         }),
         "discount amount must conserve exactly against the subtotal: {cart:?}"
     );
+}
+
+/// A currency guaranteed foreign to `currency`.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn foreign_currency(currency: Currency) -> Currency {
+    if currency == Currency(*b"IDR") {
+        Currency(*b"USD")
+    } else {
+        Currency(*b"IDR")
+    }
+}
+
+/// Line-level mutation doors on a deserialized line (see module
+/// docs): foreign override refused without mutating, zero override
+/// exact against the line oracle, documented setter normalisation.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_line_doors(line: &CartLine) {
+    let foreign = foreign_currency(line.unit_price.currency);
+    let mut mutated = line.clone();
+    match mutated.set_overridden_price(Money {
+        minor_units: 1,
+        currency: foreign,
+    }) {
+        Err(CartError::CurrencyMismatch { cart, line: got }) => {
+            assert_eq!(cart, line.unit_price.currency.to_string());
+            assert_eq!(got, foreign.to_string());
+        }
+        other => panic!("foreign override must refuse CurrencyMismatch, got {other:?}"),
+    }
+    assert_eq!(&mutated, line, "refused override must not mutate the line");
+
+    let zero = Money {
+        minor_units: 0,
+        currency: line.unit_price.currency,
+    };
+    let mut mutated = line.clone();
+    mutated
+        .set_overridden_price(zero)
+        .expect("zero override in the unit currency is a legitimate comp");
+    assert_eq!(mutated.overridden_price, Some(zero));
+    assert_eq!(
+        mutated.total(),
+        expected_line_minor(&mutated).map(|minor_units| Money {
+            minor_units,
+            currency: line.unit_price.currency,
+        }),
+        "zero-override line total must stay exact, corrupt qty/unit still refusing"
+    );
+
+    let mut mutated = line.clone();
+    mutated.set_course(Some(" drinks "));
+    assert_eq!(mutated.course.as_deref(), Some("beverage"));
+    mutated.set_course(Some("   "));
+    assert_eq!(mutated.course, None, "blank course clears");
+    mutated.set_coursing_status(Some(" FIRED "));
+    assert_eq!(mutated.coursing_status(), Some("fired"));
+    mutated.set_coursing_status(Some(""));
+    assert_eq!(mutated.coursing_status(), None, "blank status clears");
+    mutated.set_modifiers(Some("  ".to_owned()));
+    assert_eq!(mutated.modifiers_json, None, "blank modifiers clear");
+    mutated.set_modifiers(Some(" [] ".to_owned()));
+    assert_eq!(
+        mutated.modifiers_json.as_deref(),
+        Some(" [] "),
+        "non-blank modifiers are stored verbatim"
+    );
+    mutated.set_note(Some("  ".to_owned()));
+    assert_eq!(mutated.note, None, "blank note clears");
+    mutated.set_note(Some(" less ice ".to_owned()));
+    assert_eq!(
+        mutated.note.as_deref(),
+        Some(" less ice "),
+        "non-blank note is stored verbatim"
+    );
+}
+
+/// Cart-level mutation doors on a deserialized cart (see module
+/// docs). Deterministic clones only; the accepted cart itself is
+/// never mutated.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_mutation_doors(cart: &Cart) {
+    assert_eq!(
+        i64::from(cart.discount_percentage().get()),
+        cart.discount_percent(),
+        "discount_percentage and discount_percent accessors diverged"
+    );
+    let foreign = foreign_currency(cart.currency());
+
+    // Foreign line refused, cart identical afterwards.
+    let mut mutated = cart.clone();
+    let foreign_line = CartLine::new(
+        Sku::new("FUZZ-ORACLE-FOREIGN"),
+        1,
+        Money {
+            minor_units: 1,
+            currency: foreign,
+        },
+    );
+    match mutated.add_line(foreign_line) {
+        Err(CartError::CurrencyMismatch { cart: got, line }) => {
+            assert_eq!(got, cart.currency().to_string());
+            assert_eq!(line, foreign.to_string());
+        }
+        other => panic!("foreign add_line must refuse CurrencyMismatch, got {other:?}"),
+    }
+    assert_eq!(&mutated, cart, "refused foreign add_line must not mutate");
+
+    // In-currency line appends exactly; existing lines untouched and
+    // totals still exact (a corrupt cart stays fail-closed).
+    let mut mutated = cart.clone();
+    let added = CartLine::new(
+        Sku::new("FUZZ-ORACLE-ADD"),
+        2,
+        Money {
+            minor_units: 3,
+            currency: cart.currency(),
+        },
+    );
+    let added_id = added.id;
+    assert_eq!(
+        mutated.add_line(added).expect("in-currency add_line"),
+        added_id,
+        "add_line must return the appended line id"
+    );
+    assert_eq!(mutated.line_count(), cart.line_count() + 1);
+    assert_eq!(
+        &mutated.lines()[..cart.line_count()],
+        cart.lines(),
+        "add_line must append, not rewrite existing lines"
+    );
+    assert_eq!(
+        mutated.lines()[cart.line_count()].sku.as_str(),
+        "FUZZ-ORACLE-ADD"
+    );
+    assert_totals_exact(&mutated);
+
+    // Absent SKU refused without mutating.
+    let mut absent = "FUZZ-ORACLE-ABSENT".to_owned();
+    while cart.lines().iter().any(|line| line.sku.as_str() == absent) {
+        absent.push('X');
+    }
+    let mut mutated = cart.clone();
+    match mutated.remove_sku(&absent) {
+        Err(CartError::SkuNotInCart(sku)) => assert_eq!(sku, absent),
+        other => panic!("absent remove_sku must refuse SkuNotInCart, got {other:?}"),
+    }
+    assert_eq!(&mutated, cart, "refused remove_sku must not mutate");
+
+    if let Some(first) = cart.lines().first() {
+        // Exact match only: a padded spelling must not remove the
+        // trimmed stored SKU.
+        let padded = format!(" {} ", first.sku.as_str());
+        let mut mutated = cart.clone();
+        assert!(
+            matches!(mutated.remove_sku(&padded), Err(CartError::SkuNotInCart(_))),
+            "remove_sku must not match a padded sku against the trimmed stored sku"
+        );
+        assert_eq!(&mutated, cart, "padded remove_sku must not mutate");
+
+        // Present SKU removes every duplicate, in order, exactly.
+        let sku = first.sku.as_str().to_owned();
+        let occurrences = cart
+            .lines()
+            .iter()
+            .filter(|line| line.sku.as_str() == sku)
+            .count();
+        let mut mutated = cart.clone();
+        assert_eq!(
+            mutated.remove_sku(&sku).expect("present sku removes"),
+            occurrences,
+            "remove_sku must remove and count every duplicate"
+        );
+        let remaining: Vec<CartLine> = cart
+            .lines()
+            .iter()
+            .filter(|line| line.sku.as_str() != sku)
+            .cloned()
+            .collect();
+        assert_eq!(
+            mutated.lines(),
+            remaining.as_slice(),
+            "remove_sku must keep exactly the other lines, in order"
+        );
+        assert_totals_exact(&mutated);
+
+        check_line_doors(first);
+    }
+
+    // Percentage setter clears the fixed discount; zero percent
+    // clears the label too, however stale the persisted label was.
+    let mut mutated = cart.clone();
+    mutated.set_discount(
+        Percentage::new(37).expect("37 is in range"),
+        Some("oracle".to_owned()),
+    );
+    assert_eq!(mutated.discount_percent(), 37);
+    assert_eq!(
+        mutated.fixed_discount_minor(),
+        0,
+        "set_discount must clear the fixed discount"
+    );
+    assert_eq!(mutated.discount_label(), Some("oracle"));
+    assert_eq!(mutated.lines(), cart.lines());
+    assert_totals_exact(&mutated);
+
+    let mut mutated = cart.clone();
+    mutated.set_discount(Percentage::zero(), Some("oracle".to_owned()));
+    assert_eq!(
+        (
+            mutated.discount_percent(),
+            mutated.fixed_discount_minor(),
+            mutated.discount_label()
+        ),
+        (0, 0, None),
+        "zero percent must clear fixed discount and label"
+    );
+    assert_totals_exact(&mutated);
+
+    // Fixed setter clamps negative to none (label cleared) and
+    // leaves the percentage alone; an unbounded fixed amount is
+    // stored exactly and capped only by the totals oracle.
+    let mut mutated = cart.clone();
+    mutated.set_fixed_discount(-7, Some("oracle".to_owned()));
+    assert_eq!(mutated.fixed_discount_minor(), 0);
+    assert_eq!(mutated.discount_label(), None);
+    assert_eq!(
+        mutated.discount_percent(),
+        cart.discount_percent(),
+        "set_fixed_discount must leave the percentage alone"
+    );
+    assert_totals_exact(&mutated);
+
+    let mut mutated = cart.clone();
+    mutated.set_fixed_discount(i64::MAX, Some("oracle".to_owned()));
+    assert_eq!(mutated.fixed_discount_minor(), i64::MAX);
+    assert_eq!(mutated.discount_label(), Some("oracle"));
+    assert_eq!(mutated.discount_percent(), cart.discount_percent());
+    assert_totals_exact(&mutated);
+
+    // Fallible line constructor refuses non-positive quantities
+    // instead of minting a corrupt line.
+    for qty in [0, -1, i64::MIN] {
+        match CartLine::try_new(
+            Sku::new("FUZZ-ORACLE-QTY"),
+            qty,
+            Money::zero(cart.currency()),
+        ) {
+            Err(CartLineError::NonPositiveQty(got)) => assert_eq!(got, qty),
+            other => panic!("try_new qty {qty} must refuse NonPositiveQty, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_cart(cart: &Cart) {
+    for line in cart.lines() {
+        assert_eq!(
+            line.total(),
+            expected_line_minor(line).map(|minor_units| Money {
+                minor_units,
+                currency: line.unit_price.currency,
+            }),
+            "line total must be exactly effective_price * qty, \
+             refusing corrupt lines: {line:?}"
+        );
+    }
+
+    assert_totals_exact(cart);
+    check_mutation_doors(cart);
 
     // Serde must not silently drop or rewrite any stored field: a
     // persisted cart that reloads as a different cart has lost money
