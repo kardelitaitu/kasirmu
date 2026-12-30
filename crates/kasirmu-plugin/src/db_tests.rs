@@ -16,8 +16,6 @@ fn sql_validation_regexes_compile() {
         INSERT_INTO_PATTERN,
         DELETE_FROM_PATTERN,
         DROP_TABLE_PATTERN,
-        CTE_PATTERN,
-        CTE_COMMA_PATTERN,
     ] {
         assert!(
             Regex::new(pattern).is_ok(),
@@ -1233,4 +1231,141 @@ fn extract_tables_update_prefix_discrimination() {
     assert!(fk.contains(&"plugin_test_tags".to_string()), "{fk:?}");
     let named_set = extract_table_references("UPDATE set SET name = 'x'");
     assert_eq!(named_set, vec!["set"]);
+}
+
+// ── CTE names exempt only real, in-scope CTE references ─────────────
+
+/// A CTE name is an exemption from the prefix rule, so where the name
+/// comes from matters as much as the reference it exempts. Names must
+/// come from a real WITH list (never a string literal or a generated
+/// column that merely reads `, name AS (`), and the exemption must end
+/// where the CTE's scope ends: the closing paren of the subquery that
+/// defined it, or the statement terminator. Otherwise a plugin launders
+/// a core table name into the exemption set and reads the core schema
+/// through an ordinary FROM/JOIN.
+#[test]
+fn cte_exemption_cannot_launder_a_core_table() {
+    let prefix = "plugin_test_";
+    for sql in [
+        // CTE shape inside a string literal registers nothing.
+        "SELECT 'WITH sales AS (' AS x FROM sales",
+        "SELECT ', sales AS (' AS x FROM plugin_test_items JOIN sales ON 1 = 1",
+        "CREATE TABLE plugin_test_items (note TEXT DEFAULT 'WITH sales AS (', \
+         a INTEGER REFERENCES sales(id))",
+        // A CTE defined in a subquery does not exempt the same name
+        // outside that subquery.
+        "SELECT * FROM (WITH sales AS (SELECT 1 AS id) SELECT * FROM sales) \
+         JOIN sales ON 1 = 1",
+        "SELECT * FROM (WITH sales AS (SELECT 1 AS id) SELECT * FROM sales) \
+         UNION SELECT * FROM sales",
+        // Nor in a later statement of a batch.
+        "WITH sales AS (SELECT * FROM plugin_test_items) SELECT * FROM sales; \
+         INSERT INTO plugin_test_items SELECT * FROM sales",
+        "WITH sales AS (SELECT * FROM plugin_test_items) SELECT * FROM sales; \
+         SELECT * FROM plugin_test_items JOIN sales ON 1 = 1",
+        // A reference before the definition is not the CTE, even when
+        // it sits inside the defining scope's span.
+        "SELECT * FROM (SELECT * FROM sales) JOIN          (WITH sales AS (SELECT * FROM plugin_test_items) SELECT * FROM sales)          ON 1 = 1",
+        // A generated column reads `, name AS (` but defines no CTE.
+        "CREATE TABLE plugin_test_items (a INTEGER, sales AS (a + 1) STORED); \
+         INSERT INTO plugin_test_items SELECT * FROM sales",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "core table must refuse as PermissionDenied: {sql} -> {err:?}"
+        );
+    }
+
+    // End to end: the string-literal form must not reach the engine.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sales (id INTEGER PRIMARY KEY, total INTEGER); \
+         INSERT INTO sales VALUES (1, 999); \
+         CREATE TABLE plugin_test_items (id INTEGER);",
+    )
+    .unwrap();
+    let db = PluginDb::new(conn, "test");
+    let err = db
+        .query("SELECT 'WITH sales AS (' AS x, total FROM sales")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "laundered core read must refuse before the engine: {err:?}"
+    );
+}
+
+/// The legitimate CTE shapes the exemption exists for, including the
+/// ones a name-only regex cannot see: a column list, MATERIALIZED,
+/// RECURSIVE with a column list, digit/underscore names, a JOIN of the
+/// CTE, and a CTE scoped inside a subquery.
+#[test]
+fn legitimate_cte_shapes_stay_allowed() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "WITH ranked AS (SELECT * FROM plugin_test_items) \
+         SELECT * FROM plugin_test_items JOIN ranked ON ranked.id = plugin_test_items.id",
+        "WITH ranked2 AS (SELECT * FROM plugin_test_items) SELECT * FROM ranked2",
+        "WITH _ranked AS (SELECT * FROM plugin_test_items) SELECT * FROM _ranked",
+        "WITH ranked(id) AS (SELECT id FROM plugin_test_items) SELECT * FROM ranked",
+        "WITH ranked AS MATERIALIZED (SELECT * FROM plugin_test_items) \
+         SELECT * FROM ranked",
+        "WITH ranked AS NOT MATERIALIZED (SELECT * FROM plugin_test_items) \
+         SELECT * FROM ranked",
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 3) \
+         SELECT * FROM cnt",
+        "SELECT * FROM (WITH ranked AS (SELECT * FROM plugin_test_items) \
+         SELECT * FROM ranked)",
+        "WITH a AS (SELECT * FROM plugin_test_items), \
+         b AS (SELECT * FROM a) SELECT * FROM b",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("legitimate CTE must pass: {sql} -> {e:?}"));
+    }
+}
+
+// ── Mutation survivors: comma-scan and comment-scan pins ───────────
+
+/// Shapes the 2026-12-31 mutation sweep found unpinned: each statement
+/// below is the one a specific weakened check would let through (or
+/// wrongly refuse), while the intact validator decides it correctly.
+#[test]
+fn mutation_survivor_shapes_are_decided_correctly() {
+    let prefix = "plugin_test_";
+    for sql in [
+        // A `*` inside a block comment does not end it; the quote
+        // after it is comment text, not a string opener hiding the
+        // comma-joined core table from the scan.
+        "/* * ' */ SELECT * FROM plugin_test_items i, sales          WHERE note = 'x' AND other = 'y' -- '",
+        // Bare GROUP/ORDER (alias-shaped) do not terminate the scan;
+        // only GROUP BY / ORDER BY do, so the comma-joined core table
+        // after the index hint is still named.
+        "SELECT * FROM plugin_test_items group INDEXED BY idx, sales",
+        "SELECT * FROM plugin_test_items order INDEXED BY idx, sales",
+        // A qualified column named like a clause word is not a clause:
+        // the scan continues to the comma-joined core table.
+        "SELECT * FROM plugin_test_items a \
+         JOIN plugin_test_items b ON a.limit = b.limit, sales",
+        // JOIN operands the JOIN regex cannot fully name: schema-
+        // qualified and parenthesised core tables.
+        "SELECT * FROM plugin_test_items JOIN plugin_test_main.sales ON 1 = 1",
+        "SELECT * FROM plugin_test_items JOIN (sales) ON 1 = 1",
+        // An underscore-led foreign parent is still a foreign parent.
+        "CREATE TABLE plugin_test_items (a INTEGER REFERENCES _sales(id))",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "must refuse as PermissionDenied: {sql} -> {err:?}"
+        );
+    }
+    // A VALUES subquery names no table and stays allowed, in FROM and
+    // JOIN operand position alike.
+    for sql in [
+        "SELECT * FROM (VALUES (1), (2)) AS v(x)",
+        "SELECT * FROM plugin_test_items JOIN (VALUES (1)) AS v(x) ON 1 = 1",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("VALUES subquery must pass: {sql} -> {e:?}"));
+    }
 }
