@@ -20219,10 +20219,10 @@ no ratchet is possible. Two consequences worth writing down:
 
 - the UI floors are at their practical ceiling for the floor convention — a future UI floor can only move
   on new tests, never on a re-measurement;
-- the **lines** margin is the tightest at 1.60 and was 97.0 when the floor was set on 2026-12-27, while
-  statements/functions/branches have all risen since. That pattern — line percentage slipping while the
-  other three climb — means lines were added faster than they were covered, i.e. a small amount of new,
-  untested UI code. It is not a break; it is the shape a coverage gate is supposed to reveal.
+- the **branches** margin is the tightest at 0.47; no metric clears measured-minus-two, so no UI floor
+  is raisable on this measurement. (Correction, docs audit 2026-12-30: this bullet originally named
+  lines as tightest and read the current 97.0 lines floor as a past margin; the table above is the
+  record.)
 
 ## Round 436 — 2026-12-30 · the boot surface starts when the image dir resolves
 
