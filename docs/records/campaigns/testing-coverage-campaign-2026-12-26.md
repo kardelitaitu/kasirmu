@@ -18928,3 +18928,21 @@ That is the third move across this crate in one day — **12207 -> 11767** (roun
 Measured on a same-filter pair (`-- 'app_setup'`): `app_setup.rs` **35/159 = 22.0% -> 41/162 = 25.3%** (+6 lines, denominator +3 for the moved doc block). The remainder of the file is `configure` itself and the three spawn helpers, which take `&tauri::App` — the same wall, one level further out.
 
 **Method note:** this is the third seam of the same shape (media root, log dir, boot database, now the restore decision) — find the half of a handle-taking body that only needs a value, make it a function of that value, and leave the handle-taking half alone. None of them changed what the shell does at boot; they changed what can be *proved* about it.
+### Round 385 — a zero-yield detour, then the boot runtime settings seam (2026-12-30)
+
+**The detour first, because it cost half the round.** I read a dark-line table, saw `resolve_plugins_dir` and `resolve_plugin_manager` in it, and wrote three cases pinning the refused-root contract. The filtered pair came back **394/587 before and 394/587 after** — zero lines. They were already covered: `state_tests.rs` has carried equivalent cases since the resolver was written (its existing tests sit at `:1348-1423`). I reverted the duplicates rather than commit them.
+
+The cause was a stale ranking: `dark119.py` prints source text by line number from an **older** sweep's report, and the line numbers it labelled dark no longer pointed at the lines it printed. **New rule for this campaign: before writing a test for a target, spend one filtered llvm-cov run on HEAD and read THAT report.** A minute of measurement beats a round of duplicate tests.
+
+**The real work.** `AppState::new` read three settings out of the freshly opened database and then moved the connection into a mutex — inline, inside a constructor that needs a live `AppHandle`. `resolve_runtime_settings(conn) -> RuntimeSettings` now owns that read (`redis_url`, `cache_ttl`, `session_ttl_seconds`), and `new` consumes the struct. Same order, same fallbacks.
+
+**Four cases** (`c82bddf06`, state module 71 -> 75):
+
+* a fresh database carries the platform's **seeded** defaults — `redis://localhost:6379`, 300 s, 86 400 s;
+* written settings are read back verbatim (`redis://10.0.0.9:6380/2`, 45 s, 120 s);
+* a bad session TTL falls back (`0`, `-5`, garbage -> 86 400) and an absurd one is clamped (`999999999` -> 366 days);
+* an **unreadable** settings table degrades to the local fallback (`redis://127.0.0.1/`, 300 s, 86 400 s) instead of failing the boot.
+
+The last case also settled a distinction worth having in writing: `redis://localhost:6379` is the seeded default, while `redis://127.0.0.1/` is the *error* fallback. Both are now pinned separately, so a future change to either cannot hide behind the other.
+
+Measured on a same-filter pair: `state.rs` **394/587 = 67.1% -> 416/596 = 69.8%** (+22 lines, denominator +9 from the extracted struct and function).
