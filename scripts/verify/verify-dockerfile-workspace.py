@@ -27,7 +27,7 @@ members it can still resolve — but the default requires the full list.
 Commented-out COPY/dummy lines do not count: a `# COPY ...` primes no
 cache, so comment lines are dropped before grading (the boundary
 apt_packages() already applies to package names).
-Exit code 0 = consistent, 1 = drift.
+Exit code 0 = consistent, 1 = drift, 2 = refused (unrecognised argument; exactly no argument or `--self-test` alone are accepted).
 
 Usage:
     python scripts/verify/verify-dockerfile-workspace.py [--self-test]
