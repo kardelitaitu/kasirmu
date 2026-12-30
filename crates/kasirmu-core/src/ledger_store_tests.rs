@@ -1293,3 +1293,103 @@ fn inactive_account_rejects_new_postings_but_keeps_history() {
         PostStatus::Posted
     );
 }
+
+#[test]
+fn account_statement_with_opening_balance_carries_prior_rows_and_boundaries() {
+    let conn = connection();
+    let opening = journal("opening-journal", "opening-1");
+    post_journal(&conn, &opening).unwrap();
+    let mut boundary = journal("boundary-journal", "boundary-1");
+    boundary.lines[0].amount_minor = 200;
+    boundary.lines[1].amount_minor = 200;
+    post_journal(&conn, &boundary).unwrap();
+    let mut in_period = journal("period-journal", "period-1");
+    in_period.lines[0].direction = EntryDirection::Credit;
+    in_period.lines[1].direction = EntryDirection::Debit;
+    in_period.lines[0].amount_minor = 500;
+    in_period.lines[1].amount_minor = 500;
+    post_journal(&conn, &in_period).unwrap();
+    conn.execute(
+        "UPDATE ledger_journals SET posted_at = CASE id
+            WHEN 'opening-journal' THEN '2026-01-15T00:00:00Z'
+            WHEN 'boundary-journal' THEN '2026-02-01T00:00:00Z'
+            ELSE '2026-02-10T00:00:00Z' END",
+        [],
+    )
+    .unwrap();
+
+    let statement = account_statement_with_opening_balance(
+        &conn,
+        "tenant-1",
+        "cash",
+        "IDR",
+        "2026-02-01T00:00:00Z",
+        "2026-03-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(statement.opening_balance_minor, 10_000);
+    assert_eq!(statement.rows.len(), 2);
+    assert_eq!(statement.rows[0].journal_id, "boundary-journal");
+    assert_eq!(statement.rows[0].balance_minor, 10_200);
+    assert_eq!(statement.rows[1].journal_id, "period-journal");
+    assert_eq!(statement.rows[1].balance_minor, 9_700);
+
+    let before_boundary = account_statement_with_opening_balance(
+        &conn,
+        "tenant-1",
+        "cash",
+        "IDR",
+        "2026-02-01T00:00:00Z",
+        "2026-02-02T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(before_boundary.rows.len(), 1);
+    assert_eq!(before_boundary.rows[0].journal_id, "boundary-journal");
+    assert!(
+        account_statement_with_opening_balance(&conn, "tenant-2", "cash", "IDR", "", "9999",)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert!(
+        account_statement_with_opening_balance(&conn, "tenant-1", "cash", "USD", "", "9999",)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+}
+
+#[test]
+fn account_statement_with_opening_balance_reports_opening_overflow() {
+    let conn = connection();
+    let mut first = journal("opening-max", "opening-max");
+    first.lines[0].amount_minor = i64::MAX;
+    first.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &first).unwrap();
+    let mut second = journal("opening-one", "opening-one");
+    second.lines[0].amount_minor = 1;
+    second.lines[1].amount_minor = 1;
+    post_journal(&conn, &second).unwrap();
+    conn.execute(
+        "UPDATE ledger_journals SET posted_at = CASE id
+            WHEN 'opening-max' THEN '2026-01-01T00:00:00Z'
+            ELSE '2026-01-02T00:00:00Z' END",
+        [],
+    )
+    .unwrap();
+
+    let error = account_statement_with_opening_balance(
+        &conn,
+        "tenant-1",
+        "cash",
+        "IDR",
+        "2026-02-01T00:00:00Z",
+        "2026-03-01T00:00:00Z",
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::BalanceOverflow { account_id, journal_id }
+            if account_id == "cash" && journal_id == "opening-one"
+    ));
+}

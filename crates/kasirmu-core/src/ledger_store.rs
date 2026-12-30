@@ -1222,6 +1222,50 @@ pub fn account_statement(
     Ok(result)
 }
 
+/// An account statement with the balance carried in from earlier postings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountStatement {
+    /// Normal-direction balance immediately before the requested period.
+    pub opening_balance_minor: i64,
+    /// Statement rows whose running balances include the opening balance.
+    pub rows: Vec<AccountStatementRow>,
+}
+
+/// Query an account statement with its pre-period opening balance.
+/// The period is half-open: it includes from_posted_at and excludes to_posted_at.
+pub fn account_statement_with_opening_balance(
+    conn: &Connection,
+    tenant_id: &str,
+    account_id: &str,
+    currency: &str,
+    from_posted_at: &str,
+    to_posted_at: &str,
+) -> Result<AccountStatement, LedgerStoreError> {
+    let opening_rows =
+        account_statement(conn, tenant_id, account_id, currency, "", from_posted_at)?;
+    let opening_balance_minor = opening_rows.last().map_or(0, |row| row.balance_minor);
+    let mut rows = account_statement(
+        conn,
+        tenant_id,
+        account_id,
+        currency,
+        from_posted_at,
+        to_posted_at,
+    )?;
+    for row in &mut rows {
+        row.balance_minor = opening_balance_minor
+            .checked_add(row.balance_minor)
+            .ok_or_else(|| LedgerStoreError::BalanceOverflow {
+                account_id: account_id.to_owned(),
+                journal_id: row.journal_id.clone(),
+            })?;
+    }
+    Ok(AccountStatement {
+        opening_balance_minor,
+        rows,
+    })
+}
+
 /// Validate and atomically persist one general-ledger journal.
 /// Account checks and all inserts share one transaction; source keys are idempotent.
 pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {
