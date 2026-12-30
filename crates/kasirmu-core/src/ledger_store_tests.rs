@@ -473,6 +473,26 @@ fn account_statement_scopes_period_and_tracks_normal_balance() {
 }
 
 #[test]
+fn account_statement_rejects_running_balance_overflow() {
+    let conn = connection();
+    let mut first = journal("journal-max", "sale-max");
+    first.lines[0].amount_minor = i64::MAX;
+    first.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &first).unwrap();
+
+    let mut second = journal("journal-one", "sale-one");
+    second.lines[0].amount_minor = 1;
+    second.lines[1].amount_minor = 1;
+    post_journal(&conn, &second).unwrap();
+
+    assert!(matches!(
+        account_statement(&conn, "tenant-1", "cash", "IDR", "", "9999"),
+        Err(LedgerStoreError::BalanceOverflow { account_id, journal_id })
+            if account_id == "cash" && journal_id == "journal-one"
+    ));
+}
+
+#[test]
 fn posts_header_and_lines_atomically() {
     let conn = connection();
     assert_eq!(

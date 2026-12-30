@@ -121,6 +121,14 @@ pub enum LedgerStoreError {
         /// Journal identifier whose payload changed.
         journal_id: String,
     },
+    /// A running account balance exceeded the representable minor-unit range.
+    #[error("ledger account {account_id} balance overflow while reading journal {journal_id}")]
+    BalanceOverflow {
+        /// Account whose running balance overflowed.
+        account_id: String,
+        /// Journal that caused the overflow.
+        journal_id: String,
+    },
 }
 
 /// Validate and atomically create one chart-of-accounts entry.
@@ -984,7 +992,13 @@ pub fn account_statement(
         } else {
             -amount_minor
         };
-        balance_minor = balance_minor.saturating_add(change);
+        balance_minor =
+            balance_minor
+                .checked_add(change)
+                .ok_or_else(|| LedgerStoreError::BalanceOverflow {
+                    account_id: account_id.to_owned(),
+                    journal_id: journal_id.clone(),
+                })?;
         result.push(AccountStatementRow {
             journal_id,
             posted_at,
