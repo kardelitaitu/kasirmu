@@ -319,10 +319,11 @@ fn health_endpoints_have_no_security() {
     }
 }
 
-/// M4 (eabf2e6e3): `/metrics` now sits behind the admin key. The house
-/// convention for admin-key routes is "no bearerAuth scheme; name
-/// `X-Admin-Key` in the description and declare the 401" — assert the
-/// published document actually says all three, so the spec cannot drift back
+/// M4 (eabf2e6e3): `/metrics` now sits behind the admin key. Assert the
+/// published document says so three ways — `X-Admin-Key` named in the
+/// description, the generated `adminKeyAuth` security requirement (the
+/// ADR-87 annotation every admin-key operation carries, never
+/// bearerAuth), and the declared 401 — so the spec cannot drift back
 /// to describing an open scrape.
 #[test]
 fn metrics_endpoint_documents_admin_key_gate() {
@@ -336,15 +337,10 @@ fn metrics_endpoint_documents_admin_key_gate() {
         description.contains("X-Admin-Key"),
         "/metrics description must name the X-Admin-Key header: {description}"
     );
-    assert!(
-        operation.get("security").is_none()
-            || operation
-                .get("security")
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .is_empty(),
-        "/metrics must not declare a bearerAuth scheme"
+    assert_eq!(
+        operation["security"],
+        json!([{ "adminKeyAuth": [] }]),
+        "/metrics must declare adminKeyAuth, not a bearerAuth scheme"
     );
     assert!(
         operation["responses"]["401"].is_object(),
@@ -917,6 +913,192 @@ fn every_operation_carries_correct_scope() {
         violations.len(),
         violations.join("\n")
     );
+}
+
+/// ADR-87 residual: cloud-only operations merged by this server carry
+/// the same generated auth extensions as the shared surface, graded
+/// against the gate each router actually enforces — sync/payment take
+/// any tenant JWT (no permission keys, legacy accepted), provider
+/// webhook receivers take a provider signature (no bearer, no admin
+/// key), the outbound registry and metrics take the admin key, and
+/// health/docs are public. An unclassified cloud operation panics in
+/// `annotate_auth` naming it, so this census cannot silently shrink.
+#[test]
+fn cloud_operations_carry_machine_readable_auth() {
+    // (verb, path, x-auth-class, x-admin-key, x-legacy-full-access, security)
+    let expected: &[(&str, &str, &str, bool, bool, Value)] = &[
+        ("get", "/health", "public", false, false, json!([])),
+        ("get", "/api/health", "public", false, false, json!([])),
+        ("get", "/api/docs", "public", false, false, json!([])),
+        ("get", "/api/docs/scalar", "public", false, false, json!([])),
+        (
+            "get",
+            "/metrics",
+            "admin-key",
+            true,
+            false,
+            json!([{ "adminKeyAuth": [] }]),
+        ),
+        (
+            "get",
+            "/api/webhooks",
+            "admin-key",
+            true,
+            false,
+            json!([{ "adminKeyAuth": [] }]),
+        ),
+        (
+            "post",
+            "/api/webhooks",
+            "admin-key",
+            true,
+            false,
+            json!([{ "adminKeyAuth": [] }]),
+        ),
+        (
+            "delete",
+            "/api/webhooks/{id}",
+            "admin-key",
+            true,
+            false,
+            json!([{ "adminKeyAuth": [] }]),
+        ),
+        (
+            "post",
+            "/api/webhooks/stripe",
+            "provider-signature",
+            false,
+            false,
+            json!([]),
+        ),
+        (
+            "post",
+            "/api/webhooks/square",
+            "provider-signature",
+            false,
+            false,
+            json!([]),
+        ),
+        (
+            "post",
+            "/api/webhooks/midtrans",
+            "provider-signature",
+            false,
+            false,
+            json!([]),
+        ),
+        (
+            "get",
+            "/api/sync/status",
+            "tenant-bearer",
+            false,
+            true,
+            json!([{ "bearerAuth": [] }]),
+        ),
+        (
+            "post",
+            "/api/sync/push",
+            "tenant-bearer",
+            false,
+            true,
+            json!([{ "bearerAuth": [] }]),
+        ),
+        (
+            "post",
+            "/api/sync/pull",
+            "tenant-bearer",
+            false,
+            true,
+            json!([{ "bearerAuth": [] }]),
+        ),
+        (
+            "get",
+            "/api/sync/snapshot",
+            "tenant-bearer",
+            false,
+            true,
+            json!([{ "bearerAuth": [] }]),
+        ),
+        (
+            "get",
+            "/api/sync/conflicts",
+            "tenant-bearer",
+            false,
+            true,
+            json!([{ "bearerAuth": [] }]),
+        ),
+        (
+            "post",
+            "/api/sync/conflicts/{id}/resolve",
+            "tenant-bearer",
+            false,
+            true,
+            json!([{ "bearerAuth": [] }]),
+        ),
+        (
+            "post",
+            "/api/payment/midtrans/qris",
+            "tenant-bearer",
+            false,
+            true,
+            json!([{ "bearerAuth": [] }]),
+        ),
+        (
+            "get",
+            "/api/payment/midtrans/{order_id}/status",
+            "tenant-bearer",
+            false,
+            true,
+            json!([{ "bearerAuth": [] }]),
+        ),
+    ];
+    let spec = openapi_spec();
+    let paths = spec["paths"].as_object().unwrap();
+    // Census both directions: every cloud-scoped operation is graded
+    // above, and every graded operation is cloud-scoped.
+    let mut cloud_ops = Vec::new();
+    for (path, item) in paths {
+        for (verb, operation) in item.as_object().unwrap() {
+            if !kasirmu_api::spec::is_operation_key(verb) {
+                continue;
+            }
+            // Every operation in the merged document, shared or cloud,
+            // carries all four extensions.
+            for ext in [
+                "x-auth-class",
+                "x-required-permissions",
+                "x-admin-key",
+                "x-legacy-full-access",
+            ] {
+                assert!(operation.get(ext).is_some(), "{verb} {path} missing {ext}");
+            }
+            if operation["x-oz-scope"] == json!("cloud") {
+                cloud_ops.push((verb.clone(), path.clone()));
+            }
+        }
+    }
+    assert_eq!(
+        cloud_ops.len(),
+        expected.len(),
+        "cloud operation census drifted: {cloud_ops:?}"
+    );
+    for (verb, path, class, admin_key, legacy, security) in expected {
+        let operation = &spec["paths"][path][verb];
+        assert_eq!(operation["x-oz-scope"], json!("cloud"), "{verb} {path}");
+        assert_eq!(operation["x-auth-class"], json!(class), "{verb} {path}");
+        assert_eq!(
+            operation["x-required-permissions"],
+            json!([]),
+            "{verb} {path}: no scoped credential is the authority"
+        );
+        assert_eq!(operation["x-admin-key"], json!(admin_key), "{verb} {path}");
+        assert_eq!(
+            operation["x-legacy-full-access"],
+            json!(legacy),
+            "{verb} {path}"
+        );
+        assert_eq!(&operation["security"], security, "{verb} {path}");
+    }
 }
 
 /// The merged document must not lose schemas the cloud paths reference —

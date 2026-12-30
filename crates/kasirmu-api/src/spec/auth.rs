@@ -1,5 +1,6 @@
-//! Machine-readable auth extensions for every shared/local operation
-//! (ADR-87 D6).
+//! Machine-readable auth extensions for every operation — shared,
+//! local, and the cloud-only operations the cloud server merges on
+//! top (ADR-87 D6).
 //!
 //! Each operation carries four extensions, GENERATED here from
 //! [`crate::read_tiers::READ_KEY_MAP`] /
@@ -21,12 +22,18 @@
 //!   `grantable-write`, `grantable-master-data-write`,
 //!   `read-class-write`, `terminal-channel`, `admin-only-write`,
 //!   `operator-write`, and on LAN `key-gated-spec` (the OpenAPI
-//!   document itself, any valid key).
+//!   document itself, any valid key). Cloud-only operations add
+//!   `tenant-bearer` (any valid tenant JWT; the sync/payment routers
+//!   check no permission keys) and `provider-signature` (a payment
+//!   provider's webhook signature; no bearer, no admin key), and
+//!   reuse `public` / `admin-key` for health, docs, metrics, and the
+//!   outbound webhook registry.
 //! - `x-required-permissions` — permission-registry keys a SCOPED
 //!   credential (JWT `permissions` claim or `kasir_` API key) must ALL
 //!   hold; `[]` where no scoped credential is the authority (public,
-//!   admin-key, terminal-channel, and the never-grantable writes a
-//!   scoped credential cannot call at any key set).
+//!   admin-key, terminal-channel, tenant-bearer, provider-signature,
+//!   and the never-grantable writes a scoped credential cannot call
+//!   at any key set).
 //! - `x-admin-key` — an `X-Admin-Key` factor gates the operator path:
 //!   the only credential on `admin-key` operations, the legacy-token
 //!   factor on `grantable-master-data-write` (a scoped credential
@@ -40,9 +47,14 @@
 //! - `x-legacy-full-access` — a legacy unscoped JWT (no `permissions`
 //!   claim), by itself plus the `x-admin-key` factor where that is
 //!   true, is accepted ON THIS MOUNT. Legacy reads pass everywhere;
-//!   legacy writes pass only on the single-tenant loopback mount
-//!   (ADR-75), so the base/cloud document stamps `false` for writes
-//!   and the local document stamps `true`. `false` on `public` /
+//!   legacy writes on the SHARED surface pass only on the
+//!   single-tenant loopback mount (ADR-75), so the base/cloud
+//!   document stamps `false` for those writes and the local document
+//!   stamps `true`. The cloud-only `tenant-bearer` operations are
+//!   the stated exception: their routers validate the JWT and its
+//!   tenant claim and check no permission keys, so a legacy JWT is
+//!   accepted there even for writes and they stamp `true` on the
+//!   cloud mount. `false` on `public` /
 //!   `admin-key` / `public-mint` means a bearer token is not the
 //!   authority at all; on `terminal-channel` it means a legacy token
 //!   carries no terminal identity and the handler refuses it.
@@ -89,6 +101,55 @@ const ADMIN_ROUTER_WRITES: &[(&str, &str)] = &[
 /// legacy token needs the admin key, loopback mount only.
 const ADMIN_FACTOR_WRITES: &[(&str, &str)] =
     &[("POST", "/api/v1/users"), ("POST", "/api/v1/memos/sync")];
+
+/// Cloud-only operations merged by the cloud server (ADR-87
+/// residual), censused here so `annotate_auth` over the merged
+/// document panics naming any cloud operation nobody classified.
+/// They classify ONLY on the cloud mount: one leaking into the
+/// local/LAN document is unclassified there and fails the same way.
+///
+/// Sync and payment routers (`apps/cloud-server/src/sync_api.rs`,
+/// `payment_api.rs`) layer `auth_middleware` +
+/// `require_tenant_claim_middleware` and check no permission keys:
+/// any valid tenant JWT — legacy unscoped included, even for
+/// writes — is the authority.
+const CLOUD_TENANT_BEARER: &[(&str, &str)] = &[
+    ("GET", "/api/sync/status"),
+    ("POST", "/api/sync/push"),
+    ("POST", "/api/sync/pull"),
+    ("GET", "/api/sync/snapshot"),
+    ("GET", "/api/sync/conflicts"),
+    ("POST", "/api/sync/conflicts/{id}/resolve"),
+    ("POST", "/api/payment/midtrans/qris"),
+    ("GET", "/api/payment/midtrans/{order_id}/status"),
+];
+
+/// Provider webhook receivers (`apps/cloud-server/src/webhooks.rs`):
+/// unauthenticated routers verified solely by the provider's
+/// signature (Stripe/Square HMAC, Midtrans `signature_key` SHA512).
+const CLOUD_PROVIDER_SIGNATURE: &[(&str, &str)] = &[
+    ("POST", "/api/webhooks/stripe"),
+    ("POST", "/api/webhooks/square"),
+    ("POST", "/api/webhooks/midtrans"),
+];
+
+/// Cloud-only admin-key operations: `/metrics` (fails closed with
+/// no key configured) and the outbound webhook registry (admin
+/// middleware in `main.rs`, in-handler check as defence in depth).
+const CLOUD_ADMIN_KEY: &[(&str, &str)] = &[
+    ("GET", "/metrics"),
+    ("GET", "/api/webhooks"),
+    ("POST", "/api/webhooks"),
+    ("DELETE", "/api/webhooks/{id}"),
+];
+
+/// Cloud-only public operations: host health and the docs UI.
+const CLOUD_PUBLIC: &[(&str, &str)] = &[
+    ("GET", "/health"),
+    ("GET", "/api/health"),
+    ("GET", "/api/docs"),
+    ("GET", "/api/docs/scalar"),
+];
 
 /// One operation's generated auth annotation.
 struct AuthAnnotation {
@@ -249,6 +310,49 @@ fn classify(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotat
         };
         return Some(annotation);
     }
+    // Cloud-only census: classified on the cloud mount only, so a
+    // cloud operation leaking into a local/LAN document panics as
+    // unclassified instead of stamping cloud gate behaviour there.
+    if mount == MountSurface::Cloud {
+        let cloud = if CLOUD_TENANT_BEARER.contains(&(method, path)) {
+            Some(AuthAnnotation {
+                class: "tenant-bearer",
+                permissions: Vec::new(),
+                admin_key: false,
+                legacy: true,
+                security: json!([{ "bearerAuth": [] }]),
+            })
+        } else if CLOUD_PROVIDER_SIGNATURE.contains(&(method, path)) {
+            Some(AuthAnnotation {
+                class: "provider-signature",
+                permissions: Vec::new(),
+                admin_key: false,
+                legacy: false,
+                security: json!([]),
+            })
+        } else if CLOUD_ADMIN_KEY.contains(&(method, path)) {
+            Some(AuthAnnotation {
+                class: "admin-key",
+                permissions: Vec::new(),
+                admin_key: true,
+                legacy: false,
+                security: json!([{ "adminKeyAuth": [] }]),
+            })
+        } else if CLOUD_PUBLIC.contains(&(method, path)) {
+            Some(AuthAnnotation {
+                class: "public",
+                permissions: Vec::new(),
+                admin_key: false,
+                legacy: false,
+                security: json!([]),
+            })
+        } else {
+            None
+        };
+        if cloud.is_some() {
+            return cloud;
+        }
+    }
     // Non-map census: the public surface and the admin-router read.
     match (method, path) {
         ("GET", "/api/openapi.json") if lan => Some(AuthAnnotation {
@@ -289,8 +393,9 @@ fn classify(method: &str, path: &str, mount: MountSurface) -> Option<AuthAnnotat
 /// Panics naming the operation when it has no classification in
 /// READ_KEY_MAP / WRITE_KEY_MAP / the census above — documenting a
 /// route without stating its auth is exactly the drift ADR-87 D6
-/// forbids. Cloud-only operations are not covered by these maps and
-/// must extend the census before this is called over them.
+/// forbids. The cloud server calls this over its cloud-only paths
+/// (MountSurface::Cloud) before merging them, so a new cloud route
+/// without a census entry fails the same way.
 pub fn annotate_auth(paths: &mut Value, mount: MountSurface) {
     let Some(items) = paths.as_object_mut() else {
         return;

@@ -805,3 +805,26 @@ fn security_schemes_match_the_mount() {
         json!([{ "adminKeyAuth": [] }])
     );
 }
+
+/// ADR-87 residual: a cloud-only operation with no census entry
+/// fails loudly, naming the operation, instead of merging into the
+/// cloud document without auth extensions.
+#[test]
+#[should_panic(expected = "POST /api/sync/teleport has no auth classification")]
+fn annotate_auth_panics_naming_unclassified_cloud_operation() {
+    let mut paths = json!({
+        "/api/sync/teleport": { "post": { "operationId": "syncTeleport" } }
+    });
+    annotate_auth(&mut paths, MountSurface::Cloud);
+}
+
+/// Cloud-only operations classify on the cloud mount only: one
+/// leaking into the loopback document is unclassified there.
+#[test]
+#[should_panic(expected = "POST /api/sync/push has no auth classification")]
+fn annotate_auth_refuses_cloud_operation_on_loopback() {
+    let mut paths = json!({
+        "/api/sync/push": { "post": { "operationId": "syncPush" } }
+    });
+    annotate_auth(&mut paths, MountSurface::Loopback);
+}
