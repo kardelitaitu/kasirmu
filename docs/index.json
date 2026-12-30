@@ -2795,7 +2795,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 389,
+   "lines": 392,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2804,20 +2804,9 @@
     "Clone and build (manual)",
     "Run the tests",
     "Lint and format",
-    "Local validation helper",
-    "Project structure (at a glance)",
-    "Skills you'll read most",
-    "Your first commit",
-    "Troubleshooting",
-    "\"error: package kasirmu-core cannot be built because it requires rustc 1.88 or newer\"",
-    "cargo tauri dev fails on Linux with \"webkit2gtk not found\"",
-    "Tests pass locally but fail in CI",
-    "npm install / npm ci fails in ui/",
-    "\"permission denied\" running scripts/check.sh",
-    "Drift guard reports findings on day 1",
-    "Where to go next"
+    "Local validation helper"
    ],
-   "keywords": "agents any app below cli clippy command crates every feature features file files fmt gate grep hook job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
+   "keywords": "agents api bash bindings cargo check clippy command commit crates drift every features files fmt gate install job kasirmu migration path pre push red release rust scripts skills staged step tauri v2 v26 warnings workspace",
    "audited": "2026-12-09"
   },
   {
