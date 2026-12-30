@@ -31,6 +31,14 @@ impl AccountType {
             Self::Expense => "expense",
         }
     }
+
+    /// Return the debit or credit side that normally increases this class.
+    pub const fn normal_direction(self) -> EntryDirection {
+        match self {
+            Self::Asset | Self::CostOfGoodsSold | Self::Expense => EntryDirection::Debit,
+            Self::Liability | Self::Equity | Self::Revenue => EntryDirection::Credit,
+        }
+    }
 }
 
 /// One tenant-scoped chart-of-accounts entry.

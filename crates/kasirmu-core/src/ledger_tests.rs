@@ -72,6 +72,24 @@ fn account_type_storage_keys_are_stable() {
 }
 
 #[test]
+fn account_types_have_expected_normal_directions() {
+    for account_type in [
+        AccountType::Asset,
+        AccountType::CostOfGoodsSold,
+        AccountType::Expense,
+    ] {
+        assert_eq!(account_type.normal_direction(), EntryDirection::Debit);
+    }
+    for account_type in [
+        AccountType::Liability,
+        AccountType::Equity,
+        AccountType::Revenue,
+    ] {
+        assert_eq!(account_type.normal_direction(), EntryDirection::Credit);
+    }
+}
+
+#[test]
 fn empty_journal_is_rejected() {
     let error = journal(Vec::new()).validate().unwrap_err();
     assert_eq!(error, LedgerError::TooFewLines);
