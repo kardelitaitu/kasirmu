@@ -494,3 +494,253 @@ fn from_json_parse_failure_names_the_unknown_placeholder() {
         }
     }
 }
+
+fn valid_manifest() -> ModuleManifest {
+    ModuleManifest {
+        id: "sales".into(),
+        name: "Sales".into(),
+        version: "1.0.0".into(),
+        description: String::default(),
+        author: String::default(),
+        dependencies: vec![],
+        permissions: vec![],
+        capabilities: vec![],
+        database_namespace: String::default(),
+    }
+}
+
+/// Schema id pattern is `^[a-z][a-z0-9-]*$`: a digit- or hyphen-led id is
+/// not kebab-case even though every character is in the allowed set.
+/// (Mutation survivor: the first-character check removed.)
+#[test]
+fn validate_id_must_start_with_a_letter() {
+    for id in ["1sales", "-sales"] {
+        let mut manifest = valid_manifest();
+        manifest.id = id.into();
+        assert!(
+            matches!(
+                manifest.validate(),
+                Err(KernelError::ManifestParseError { .. })
+            ),
+            "id {id:?} must refuse"
+        );
+    }
+}
+
+/// A permission with an empty action (`sales:`) names no action to grant.
+/// (Mutation survivor: the empty-action half of the check removed; only
+/// the empty-domain half was pinned.)
+#[test]
+fn validate_permission_empty_action_rejected() {
+    let mut manifest = valid_manifest();
+    manifest.permissions = vec!["sales:".into()];
+    assert!(matches!(
+        manifest.validate(),
+        Err(KernelError::ManifestParseError { .. })
+    ));
+}
+
+/// Distinct dependencies, permissions and capabilities validate clean —
+/// the duplicate checks refuse repeats, not first declarations.
+/// (Mutation survivors: `!seen.insert(..)` inverted in the dependency and
+/// capability loops; every earlier valid fixture left both lists empty,
+/// so the inverted checks only ever fired on tests expecting refusal.)
+#[test]
+fn validate_accepts_distinct_dependencies_permissions_and_capabilities() {
+    let mut manifest = valid_manifest();
+    manifest.dependencies = vec!["inventory".into(), "tax".into()];
+    manifest.permissions = vec!["sales:void".into(), "sales:refund".into()];
+    manifest.capabilities = vec!["read:inventory".into(), "write:sales".into()];
+    manifest
+        .validate()
+        .expect("distinct declarations must validate");
+}
+
+/// `to_json_pretty` is the human-facing manifest rendering; compact JSON
+/// would silently change every generated manifest file.
+/// (Mutation survivor: `to_string_pretty` weakened to `to_string` — the
+/// round-trip test parses either form.)
+#[test]
+fn to_json_pretty_is_pretty_printed() {
+    let json = valid_manifest().to_json_pretty().expect("serialize");
+    assert!(
+        json.contains("\n  \"id\": \"sales\""),
+        "expected indented pretty JSON, got: {json}"
+    );
+}
+
+/// `validate` claims the rules in `docs/specs/module-manifest.schema.json`,
+/// which caps id at 64, name at 128, description at 512 and author at 128
+/// characters. Values exactly at each cap stay valid.
+#[test]
+fn validate_enforces_schema_length_caps() {
+    let mut at_caps = valid_manifest();
+    at_caps.id = "a".repeat(64);
+    at_caps.name = "n".repeat(128);
+    at_caps.description = "d".repeat(512);
+    at_caps.author = "a".repeat(128);
+    at_caps
+        .validate()
+        .expect("values at the caps must validate");
+
+    for over in [
+        ("id", 65usize),
+        ("name", 129),
+        ("description", 513),
+        ("author", 129),
+    ] {
+        let mut manifest = valid_manifest();
+        match over.0 {
+            "id" => manifest.id = "a".repeat(over.1),
+            "name" => manifest.name = "n".repeat(over.1),
+            "description" => manifest.description = "d".repeat(over.1),
+            _ => manifest.author = "a".repeat(over.1),
+        }
+        assert!(
+            matches!(
+                manifest.validate(),
+                Err(KernelError::ManifestParseError { .. })
+            ),
+            "{} over its schema cap must refuse",
+            over.0
+        );
+    }
+}
+
+/// Schema dependency items follow the same kebab-case id pattern as the
+/// module id; a dependency that can never name a registered module must
+/// refuse at validation instead of surfacing later as a missing module.
+#[test]
+fn validate_dependency_ids_must_be_kebab_case() {
+    for dep in ["Inventory", "", "inv entory", "1inventory"] {
+        let mut manifest = valid_manifest();
+        manifest.dependencies = vec![dep.into()];
+        assert!(
+            matches!(
+                manifest.validate(),
+                Err(KernelError::ManifestParseError { .. })
+            ),
+            "dependency {dep:?} must refuse"
+        );
+    }
+}
+
+/// Schema permission pattern is `^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$` —
+/// stricter than "one colon with both halves non-empty".
+#[test]
+fn validate_permissions_must_match_schema_pattern() {
+    for perm in [
+        "Sales:void",
+        "sales:void_sale",
+        "sales:1void",
+        "sales :void",
+    ] {
+        let mut manifest = valid_manifest();
+        manifest.permissions = vec![perm.into()];
+        assert!(
+            matches!(
+                manifest.validate(),
+                Err(KernelError::ManifestParseError { .. })
+            ),
+            "permission {perm:?} must refuse"
+        );
+    }
+}
+
+/// Schema capability pattern is `^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$`:
+/// underscores are allowed in the action, uppercase and extra colons are
+/// not — a manifest capability outside the pattern can never match a
+/// grant written to the schema.
+#[test]
+fn validate_capabilities_must_match_schema_pattern() {
+    let mut ok = valid_manifest();
+    ok.capabilities = vec!["subscribe:sale_completed".into()];
+    ok.validate().expect("underscore action must validate");
+
+    for cap in [
+        "Read:sales",
+        "read:Sales",
+        "read:sales:extra",
+        "read:1sales",
+    ] {
+        let mut manifest = valid_manifest();
+        manifest.capabilities = vec![cap.into()];
+        assert!(
+            matches!(
+                manifest.validate(),
+                Err(KernelError::ManifestParseError { .. })
+            ),
+            "capability {cap:?} must refuse"
+        );
+    }
+}
+
+/// A non-empty `database_namespace` must match the schema pattern
+/// `^[a-z][a-z0-9_]*_$` (max 64): it becomes a table-name prefix, so a
+/// namespace without the trailing separator or with uppercase/hyphens
+/// would blur the prefix boundary. Empty means "not declared".
+#[test]
+fn validate_database_namespace_must_match_schema_pattern() {
+    for ns in ["", "plugin_sales_", "a_"] {
+        let mut manifest = valid_manifest();
+        manifest.database_namespace = ns.into();
+        manifest
+            .validate()
+            .unwrap_or_else(|e| panic!("namespace {ns:?} must validate: {e}"));
+    }
+    for ns in [
+        "plugin_sales",
+        "Plugin_sales_",
+        "1plugin_",
+        "plugin-sales_",
+        "_",
+    ] {
+        let mut manifest = valid_manifest();
+        manifest.database_namespace = ns.into();
+        assert!(
+            matches!(
+                manifest.validate(),
+                Err(KernelError::ManifestParseError { .. })
+            ),
+            "namespace {ns:?} must refuse"
+        );
+    }
+    let mut manifest = valid_manifest();
+    manifest.database_namespace = format!("{}_", "a".repeat(64));
+    assert!(
+        matches!(
+            manifest.validate(),
+            Err(KernelError::ManifestParseError { .. })
+        ),
+        "namespace over 64 chars must refuse"
+    );
+}
+
+/// Schema version pattern is `^\d+\.\d+\.\d+$`: a leading `+` is not a
+/// digit, and a component too large for `u64` is still digits.
+#[test]
+fn validate_version_must_be_plain_digits() {
+    let mut manifest = valid_manifest();
+    manifest.version = "+1.0.0".into();
+    assert!(matches!(
+        manifest.validate(),
+        Err(KernelError::ManifestParseError { .. })
+    ));
+
+    manifest.version = "99999999999999999999999.0.0".into();
+    manifest
+        .validate()
+        .expect("all-digit components must validate");
+}
+
+/// The schema sets `additionalProperties: false`; an unknown field is a
+/// manifest authoring error (usually a typo of a real field, which would
+/// otherwise be silently dropped while the real field defaults).
+#[test]
+fn from_json_rejects_unknown_fields() {
+    let json = r#"{"id":"sales","name":"Sales","version":"1.0.0","capabilites":[]}"#;
+    assert!(matches!(
+        ModuleManifest::from_json(json),
+        Err(KernelError::ManifestParseError { .. })
+    ));
+}

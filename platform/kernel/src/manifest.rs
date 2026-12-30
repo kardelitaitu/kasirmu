@@ -21,6 +21,7 @@ use crate::error::KernelError;
 /// This struct mirrors the formal JSON Schema at
 /// `docs/specs/module-manifest.schema.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModuleManifest {
     /// Stable unique identifier (kebab-case, e.g. `"sales"`).
     pub id: String,
@@ -109,6 +110,12 @@ impl ModuleManifest {
                 message: "manifest id must not be empty".into(),
             });
         }
+        if self.id.chars().count() > 64 {
+            return Err(KernelError::ManifestParseError {
+                module: self.id.clone(),
+                message: "manifest id must be at most 64 characters".into(),
+            });
+        }
         if !self.id.as_bytes()[0].is_ascii_lowercase()
             || !self
                 .id
@@ -132,6 +139,25 @@ impl ModuleManifest {
             });
         }
 
+        if self.name.chars().count() > 128 {
+            return Err(KernelError::ManifestParseError {
+                module: self.id.clone(),
+                message: "manifest name must be at most 128 characters".into(),
+            });
+        }
+        if self.description.chars().count() > 512 {
+            return Err(KernelError::ManifestParseError {
+                module: self.id.clone(),
+                message: "manifest description must be at most 512 characters".into(),
+            });
+        }
+        if self.author.chars().count() > 128 {
+            return Err(KernelError::ManifestParseError {
+                module: self.id.clone(),
+                message: "manifest author must be at most 128 characters".into(),
+            });
+        }
+
         // ── version must be non-empty and valid SemVer ─────────────
         if self.version.is_empty() {
             return Err(KernelError::ManifestParseError {
@@ -140,7 +166,11 @@ impl ModuleManifest {
             });
         }
         let parts: Vec<&str> = self.version.split('.').collect();
-        if parts.len() != 3 || parts.iter().any(|p| p.parse::<u64>().is_err()) {
+        if parts.len() != 3
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+        {
             return Err(KernelError::ManifestParseError {
                 module: self.id.clone(),
                 message: format!(
@@ -160,6 +190,14 @@ impl ModuleManifest {
                         message: format!("duplicate dependency '{dep}' in manifest"),
                     });
                 }
+                if !is_kebab_id(dep) {
+                    return Err(KernelError::ManifestParseError {
+                        module: self.id.clone(),
+                        message: format!(
+                            "invalid dependency '{dep}': must be a kebab-case module id"
+                        ),
+                    });
+                }
             }
         }
 
@@ -173,22 +211,16 @@ impl ModuleManifest {
                         message: format!("duplicate permission '{perm}' in manifest"),
                     });
                 }
-                // Validate domain:action format.
-                let colon_count = perm.chars().filter(|&c| c == ':').count();
-                if colon_count != 1 {
+                // Schema pattern ^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$ — one
+                // colon, kebab-case domain and action.
+                let valid = perm
+                    .split_once(':')
+                    .is_some_and(|(domain, action)| is_kebab_id(domain) && is_kebab_id(action));
+                if !valid {
                     return Err(KernelError::ManifestParseError {
                         module: self.id.clone(),
                         message: format!(
                             "invalid permission '{perm}': expected <domain>:<action> format"
-                        ),
-                    });
-                }
-                let parts: Vec<&str> = perm.split(':').collect();
-                if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
-                    return Err(KernelError::ManifestParseError {
-                        module: self.id.clone(),
-                        message: format!(
-                            "invalid permission '{perm}': domain and action must be non-empty"
                         ),
                     });
                 }
@@ -205,17 +237,60 @@ impl ModuleManifest {
                         message: format!("duplicate capability '{cap}' in manifest"),
                     });
                 }
-                if let Err(e) = crate::capability::Capability::parse(cap) {
+                // Schema pattern ^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$ —
+                // stricter than Capability::parse, which accepts any
+                // non-empty halves for the open runtime vocabulary.
+                let valid = cap.split_once(':').is_some_and(|(ns, action)| {
+                    is_kebab_id(ns)
+                        && action
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_lowercase())
+                        && action.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'
+                        })
+                });
+                if !valid {
                     return Err(KernelError::ManifestParseError {
                         module: self.id.clone(),
-                        message: format!("invalid capability '{cap}': {e}"),
+                        message: format!(
+                            "invalid capability '{cap}': expected <namespace>:<action> format"
+                        ),
                     });
                 }
             }
         }
 
+        // ── database_namespace, when declared, is a table prefix ──
+        // Schema pattern ^[a-z][a-z0-9_]*_$ (max 64); empty = undeclared.
+        if !self.database_namespace.is_empty() {
+            let ns = &self.database_namespace;
+            let valid = ns.chars().count() <= 64
+                && ns.ends_with('_')
+                && ns.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && ns
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !valid {
+                return Err(KernelError::ManifestParseError {
+                    module: self.id.clone(),
+                    message: format!(
+                        "invalid database_namespace '{ns}': must match ^[a-z][a-z0-9_]*_$"
+                    ),
+                });
+            }
+        }
+
         Ok(())
     }
+}
+
+/// Schema id shape `^[a-z][a-z0-9-]*$`, shared by the module id,
+/// dependency ids, and the domain/action halves of a permission.
+fn is_kebab_id(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 #[cfg(test)]
