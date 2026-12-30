@@ -110,10 +110,17 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   first frame/line after discover is delivered as what it is —
   discovery response, event, or skipped empty/ping — so a replayed or
   live event racing the discovery response is never eaten.
-- **Replay is device-keyed and bounded.** A reconnecting tablet dials from a new
+- **Replay is device-keyed, bounded, and merged in insertion order.** A reconnecting tablet dials from a new
   ephemeral port, so the queue is keyed by `device_id` when the peer presents
-  one. Retention is capped twice: 1,024 events per queue and 8,192 total,
-  drop-oldest, with a `tracing::warn!`.
+  one; the exact-address queue is claimed alongside it. Both queues drain in
+  one merged pass in global insertion order (`drain_merged`), never
+  address-queue-first, and each line keeps its origin key so a failed replay
+  re-buffers under its own queue. Retention is capped twice: 1,024 events per queue and 8,192 total,
+  drop-oldest, with a `tracing::warn!`. The newest live session owns buffering
+  for its claim keys (`claim_session`): a superseded same-device session's
+  failed live write is dropped rather than double-buffering an event the
+  fresh session received live, while re-buffering lines it exclusively
+  drained for replay is not gated.
 - **Oversized events are dropped, never buffered.** An event past the
   transport cap can never be delivered to that peer — Noise plaintext
   over 65,519 bytes (the 65,535-byte frame cap minus the 16-byte tag),
