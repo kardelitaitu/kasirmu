@@ -1457,3 +1457,100 @@ fn same_revision_different_content_is_refused_not_skipped_as_duplicate() {
         RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
     );
 }
+
+#[test]
+fn same_revision_mutated_unsigned_attribution_is_refused_not_skipped_as_duplicate() {
+    // The canonical payload the signature covers is tenant/org/branch/
+    // revision/base/diagram-hash only: `actor`, `published_by`,
+    // `change_note`, and the workspace counts ride unsigned, yet the
+    // apply door persists them verbatim into the immutable revision
+    // history. A replay of an applied revision with mutated
+    // attribution therefore keeps a valid signature and, without a
+    // stored-row comparison, is silently reported as an idempotent
+    // duplicate -- the divergence (split-brain publish or a mutated
+    // transport copy) is invisible. Refuse whole, exactly like a
+    // divergent diagram; an exact replay still skips. This is
+    // divergence detection against the stored row, not
+    // authentication: first-apply attribution remains unsigned until
+    // the canonical payload grows to cover it on both the signing
+    // (api publish) and verifying (here) sides.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    let applied = s21d_rev(1, None);
+    apply_single_replicated_revision(&mut conn, &applied, &config).unwrap();
+
+    // Each persisted-but-unsigned field, mutated alone, signature
+    // untouched (it still verifies: none of these are signed).
+    let mutations: Vec<(&str, Box<dyn Fn(&mut RemoteTopologyRevision)>)> = vec![
+        ("actor", Box::new(|r| r.actor = "mallory".to_string())),
+        (
+            "published_by",
+            Box::new(|r| r.published_by = "mallory".to_string()),
+        ),
+        (
+            "change_note",
+            Box::new(|r| r.change_note = "rewritten history".to_string()),
+        ),
+        (
+            "workspace_creations",
+            Box::new(|r| r.workspace_creations = 99),
+        ),
+        ("workspace_updates", Box::new(|r| r.workspace_updates = 99)),
+        (
+            "workspace_archives",
+            Box::new(|r| r.workspace_archives = 99),
+        ),
+    ];
+    for (field, mutate) in mutations {
+        let mut rev = applied.clone();
+        mutate(&mut rev);
+        let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+            .expect_err("same revision with mutated unsigned attribution must refuse, not skip");
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "mutated {field}: got {err:?}"
+        );
+    }
+
+    // Refusals changed nothing: stored attribution is the applied
+    // row's, watermark unmoved, exact replay still skips.
+    let (actor, published_by, change_note): (String, String, String) = conn
+        .query_row(
+            "SELECT actor, published_by, change_note FROM topology_revisions \
+             WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(actor, applied.actor);
+    assert_eq!(published_by, applied.published_by);
+    assert_eq!(change_note, applied.change_note);
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        1
+    );
+    let outcome = apply_single_replicated_revision(&mut conn, &applied, &config)
+        .expect("exact replay must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+
+    // Legacy row predating the actor column: stored `actor = ''`
+    // is the absent sentinel, not recorded attribution, so the
+    // exact replay still skips instead of false-refusing.
+    conn.execute(
+        "UPDATE topology_revisions SET actor = ''          WHERE branch_id = 'branch-main' AND revision = 1",
+        [],
+    )
+    .unwrap();
+    let outcome = apply_single_replicated_revision(&mut conn, &applied, &config)
+        .expect("replay against a legacy actor-less row must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+}

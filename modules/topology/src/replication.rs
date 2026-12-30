@@ -533,24 +533,80 @@ pub fn verify_remote_topology_revision<'a>(
 ///   is deterministic, so with tenant/org/branch/revision/base
 ///   already equal a different signature can only mean a
 ///   different diagram hash. A different `key_id` proves nothing
-///   (key rotation re-signs identical content), so it skips.
+///   (key rotation re-signs identical content), so it skips;
+/// - the persisted-but-unsigned attribution metadata differs:
+///   the canonical payload covers tenant/org/branch/revision/
+///   base/diagram-hash only, yet the apply door stores `actor`,
+///   `published_by`, `change_note`, and the workspace counts
+///   verbatim into the immutable history. A replay carrying
+///   different values keeps a valid signature, so without this
+///   comparison a split-brain publish (or a mutated transport
+///   copy) at an applied number is silently reported as an
+///   idempotent duplicate. This is divergence detection against
+///   the stored row, not authentication: first-apply attribution
+///   stays unsigned until the canonical payload grows to cover
+///   it on both the signing and verifying sides. Fields the
+///   terminal recomputes or ignores on apply (`id`,
+///   `published_at`, `pinned`, node/wire counts, contract
+///   version) are not compared -- a legitimate replay differs
+///   there by construction.
 ///
-/// No stored row, an absent incoming diagram, or unsigned stored
-/// metadata prove nothing and keep the idempotent skip: the
-/// shortcut changes no state either way.
+/// No stored row or an absent incoming diagram prove nothing
+/// and keep the idempotent skip: the shortcut changes no state
+/// either way.
 fn check_duplicate_revision_content(
     conn: &Connection,
     item: &RemoteTopologyRevision,
 ) -> Result<(), TopologyReplicationError> {
-    let stored: Option<(Option<String>, Option<i64>, Option<String>, Option<String>)> = conn
+    type StoredRow = (
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+    );
+    let stored: Option<StoredRow> = conn
         .query_row(
-            "SELECT diagram, base_revision, key_id, signature FROM topology_revisions
+            "SELECT diagram, base_revision, key_id, signature,
+                    actor, published_by, change_note,
+                    workspace_creations, workspace_updates, workspace_archives
+             FROM topology_revisions
              WHERE branch_id = ?1 AND revision = ?2",
             params![item.branch_id, item.revision],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((stored_diagram, stored_base, stored_key_id, stored_signature)) = stored else {
+    let Some((
+        stored_diagram,
+        stored_base,
+        stored_key_id,
+        stored_signature,
+        stored_actor,
+        stored_published_by,
+        stored_change_note,
+        stored_creations,
+        stored_updates,
+        stored_archives,
+    )) = stored
+    else {
         return Ok(());
     };
 
@@ -564,6 +620,26 @@ fn check_duplicate_revision_content(
 
     if stored_base.unwrap_or(0) != item.base_revision.unwrap_or(0) {
         return Err(conflict("base_revision differs from the applied row"));
+    }
+
+    // Persisted-but-unsigned attribution (see the doc comment):
+    // compare exactly the fields the apply door stores verbatim.
+    // The reason names no values -- attribution strings are
+    // attacker-controlled on this path and do not belong in an
+    // error that may be logged or surfaced.
+    // A stored empty `actor` is the pre-metadata-column absent
+    // sentinel (the readers' `non_empty` convention), not a
+    // recorded attribution: it proves no divergence.
+    if (!stored_actor.is_empty() && stored_actor != item.actor)
+        || stored_published_by != item.published_by
+        || stored_change_note != item.change_note
+        || stored_creations != item.workspace_creations
+        || stored_updates != item.workspace_updates
+        || stored_archives != item.workspace_archives
+    {
+        return Err(conflict(
+            "unsigned attribution metadata differs from the applied row",
+        ));
     }
 
     match (&stored_diagram, &item.diagram) {
