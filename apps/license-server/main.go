@@ -28,6 +28,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
@@ -1509,11 +1511,43 @@ func wrapPEM(base64data, label string) string {
 
 // safePrefix returns the first n bytes of s, escaping non-printable chars
 // for safe inclusion in log messages.
+//
+// The byte budget never splits a rune, and anything that is not graphic
+// text is neutralised, mirroring the mask.go log masks: CR/LF become the
+// literal escapes (so a reason stays readable), while other control
+// runes, the U+2028/U+2029 line/paragraph separators, Cf format runes
+// such as bidi overrides and zero-width spaces, and invalid UTF-8 bytes
+// become "?". Escaping only LF left all of those verbatim in the log
+// stream, where CR overwrites the rendered line and the separators and
+// format runes can forge or reorder log text.
 func safePrefix(s string, n int) string {
-	if len(s) > n {
-		s = s[:n]
+	if n <= 0 {
+		return ""
 	}
-	return strings.ReplaceAll(s, "\n", "\\n")
+	var b strings.Builder
+	for len(s) > 0 {
+		c, size := utf8.DecodeRuneInString(s)
+		if size > n {
+			break
+		}
+		n -= size
+		s = s[size:]
+		switch {
+		case c == '\n':
+			b.WriteString(`\n`)
+		case c == '\r':
+			b.WriteString(`\r`)
+		case c == utf8.RuneError && size == 1:
+			// A size-1 RuneError is an invalid byte, not an encoded
+			// U+FFFD (which is graphic and passes through below).
+			b.WriteByte('?')
+		case !unicode.IsGraphic(c):
+			b.WriteByte('?')
+		default:
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
 }
 
 // SubscriptionPayload is the JSON structure signed by the license server.
