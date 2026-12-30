@@ -291,17 +291,17 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-core/src/db/popularity.rs:755), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE products SET popularity_score = ?1 WHERE sku = ?2"
     },
-    "crates/kasirmu-core/src/db/products_categories.rs:146:.execute": {
+    "crates/kasirmu-core/src/db/products_categories.rs:147:.execute": {
       "fn": "fn update_category",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/categories.rs:200, crates/kasirmu-bridge/src/categories.rs:228), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE categories SET name = ?1, colour = ?2, icon = ?3 WHERE id = ?4"
     },
-    "crates/kasirmu-core/src/db/products_categories.rs:197:.execute": {
+    "crates/kasirmu-core/src/db/products_categories.rs:198:.execute": {
       "fn": "fn delete_category",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-cli/src/commands/catalog.rs:86), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM categories WHERE id = ?1"
     },
-    "crates/kasirmu-core/src/db/products_categories.rs:95:.execute": {
+    "crates/kasirmu-core/src/db/products_categories.rs:96:.execute": {
       "fn": "fn create_category",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 3 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/categories.rs:148, crates/kasirmu-bridge/src/categories.rs:200, crates/kasirmu-cli/src/commands/catalog.rs:71), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO categories (id, name, colour, icon) VALUES (?1, ?2, ?3, ?4"

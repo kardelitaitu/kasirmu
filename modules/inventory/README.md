@@ -31,13 +31,13 @@ The Inventory module owns the entire product and stock management vertical. It h
 - **API** — TypeScript API client (`ui/src/api/products.ts`)
 - **Locale** — Fluent translation strings (`shared-ui/locales/products.ftl`, `shared-ui/locales/inventory.ftl`)
 
-In the current phase the runtime product/stock path still runs through the files above (notably `crates/kasirmu-core/src/db/products.rs`). The crate now also carries a parity-tested mirror — `repository.rs` (`InventoryRepository`), `service.rs` (`InventoryService`), and `handlers.rs` (a `SaleCompleted` stock-decrement handler) — pinned by `tests/boundary_contract.rs`, but these are **not yet wired into the runtime** (the lifecycle hooks below are stubs). The handler's contract, pinned by its tests even though it is not wired in: a blank, whitespace-padded, or control-bearing `sale_id` is refused outright, and a redelivered `SaleCompleted` deducts once — the first delivery receipts `inventory-handler:sale:<sale_id>:deduct` in `sync_applied_items` inside the deduction transaction, so a replay is a no-op, a refused sale leaves no receipt and can settle on retry, and the namespace never suppresses the sync applier's own `sale:<id>:deduct` arm. The canonical-location `stock_summary` update is part of that contract, not best-effort: if the bound canonical row cannot absorb the deduction without going negative (and the location has not opted into `allow_negative_stock`), the summary refusal refuses the whole deduction — inventory, summary, and replay receipt roll back together, and the same `sale_id` can settle once stock is transferred to the canonical location. A missing canonical row still updates zero rows, leaving a branch-only summary stale until rebuild. A subsequent phase will move the implementation fully into `modules/inventory/`.
+In the current phase the runtime product/stock path still runs through the files above (notably `crates/kasirmu-core/src/db/products.rs`). The crate also carries a parity-tested mirror — `repository.rs` (`InventoryRepository`) and `service.rs` (`InventoryService`) — pinned by `tests/boundary_contract.rs`, but these are **not yet wired into the runtime** (the lifecycle hooks below are stubs). The former `handlers.rs` `SaleCompleted` stock-decrement handler was removed 2026-12-30: it was dead/test-only (constructed nowhere in production, never subscribed) and wrote `inventory`/`stock_summary` directly, bypassing the canonical stock writer and its ADR-89 webhook capture; the real BOM-aware deduction runs inside the core checkout transaction. A census test (`no_module_writes_stock_outside_the_canonical_writer`) pins that no module writes stock outside the canonical writer. A subsequent phase will move the implementation fully into `modules/inventory/`.
 
 ## Lifecycle
 
 The module implements `foundation::contracts::Module`. Its lifecycle hooks are currently **stubs** — each logs a message and returns `Ok(())` without touching the database or event bus:
 
-1. **`on_load`** — logs "validating configuration"; a future phase will register the `sale.completed` stock-decrement handler, validate tables, and pre-load caches
+1. **`on_load`** — logs "validating configuration"; a future phase will validate tables and pre-load caches (sale stock deduction stays in the core checkout transaction, not a handler)
 2. **`on_start`** — logs "ready to manage products"; a future phase will warm caches and verify stock integrity
 3. **`on_stop`** — logs "cleaning up"; a future phase will flush pending writes and persist state
 
@@ -67,23 +67,24 @@ kernel.start_all()?;
 }
 ```
 
-## Re-verified 2026-12-29
+## Re-verified 2026-12-30
 
 Re-derived:
 
 - Every path the Currently Owns list names still resolves, including the three command files
   and both locale files.
-- The parity-tested mirror is still exactly as described: `InventoryRepository` and
-  `InventoryService` plus a `SaleCompleted` handler, pinned by
+- The parity-tested mirror is `InventoryRepository` and `InventoryService`, pinned by
   `modules/inventory/tests/boundary_contract.rs` — one of only three module crates that carry
   that contract file.
-- The handler is real and still not wired into the runtime: `impl EventHandler<SaleCompleted>`
-  for `InventoryStockHandler` at `modules/inventory/src/handlers.rs:348` is dead/test-only —
-  constructed nowhere in production (its own comment says so); only `handlers_tests.rs` builds it.
-- Its receipt names the sorted per-SKU quantity totals: an empty `SaleCompleted` refuses before receipting (leaving the `sale_id` free), a redelivery with the same per-SKU totals — reordered or re-split lines included — is a no-op replay, and different totals under one `sale_id` refuse rather than settle. A legacy plain receipt never matches, and neither does a pre-canonicalization ordered-lines receipt whose order or split differed, so redelivery against either refuses.
+- The dead `InventoryStockHandler` (`handlers.rs`, formerly dead/test-only and constructed
+  nowhere in production) was removed with its tests and its handler-classification entry;
+  no production code subscribed it, and its direct `inventory`/`stock_summary` writes
+  bypassed the canonical stock writer and ADR-89 `stock.changed` capture. The writer
+  census now pins that no module writes stock outside the canonical writer.
 - `modules/inventory/manifest.json` still declares `dependencies: []` and the three
   permissions the table lists, and the lifecycle log strings still match the page's quotes.
 
-NOT re-measured: the BOM-ingredient decrement path against a real recipe.
+NOT re-measured: the BOM-ingredient decrement path against a real recipe (it lives in the
+core checkout transaction, not this crate).
 
-> last audited 29-12-26 by docs-auditor
+> re-verified 30-12-26 with the dead-handler removal

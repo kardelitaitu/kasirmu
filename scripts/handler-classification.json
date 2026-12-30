@@ -100,13 +100,6 @@
       "topic": "table.sync",
       "site": "crates/kasirmu-lan/src/table_sync.rs:236",
       "note": "LAN fan-out of table-status changes; wired by the desktop shell (apps/desktop-tauri/src/lib.rs:1198)."
-    },
-    {
-      "name": "InventoryStockHandler",
-      "category": "internal_helper",
-      "topic": "sale.completed",
-      "site": "modules/inventory/src/handlers.rs:220",
-      "note": "DEAD / test-only: constructed nowhere in production. Its BOM deduction duplicates the in-transaction Store path; see the Phase 0 census headline correction. Kept classified so a future re-subscription is not mistaken for new work."
     }
   ]
 }

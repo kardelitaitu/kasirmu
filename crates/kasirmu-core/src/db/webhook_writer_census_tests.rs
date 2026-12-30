@@ -543,3 +543,42 @@ fn every_product_capture_seat_is_classified() {
          suppressed sync/import door) before landing it"
     );
 }
+
+#[test]
+fn no_module_writes_stock_outside_the_canonical_writer() {
+    // ADR-89 section 9: stock capture lives inside the canonical
+    // stock writer, so a module writing `inventory` /
+    // `stock_summary` / `stock_movements` directly bypasses both
+    // the ledger and `stock.changed` capture. The dead
+    // `InventoryStockHandler` was exactly that bypass (never
+    // registered, test-only) and was removed; this pin keeps a
+    // successor from reappearing unclassified. A module that must
+    // move stock routes through a classified `adjust_stock*` door.
+    const BYPASSES: [&str; 3] = [
+        "UPDATE INVENTORY",
+        "UPDATE STOCK_SUMMARY",
+        "INSERT INTO STOCK_MOVEMENTS",
+    ];
+    let root = repo_root();
+    let mut files = Vec::new();
+    collect_rs(&root.join("modules"), &root, &mut files);
+    files.sort();
+    let mut found: Vec<String> = Vec::new();
+    for rel in &files {
+        let source = std::fs::read_to_string(root.join(rel)).expect("read production source");
+        let upper = source.to_ascii_uppercase();
+        for needle in BYPASSES {
+            if upper.contains(needle) {
+                found.push(format!(
+                    "{}: {needle}",
+                    rel.to_string_lossy().replace('\\', "/")
+                ));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "module stock writer bypasses the canonical writer and its \
+         webhook capture: {found:?}"
+    );
+}
