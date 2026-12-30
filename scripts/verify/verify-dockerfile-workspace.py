@@ -30,7 +30,7 @@ apt_packages() already applies to package names).
 Exit code 0 = consistent, 1 = drift.
 
 Usage:
-    python scripts/verify/verify-dockerfile-workspace.py
+    python scripts/verify/verify-dockerfile-workspace.py [--self-test]
 """
 
 import os
@@ -287,8 +287,25 @@ def main(argv=None, root=None) -> int:
     workspace manifest, the glob expansion and both Dockerfiles resolve
     under the contract root; the version/edition the inline dummies are
     graded against come from THAT manifest, not this checkout's."""
-    if argv and "--self-test" in argv:
+    args = list(argv) if argv is not None else []
+    if args == ["--self-test"]:
         return self_test()
+    if args:
+        # Strict argv, never ignored: this gate implements exactly one flag.
+        # Grading the tree under an unrecognised argument -- worst case a
+        # mistyped --self-tset -- returns the ordinary verdict for a check
+        # nobody ran, and on a clean tree that verdict is rc 0. Name the
+        # first argument that is not the one flag (a repeated --self-test
+        # names the repeat), so a valid flag with an unknown companion
+        # points at the companion, not at itself.
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        print(f"verify-dockerfile-workspace: REFUSED -- unrecognised argument "
+              f"{offender!r}. This gate implements no such argument.",
+              file=sys.stderr)
+        print("  usage: python3 scripts/verify/verify-dockerfile-workspace.py "
+              "[--self-test]", file=sys.stderr)
+        return 2
     members = workspace_members(root)
     ws_version = workspace_package_value("version", root)
     ws_edition = workspace_package_value("edition", root)
@@ -606,7 +623,33 @@ def _shell_ladder_body() -> int:
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-    print("LADDER OK (%d rungs: missing-copy-kill, clean-coverage, stale-dummy-version, missing-dummy-src, apt-drift, apt-exempt, missing-dockerfile, commented-copy, near-miss-tokens, commented-dummy, nested-selftest)" % shell)
+        # rung 12 -- strict argv. An unrecognised argument must REFUSE (rc 2)
+        # before any grading or self-testing: a mistyped --self-tset used to
+        # be ignored and the ordinary verdict returned instead, so a clean
+        # tree reported rc 0 for a self-test that never ran -- a green for a
+        # check nobody ran. The fixture graded here is rung 1's DRIFTING
+        # tree, so an ignored argument cannot hide behind a clean verdict
+        # either: it would exit 1 with DOCKER-09 findings, never the rc 2
+        # refusal naming the argument. The --self-test-plus-unknown case
+        # pins the other direction: the flag being present must not let an
+        # unknown companion ride along (that used to exit 0).
+        shell += 1
+        write_tree(cover_all=False)
+        for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                         ("some-positional",), ("--self-test", "--bogus-flag"),
+                         ("--self-test", "--self-test")):
+            rc, text = run(*bad_argv)
+            unknown = [a for a in bad_argv if a != "--self-test"]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if (rc != 2 or "unrecognised argument" not in text
+                    or offender not in text
+                    or "DOCKER-09" in text or "SELF-TEST OK" in text):
+                print("  x rung 12: unrecognised argv %r must refuse rc 2 naming "
+                      "it, before grading (rc=%r text=%r)"
+                      % (bad_argv, rc, text[-400:]), file=sys.stderr)
+                return 1
+
+    print("LADDER OK (%d rungs: missing-copy-kill, clean-coverage, stale-dummy-version, missing-dummy-src, apt-drift, apt-exempt, missing-dockerfile, commented-copy, near-miss-tokens, commented-dummy, nested-selftest, strict-argv)" % shell)
     return 0
 
 
