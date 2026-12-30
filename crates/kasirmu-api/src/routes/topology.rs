@@ -665,6 +665,39 @@ async fn publish_gate_refusal(
     body: &TopologyPublishRequest,
     headers: &HeaderMap,
 ) -> Option<Response> {
+    // 0a. Canonical-payload delimiter check: the signed payload is
+    // colon-joined with no escaping or length prefix
+    // (`tenant:org:branch:revision:base:diagram-hash`, mirrored on
+    // the replication verify side), so a scope field carrying ':'
+    // makes the attribution ambiguous -- tenant `a:b`/org `c` and
+    // tenant `a`/org `b:c` share one canonical payload, and a
+    // signature minted for the first scope verifies for the second.
+    // The verify door refuses such fields; this door must not mint
+    // them. Until the canonical format is versioned on both signing
+    // sides, refuse whole any delimiter-bearing scope field (fail
+    // closed); colon-free scopes keep signing unchanged. The reason
+    // names the field, never the value.
+    for (field, value) in [
+        ("tenant_id", tenant_id),
+        ("org_id", body.org_id.as_deref().unwrap_or("")),
+        ("branch_id", body.branch_id.as_str()),
+    ] {
+        if value.contains(':') {
+            return Some(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "invalid_topology",
+                        "message": format!(
+                            "signed scope field `{field}` contains the canonical payload delimiter"
+                        )
+                    })),
+                )
+                    .into_response(),
+            );
+        }
+    }
+
     // 0. Kill switch check (Phase 5)
     // An unreadable setting refuses the publish: an emergency brake that cannot
     // be read must not be treated as released.
