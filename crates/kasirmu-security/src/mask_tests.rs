@@ -671,3 +671,73 @@ fn sanitize_redacts_json_value_wrapped_onto_the_next_line() {
         "{\"password\": \"unterminated\n{\"pin\": \"[REDACTED]\"}\n"
     );
 }
+
+/// The Bearer separator may not cross a newline: a bare "Bearer" at the
+/// end of a line must not swallow the first word of the next line, and
+/// skipping it must not shield a real credential later in the text.
+/// (Mutation survivor: allowing '\n' in the separator run.)
+#[test]
+fn sanitize_bearer_separator_does_not_cross_a_newline() {
+    assert_eq!(
+        sanitize_log_text("Bearer\nabc123 done"),
+        "Bearer\nabc123 done\n"
+    );
+    assert_eq!(
+        sanitize_log_text("Bearer\nretry Bearer abc123 done"),
+        "Bearer\nretry Bearer [REDACTED] done\n"
+    );
+}
+
+/// A quoted Bearer credential whose closing quote never arrives is
+/// redacted to the end of the text, not left in the packaged log.
+/// (Mutation survivor: unterminated-quote end falling back to the
+/// start of the value, which redacts nothing.)
+#[test]
+fn sanitize_redacts_unterminated_quoted_bearer_to_end_of_text() {
+    assert_eq!(
+        sanitize_log_text("auth=Bearer \"abc123"),
+        "auth=Bearer \"[REDACTED]\n"
+    );
+    assert_eq!(
+        sanitize_log_text("auth=Bearer 'abc123"),
+        "auth=Bearer '[REDACTED]\n"
+    );
+}
+
+/// An unterminated JSON value must not shield a later value for the
+/// SAME key: the scan resumes after the malformed key, not at the end
+/// of the text. The older fixture pairs the malformed value with a
+/// different key, whose own pass would find it either way.
+/// (Mutation survivor: unterminated-value cursor jumping to the end.)
+#[test]
+fn sanitize_unterminated_json_value_does_not_shield_same_key() {
+    assert_eq!(
+        sanitize_log_text("{\"password\": \"unterminated\n{\"password\": \"hunter2\"}"),
+        "{\"password\": \"unterminated\n{\"password\": \"[REDACTED]\"}\n"
+    );
+}
+
+/// CRLF line endings fold to LF in the packaged text, including around
+/// a redacted credential; a lone CR is data and survives.
+/// (Mutation survivor: dropping the CRLF fold.)
+#[test]
+fn sanitize_folds_crlf_to_lf() {
+    assert_eq!(
+        sanitize_log_text("one\r\nBearer abc123\r\nthree\r\n"),
+        "one\nBearer [REDACTED]\nthree\n"
+    );
+    assert_eq!(sanitize_log_text("a\rb"), "a\rb\n");
+}
+
+/// Only ASCII digits count toward a PAN. Seven Arabic-Indic digits are
+/// fourteen BYTES, so a filter that collected Unicode numerics would
+/// pass the 13..=19 length gate on byte count and checksum the
+/// unparseable digits as zeroes — a valid PAN made of nothing.
+/// (Mutation survivor: is_ascii_digit widened to is_numeric in
+/// is_valid_pan; the sixteen-digit Unicode fixture is refused on
+/// byte length either way.)
+#[test]
+fn is_valid_pan_unicode_digits_do_not_pass_on_byte_length() {
+    assert!(!is_valid_pan(&"\u{0660}".repeat(7)));
+    assert!(!is_valid_pan(&"\u{0660}".repeat(9)));
+}
