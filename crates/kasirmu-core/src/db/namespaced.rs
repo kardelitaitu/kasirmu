@@ -10,7 +10,8 @@
 //! The pure checker and its types live in
 //! `platform_core::database::namespaced` since 2026-12-30 (core-ceiling /
 //! db-bucket extraction); this module keeps the `Store`-bound handles and
-//! the [`check_statement`] wrapper that supplies this crate's generated
+//! the [`check_statement`](crate::db::namespaced::check_statement) wrapper
+//! that supplies this crate's generated
 //! ownership map, and re-exports the moved types so
 //! `kasirmu_core::db::namespaced` paths are unchanged.
 

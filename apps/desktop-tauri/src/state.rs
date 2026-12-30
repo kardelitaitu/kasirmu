@@ -646,7 +646,7 @@ pub(crate) fn open_prepared_db(
     // whichever pragma happens to touch the file first.
     // The `-wal` file is left intact so WAL recovery can commit its
     // frames on the next open.
-    let mut conn = open_store_connection(&db_path)?;
+    let mut conn = open_store_connection(db_path)?;
 
     // The writability gate (`BEGIN IMMEDIATE; ROLLBACK;`) runs inside
     // `open_store_connection`, not here. See that function for why it has

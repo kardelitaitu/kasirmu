@@ -420,7 +420,7 @@ fn capture_rolls_back_with_the_mutation() {
     let tx = conn.transaction().unwrap();
     capture_sale_completed_in_tx(&tx, &test_sale("sale-1"), "pending").unwrap();
     tx.rollback().unwrap();
-    assert!(event_rows(&conn).is_empty());
+    assert_eq!(event_rows(&conn), []);
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn capture_for_missing_sale_fails_the_mutation() {
     assert!(capture_sale_voided_in_tx(&tx, "sale-missing", "pending").is_err());
     assert!(capture_refund_created_in_tx(&tx, &test_refund("refund-1", "sale-missing")).is_err());
     tx.rollback().unwrap();
-    assert!(event_rows(&conn).is_empty());
+    assert_eq!(event_rows(&conn), []);
 }
 
 #[test]
@@ -700,8 +700,9 @@ fn stock_low_crossing_rearm_and_threshold_resolution() {
     let tx = conn.transaction().unwrap();
     capture_stock_in_tx(&tx, "prod-1", "SKU-1", "loc-1", 6, 4, -2, "sale").unwrap();
     tx.commit().unwrap();
-    assert!(
-        events_of_type(&event_rows(&conn), "stock.low").is_empty(),
+    assert_eq!(
+        events_of_type(&event_rows(&conn), "stock.low"),
+        Vec::<&EventRow>::new(),
         "location threshold 2 not crossed at qty 4, global 5 must not fire"
     );
     let tx = conn.transaction().unwrap();
@@ -721,7 +722,10 @@ fn stock_low_crossing_rearm_and_threshold_resolution() {
     let tx = conn.transaction().unwrap();
     capture_stock_in_tx(&tx, "prod-1", "SKU-1", "loc-1", 10, 0, -10, "sale").unwrap();
     tx.commit().unwrap();
-    assert!(events_of_type(&event_rows(&conn), "stock.low").is_empty());
+    assert_eq!(
+        events_of_type(&event_rows(&conn), "stock.low"),
+        Vec::<&EventRow>::new()
+    );
     assert_eq!(events_of_type(&event_rows(&conn), "stock.changed").len(), 1);
 }
 
@@ -732,7 +736,7 @@ fn capture_product_updated_deleted_and_empty_diff_noop() {
     let tx = conn.transaction().unwrap();
     capture_product_in_tx(&tx, "SKU-1", "prod-1", 3, &[], false).unwrap();
     tx.commit().unwrap();
-    assert!(event_rows(&conn).is_empty());
+    assert_eq!(event_rows(&conn), []);
 
     let tx = conn.transaction().unwrap();
     capture_product_in_tx(&tx, "SKU-1", "prod-1", 4, &["name", "price_minor"], false).unwrap();

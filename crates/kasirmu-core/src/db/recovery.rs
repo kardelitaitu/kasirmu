@@ -2,7 +2,8 @@
 //!
 //! The implementation lives in `platform_core::database::recovery` since
 //! 2026-12-30 (core-ceiling / db-bucket extraction); this module supplies
-//! the app-specific [`CandidatePolicy`] facts — this build's migration
+//! the app-specific [`CandidatePolicy`](platform_core::database::recovery::CandidatePolicy)
+//! facts — this build's migration
 //! registry, the triggers its migrations create, and the core tables every
 //! genuine backup carries — and keeps the historical
 //! `kasirmu_core::db::recovery` signatures and [`CoreError`] surface, so

@@ -297,7 +297,7 @@ fn identity_less_deltas_order_by_content_not_by_side() {
     let a = delta("", "SKU-A", 5, 1, "t1");
     let b = delta("", "SKU-B", 7, 1, "t1");
 
-    let forward = merge_deltas(&[a.clone()], &[b.clone()]);
+    let forward = merge_deltas(std::slice::from_ref(&a), std::slice::from_ref(&b));
     let reversed = merge_deltas(&[b], &[a]);
 
     assert_eq!(forward, reversed);

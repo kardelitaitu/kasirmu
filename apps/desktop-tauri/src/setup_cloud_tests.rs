@@ -98,15 +98,13 @@ fn gated_off_derivation_never_touches_the_database() {
     // would error instead of returning the gated-off `Ok(false)`.
     let conn = rusqlite::Connection::open_in_memory().unwrap();
 
-    assert_eq!(
-        derive_sync_url_from_attested_origin(&conn, Some("https://license.kasir.mu"), true)
+    assert!(
+        !derive_sync_url_from_attested_origin(&conn, Some("https://license.kasir.mu"), true)
             .unwrap(),
-        false,
         "a debug build must short-circuit before the database"
     );
-    assert_eq!(
-        derive_sync_url_from_attested_origin(&conn, None, false).unwrap(),
-        false,
+    assert!(
+        !derive_sync_url_from_attested_origin(&conn, None, false).unwrap(),
         "no attested origin must short-circuit before the database"
     );
 }
