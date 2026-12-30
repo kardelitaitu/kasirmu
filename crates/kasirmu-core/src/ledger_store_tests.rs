@@ -689,6 +689,37 @@ fn rejects_parent_from_another_tenant_without_partial_write() {
 }
 
 #[test]
+fn rejects_cross_tenant_account_id_reuse_without_partial_write() {
+    let conn = connection();
+    let account = Account {
+        id: "cash".into(),
+        tenant_id: "tenant-2".into(),
+        code: "1000".into(),
+        name: "Other cash".into(),
+        account_type: crate::ledger::AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    assert!(matches!(
+        create_account(&conn, &account),
+        Err(LedgerStoreError::ConflictingAccountTenant {
+            account_id,
+            existing_tenant_id
+        }) if account_id == "cash" && existing_tenant_id == "tenant-1"
+    ));
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_accounts WHERE tenant_id = 'tenant-2' AND id = 'cash'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn rejects_duplicate_account_code_without_partial_write() {
     let conn = connection();
     let account = Account {

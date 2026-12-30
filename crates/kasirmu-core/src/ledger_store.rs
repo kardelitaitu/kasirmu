@@ -39,6 +39,14 @@ pub enum LedgerStoreError {
         /// Currency required by the journal line.
         currency: String,
     },
+    /// An account identifier is already owned by another tenant.
+    #[error("ledger account {account_id} already belongs to tenant {existing_tenant_id}")]
+    ConflictingAccountTenant {
+        /// Reused account identifier.
+        account_id: String,
+        /// Tenant that already owns the identifier.
+        existing_tenant_id: String,
+    },
     /// An account code is already used by another account in the tenant.
     #[error(
         "ledger account code {code} already belongs to account {existing_id} for tenant {tenant_id}"
@@ -106,6 +114,19 @@ pub enum LedgerStoreError {
 pub fn create_account(conn: &Connection, account: &Account) -> Result<(), LedgerStoreError> {
     validate_account(account).map_err(LedgerStoreError::InvalidJournal)?;
     let tx = conn.unchecked_transaction()?;
+    let existing_identity: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, tenant_id FROM ledger_accounts WHERE id = ?1",
+            [account.id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((account_id, existing_tenant_id)) = existing_identity {
+        return Err(LedgerStoreError::ConflictingAccountTenant {
+            account_id,
+            existing_tenant_id,
+        });
+    }
     let existing_account: Option<String> = tx
         .query_row(
             "SELECT id FROM ledger_accounts WHERE tenant_id = ?1 AND code = ?2",
