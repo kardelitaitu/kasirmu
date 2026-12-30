@@ -2985,7 +2985,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply because bindings call cart cashier configured dev diskon entry error fail field function kasirmu key load loaded log lua mode must name never open pajak pos read refused refuses register scripts signature tax time v1 write",
+   "keywords": "any apply bindings call cart cashier dev diskon entry error every fail field function kasirmu key load loaded log lua mode must name never open pajak pos read refused refuses register scripts signature string tax time v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -4240,7 +4240,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account android apps btn builds cannot cart cli code confirm crates desktop destination dmg features free kasirmu lease merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt release retail row seed select sideload sideloading src stock stok struk tables text toko v0",
+   "keywords": "account android apps btn builds cannot cart claim cli code confirm crates desktop destination dmg features free kasirmu lease merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt release retail row seed select sideload sideloading src stock stok struk tables toko v0",
    "audited": "2026-12-08"
   },
   {
