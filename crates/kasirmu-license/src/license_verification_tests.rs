@@ -975,6 +975,7 @@ fn license_clients_start_from_the_hardened_builder() {
         ("lib.rs", lib_src),
         ("crl.rs", include_str!("crl.rs")),
         ("attestation.rs", include_str!("attestation.rs")),
+        ("desktop_link.rs", include_str!("desktop_link.rs")),
     ] {
         assert!(
             !src.contains("reqwest::Client::new()"),
@@ -988,6 +989,7 @@ fn license_clients_start_from_the_hardened_builder() {
     for (name, src) in [
         ("crl.rs", include_str!("crl.rs")),
         ("attestation.rs", include_str!("attestation.rs")),
+        ("desktop_link.rs", include_str!("desktop_link.rs")),
     ] {
         assert!(
             !src.contains("reqwest::Client::builder()"),

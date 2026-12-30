@@ -230,6 +230,9 @@ impl From<kasirmu_license::LicenseError> for CoreError {
     fn from(e: kasirmu_license::LicenseError) -> Self {
         match e {
             kasirmu_license::LicenseError::Internal(msg) => Self::Internal(msg),
+            kasirmu_license::LicenseError::Validation { field, message } => {
+                Self::Validation { field, message }
+            }
             kasirmu_license::LicenseError::InvalidSubscriptionSignature(msg) => {
                 Self::InvalidSubscriptionSignature(msg)
             }

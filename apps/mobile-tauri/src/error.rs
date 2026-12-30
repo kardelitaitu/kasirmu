@@ -89,6 +89,15 @@ impl From<modules_currency::CurrencyError> for AppError {
     }
 }
 
+impl From<kasirmu_license::LicenseError> for AppError {
+    fn from(e: kasirmu_license::LicenseError) -> Self {
+        // Via CoreError so sub_kind/message are exactly what the
+        // device-link doors produced before the move to kasirmu-license.
+        let core: kasirmu_core::CoreError = e.into();
+        core.into()
+    }
+}
+
 impl From<kasirmu_core::CoreError> for AppError {
     fn from(e: kasirmu_core::CoreError) -> Self {
         Self::Core {

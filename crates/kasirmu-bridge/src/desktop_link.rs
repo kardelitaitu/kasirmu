@@ -412,7 +412,7 @@ async fn consume_after_callback(
         match consume_desktop_link(base_url, api_key, machine_id, code).await {
             Ok(account) => return Ok(account),
             Err(e) => {
-                if matches!(e, kasirmu_core::error::CoreError::Validation { .. }) {
+                if matches!(e, kasirmu_license::LicenseError::Validation { .. }) {
                     return Err(BridgeError::from(e));
                 }
                 tracing::warn!(

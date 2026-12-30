@@ -31,6 +31,7 @@ modules-staff = { workspace = true }
 modules-tax = { workspace = true }
 modules-topology = { workspace = true }
 kasirmu-core = { workspace = true }
+kasirmu-license = { workspace = true }
 kasirmu-crypto = { workspace = true }
 kasirmu-hal = { workspace = true }
 # LAN peer enrolment doors share the pending-list contract with the

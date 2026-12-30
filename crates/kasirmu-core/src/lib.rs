@@ -103,7 +103,9 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 /// Immutable audit log — cash management and data-modification events.
 pub use kasirmu_license::attestation;
 /// Desktop device-link client (ADR #54 §2.5): PKCE plus the two link calls.
-pub mod desktop_link;
+/// Lives in kasirmu-license (the licence-server HTTP client crate);
+/// re-exported so `kasirmu_core::desktop_link` paths are unchanged.
+pub use kasirmu_license::desktop_link;
 
 pub use foundation::audit;
 /// Authentication and session management.
@@ -290,10 +292,10 @@ pub mod loyalty;
 pub use foundation::memo;
 /// General ledger posting contracts and double-entry invariants.
 pub mod ledger;
-/// SQL migration definitions embedded at compile time.
-pub mod migrations;
 /// Atomic persistence for validated general-ledger journals.
 pub mod ledger_store;
+/// SQL migration definitions embedded at compile time.
+pub mod migrations;
 /// Money and currency primitives (re-exported from `foundation`).
 pub mod money;
 /// Offline queue — queued mutations for sync when connectivity returns.

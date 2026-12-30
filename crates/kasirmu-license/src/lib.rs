@@ -35,6 +35,10 @@ pub(crate) use sha2::Sha256;
 pub mod attestation;
 /// Licence revocation list payload, verification and fetch.
 pub mod crl;
+/// Desktop device-link client (ADR #54 §2.5): PKCE plus the link calls
+/// against the licence server. Extracted from kasirmu-core non-db;
+/// kasirmu-core re-exports it so existing paths are unchanged.
+pub mod desktop_link;
 /// Server origin resolution (ADR #55).
 pub mod server_origin;
 /// Service health contracts and the license-server classifier.

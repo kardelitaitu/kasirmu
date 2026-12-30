@@ -57,7 +57,9 @@ async fn a_refused_address_or_a_rate_limit_maps_to_a_field_error() {
             request_desktop_link_code(&origin, "key-abc", "mach-1", "owner@example.com").await;
         server.join().expect("server thread");
         match outcome {
-            Err(CoreError::Validation { field, .. }) => assert_eq!(field, "email", "for {status}"),
+            Err(LicenseError::Validation { field, .. }) => {
+                assert_eq!(field, "email", "for {status}")
+            }
             other => panic!("{status} must map to an email validation, got {other:?}"),
         }
     }
@@ -261,7 +263,7 @@ async fn consume_maps_a_refused_code_to_a_field_error_and_an_outage_to_internal(
     let refused = consume_desktop_link(&origin, "key-abc", "mach-1", "stale").await;
     server.join().expect("server thread");
     match refused {
-        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "link_code"),
+        Err(LicenseError::Validation { field, .. }) => assert_eq!(field, "link_code"),
         other => panic!("a 400 must map to a link_code validation error, got {other:?}"),
     }
 
@@ -269,7 +271,7 @@ async fn consume_maps_a_refused_code_to_a_field_error_and_an_outage_to_internal(
     let outage = consume_desktop_link(&origin, "key-abc", "mach-1", "code-1").await;
     server.join().expect("server thread");
     assert!(
-        matches!(outage, Err(CoreError::Internal(_))),
+        matches!(outage, Err(LicenseError::Internal(_))),
         "a 503 is an outage, not a bad code: {outage:?}"
     );
 }
@@ -432,7 +434,7 @@ async fn a_refused_code_or_password_maps_to_its_own_field() {
         r#"{"error":"bad code"}"#.to_string(),
     );
     match verify_web_login_code(&origin, "owner@kasir.mu", "000000").await {
-        Err(CoreError::Validation { field, message }) => {
+        Err(LicenseError::Validation { field, message }) => {
             assert_eq!(field, "code");
             assert!(message.contains("bad code"), "{message}");
         }
@@ -445,7 +447,7 @@ async fn a_refused_code_or_password_maps_to_its_own_field() {
         r#"{"error":"bad password"}"#.to_string(),
     );
     match login_web_password(&origin, "owner@kasir.mu", "wrong").await {
-        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "password"),
+        Err(LicenseError::Validation { field, .. }) => assert_eq!(field, "password"),
         other => panic!("a refused password must be a field error, got {other:?}"),
     }
     server.join().expect("server thread");
@@ -457,7 +459,7 @@ async fn a_refused_code_or_password_maps_to_its_own_field() {
         r#"{"error":"smtp off"}"#.to_string(),
     );
     match request_web_login_code(&origin, "owner@kasir.mu").await {
-        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "email"),
+        Err(LicenseError::Validation { field, .. }) => assert_eq!(field, "email"),
         other => panic!("an unmailable address must be an email field error, got {other:?}"),
     }
     server.join().expect("server thread");
@@ -472,7 +474,7 @@ async fn a_server_fault_or_a_torn_body_stays_internal() {
         r#"{"error":"boom"}"#.to_string(),
     );
     match login_web_password(&origin, "owner@kasir.mu", "s3cret-pw").await {
-        Err(CoreError::Internal(message)) => {
+        Err(LicenseError::Internal(message)) => {
             assert!(
                 message.contains("500"),
                 "the status must survive: {message}"
@@ -486,7 +488,7 @@ async fn a_server_fault_or_a_torn_body_stays_internal() {
     // was doing rather than returning a half-parsed account.
     let (origin, server) = one_shot_server("HTTP/1.1 200 OK", "not json at all".to_string());
     match verify_web_login_code(&origin, "owner@kasir.mu", "123456").await {
-        Err(CoreError::Internal(message)) => {
+        Err(LicenseError::Internal(message)) => {
             assert!(message.contains("sign-in code response"), "{message}");
         }
         other => panic!("a torn body must be Internal, got {other:?}"),
@@ -497,7 +499,7 @@ async fn a_server_fault_or_a_torn_body_stays_internal() {
     // of the two sign-ins tore rather than leaving one message for both.
     let (origin, server) = one_shot_server("HTTP/1.1 200 OK", "[]".to_string());
     match login_web_password(&origin, "owner@kasir.mu", "s3cret-pw").await {
-        Err(CoreError::Internal(message)) => {
+        Err(LicenseError::Internal(message)) => {
             assert!(message.contains("password sign-in response"), "{message}");
         }
         other => panic!("a torn password body must be Internal, got {other:?}"),
@@ -507,7 +509,7 @@ async fn a_server_fault_or_a_torn_body_stays_internal() {
     // Nothing listening: a refused connection is an outage too, and the message has
     // to carry the base URL the wizard was configured with.
     match request_web_login_code("http://127.0.0.1:1", "owner@kasir.mu").await {
-        Err(CoreError::Internal(message)) => {
+        Err(LicenseError::Internal(message)) => {
             assert!(message.contains("http://127.0.0.1:1"), "{message}");
         }
         other => panic!("a refused connection must be Internal, got {other:?}"),
@@ -574,7 +576,7 @@ async fn a_torn_link_reply_or_an_unreachable_pairing_is_internal() {
     )
     .await
     {
-        Err(CoreError::Internal(message)) => {
+        Err(LicenseError::Internal(message)) => {
             assert!(message.contains("link start response"), "{message}");
         }
         other => panic!("a torn start reply must be Internal, got {other:?}"),
@@ -584,13 +586,13 @@ async fn a_torn_link_reply_or_an_unreachable_pairing_is_internal() {
     // Nothing listening: a refused connection must carry the deployment the wizard was
     // configured against — "error sending request" alone is unactionable in the field.
     match start_device_pairing("http://127.0.0.1:1", "mach-1", "Tablet 1").await {
-        Err(CoreError::Internal(message)) => {
+        Err(LicenseError::Internal(message)) => {
             assert!(message.contains("127.0.0.1:1"), "{message}");
         }
         other => panic!("a refused pairing start must be Internal, got {other:?}"),
     }
     match poll_device_pairing("http://127.0.0.1:1", "tok-xyz").await {
-        Err(CoreError::Internal(message)) => {
+        Err(LicenseError::Internal(message)) => {
             assert!(message.contains("127.0.0.1:1"), "{message}");
         }
         other => panic!("a refused pairing poll must be Internal, got {other:?}"),
