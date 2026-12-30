@@ -20,6 +20,18 @@
 //! integer in range accepts — floats (even integral), strings, bools,
 //! null, and containers refuse, never coerce into a rate.
 //!
+//! Strengthened again 2026-12-31: the remaining doors a `Percentage`
+//! actually rides through are now pinned to the same contract — the
+//! JSON map-KEY door (`{"10": …}`, where serde_json re-parses the key
+//! string as a number), the `Option<Percentage>` door (only `null`
+//! means absent; an out-of-range or float value refuses rather than
+//! collapsing to `None`), arbitrary valid-JSON text re-wrapped in a
+//! sequence / map value / `Option` (the struct-field shape, e.g. the
+//! cart's `discount_percent`), and format-agnostic deserializers
+//! presenting the value as u8/i64/u64/f64/str/bool (a TOML-style i64
+//! presentation must accept in range; float/string/bool presentations
+//! must never coerce). Hash/Eq consistency is pinned alongside.
+//!
 //! Percentages sit in the discount/tax path, so the checked-mul/div
 //! overflow boundaries here are payment-adjacent — the same class of
 //! bug the `money_parse` target hunts.
@@ -182,6 +194,138 @@ fuzz_target!(|data: &[u8]| {
             "map door for {v}"
         );
 
+        // Map-key door: serde_json re-parses the quoted key as a
+        // number for integer-like keys, so `{"10":1}` accepts while
+        // `{"101":1}` / `{"256":1}` refuse — same range contract, and
+        // serialising a map keyed by Percentage emits the quoted
+        // canonical form that reparses to the same key.
+        let keyed: Result<std::collections::HashMap<Percentage, u8>, _> =
+            serde_json::from_str(&format!("{{\"{v}\":1}}"));
+        assert_eq!(
+            keyed
+                .ok()
+                .map(|m| m.keys().map(|p| p.get()).collect::<Vec<_>>()),
+            in_range.map(|x| vec![x]),
+            "map-key door for {v}"
+        );
+        if let Some(p) = Percentage::new(v) {
+            let mut map = std::collections::HashMap::new();
+            map.insert(p, 1u8);
+            assert_eq!(
+                serde_json::to_string(&map).expect("keyed map serialises"),
+                format!("{{\"{v}\":1}}"),
+                "map-key serialised form for {v}"
+            );
+            assert_eq!(
+                serde_json::to_value(&map)
+                    .expect("keyed map to_value")
+                    .to_string(),
+                format!("{{\"{v}\":1}}"),
+                "map-key to_value form for {v}"
+            );
+            // Hash/Eq consistency: equal percentages deduplicate, a
+            // distinct in-range neighbour does not.
+            let neighbour = Percentage::new((v + 1) % 101).expect("neighbour in range");
+            let set: std::collections::HashSet<Percentage> =
+                [p, p, neighbour].into_iter().collect();
+            assert_eq!(set.len(), 2, "Hash/Eq dedupe for {v}");
+            assert!(set.contains(&p), "Hash/Eq lookup for {v}");
+        }
+
+        // Option door: `null` alone means absent. An in-range integer
+        // is `Some`, and anything else — out of range included —
+        // refuses instead of silently collapsing to `None` (a lost
+        // discount must not read as "no discount configured").
+        assert_eq!(
+            serde_json::from_str::<Option<Percentage>>(&v.to_string())
+                .ok()
+                .map(|o| o.map(|p| p.get())),
+            in_range.map(Some),
+            "Option door for {v}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Option<Percentage>>("null")
+                .ok()
+                .map(|o| o.map(|p| p.get())),
+            Some(None),
+            "Option door for null"
+        );
+        assert_eq!(
+            serde_json::to_string(&Option::<Percentage>::None).expect("None serialises"),
+            "null",
+            "Option None serialised form"
+        );
+        if let Some(p) = Percentage::new(v) {
+            assert_eq!(
+                serde_json::to_string(&Some(p)).expect("Some serialises"),
+                v.to_string(),
+                "Option Some serialised form for {v}"
+            );
+        }
+
+        // Format-agnostic presentations: the Deserialize impl must
+        // accept integer presentations in range however the format
+        // carries them (u8, i64 as in TOML, u64) and refuse every
+        // non-integer presentation — a float 10.0, the string "10",
+        // or a bool must never coerce into a rate in any format.
+        {
+            use serde::Deserialize as _;
+            use serde::de::value::{
+                BoolDeserializer, Error as ValueError, F64Deserializer, I64Deserializer,
+                StrDeserializer, U8Deserializer, U64Deserializer,
+            };
+            let text = v.to_string();
+            assert_eq!(
+                Percentage::deserialize(U8Deserializer::<ValueError>::new(v))
+                    .ok()
+                    .map(|p| p.get()),
+                in_range,
+                "u8 presentation for {v}"
+            );
+            assert_eq!(
+                Percentage::deserialize(I64Deserializer::<ValueError>::new(i64::from(v)))
+                    .ok()
+                    .map(|p| p.get()),
+                in_range,
+                "i64 presentation for {v}"
+            );
+            assert_eq!(
+                Percentage::deserialize(I64Deserializer::<ValueError>::new(-i64::from(v)))
+                    .ok()
+                    .map(|p| p.get()),
+                (v == 0).then_some(0),
+                "negative i64 presentation for {v}"
+            );
+            assert_eq!(
+                Percentage::deserialize(U64Deserializer::<ValueError>::new(u64::from(v)))
+                    .ok()
+                    .map(|p| p.get()),
+                in_range,
+                "u64 presentation for {v}"
+            );
+            assert_eq!(
+                Percentage::deserialize(F64Deserializer::<ValueError>::new(f64::from(v)))
+                    .ok()
+                    .map(|p| p.get()),
+                None,
+                "f64 presentation for {v}"
+            );
+            assert_eq!(
+                Percentage::deserialize(StrDeserializer::<ValueError>::new(&text))
+                    .ok()
+                    .map(|p| p.get()),
+                None,
+                "str presentation for {v}"
+            );
+            assert_eq!(
+                Percentage::deserialize(BoolDeserializer::<ValueError>::new(true))
+                    .ok()
+                    .map(|p| p.get()),
+                None,
+                "bool presentation for {v}"
+            );
+        }
+
         // Value variants: only the unsigned-integer shape may accept.
         // Floats refuse even when integral — 10.0 is not an integer
         // rate a producer sent, and 10.5 must never truncate to 10.
@@ -308,11 +452,42 @@ fuzz_target!(|data: &[u8]| {
                 .and_then(|n| u8::try_from(n).ok())
                 .filter(|n| *n <= 100);
             assert_eq!(
-                serde_json::from_value::<Percentage>(value)
+                serde_json::from_value::<Percentage>(value.clone())
                     .ok()
                     .map(|p| p.get()),
                 expected,
                 "text->Value->Percentage chain for {s:?}"
+            );
+
+            // The same valid-JSON text re-wrapped in the containers a
+            // Percentage rides in — sequence element, map/struct-field
+            // value, Option — must accept exactly the canonical
+            // integers (Option additionally maps `null` to absent).
+            // A float/string/container that the bare door refuses must
+            // not become acceptable by nesting, and vice versa.
+            let seq: Result<Vec<Percentage>, _> = serde_json::from_str(&format!("[{s}]"));
+            assert_eq!(
+                seq.ok()
+                    .map(|xs| xs.iter().map(|p| p.get()).collect::<Vec<_>>()),
+                canonical_value.map(|x| vec![x]),
+                "nested sequence door for {s:?}"
+            );
+            let field: Result<std::collections::BTreeMap<String, Percentage>, _> =
+                serde_json::from_str(&format!("{{\"p\":{s}}}"));
+            assert_eq!(
+                field.ok().and_then(|m| m.get("p").map(|p| p.get())),
+                canonical_value,
+                "nested field door for {s:?}"
+            );
+            let optional: Result<Option<Percentage>, _> = serde_json::from_str(s);
+            assert_eq!(
+                optional.ok().map(|o| o.map(|p| p.get())),
+                if value.is_null() {
+                    Some(None)
+                } else {
+                    canonical_value.map(Some)
+                },
+                "nested Option door for {s:?}"
             );
         }
     }
