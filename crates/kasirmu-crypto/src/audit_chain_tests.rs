@@ -251,16 +251,16 @@ fn entry_hash_is_sha256_of_the_canonical_payload_for_varied_inputs() {
     // bearing, and long inputs.
     use sha2::{Digest, Sha256};
     let long = "x".repeat(4096);
-    type Case = (
-        Option<&str>,
-        &str,
-        &str,
-        &str,
-        Option<&str>,
-        Option<&str>,
-        &str,
-        &str,
-        &str,
+    type Case<'a> = (
+        Option<&'a str>,
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        &'a str,
+        &'a str,
+        &'a str,
     );
     let cases: [Case; 5] = [
         (None, "", "", "", None, None, "", "", ""),
