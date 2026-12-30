@@ -360,3 +360,81 @@ fn map_dto_refuses_negative_price_and_cost_instead_of_laundering_them() {
     assert_eq!(dto.price.minor_units, 0);
     assert_eq!(dto.cost_minor, 0);
 }
+
+/// Popularity-score laundering through the DTO mapper: the score is a
+/// finite, non-negative ranking blend (ADR #37; decayed counts and
+/// catalog means), but `products.popularity_score` is an unconstrained
+/// REAL with no CHECK, so a restored/imported row can hold infinity
+/// or a negative value. The mapper forwarded both verbatim: infinity
+/// serializes to JSON `null` against the DTO number contract (the
+/// catalog grid then sorts on null), and a negative score ranks a
+/// product below every zero-evidence product. Both must refuse by
+/// field name in the batch and single mappers alike; zero (cold
+/// start) stays legitimate. NaN cannot be stored (SQLite reads it
+/// back as NULL) but arrives through the caller-constructed input,
+/// the same public-input shape as the currency refusal above.
+#[test]
+fn map_dto_refuses_non_finite_or_negative_popularity_score() {
+    let conn = fresh();
+    seed(&conn);
+    // Reachable stored shape: the column has no CHECK.
+    conn.execute(
+        "UPDATE products SET popularity_score = 9e999 WHERE id = 'p1'",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    assert!(
+        pwd.popularity_score.is_infinite(),
+        "fixture must store an infinite score, got {}",
+        pwd.popularity_score
+    );
+
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("an infinite popularity score must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "popularity_score"),
+        "the refusal must be a typed Validation naming popularity_score, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse the same stored shape");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "popularity_score"),
+        "the batch refusal must name popularity_score, got: {err:?}"
+    );
+
+    // Stored negative and caller-constructed NaN refuse the same way.
+    conn.execute(
+        "UPDATE products SET popularity_score = -1.5 WHERE id = 'p1'",
+        [],
+    )
+    .unwrap();
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    assert_eq!(
+        pwd.popularity_score, -1.5,
+        "fixture must store the negative"
+    );
+    let err =
+        map_pwd_to_dto(&store, Some(pwd)).expect_err("a negative popularity score must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "popularity_score"),
+        "the negative refusal must name popularity_score, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.popularity_score = f64::NAN;
+    let err = map_pwd_to_dto(&store, Some(pwd)).expect_err("a NaN popularity score must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "popularity_score"),
+        "the NaN refusal must name popularity_score, got: {err:?}"
+    );
+
+    // Zero stays legitimate (cold start).
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.popularity_score = 0.0;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a zero score must still map");
+    assert_eq!(dto.popularity_score, 0.0);
+}

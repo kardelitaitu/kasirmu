@@ -32,7 +32,8 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
 /// code rather than relabelling the price, and a negative price
-/// or cost rather than laundering either onto the wire (see
+/// or cost, or a non-finite/negative popularity score, rather
+/// than laundering any of them onto the wire (see
 /// [`product_dto`]).
 pub fn map_products_to_dtos(
     store: &Store<'_>,
@@ -60,7 +61,8 @@ pub fn map_products_to_dtos(
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
-/// price currency or a negative price/cost the same way.
+/// price currency, a negative price/cost, or a
+/// non-finite/negative popularity score the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -78,8 +80,9 @@ pub fn map_pwd_to_dto(
 /// # Errors
 ///
 /// Refuses with [`CoreError::Validation`] naming `price` or
-/// `cost_minor` when either is negative, and naming `currency`
-/// when the price currency bytes are not a valid currency code. The
+/// `cost_minor` when either is negative, naming
+/// `popularity_score` when it is non-finite or negative, and
+/// naming `currency` when the price currency bytes are not a valid currency code. The
 /// store read path parses currency fail-closed, so this shape
 /// arrives only through a caller-constructed
 /// `ProductWithDetails`; the previous `unwrap_or("USD")` silently
@@ -113,6 +116,23 @@ fn product_dto(
             message: format!(
                 "product cost must be non-negative, got {}",
                 pwd.product.cost_minor
+            ),
+        });
+    }
+    // Popularity-score guard, same fail-closed shape: the ADR #37
+    // blend of decayed counts and catalog means is finite and
+    // non-negative by construction, but the column is an
+    // unconstrained REAL with no CHECK, so a restored or imported
+    // row can hold infinity or a negative value. Forwarding infinity
+    // would serialize as JSON null against the DTO number contract;
+    // a negative score ranks below every zero-evidence product.
+    // Zero (cold start) stays legitimate.
+    if !pwd.popularity_score.is_finite() || pwd.popularity_score < 0.0 {
+        return Err(CoreError::Validation {
+            field: "popularity_score",
+            message: format!(
+                "popularity score must be finite and non-negative, got {}",
+                pwd.popularity_score
             ),
         });
     }
