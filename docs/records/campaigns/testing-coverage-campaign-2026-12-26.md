@@ -19468,3 +19468,35 @@ Every command shim is now at 90-95 % and its remaining dark was verified this ro
 `#[tauri::command]` decorators and `.await` continuation lines — decorator noise, not statements.
 Outside the wall the only genuinely uncovered arm left in the LAN path is behind a store whose
 tenant the gate accepts and whose write then fails, which round 407 covered.
+
+## Round 409 — 2026-12-30 · AppState::new gives up its terminal decision
+
+**The wall is not uniform.** `AppState::new` is the crate's largest dark block, but only part of it is
+genuinely stuck behind the concrete `AppHandle<Wry>` field it stores. The multi-terminal block was
+not: a feature gate, a device id from two host-name variables, and a registered-terminal lookup —
+all facts about the connection and the environment, none about the app.
+
+**What moved.** `resolve_startup_terminal_id(conn, computer_name, hostname) -> Option<String>` now owns
+that decision, and `AppState::new` is a one-line call over the environment variables it already read.
+The four distinct answers keep their meaning: single-terminal install (feature off), multi-terminal
+with no usable identity, multi-terminal whose device has never been registered here, and the terminal
+that is registered — which is the only one that produces an id.
+
+**One test** (`state_tests.rs` 82 → 83) walks all four: the default install answers `None` even with a
+device id in hand; with the feature enabled and a terminal row registered for `dev-abc`, either
+host-name variable resolves to that terminal; an unregistered device and a host with no identity both
+answer `None` rather than guessing.
+
+**Measured** as an honest same-filter pair (working file swapped out and back around the "before"
+run, because the shared tree cannot be assumed clean):
+
+| | covered / total | % |
+|---|---|---|
+| before | 460 / 606 | 75.9 |
+| after | 477 / 614 | **77.7** |
+
+The denominator grew by eight lines: the extracted function's own signature and body. The remaining
+dark in `AppState::new` is the struct literal itself (lines 581-616) — `app: Some(app.clone())` and
+the twenty field initialisers that can only run if the state is constructed for real — plus
+`resolve_db_path` and `tauri_logo_picker`, which take the handle by design. That is the wall, and it
+is now narrower than it was.
