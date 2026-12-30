@@ -648,3 +648,143 @@ fn a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open() {
     let cache = probe.cache.read().unwrap();
     assert!(cache.tickets.is_empty());
 }
+
+#[test]
+fn a_kds_frame_with_an_open_store_rebuilds_the_snapshot_without_announcing() {
+    let probe = UplinkProbe::new();
+    probe
+        .manager
+        .open_store("store-pos")
+        .expect("open the store");
+    let placed = KdsSyncEvent::OrderPlaced(KdsOrderPlaced {
+        kds_order_id: "kds-1".to_string(),
+        sale_id: "sale-1".to_string(),
+        store_id: None,
+        stations: Vec::new(),
+        display_number: None,
+        table_number: None,
+        ticket_prefix: String::new(),
+        items: Vec::new(),
+        notes: String::new(),
+        priority: false,
+        occurred_at: now(),
+    });
+    probe.run(&serde_json::to_string(&placed).expect("wire form"));
+    // The frame is re-broadcast to peers, the open store's queue is rebuilt
+    // (empty: this install has no tickets), and nothing is announced -- the
+    // desktop is the ticket origin and does not ingest a placed echo.
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.kds_announce_count(), 0);
+    assert!(probe.cache.read().unwrap().tickets.is_empty());
+}
+
+#[test]
+fn a_foreign_tenant_crdt_batch_is_neither_applied_nor_announced() {
+    use kasirmu_lan::{CrdtDeltaBroadcast, CrdtSyncEvent, TableLockAcquired, TableLockReleased};
+
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-local").expect("stamp");
+    }
+
+    let item = |tenant: &str| foundation::sync_wire::OfflineQueueItem {
+        id: format!("item-{tenant}"),
+        action: "complete_sale".to_string(),
+        payload: "{}".to_string(),
+        status: foundation::sync_wire::OfflineQueueStatus::Pending,
+        retry_count: 0,
+        last_error: None,
+        tenant_id: tenant.to_string(),
+        created_at: now(),
+        synced_at: None,
+        priority: foundation::sync_wire::SyncPriority::Normal,
+        origin_terminal_id: None,
+        sale_id: None,
+        v: 1,
+    };
+    let wire = |tenant: &str| {
+        serde_json::to_string(&CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+            batch: vec![item(tenant)],
+            origin_terminal_id: "term-remote".to_string(),
+            occurred_at: now(),
+        }))
+        .expect("wire form")
+    };
+
+    // The batch names another tenant: the store skips it, so nothing is
+    // announced as replicated.
+    probe.run(&wire("tenant-elsewhere"));
+    assert!(
+        probe.emit_names().is_empty(),
+        "a foreign-tenant batch must not be announced, got {:?}",
+        probe.emit_names()
+    );
+
+    // The store's own tenant is applied and announced.
+    probe.run(&wire("tenant-local"));
+    assert_eq!(
+        probe.emit_names(),
+        vec!["sync:crdt-delta-received".to_string()]
+    );
+
+    // A lease is announced only when it lands, and a release only from the
+    // terminal that holds it.
+    let probe = UplinkProbe::new();
+    let acquire = serde_json::to_string(&TableSyncEvent::LockAcquired(TableLockAcquired {
+        table_id: "T9".to_string(),
+        terminal_id: "term-remote".to_string(),
+        terminal_label: None,
+        held_cart_id: None,
+        lease_ttl_ms: 60_000,
+        acquired_at: now(),
+    }))
+    .expect("wire form");
+    probe.run(&acquire);
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.emit_names(), vec!["tables:lock-acquired".to_string()]);
+
+    // Acquiring while another terminal holds the lease is refused: not
+    // re-broadcast, not announced, so the floor plan keeps naming the holder.
+    let poached = serde_json::to_string(&TableSyncEvent::LockAcquired(TableLockAcquired {
+        table_id: "T9".to_string(),
+        terminal_id: "term-other".to_string(),
+        terminal_label: None,
+        held_cart_id: None,
+        lease_ttl_ms: 60_000,
+        acquired_at: now(),
+    }))
+    .expect("wire form");
+    probe.run(&poached);
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.emit_names().len(), 1);
+
+    // A release from a terminal that never held the lease is ignored.
+    let foreign_release = serde_json::to_string(&TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: "T9".to_string(),
+        terminal_id: "term-thief".to_string(),
+        released_at: now(),
+    }))
+    .expect("wire form");
+    probe.run(&foreign_release);
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.emit_names().len(), 1);
+
+    // The holder's release lands exactly once.
+    let release = serde_json::to_string(&TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: "T9".to_string(),
+        terminal_id: "term-remote".to_string(),
+        released_at: now(),
+    }))
+    .expect("wire form");
+    probe.run(&release);
+    assert_eq!(probe.broadcast_count(), 2);
+    assert_eq!(
+        probe.emit_names(),
+        vec![
+            "tables:lock-acquired".to_string(),
+            "tables:lock-released".to_string()
+        ]
+    );
+}
