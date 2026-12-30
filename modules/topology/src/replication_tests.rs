@@ -1249,3 +1249,78 @@ fn signed_malformed_envelope_shape_is_refused_whole_not_applied_as_empty() {
         );
     }
 }
+
+#[test]
+fn signed_envelope_revision_must_match_outer_revision() {
+    // Invariant I3/I4: the diagram envelope carries its own `revision`,
+    // and the live setting is stored byte-for-byte, so
+    // `current_topology_revision` later reads the INNER number while
+    // the replication watermark reads the revision ROW (the outer
+    // number). A signed envelope whose inner revision disagrees with
+    // the outer revision therefore desyncs the two: inner 999 makes
+    // the next local save mint revision 1000 (remote revisions
+    // 2..=999 then duplicate-skip forever, lost updates), inner 0
+    // makes it mint revision 1 again and collide with the replicated
+    // row. The signature covers the diagram hash and the outer
+    // revision, so only an explicit equality check catches a
+    // producer that signed a mismatched pair. Refuse whole: no
+    // setting write, no row, no watermark advance.
+    let config = test_config("branch-main", "tenant-1");
+
+    let mut inner_ahead: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    inner_ahead["revision"] = json!(999);
+    let mut inner_zero: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    inner_zero["revision"] = json!(0);
+    let mut inner_missing: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    inner_missing.as_object_mut().unwrap().remove("revision");
+    let mut inner_string: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    inner_string["revision"] = json!("1");
+
+    for diagram in [
+        inner_ahead.to_string(),
+        inner_zero.to_string(),
+        inner_missing.to_string(),
+        inner_string.to_string(),
+    ] {
+        let mut conn = fresh_conn();
+        let mut rev = s21d_rev(1, None);
+        rev.diagram = Some(diagram.clone());
+        s21d_resign(&mut rev);
+        let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+            .expect_err("inner/outer revision mismatch must refuse whole");
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "diagram {diagram}: got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "diagram {diagram}: watermark must not advance"
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "diagram {diagram}: no revision row may land");
+        let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+        assert!(
+            kasirmu_core::Settings::get(&conn, &setting_key)
+                .unwrap()
+                .is_none(),
+            "diagram {diagram}: live diagram setting must not be written"
+        );
+    }
+
+    // Positive control: the matching pair still applies, so the
+    // refusal is the mismatch, not a blanket rejection of revision 1.
+    let mut conn = fresh_conn();
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect("matching inner/outer revision must apply");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+}

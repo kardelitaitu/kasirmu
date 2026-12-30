@@ -466,6 +466,29 @@ pub fn verify_remote_topology_revision<'a>(
     let nodes: Vec<Value> = nodes.to_vec();
     let wires: Vec<Value> = wires.to_vec();
 
+    // Inner/outer revision equality (I3/I4): the envelope carries its
+    // own `revision` and the live setting is stored byte-for-byte, so
+    // `current_topology_revision` reads the inner number while the
+    // replication watermark reads the revision row (the outer
+    // number). A signed pair that disagrees desyncs the two — inner
+    // ahead makes the next local save mint a far-future revision and
+    // every intervening remote revision duplicate-skips forever;
+    // inner behind re-mints an existing row number. The signature
+    // covers the diagram hash and the outer revision separately, so
+    // it cannot catch a producer that signed a mismatched pair; only
+    // this comparison can. A missing/non-integer inner revision
+    // reads as no revision at all and refuses the same way.
+    let inner_revision = parsed.get("revision").and_then(Value::as_u64);
+    if u64::try_from(item.revision).ok() != inner_revision || inner_revision.is_none() {
+        return Err(TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: format!(
+                "envelope revision {inner_revision:?} does not match outer revision {}",
+                item.revision
+            ),
+        });
+    }
+
     if let Err(e) = validate_semantic_json(&nodes, &wires) {
         return Err(TopologyReplicationError::InvalidTopology {
             revision: item.revision,
