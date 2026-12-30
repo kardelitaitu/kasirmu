@@ -952,6 +952,83 @@ async fn not_accepted_send_releases_dedupe_claim_for_all_handlers() {
     assert_eq!(client.attempt_count(), 2);
 }
 
+/// Client whose first send panics (a provider-client bug, a poisoned
+/// lock inside the client, ...) and whose later sends are accepted.
+#[derive(Debug)]
+struct PanicOnceClient {
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl NotificationClient for PanicOnceClient {
+    async fn send_template(
+        &self,
+        _to: &str,
+        _template_name: &str,
+        _parameters: &[TemplateParameter],
+        _language: Option<&str>,
+    ) -> crate::NotificationResult<NotificationStatus> {
+        let attempt = self
+            .attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        assert!(attempt > 1, "injected send panic");
+        Ok(NotificationStatus {
+            message_id: Some("wamid.panic-once".into()),
+            accepted: true,
+            status: "accepted".into(),
+        })
+    }
+
+    async fn send_text(
+        &self,
+        _to: &str,
+        _body: &str,
+    ) -> crate::NotificationResult<NotificationStatus> {
+        unimplemented!()
+    }
+
+    fn verify_webhook_signature(
+        &self,
+        _payload: &[u8],
+        _sig: &str,
+    ) -> crate::NotificationResult<bool> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn panicked_send_releases_dedupe_claim_for_redelivery() {
+    // Failure injection: the spawned send task panics before any
+    // Ok/Err outcome exists, so the match arms that release the
+    // dedupe claim on failure never run. The claim must still be
+    // released (the queue slot already is, via Drop): nothing was
+    // sent, so a redelivery inside the window must retry instead
+    // of being suppressed as a duplicate of a message that never
+    // went out. Once the retry is accepted, duplicates suppress.
+    let client = Arc::new(PanicOnceClient {
+        attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    });
+    let handler =
+        PaymentReceiptHandler::with_limiter(client.clone(), "+628111222333", fresh_limiter());
+    let event = sale_event("sale-panic-retry", 700);
+    handler.handle(&event).unwrap();
+    // Drain proves the panicked task finished (its queue slot was
+    // released on unwind) before redelivery.
+    wait_queued(&handler.limiter, 0).await;
+    assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    handler.handle(&event).unwrap();
+    wait_queued(&handler.limiter, 0).await;
+    assert_eq!(
+        client.attempts.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "redelivery after a panicked send must retry"
+    );
+    handler.handle(&event).unwrap();
+    wait_queued(&handler.limiter, 0).await;
+    assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
 #[test]
 fn dedupe_claim_expires_at_window_boundary() {
     let dedupe = EventDedupe::default();

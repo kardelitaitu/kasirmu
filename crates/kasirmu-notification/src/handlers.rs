@@ -189,6 +189,48 @@ impl EventDedupe {
     }
 }
 
+/// Releases a dedupe claim on drop unless disarmed by an accepted
+/// send. The explicit release arms in each handler only run when the
+/// send future returns an outcome: a panic inside the client (or the
+/// task being cancelled) unwinds past them, leaving the claim held
+/// for the whole dedupe window even though nothing was sent, so a
+/// redelivery was suppressed as a duplicate. The queue slot already
+/// releases via `Drop` for exactly this reason; the claim now does
+/// too. Created before spawning and moved into the send future, so
+/// a spawn drop (queue full / no runtime) also releases by dropping
+/// the unpolled future.
+struct ClaimGuard {
+    dedupe: Arc<EventDedupe>,
+    key: String,
+    claim: u64,
+    armed: bool,
+}
+
+impl ClaimGuard {
+    fn new(dedupe: Arc<EventDedupe>, key: String, claim: u64) -> Self {
+        Self {
+            dedupe,
+            key,
+            claim,
+            armed: true,
+        }
+    }
+
+    /// The provider accepted the message: keep the claim so a
+    /// redelivery inside the window stays suppressed.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ClaimGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.dedupe.release(&self.key, self.claim);
+        }
+    }
+}
+
 /// Releases a queue slot when the spawned task finishes or panics.
 struct QueueSlot(Arc<NotificationLimiter>);
 impl Drop for QueueSlot {
@@ -402,7 +444,7 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             info!(sale_id = %event.sale_id, "duplicate sale event; order confirmation already sent");
             return Ok(());
         };
-        let dedupe = Arc::clone(&self.dedupe);
+        let mut claim_guard = ClaimGuard::new(Arc::clone(&self.dedupe), key, claim);
         let client = Arc::clone(&self.client);
         let total = event.total_minor;
         let currency = event.currency.clone();
@@ -410,8 +452,10 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
         let line_count = event.line_items.len();
 
         let limiter = Arc::clone(&self.limiter);
-        let release_key = key.clone();
-        let accepted = spawn_notification(&self.limiter, async move {
+        // No spawn-drop release arm needed: if the spawn is dropped
+        // (queue full / no runtime) the unpolled future drops the
+        // armed claim guard, which releases the claim.
+        spawn_notification(&self.limiter, async move {
             let params = vec![
                 template_text(&format!("#{sale_id}")),
                 TemplateParameter::text(format!("{line_count} item(s)")),
@@ -430,13 +474,14 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             .await
             {
                 Ok(status) => {
-                    if !status.accepted {
-                        dedupe.release(&key, claim);
+                    if status.accepted {
+                        claim_guard.disarm();
                     }
                     log_send_outcome(&format!("order_confirmation sale={sale_id}"), &status)
                 }
                 Err(e) => {
-                    dedupe.release(&key, claim);
+                    // Armed guard drops at task end, releasing the
+                    // claim so redelivery can retry.
                     error!(
                         sale_id = %sale_id,
                         error = %e,
@@ -445,12 +490,6 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
                 }
             }
         });
-        if !accepted {
-            // The send was dropped (queue full / no runtime) and will
-            // never run: release the claim so redelivery can retry
-            // instead of being suppressed for the dedupe window.
-            self.dedupe.release(&release_key, claim);
-        }
 
         Ok(())
     }
@@ -535,7 +574,7 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             info!(sku = %event.sku, "duplicate stock event; low-stock alert already sent");
             return Ok(());
         };
-        let dedupe = Arc::clone(&self.dedupe);
+        let mut claim_guard = ClaimGuard::new(Arc::clone(&self.dedupe), key, claim);
         let client = Arc::clone(&self.client);
         let sku = event.sku.clone();
         let new_qty = event.new_qty;
@@ -543,8 +582,10 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
         let threshold = self.threshold;
 
         let limiter = Arc::clone(&self.limiter);
-        let release_key = key.clone();
-        let accepted = spawn_notification(&self.limiter, async move {
+        // No spawn-drop release arm needed: if the spawn is dropped
+        // (queue full / no runtime) the unpolled future drops the
+        // armed claim guard, which releases the claim.
+        spawn_notification(&self.limiter, async move {
             let urgency = if new_qty <= 0 {
                 "OUT OF STOCK"
             } else {
@@ -569,13 +610,14 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             .await
             {
                 Ok(status) => {
-                    if !status.accepted {
-                        dedupe.release(&key, claim);
+                    if status.accepted {
+                        claim_guard.disarm();
                     }
                     log_send_outcome(&format!("low_stock_alert sku={sku} qty={new_qty}"), &status)
                 }
                 Err(e) => {
-                    dedupe.release(&key, claim);
+                    // Armed guard drops at task end, releasing the
+                    // claim so redelivery can retry.
                     error!(
                         sku = %sku,
                         error = %e,
@@ -584,12 +626,6 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
                 }
             }
         });
-        if !accepted {
-            // The send was dropped (queue full / no runtime) and will
-            // never run: release the claim so redelivery can retry
-            // instead of being suppressed for the dedupe window.
-            self.dedupe.release(&release_key, claim);
-        }
 
         Ok(())
     }
@@ -652,15 +688,17 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             info!(sale_id = %event.sale_id, "duplicate sale event; payment receipt already sent");
             return Ok(());
         };
-        let dedupe = Arc::clone(&self.dedupe);
+        let mut claim_guard = ClaimGuard::new(Arc::clone(&self.dedupe), key, claim);
         let client = Arc::clone(&self.client);
         let sale_id = event.sale_id.clone();
         let total = event.total_minor;
         let currency = event.currency.clone();
 
         let limiter = Arc::clone(&self.limiter);
-        let release_key = key.clone();
-        let accepted = spawn_notification(&self.limiter, async move {
+        // No spawn-drop release arm needed: if the spawn is dropped
+        // (queue full / no runtime) the unpolled future drops the
+        // armed claim guard, which releases the claim.
+        spawn_notification(&self.limiter, async move {
             let params = vec![
                 template_text(&format!("#{sale_id}")),
                 TemplateParameter::currency(&currency, total),
@@ -678,13 +716,14 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             .await
             {
                 Ok(status) => {
-                    if !status.accepted {
-                        dedupe.release(&key, claim);
+                    if status.accepted {
+                        claim_guard.disarm();
                     }
                     log_send_outcome(&format!("payment_receipt sale={sale_id}"), &status)
                 }
                 Err(e) => {
-                    dedupe.release(&key, claim);
+                    // Armed guard drops at task end, releasing the
+                    // claim so redelivery can retry.
                     error!(
                         sale_id = %sale_id,
                         error = %e,
@@ -693,12 +732,6 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
                 }
             }
         });
-        if !accepted {
-            // The send was dropped (queue full / no runtime) and will
-            // never run: release the claim so redelivery can retry
-            // instead of being suppressed for the dedupe window.
-            self.dedupe.release(&release_key, claim);
-        }
 
         Ok(())
     }
