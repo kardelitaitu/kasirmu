@@ -72,6 +72,15 @@ fn create_roundtrip_seals_secret_and_scopes_by_store() {
     let debug = format!("{created:?}");
     assert!(debug.contains("<redacted>"));
     assert!(!debug.contains(secret.as_str()));
+    assert!(
+        !debug.contains(&created.endpoint.secret_prefix),
+        "endpoint Debug leaked secret_prefix: {debug}"
+    );
+    let endpoint_debug = format!("{:?}", created.endpoint);
+    assert!(
+        !endpoint_debug.contains(&created.endpoint.secret_prefix),
+        "WebhookEndpoint Debug leaked secret_prefix: {endpoint_debug}"
+    );
 
     // Store binding: another store sees nothing, by list or by id,
     // and the decrypt door refuses with the NotFound shape.

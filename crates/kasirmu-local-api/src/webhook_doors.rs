@@ -109,7 +109,7 @@ impl From<WebhookError> for WebhookDoorError {
 /// only the 12-character prefix handle. `host` is derived from the
 /// stored URL for list/audit display; the full `url` rides along
 /// for the edit form, and callers must never log or audit it whole.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookEndpointDto {
     /// Endpoint id (UUID v4); the audit handle.
@@ -144,6 +144,33 @@ pub struct WebhookEndpointDto {
     pub last_failure_at: Option<String>,
     /// Consecutive dead-lettered deliveries.
     pub consecutive_dead_letters: i64,
+}
+
+impl fmt::Debug for WebhookEndpointDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual: `url` may carry a tokenised query and
+        // `secret_prefix` is secret material — neither may reach a
+        // log line through a stray `{:?}`. `host` stays: it is the
+        // log-safe destination handle.
+        f.debug_struct("WebhookEndpointDto")
+            .field("id", &self.id)
+            .field("store_id", &self.store_id)
+            .field("name", &self.name)
+            .field("url", &"<redacted>")
+            .field("host", &self.host)
+            .field("destination_class", &self.destination_class)
+            .field("event_types", &self.event_types)
+            .field("secret_prefix", &"<redacted>")
+            .field("active", &self.active)
+            .field("pause_reason", &self.pause_reason)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("created_by", &self.created_by)
+            .field("last_success_at", &self.last_success_at)
+            .field("last_failure_at", &self.last_failure_at)
+            .field("consecutive_dead_letters", &self.consecutive_dead_letters)
+            .finish()
+    }
 }
 
 impl From<WebhookEndpoint> for WebhookEndpointDto {

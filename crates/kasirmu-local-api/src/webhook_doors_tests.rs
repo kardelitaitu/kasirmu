@@ -41,6 +41,19 @@ fn create_shows_secret_once_and_list_carries_host_not_secret() {
     let debug = format!("{created:?}");
     assert!(debug.contains("<redacted>"), "{debug}");
     assert!(!debug.contains(&created.secret));
+    assert!(
+        !debug.contains(&created.endpoint.secret_prefix),
+        "DTO Debug leaked secret_prefix: {debug}"
+    );
+    assert!(
+        !debug.contains("token="),
+        "DTO Debug leaked tokenised URL query: {debug}"
+    );
+    let dto_debug = format!("{:?}", created.endpoint);
+    assert!(
+        !dto_debug.contains(&created.endpoint.secret_prefix),
+        "WebhookEndpointDto Debug leaked secret_prefix: {dto_debug}"
+    );
 
     let listed = list_webhooks(&global, "store-1").unwrap();
     assert_eq!(listed.len(), 1);

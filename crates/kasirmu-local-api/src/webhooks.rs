@@ -232,7 +232,7 @@ pub struct UpdateWebhook {
 /// construction it cannot carry the secret or its ciphertext:
 /// neither field exists here. `destination_class` is the stored
 /// spelling (`public_https` / `private`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct WebhookEndpoint {
     /// Endpoint id (UUID v4); the audit handle for lifecycle acts.
     pub id: String,
@@ -265,6 +265,31 @@ pub struct WebhookEndpoint {
     pub last_failure_at: Option<String>,
     /// Consecutive dead-lettered deliveries (auto-pause input).
     pub consecutive_dead_letters: i64,
+}
+
+impl fmt::Debug for WebhookEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual: `url` may carry a tokenised query and
+        // `secret_prefix` is secret material — neither may reach a
+        // log line through a stray `{:?}`.
+        f.debug_struct("WebhookEndpoint")
+            .field("id", &self.id)
+            .field("store_id", &self.store_id)
+            .field("name", &self.name)
+            .field("url", &"<redacted>")
+            .field("destination_class", &self.destination_class)
+            .field("event_types", &self.event_types)
+            .field("secret_prefix", &"<redacted>")
+            .field("active", &self.active)
+            .field("pause_reason", &self.pause_reason)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("created_by", &self.created_by)
+            .field("last_success_at", &self.last_success_at)
+            .field("last_failure_at", &self.last_failure_at)
+            .field("consecutive_dead_letters", &self.consecutive_dead_letters)
+            .finish()
+    }
 }
 
 /// The result of creating or rotating: metadata plus the secret,
