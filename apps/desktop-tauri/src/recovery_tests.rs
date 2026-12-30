@@ -731,7 +731,7 @@ fn refuses_a_candidate_carrying_an_unpinned_wal_sidecar() {
     );
 
     let outcome = consume_pending_restore(&db);
-    drop(wal_conn);
+    drop(wal_conn); // skipcq: RS-E1011 -- Connection is not Copy; early drop closes the wal writer
 
     match outcome {
         Outcome::Refused { reason } => assert!(
