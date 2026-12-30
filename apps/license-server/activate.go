@@ -597,6 +597,83 @@ func handleExistingTenantNewKey(
 	}), ""
 }
 
+// runExistingTenantGates runs the existing-tenant activation gates for a
+// tenant the caller has already locked (tenant lock, then key lock —
+// the renew.go ordering): re-read the key under lock, serve
+// re-activation, refuse a key activated by a different tenant, and
+// authenticate a new key via handleExistingTenantNewKey. Shared by the
+// tenant-found branch and the tenant-create race loser, which adopts
+// the race winner and must pass exactly the same gates — the race must
+// not become a bypass around the api_key requirement. Returns
+// (handled, err, issuedAPIKey, freshKeyRecord): handled=true means a
+// response was written and the caller must return err.
+func runExistingTenantGates(
+	app core.App,
+	e *core.RequestEvent,
+	req ActivateRequest,
+	tenant *core.Record,
+) (handled bool, err error, issuedAPIKey string, keyRecord *core.Record) {
+	// Re-read key status under lock — another request may have
+	// activated this key between the initial read and lock
+	// acquisition. Without this re-check, a stale
+	// keyStatus=="unused" could cause a duplicate subscription.
+	keyRecord, err = app.FindFirstRecordByData("license_keys", "key", req.Key)
+	if err != nil {
+		keyFailTracker.recordFailure(req.Key)
+		return true, e.JSON(http.StatusUnauthorized, map[string]any{
+			"error": "invalid or already used license key",
+		}), "", nil
+	}
+	keyStatus := keyRecord.GetString("status")
+	activatedBy := ""
+
+	// Resolve the activated_by tenant ID (defensive for legacy
+	// JSON-array format). Only non-"unused" keys have an
+	// activated_by relation set.
+	if keyStatus != "unused" {
+		activatedBy = keyRecord.GetString("activated_by")
+		if strings.HasPrefix(activatedBy, "[") {
+			if sl := keyRecord.GetStringSlice("activated_by"); len(sl) > 0 {
+				activatedBy = sl[0]
+			}
+		}
+	}
+
+	// ── Re-activation: key already activated by this email's tenant ──
+	// When the key is already activated and the activated_by tenant
+	// matches this email's tenant, return the existing subscription
+	// WITHOUT requiring the api_key. The email + key pair is sufficient
+	// proof that the caller owns this activation.
+	if handled, err := handleReactivation(app, e, req, tenant, keyRecord, keyStatus, activatedBy); handled {
+		return true, err, "", keyRecord
+	}
+
+	// ── Key activated by a different tenant ───────────────
+	// The key is already activated, but the activated_by tenant
+	// does not match this email's tenant — the caller supplied an
+	// email that doesn't belong to the key's owner. Use the same
+	// generic message as unused/revoked keys to avoid leaking
+	// whether a key exists and is activated (information disclosure).
+	if keyStatus == "activated" && activatedBy != tenant.Id {
+		keyFailTracker.recordFailure(req.Key)
+		return true, e.JSON(http.StatusUnauthorized, map[string]any{
+			"error": "invalid or already used license key",
+		}), "", keyRecord
+	}
+
+	// ── New activation for existing tenant: api_key required ──
+	// The caller must prove they are the registered tenant admin
+	// by presenting the api_key that was issued on first activation.
+	// EXCEPTION: webhook-issued keys (paddle_sub_id / midtrans_sub_id
+	// set) are bound to this tenant's email at purchase, so email +
+	// key is sufficient proof (the same model as re-activation). The
+	// tenant's api_key is minted NOW and returned in the response so
+	// /status and /renew work for the POS — the webhook only stored a
+	// placeholder hash (both providers upsert the tenant the same way).
+	handled, err, newKey := handleExistingTenantNewKey(app, e, req, tenant, keyRecord, keyStatus)
+	return handled, err, newKey, keyRecord
+}
+
 func handleActivate(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		// Cap request body at 64KB to prevent OOM via oversized JSON payloads (M4 audit).
@@ -689,7 +766,6 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		keyStatus := keyRecord.GetString("status")
-		activatedBy := ""
 
 		// ── Find or Create tenant record by Email ─────────────────
 		var isNewTenant bool
@@ -697,6 +773,19 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 		// value is a bcrypt hash, so the plaintext is only ever available
 		// here — at the moment it is minted (or rotated).
 		var issuedAPIKey string
+		// Lock holders, released by the single defer below. They are
+		// variables rather than branch-local defers because the
+		// tenant-create race loser must drop the key lock and
+		// re-acquire in tenant→key order (see the Save failure path).
+		var unlockTenant, unlockKey func()
+		defer func() {
+			if unlockKey != nil {
+				unlockKey()
+			}
+			if unlockTenant != nil {
+				unlockTenant()
+			}
+		}()
 		tenant, err := app.FindFirstRecordByData("tenants", "email", req.Email)
 		if err != nil {
 			// Tenant not found by email. Before creating one, check
@@ -724,8 +813,7 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 			// For new tenants there is no tenant lock (no existing
 			// tenant to lock on), so key-only ordering is safe and
 			// consistent with renew.go (no cross-path deadlock).
-			unlock := activationLocks.lock(req.Key)
-			defer unlock()
+			unlockKey = activationLocks.lock(req.Key)
 
 			// Re-read key status under lock — another request may
 			// have activated this key between our initial read and
@@ -763,10 +851,64 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 			tenant.Set("api_key_lookup", apiKeyLookup)
 			tenant.Set("status", "active")
 			if saveErr := app.Save(tenant); saveErr != nil {
-				log.Printf("Failed to save tenant: %v", saveErr)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "failed to create tenant",
-				})
+				// Unique-email race: a concurrent first activation
+				// under a different key (or a webhook tenant-create /
+				// self-signup for this email) committed between the
+				// lookup above and this insert, and the
+				// tenants(email) unique index rejected ours. Adopt
+				// the winner — mirroring createTenant and the
+				// webhook upsert — and run the existing-tenant
+				// gates, instead of failing a paid activation for a
+				// tenant that now exists. A Save failure with no
+				// winner row (validation, storage) stays an honest
+				// error.
+				winner, lookupErr := app.FindFirstRecordByData("tenants", "email", req.Email)
+				if lookupErr != nil || winner == nil {
+					log.Printf("Failed to save tenant: %v", saveErr)
+					return e.JSON(http.StatusInternalServerError, map[string]any{
+						"error": "failed to create tenant",
+					})
+				}
+				log.Printf("activate: tenant %q created concurrently (id=%s); adopting winner", req.Email, winner.Id)
+				// The api_key minted above was never stored; it must
+				// never reach the client. Only a key minted-and-
+				// stored by the existing-tenant flow may be returned.
+				issuedAPIKey = ""
+				isNewTenant = false
+				tenant = winner
+				// Swap to the tenant→key lock order every other path
+				// uses: holding the key lock while taking the tenant
+				// lock would deadlock against a concurrent
+				// existing-tenant activation of the same key. The
+				// gates re-read the key under the re-acquired locks,
+				// so a key activated in the gap is seen fresh.
+				unlockKey()
+				unlockKey = nil
+				unlockTenant = tenantLocks.lock(tenant.Id)
+				unlockKey = activationLocks.lock(req.Key)
+				fresh, ferr := app.FindRecordById("tenants", tenant.Id)
+				if ferr != nil {
+					log.Printf("Failed to reload race-winner tenant %q: %v", req.Email, ferr)
+					return e.JSON(http.StatusInternalServerError, map[string]any{
+						"error": "failed to create tenant",
+					})
+				}
+				tenant = fresh
+				if tenant.GetString("status") != "active" {
+					return e.JSON(http.StatusForbidden, map[string]any{
+						"error": "tenant account is suspended or revoked",
+					})
+				}
+				handled, herr, newKey, freshKey := runExistingTenantGates(app, e, req, tenant)
+				if freshKey != nil {
+					keyRecord = freshKey
+				}
+				if handled {
+					return herr
+				}
+				if newKey != "" {
+					issuedAPIKey = newKey
+				}
 			}
 		} else {
 			// Tenant exists — check status.
@@ -780,75 +922,21 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 			// Serialise concurrent activations for the same tenant
 			// (different keys) to prevent TOCTOU races on machine limits
 			// and multiple active subscriptions.
-			unlockTenant := tenantLocks.lock(tenant.Id)
-			defer unlockTenant()
+			unlockTenant = tenantLocks.lock(tenant.Id)
 
 			// ── Per-key activation lock (tenant→key ordering) ─────
 			// Acquired AFTER the tenant lock to maintain consistent
 			// lock ordering with renew.go and avoid deadlock.
-			unlock := activationLocks.lock(req.Key)
-			defer unlock()
+			unlockKey = activationLocks.lock(req.Key)
 
-			// Re-read key status under lock — another request may
-			// have activated this key between our initial read and
-			// lock acquisition. Without this re-check, a stale
-			// keyStatus=="unused" could cause a duplicate subscription.
-			keyRecord, err = app.FindFirstRecordByData("license_keys", "key", req.Key)
-			if err != nil {
-				keyFailTracker.recordFailure(req.Key)
-				return e.JSON(http.StatusUnauthorized, map[string]any{
-					"error": "invalid or already used license key",
-				})
+			handled, herr, newKey, freshKey := runExistingTenantGates(app, e, req, tenant)
+			if freshKey != nil {
+				keyRecord = freshKey
 			}
-			keyStatus = keyRecord.GetString("status")
-			activatedBy = ""
-
-			// Resolve the activated_by tenant ID (defensive for legacy
-			// JSON-array format). Only non-"unused" keys have an
-			// activated_by relation set.
-			if keyStatus != "unused" {
-				activatedBy = keyRecord.GetString("activated_by")
-				if strings.HasPrefix(activatedBy, "[") {
-					if sl := keyRecord.GetStringSlice("activated_by"); len(sl) > 0 {
-						activatedBy = sl[0]
-					}
-				}
+			if handled {
+				return herr
 			}
-
-			// ── Re-activation: key already activated by this email's tenant ──
-			// When the key is already activated and the activated_by tenant
-			// matches this email's tenant, return the existing subscription
-			// WITHOUT requiring the api_key. The email + key pair is sufficient
-			// proof that the caller owns this activation.
-			if handled, err := handleReactivation(app, e, req, tenant, keyRecord, keyStatus, activatedBy); handled {
-				return err
-			}
-
-			// ── Key activated by a different tenant ───────────────
-			// The key is already activated, but the activated_by tenant
-			// does not match this email's tenant — the caller supplied an
-			// email that doesn't belong to the key's owner. Use the same
-			// generic message as unused/revoked keys to avoid leaking
-			// whether a key exists and is activated (information disclosure).
-			if keyStatus == "activated" && activatedBy != tenant.Id {
-				keyFailTracker.recordFailure(req.Key)
-				return e.JSON(http.StatusUnauthorized, map[string]any{
-					"error": "invalid or already used license key",
-				})
-			}
-
-			// ── New activation for existing tenant: api_key required ──
-			// The caller must prove they are the registered tenant admin
-			// by presenting the api_key that was issued on first activation.
-			// EXCEPTION: webhook-issued keys (paddle_sub_id / midtrans_sub_id
-			// set) are bound to this tenant's email at purchase, so email +
-			// key is sufficient proof (the same model as re-activation). The
-			// tenant's api_key is minted NOW and returned in the response so
-			// /status and /renew work for the POS — the webhook only stored a
-			// placeholder hash (both providers upsert the tenant the same way).
-			if handled, err, newKey := handleExistingTenantNewKey(app, e, req, tenant, keyRecord, keyStatus); handled {
-				return err
-			} else if newKey != "" {
+			if newKey != "" {
 				issuedAPIKey = newKey
 			}
 
