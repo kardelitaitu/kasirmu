@@ -93,10 +93,7 @@ async fn authorize_endpoint(
     session: &kasirmu_core::session::SessionContext,
     id: &str,
 ) -> Result<WebhookEndpointDto, AppError> {
-    let endpoint = {
-        let db = state.db.lock().await;
-        webhook_doors::get_webhook(&db, id).map_err(door_err)?
-    };
+    let endpoint = webhook_doors::get_webhook(&*state.db.lock().await, id).map_err(door_err)?;
     let Some(endpoint) = endpoint else {
         return Err(not_found());
     };
@@ -144,33 +141,28 @@ async fn own_ports(state: &AppState) -> Vec<u16> {
     ports
 }
 
-/// Drain knobs for ping/daemon: own ports plus the licence pause
-/// verdict (D9), read on the global DB with the desktop caps policy.
-async fn drain_config(state: &AppState) -> DrainConfig {
-    let ent_state = {
-        let db = state.db.lock().await;
-        let store = kasirmu_core::db::Store::new(&db);
-        kasirmu_core::entitlements::build_entitlements(
-            &store,
-            kasirmu_core::availability::UsageCounts::default(),
-            true,
-        )
-        .state
-    };
-    webhook_doors::drain_config(own_ports(state).await, &ent_state)
-}
-
-/// The fail-closed active-endpoint cap from the global DB's
-/// entitlements, desktop caps policy (`debug_upgrade = true`).
-async fn webhook_cap(state: &AppState) -> Option<i64> {
+/// Entitlements on the global DB with the desktop caps policy
+/// (`debug_upgrade = true`), shared by the drain and the cap.
+async fn caps_entitlements(state: &AppState) -> kasirmu_core::entitlements::Entitlements {
     let db = state.db.lock().await;
-    let store = kasirmu_core::db::Store::new(&db);
     kasirmu_core::entitlements::build_entitlements(
-        &store,
+        &kasirmu_core::db::Store::new(&db),
         kasirmu_core::availability::UsageCounts::default(),
         true,
     )
-    .max_webhook_endpoints()
+}
+
+/// Drain knobs for ping/daemon: own ports plus the licence pause verdict (D9).
+async fn drain_config(state: &AppState) -> DrainConfig {
+    webhook_doors::drain_config(
+        own_ports(state).await,
+        &caps_entitlements(state).await.state,
+    )
+}
+
+/// The fail-closed active-endpoint cap (desktop caps policy).
+async fn webhook_cap(state: &AppState) -> Option<i64> {
+    caps_entitlements(state).await.max_webhook_endpoints()
 }
 
 /// Open the bound store's DB for audit (preflight / best-effort).
@@ -198,11 +190,10 @@ async fn audit_best_effort(
     action: &str,
     endpoint: &WebhookEndpointDto,
 ) {
-    let result = async {
-        let conn = open_audit_store(state, &endpoint.store_id).map_err(|e| e.to_string())?;
-        audit_on(&conn, actor, action, endpoint).await
-    }
-    .await;
+    let result = match open_audit_store(state, &endpoint.store_id) {
+        Ok(conn) => audit_on(&conn, actor, action, endpoint).await,
+        Err(e) => Err(e.to_string()),
+    };
     if let Err(e) = result {
         tracing::error!(error = %e, action, "webhook audit row failed; act stands");
     }
@@ -533,7 +524,22 @@ async fn list_webhook_deliveries_door(
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty());
-    webhook_doors::list_webhook_deliveries(&store_conn, endpoint_id, limit).map_err(door_err)
+    // Authorize by the endpoint's BOUND store, not just the DB
+    // holding the row: a row naming another store's endpoint hides
+    // (an orphaned row stays -- delete retains dead letters for
+    // the log). Fetch the max first so foreign rows cannot crowd
+    // own rows out of the caller's limit, then truncate to it.
+    let rows = webhook_doors::list_webhook_deliveries(&store_conn, endpoint_id, Some(200))
+        .map_err(door_err)?;
+    let (db, mut log) = (state.db.lock().await, Vec::new());
+    for row in rows {
+        let bound = webhook_doors::get_webhook(&db, &row.endpoint_id).map_err(door_err)?;
+        if bound.is_none_or(|e| e.store_id == target) {
+            log.push(row);
+        }
+    }
+    log.truncate(limit.unwrap_or(50).clamp(1, 200) as usize);
+    Ok(log)
 }
 
 /// Door body of `local_api_requeue_webhook_delivery_scoped`.

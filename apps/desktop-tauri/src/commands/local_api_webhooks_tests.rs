@@ -878,6 +878,54 @@ async fn delivery_log_door_is_bounded_ordered_and_branch_scoped() {
 }
 
 #[tokio::test]
+async fn delivery_log_hides_rows_whose_endpoint_is_bound_elsewhere() {
+    // Twin of the requeue refusal: the log authorizes the store DB
+    // being read, but a row in store-1 naming a store-b endpoint
+    // (migration, restored backup, writer drift) is another
+    // branch's delivery metadata and must not list for a
+    // store-1-only reader, filtered or not. An orphaned row stays:
+    // delete retains dead letters for the log, and no other branch
+    // claims a deleted endpoint. Foreign rows must not crowd own
+    // rows out of a small limit either.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let own = seed(&state, "store-1").await;
+    let foreign = seed(&state, "store-b").await;
+    for (id, endpoint, at) in [
+        (
+            "del-own",
+            own.endpoint.id.as_str(),
+            "2026-12-30T12:00:00.000Z",
+        ),
+        ("del-orphaned", "endpoint-gone", "2026-12-30T12:01:00.000Z"),
+        (
+            "del-mismatched",
+            foreign.endpoint.id.as_str(),
+            "2026-12-30T12:02:00.000Z",
+        ),
+    ] {
+        seed_delivery_row(&state, "store-1", id, endpoint, "dead_letter", at).await;
+    }
+    let log = list_webhook_deliveries_door(&state, "branch-token", "store-1", None, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        log.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["del-orphaned", "del-own"]
+    );
+    let filtered = list_webhook_deliveries_door(
+        &state,
+        "branch-token",
+        "store-1",
+        Some(foreign.endpoint.id.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(filtered.is_empty(), "{filtered:?}");
+}
+
+#[tokio::test]
 async fn requeue_door_dead_letter_only_audited_and_branch_scoped() {
     let app = webhook_app().await;
     let state = app.state::<crate::state::AppState>();
