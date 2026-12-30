@@ -412,8 +412,12 @@ pub fn account_balances(
         "SELECT a.id, a.code, a.name, a.account_type, a.currency,
                 l.direction, l.amount_minor
          FROM ledger_accounts a
-         LEFT JOIN ledger_journals j ON j.tenant_id = a.tenant_id AND j.currency = a.currency
-         LEFT JOIN ledger_lines l ON l.journal_id = j.id AND l.account_id = a.id AND l.currency = a.currency
+         LEFT JOIN (
+             SELECT l.id, l.account_id, l.direction, l.amount_minor, l.currency
+             FROM ledger_lines l
+             JOIN ledger_journals j ON j.id = l.journal_id
+             WHERE j.tenant_id = ?1 AND j.currency = ?2 AND l.currency = ?2
+         ) l ON l.account_id = a.id AND l.currency = a.currency
          WHERE a.tenant_id = ?1 AND a.currency = ?2
          ORDER BY a.code, a.id, l.id",
     )?;

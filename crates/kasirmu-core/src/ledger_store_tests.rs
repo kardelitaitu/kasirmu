@@ -187,6 +187,23 @@ fn account_balances_use_normal_direction_and_include_zero_accounts() {
 }
 
 #[test]
+fn account_balances_does_not_duplicate_zero_accounts() {
+    let conn = connection();
+    post_journal(&conn, &journal("balance-1", "balance-1")).unwrap();
+    post_journal(&conn, &journal("balance-2", "balance-2")).unwrap();
+
+    let rows = account_balances(&conn, "tenant-1", "IDR").unwrap();
+    assert_eq!(
+        rows.iter().filter(|row| row.account_id == "cash").count(),
+        1
+    );
+    assert_eq!(
+        rows.iter().filter(|row| row.account_id == "sales").count(),
+        1
+    );
+}
+
+#[test]
 fn account_balances_rejects_balance_overflow() {
     let conn = connection();
     let second_cash = Account {
