@@ -289,3 +289,47 @@ fn process_checkout_persists_the_cashier_user_id() {
     let fetched = SalesService::get_sale(&conn, &sale.id).unwrap().unwrap();
     assert_eq!(fetched.user_id.as_deref(), Some("cashier-7"));
 }
+
+#[test]
+fn process_checkout_refuses_an_empty_cart_and_writes_nothing() {
+    // Twin divergence: the bridge checkout door refuses an empty cart
+    // ("an empty cart is not a sale: settling one minted a zero-total
+    // sale and consumed a receipt number"), but this service door
+    // constructed, completed, and persisted one. A completed
+    // zero-line sale is revenue-shaped state with no goods behind it.
+    let mut conn = fresh_conn();
+    let err = SalesService::process_checkout(
+        &mut conn,
+        &Cart::new(usd()),
+        Some("u-1".to_string()),
+        "cash".to_string(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, SalesError::Validation { field: "cart", .. }),
+        "empty-cart checkout must be a cart validation refusal, got {err:?}"
+    );
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales, 0, "a refused empty checkout must persist no sale");
+
+    // Control: a zero-total cart WITH a line (a comped item) is a
+    // legitimate sale — the guard is on emptiness, not on the total.
+    let mut comped = Cart::new(usd());
+    comped
+        .add_line(CartLine::new(
+            Sku::new("COMP"),
+            1,
+            foundation::Money {
+                minor_units: 0,
+                currency: usd(),
+            },
+        ))
+        .unwrap();
+    let sale =
+        SalesService::process_checkout(&mut conn, &comped, None, "cash".to_string()).unwrap();
+    assert_eq!(sale.status, SaleStatus::Completed);
+    assert_eq!(sale.total.minor_units, 0);
+    assert_eq!(sale.line_count, 1);
+}
