@@ -170,6 +170,64 @@ fn seed_lru_ranks_a_file_by_its_real_mtime_and_keeps_it() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A pre-epoch mtime is proven oldest, not unreadable.
+///
+/// `seed_lru` collapsed both failures into one skip:
+/// `modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())`.
+/// An unreadable mtime proves nothing and must skip (see the ranking
+/// pin above), but a readable pre-epoch mtime -- clock skew, a
+/// restored backup -- proves the file is the oldest in the cache.
+/// Skipping it left its bytes outside the LRU for the process's
+/// life: seeded read true, the budget never counted it, and
+/// eviction could never reclaim it.
+#[test]
+fn seed_lru_counts_a_pre_epoch_mtime_as_oldest_not_unreadable() {
+    let tmp =
+        crate::state::test_scratch_root().join(format!("oz-imgseed-{}", uuid::Uuid::new_v4()));
+    let img_dir = tmp.join("images");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    let ancient = img_dir.join("aaaaaaaaaaaaaaaa.webp");
+    let newer = img_dir.join("bbbbbbbbbbbbbbbb.webp");
+    std::fs::write(&ancient, vec![0u8; 80]).unwrap();
+    std::fs::write(&newer, vec![0u8; 80]).unwrap();
+    set_mtime(
+        &ancient,
+        std::time::SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(31_536_000),
+    );
+    set_mtime(
+        &newer,
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+    );
+    assert!(
+        std::fs::metadata(&ancient).unwrap().modified().unwrap()
+            < std::time::SystemTime::UNIX_EPOCH,
+        "fixture: the ancient file must carry a pre-epoch mtime"
+    );
+
+    // A budget that fits both: the pre-epoch file must be counted.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(1000);
+    assert!(mgr.seed_lru(&tmp, &std::collections::HashSet::new()));
+    assert_eq!(mgr.lru.len(), 2, "both files must enter the LRU");
+    assert_eq!(mgr.lru.total_bytes(), 160);
+
+    // A budget that cannot hold both: the pre-epoch file is the
+    // legitimate LRU victim and the newer file survives.
+    let mut tight = ImageDownloadManager::new();
+    tight.lru = LruTracker::new(100);
+    assert!(tight.seed_lru(&tmp, &std::collections::HashSet::new()));
+    assert_eq!(tight.lru.len(), 1);
+    assert!(
+        !ancient.exists(),
+        "the pre-epoch file must be evicted first, not skipped forever"
+    );
+    assert!(newer.exists(), "the newer file must survive eviction");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A crash between the temp write and the rename (or a failed temp
 /// write) leaves `.{hash}.dl-tmp` behind. Nothing ever retired it: the
 /// seed scan skips non-`.webp` names, the present scan skips it too,

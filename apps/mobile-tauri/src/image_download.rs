@@ -913,13 +913,12 @@ impl ImageDownloadManager {
             // its NAME or its METADATA cannot be read -- only a failed mtime
             // fabricated a value. Skipping keeps the LRU ignorant of the file rather
             // than ranking it last.
-            let mtime = match meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            {
-                Some(d) => d.as_millis(),
-                None => continue,
+            // A readable pre-epoch mtime proves the file oldest,
+            // not unreadable: clamp to 0 and count it, or its
+            // bytes stay outside the LRU, never evicted.
+            let mtime = match meta.modified() {
+                Ok(t) => t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()),
+                Err(_) => continue,
             };
             files.push((mtime, name, meta.len()));
         }
