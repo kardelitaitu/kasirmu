@@ -1157,3 +1157,103 @@ fn the_uplink_handler_ignores_a_json_frame_with_no_known_op() {
     handler("{\"op\":\"no-such-op\"}".to_string());
     assert!(app.try_state::<crate::state::AppState>().is_some());
 }
+
+/// A minimal table row: kasirmu_core::Table has fifteen fields, all required.
+fn lan_table(id: &str, name: &str) -> kasirmu_core::Table {
+    kasirmu_core::Table {
+        id: id.to_string(),
+        name: name.to_string(),
+        capacity: 4,
+        pos_x: 0.0,
+        pos_y: 0.0,
+        shape: "square".to_string(),
+        width: 10.0,
+        height: 10.0,
+        status: "available".to_string(),
+        active_sale_id: None,
+        section: "main".to_string(),
+        active: true,
+        sort_order: 0,
+        created_at: "2026-12-30T00:00:00Z".to_string(),
+        updated_at: "2026-12-30T00:00:00Z".to_string(),
+    }
+}
+
+/// A store manager plus a directory of stores, cleaned per test name.
+fn lan_store_manager(name: &str) -> (platform_core::StoreDatabaseManager, std::path::PathBuf) {
+    let dir =
+        std::env::temp_dir().join(format!("kasirmu-lan-states-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let stores = dir.join("stores");
+    std::fs::create_dir_all(&stores).expect("store dir");
+    (
+        platform_core::StoreDatabaseManager::new(stores, kasirmu_core::migrations::ALL),
+        dir,
+    )
+}
+
+#[test]
+fn table_discovery_serves_the_openable_stores_and_skips_a_broken_one() {
+    let (manager, dir) = lan_store_manager("broken");
+    let healthy = manager.open_store("store-a").expect("open store-a");
+    {
+        let conn = healthy.lock().expect("lock");
+        let store = kasirmu_core::db::Store::new(&conn);
+        store
+            .create_table(&lan_table("t-1", "T1"))
+            .expect("create a table");
+    }
+    // A store whose database path is occupied by a DIRECTORY cannot open.
+    let broken = dir.join("stores").join("store-b.sqlite");
+    std::fs::create_dir_all(&broken).expect("block the store path");
+    manager.open_store("store-b").expect("registration is lazy");
+
+    let states = super::collect_table_states(&manager);
+    assert!(
+        states.iter().any(|t| t.name == "T1"),
+        "the healthy store is served: {states:?}"
+    );
+}
+
+#[test]
+fn table_discovery_serves_the_other_stores_when_one_lock_is_poisoned() {
+    let (manager, _dir) = lan_store_manager("poison");
+    let healthy = manager.open_store("store-a").expect("open store-a");
+    {
+        let conn = healthy.lock().expect("lock");
+        kasirmu_core::db::Store::new(&conn)
+            .create_table(&lan_table("t-1", "T1"))
+            .expect("create a table");
+    }
+    let poisoned = manager.open_store("store-b").expect("open store-b");
+    let poisoner = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock once");
+        panic!("poison the store guard");
+    });
+    assert!(poisoner.join().is_err(), "the writer panicked on purpose");
+
+    let states = super::collect_table_states(&manager);
+    assert!(
+        states.iter().any(|t| t.name == "T1"),
+        "one poisoned store must not hide the others: {states:?}"
+    );
+}
+
+#[test]
+fn table_discovery_publishes_neither_copy_of_a_duplicated_table_id() {
+    let (manager, _dir) = lan_store_manager("dup");
+    for id in ["store-a", "store-b"] {
+        let conn = manager.open_store(id).expect("open store");
+        let guard = conn.lock().expect("lock");
+        kasirmu_core::db::Store::new(&guard)
+            .create_table(&lan_table("t-dup", "Shared"))
+            .expect("create the same table name in both stores");
+    }
+
+    let states = super::collect_table_states(&manager);
+    assert!(
+        !states.iter().any(|t| t.name == "Shared"),
+        "a table id read from two stores publishes neither copy: {states:?}"
+    );
+}
