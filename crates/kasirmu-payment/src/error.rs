@@ -56,8 +56,9 @@ pub enum PaymentError {
     #[error("duplicate transaction: {0}")]
     Duplicate(String),
 
-    /// The amount itself is invalid for the operation (zero/negative
-    /// charge or refund, refund currency differs from the original
+    /// The amount itself is invalid for the operation (charge or
+    /// refund outside `1..=MAX_MINOR_UNITS`, refund currency differs
+    /// from the original
     /// charge). Refused locally, before any gateway call: retrying with
     /// the same amount can never succeed, and trying the next processor
     /// in a fallback chain would only repeat the refusal.

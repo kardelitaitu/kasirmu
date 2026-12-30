@@ -57,7 +57,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
-use crate::processor::require_positive_amount;
+use crate::processor::require_bounded_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Env var names as consts: DeepSource RS-W1015 flags string literals
@@ -487,6 +487,21 @@ impl QrisPaymentProcessor {
         major_str.parse::<i64>().map_err(|_| bad())
     }
 
+    /// Refuse a gateway amount outside `1..=MAX_MINOR_UNITS` at a
+    /// booking site with no expected amount to cross-check (capture,
+    /// receipt, full refund): the echoed figure is the booked one,
+    /// so a settlement body echoing an over-ceiling or negative
+    /// `gross_amount` must not book as Confirmed money.
+    fn require_gateway_amount(minor_units: i64, what: &str) -> Result<i64, PaymentError> {
+        if minor_units <= 0 || minor_units > foundation::money::MAX_MINOR_UNITS {
+            return Err(PaymentError::InvalidResponse(format!(
+                "{what} amount {minor_units} is outside 1..={} minor units",
+                foundation::money::MAX_MINOR_UNITS
+            )));
+        }
+        Ok(minor_units)
+    }
+
     /// The hardened client, or a refusal when it could not be built.
     fn http(&self) -> Result<&reqwest::Client, PaymentError> {
         self.client
@@ -589,7 +604,7 @@ impl QrisPaymentProcessor {
         // value in rupiah (USD 50.00 -> a 5,000-rupiah QR, ~160x undercharge) and
         // reported back as IDR. `refund` already refuses this; the charge path did
         // not (asymmetric guard). Refuse before any request is built.
-        require_positive_amount(&request.amount, "charge")?;
+        require_bounded_amount(&request.amount, "charge")?;
         if request.amount.currency != Currency(*b"IDR") {
             return Err(PaymentError::Unsupported(format!(
                 "QRIS charges support IDR only, got {}",
@@ -917,7 +932,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
         }
 
         let amount = Money {
-            minor_units: Self::parse_amount(&tx.gross_amount)?,
+            minor_units: Self::require_gateway_amount(
+                Self::parse_amount(&tx.gross_amount)?,
+                "gateway",
+            )?,
             currency: Currency(*b"IDR"),
         };
 
@@ -1011,7 +1029,7 @@ impl PaymentProcessor for QrisPaymentProcessor {
         let refund_amount = match amount {
             None => serde_json::json!(null),
             Some(m) => {
-                require_positive_amount(&m, "refund")?;
+                require_bounded_amount(&m, "refund")?;
                 if m.currency != Currency(*b"IDR") {
                     return Err(PaymentError::Unsupported(format!(
                         "QRIS refunds support IDR only, got {}",
@@ -1148,12 +1166,8 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 refund.currency
             )));
         }
-        let refunded_minor = Self::parse_amount(&refund.refund_amount)?;
-        if refunded_minor <= 0 {
-            return Err(PaymentError::InvalidResponse(format!(
-                "refund amount {refunded_minor} for {transaction_id} is not positive"
-            )));
-        }
+        let refunded_minor =
+            Self::require_gateway_amount(Self::parse_amount(&refund.refund_amount)?, "refund")?;
         if let Some(expected) = expected_amount
             && refunded_minor != expected
         {
@@ -1281,7 +1295,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
         }
 
         let amount = Money {
-            minor_units: Self::parse_amount(&tx.gross_amount)?,
+            minor_units: Self::require_gateway_amount(
+                Self::parse_amount(&tx.gross_amount)?,
+                "gateway",
+            )?,
             currency: Currency(*b"IDR"),
         };
 

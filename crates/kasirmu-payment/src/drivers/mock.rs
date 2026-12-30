@@ -18,7 +18,7 @@ use kasirmu_hal::types::DeviceInfo;
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
-use crate::processor::require_positive_amount;
+use crate::processor::require_bounded_amount;
 use crate::types::{PaymentMethod, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// A builder for [`MockPaymentProcessor`].
@@ -169,7 +169,7 @@ impl PaymentProcessor for MockPaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
         // Preflight before the programmable behaviours: the mock must
         // refuse what a real driver refuses, or tests mask it.
-        require_positive_amount(&request.amount, "charge")?;
+        require_bounded_amount(&request.amount, "charge")?;
         self.authorize_calls.fetch_add(1, Ordering::Relaxed);
         self.check_unsupported()?;
         self.check_timeout()?;
@@ -203,7 +203,7 @@ impl PaymentProcessor for MockPaymentProcessor {
         // Sale uses the default trait implementation which calls
         // authorize + capture. We override here for atomic mock
         // behaviour (decline/timeout checked once, not twice).
-        require_positive_amount(&request.amount, "sale")?;
+        require_bounded_amount(&request.amount, "sale")?;
         self.authorize_calls.fetch_add(1, Ordering::Relaxed);
         self.check_timeout()?;
         self.check_decline()?;
@@ -227,7 +227,7 @@ impl PaymentProcessor for MockPaymentProcessor {
         _idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
         if let Some(ref a) = amount {
-            require_positive_amount(a, "refund")?;
+            require_bounded_amount(a, "refund")?;
         }
         self.refund_calls.fetch_add(1, Ordering::Relaxed);
 
