@@ -474,3 +474,37 @@ func TestTrialClaims_PaidKeyNotRecorded(t *testing.T) {
 		t.Errorf("paid activation must not bump claim_count, got %d", rows[0].GetInt("claim_count"))
 	}
 }
+
+// TestTrialClaimEndpoint_RegistrationLookupDBErrorFailsClosed pins the
+// one-trial-per-device gate against a database error on the existing-claim
+// lookup: only sql.ErrNoRows means "no claim yet". Any other lookup error
+// must fail closed (generic 500, nothing registered) instead of falling
+// through to a fresh claim — the same disposition the trial-fraud check
+// above it already takes. Falling through grants a new trial window while
+// the lock state is unknown, and on a collection predating the unique
+// hardware_fingerprint index it records a duplicate claim outright.
+func TestTrialClaimEndpoint_RegistrationLookupDBErrorFailsClosed(t *testing.T) {
+	resetRateLimiters()
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+
+	faulty := &faultApp{App: app, failQuery: "trial_registrations"}
+	req := httptest.NewRequest(http.MethodPost, trialPath,
+		strings.NewReader(`{"hardware_fingerprint":"`+trialFP1+`","platform":"windows","app_version":"0.0.28","email":"lookupfail@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	e := &core.RequestEvent{App: faulty}
+	e.Request = req
+	e.Response = rec
+	_ = handleTrial(faulty)(e)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when the existing-claim lookup fails, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "injected fault") {
+		t.Errorf("500 body leaks internal error detail: %s", rec.Body.String())
+	}
+	if _, err := app.FindFirstRecordByData("trial_registrations", "hardware_fingerprint", trialFP1); err == nil {
+		t.Errorf("a trial registration was created despite the failed lookup")
+	}
+}
