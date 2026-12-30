@@ -43,11 +43,22 @@ pub(crate) struct LanDialDecision {
 /// (`foundation::identity::trimmed_identity`, via the daemon), and a `Set`
 /// key arrives verbatim — surrounding space in a key is significant and must
 /// match the server's bytes, so it is never trimmed here either.
+///
+/// The Noise identity arrives as a loader, not a value, and is invoked
+/// only on a pass that actually dials. Loading it is not a pure read: an
+/// absent row generates, seals and persists a fresh static secret, and a
+/// corrupt row error-logs. The daemon used to load it before this
+/// decision on every pass, so an unpaired tablet minted a sealed
+/// identity it never presented — and one with a corrupt sealed row
+/// error-logged on every 5-second pass for the life of the process,
+/// the exact alert-muting spam the log-once flags above exist to
+/// prevent. A refused (unreadable-key) pass likewise presents nothing,
+/// so it must not load either.
 pub(crate) fn decide_lan_dial(
     server_addr: Option<String>,
     psk: LanPskState,
     device_id: Option<String>,
-    noise_static_secret_hex: Option<String>,
+    load_noise_identity: impl FnOnce() -> Option<String>,
     unreadable_psk_logged: bool,
 ) -> LanDialDecision {
     let Some(server_addr) = server_addr else {
@@ -74,7 +85,7 @@ pub(crate) fn decide_lan_dial(
                     LanPskState::Set(v) => Some(v),
                     _ => None,
                 },
-                noise_static_secret_hex,
+                noise_static_secret_hex: load_noise_identity(),
                 device_id,
                 station_ids: vec![],
                 want_queue: true,

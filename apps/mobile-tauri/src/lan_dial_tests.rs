@@ -17,7 +17,7 @@ fn decide(
         server_addr.map(str::to_string),
         psk,
         Some("tablet-1".to_string()),
-        Some("ab".repeat(32)),
+        || Some("ab".repeat(32)),
         unreadable_psk_logged,
     )
 }
@@ -167,4 +167,52 @@ fn a_read_server_addr_is_silent_and_ends_the_streak() {
     assert_eq!(read.server_addr.as_deref(), Some("192.168.1.50:9180"));
     assert!(!read.log_unreadable);
     assert!(!read.unreadable_logged);
+}
+
+/// The Noise identity loader runs only on a pass that dials. Loading
+/// is not a pure read — an absent row generates, seals and persists a
+/// fresh static secret, and a corrupt row error-logs — so the daemon
+/// pre-loading it every pass minted a sealed identity on unpaired
+/// tablets and, with a corrupt sealed row, error-logged every
+/// 5-second pass for the life of the process.
+#[test]
+fn the_noise_identity_loads_only_on_a_dialling_pass() {
+    use std::cell::Cell;
+    let loads = Cell::new(0);
+    let loader = || {
+        loads.set(loads.get() + 1);
+        Some("ab".repeat(32))
+    };
+
+    // No server configured: nothing is presented, nothing loads.
+    let decision = decide_lan_dial(None, LanPskState::Unset, None, loader, false);
+    assert!(decision.config.is_none());
+    assert_eq!(loads.get(), 0, "an unpaired pass must not load identity");
+
+    // Unreadable key: the pass is refused, so it presents nothing
+    // and must not load (or mint, or error-log) either.
+    let decision = decide_lan_dial(
+        Some("192.168.1.50:9180".to_string()),
+        LanPskState::Unreadable,
+        None,
+        loader,
+        false,
+    );
+    assert!(decision.config.is_none());
+    assert_eq!(loads.get(), 0, "a refused pass must not load identity");
+
+    // A dialling pass loads exactly once and carries the identity.
+    let decision = decide_lan_dial(
+        Some("192.168.1.50:9180".to_string()),
+        LanPskState::Unset,
+        None,
+        loader,
+        false,
+    );
+    let config = decision.config.expect("an unset key dials");
+    assert_eq!(loads.get(), 1, "a dialling pass loads identity once");
+    assert_eq!(
+        config.noise_static_secret_hex.as_deref(),
+        Some("ab".repeat(32).as_str())
+    );
 }

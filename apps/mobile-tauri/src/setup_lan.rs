@@ -524,23 +524,25 @@ async fn read_lan_config(
     // boot, which as device_id would share a blank LAN
     // identity or never match the trimmed id peers pin.
     let terminal_id = crate::state::normalize_terminal_id(state.terminal_id.lock().await.clone());
-    // Stable Noise identity for noise-psk-v2 (the only LAN
-    // transport since v1 removal): generated once, sealed
-    // at rest, presented on every handshake so the desktop
-    // can pin this tablet. The store salt is announced by
-    // the responder, so no pairing step provisions it.
-    let noise_static_secret_hex = load_or_create_noise_static(&db);
-    drop(db);
     // The dial decision (fail-closed on an unreadable key,
     // log-once per streak) lives in `lan_dial`, where it is
-    // testable; this loop only reads settings and logs.
+    // testable; this loop only reads settings and logs. The
+    // stable Noise identity for noise-psk-v2 (the only LAN
+    // transport since v1 removal) — generated once, sealed at
+    // rest, presented on every handshake so the desktop can pin
+    // this tablet — is passed as a loader: the decision invokes
+    // it only on a pass that dials, so an unpaired or refused
+    // pass neither mints a sealed identity nor error-logs a
+    // corrupt one every pass. The store salt is announced by
+    // the responder, so no pairing step provisions it.
     let decision = crate::lan_dial::decide_lan_dial(
         server_addr,
         psk,
         terminal_id,
-        noise_static_secret_hex,
+        || load_or_create_noise_static(&db),
         *unreadable_psk_logged,
     );
+    drop(db);
     *unreadable_psk_logged = decision.unreadable_psk_logged;
     if decision.log_unreadable_psk {
         tracing::error!(
