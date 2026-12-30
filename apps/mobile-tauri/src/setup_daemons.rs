@@ -56,6 +56,28 @@ pub(crate) fn prune_expired_sessions(
     before - store.len()
 }
 
+/// One session-cleanup cycle against the shared store, returning
+/// how many expired sessions were pruned. A poisoned lock is
+/// recovered, never skipped: std `RwLock` poison never clears on
+/// its own, so skipping would leave expired sessions in the store
+/// for the process life. Pruning is a removal path and cannot
+/// grant access; the poison itself is left in place so session
+/// resolution keeps failing closed on the same store.
+pub(crate) fn sweep_expired_sessions(
+    store: &std::sync::RwLock<HashMap<String, kasirmu_core::session::SessionContext>>,
+) -> usize {
+    let mut guard = match store.write() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            tracing::warn!(
+                "session store lock poisoned; recovering guard to prune expired sessions"
+            );
+            poisoned.into_inner()
+        }
+    };
+    prune_expired_sessions(&mut guard)
+}
+
 pub(crate) fn configure<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -70,11 +92,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 daemon_interval(Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
-                let Ok(mut store) = session_store.write() else {
-                    tracing::warn!("session store lock poisoned — skipping cleanup cycle");
-                    continue;
-                };
-                let pruned = prune_expired_sessions(&mut store);
+                let pruned = sweep_expired_sessions(&session_store);
                 if pruned > 0 {
                     tracing::info!("tablet session cleanup: pruned {pruned} expired session(s)");
                 }
