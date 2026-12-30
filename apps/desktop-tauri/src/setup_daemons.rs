@@ -270,8 +270,12 @@ pub(crate) fn configure<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
+    // `start_prune_task` spawns its own loop and returns, so this
+    // launcher is a one-shot: registering it as a daemon reported
+    // "prune daemon exited unexpectedly" on every boot and put the
+    // healthy loop in the registry's dead set.
     let prune_db = app.state::<AppState>().db.clone();
-    platform_startup::spawn_daemon("prune daemon", async move {
+    platform_startup::spawn_once("prune daemon", async move {
         platform_sync::daemon::SyncDaemon::start_prune_task(prune_db);
     });
 

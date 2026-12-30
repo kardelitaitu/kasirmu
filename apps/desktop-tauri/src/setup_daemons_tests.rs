@@ -594,6 +594,9 @@ fn image_push_starts_only_on_an_absolute_cache_dir() {
 /// them to fire.
 #[test]
 fn configure_spawns_every_daemon_over_a_mock_runtime() {
+    let _serial = DAEMON_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
     let mut app = tauri::test::mock_builder()
         .manage(state)
@@ -605,6 +608,51 @@ fn configure_spawns_every_daemon_over_a_mock_runtime() {
     assert!(
         app.try_state::<AppState>().is_some(),
         "the state must still be managed after the daemons are wired"
+    );
+}
+
+/// The prune launcher is a one-shot, not a daemon: `start_prune_task`
+/// spawns its own loop and returns, so the future handed to the
+/// spawner resolves immediately. Registering that launcher as a
+/// daemon makes the watchdog report `prune daemon exited
+/// unexpectedly` on every boot and puts a healthy prune loop in the
+/// registry's dead set -- the false alarm that trains operators to
+/// ignore the one warning that matters, and it masks a real prune
+/// death behind an already-exited entry.
+/// The daemon registry is PROCESS-GLOBAL, so every test that calls
+/// `configure` writes the same entries: two of them running at once make
+/// "prune daemon" flip between Running and Completed under each other and
+/// a healthy launcher reads as a dead daemon. Serialise the spawners.
+static DAEMON_REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn configure_does_not_report_the_prune_launcher_as_a_dead_daemon() {
+    let _serial = DAEMON_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+
+    configure(&mut app).expect("configure spawns every daemon");
+
+    let registry = platform_startup::daemon_registry();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while registry.state("prune daemon") == platform_startup::DaemonState::Running
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        registry.state("prune daemon"),
+        platform_startup::DaemonState::Completed,
+        "the prune launcher finished its work; it must not read as a dead daemon"
+    );
+    assert!(
+        !registry.dead().iter().any(|name| name == "prune daemon"),
+        "a healthy prune loop must not sit in the dead set"
     );
 }
 
