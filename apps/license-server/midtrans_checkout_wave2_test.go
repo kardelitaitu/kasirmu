@@ -17,6 +17,28 @@ import (
 )
 
 func TestMidtransSnapURLAndAmountRefusals(t *testing.T) {
+	checkMidtransSnapURLRefusals(t)
+	checkMidtransAmountRefusals(t)
+	if got := midtransBundleItemSuffix("restaurant_starter"); got != " + Restaurant Starter" {
+		t.Errorf("bundle suffix = %q", got)
+	}
+	if got := midtransBundleItemSuffix(""); got != "" {
+		t.Errorf("plain suffix = %q, want empty", got)
+	}
+	if got := midtransBundleItemSuffix("fancy"); got != "" {
+		t.Errorf("unknown bundle suffix = %q, want empty", got)
+	}
+	// Order ids are tier-prefixed and unique per call (they key
+	// webhook provisioning and the intent record).
+	a, b := midtransOrderID("plus"), midtransOrderID("plus")
+	if !strings.HasPrefix(a, "OZ-PLUS-") || a == b {
+		t.Errorf("order ids %q / %q must be OZ-PLUS- prefixed and distinct", a, b)
+	}
+}
+
+// checkMidtransSnapURLRefusals pins the Snap base allowlist.
+func checkMidtransSnapURLRefusals(t *testing.T) {
+	t.Helper()
 	t.Setenv("MIDTRANS_SNAP_URL", "")
 	if got, ok := midtransSnapURL(); !ok || got != "https://app.midtrans.com" {
 		t.Errorf("default snap URL: (%q,%v)", got, ok)
@@ -29,7 +51,11 @@ func TestMidtransSnapURLAndAmountRefusals(t *testing.T) {
 	if _, ok := midtransSnapURL(); ok {
 		t.Error("unlisted snap base must be refused (it receives the server key + buyer email)")
 	}
+}
 
+// checkMidtransAmountRefusals pins price-map parsing and refusals.
+func checkMidtransAmountRefusals(t *testing.T) {
+	t.Helper()
 	t.Setenv("MIDTRANS_PRICE_TIERS", "broken")
 	if _, ok := midtransAmountForTier("plus", "month", ""); ok {
 		t.Error("malformed price map must price nothing")
@@ -55,21 +81,6 @@ func TestMidtransSnapURLAndAmountRefusals(t *testing.T) {
 		if ok {
 			t.Errorf("amountForTier%v = %q, want refusal", tc, amt)
 		}
-	}
-	if got := midtransBundleItemSuffix("restaurant_starter"); got != " + Restaurant Starter" {
-		t.Errorf("bundle suffix = %q", got)
-	}
-	if got := midtransBundleItemSuffix(""); got != "" {
-		t.Errorf("plain suffix = %q, want empty", got)
-	}
-	if got := midtransBundleItemSuffix("fancy"); got != "" {
-		t.Errorf("unknown bundle suffix = %q, want empty", got)
-	}
-	// Order ids are tier-prefixed and unique per call (they key
-	// webhook provisioning and the intent record).
-	a, b := midtransOrderID("plus"), midtransOrderID("plus")
-	if !strings.HasPrefix(a, "OZ-PLUS-") || a == b {
-		t.Errorf("order ids %q / %q must be OZ-PLUS- prefixed and distinct", a, b)
 	}
 }
 

@@ -1032,7 +1032,7 @@ async fn a_poisoned_snapshot_lock_heals_on_the_next_refresh() {
     })
     .join()
     .ok();
-    assert!(matches!(state.inner().kds_queue_cache.read(), Err(_)));
+    assert!(state.inner().kds_queue_cache.read().is_err());
 
     let ctx = state.inner().bridge_ctx();
     refresh_kds_queue_cache(&ctx, KDS_TOKEN, &state.inner().kds_queue_cache, None).await;

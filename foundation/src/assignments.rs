@@ -1,23 +1,28 @@
-//! Role assignment scope types with explicit-all scopes (ADR #35 D5 / spec 0048).
+//! Role-assignment scope domain (ADR #35 D5 / spec 0048, ADR #47 ruling 1A):
+//! the pure types and scope-evaluation rules behind `db::assignments`.
 //!
-//! Moved down from `kasirmu-core` `db/assignments.rs` on 2026-12-30 (core-ceiling
-//! extraction, no behaviour change): these types and their scope evaluation are
-//! pure logic with no database dependency, so they belong in this tier; the
-//! `Store` readers/writers that persist them stay in kasirmu-core and re-export
-//! these names from `kasirmu_core::db::assignments`, so call sites are unchanged.
-//! The one error surface that named `CoreError` now returns this crate's
-//! [`ValidationError`]; the single kasirmu-core caller maps it back to
-//! `CoreError::Validation` with the same field and message.
+//! Moved here from `kasirmu-core`'s `db/assignments.rs` on 2026-12-30
+//! (core-ceiling / db-bucket extraction, no behaviour change): scope
+//! parsing, the fail-closed grant/subset rules and the resource-pair
+//! validation are pure computation over plain data — no SQL, no `Store`
+//! — so they belong in this tier, and the db module keeps only row
+//! loading/writing plus the re-exports that preserve every
+//! `kasirmu_core::db::assignments::<Name>` path. The one seam that
+//! changed shape: [`AssignmentSpec::validate_resource_pair`] returns
+//! [`ValidationError`] instead of kasirmu-core's `CoreError::Validation`
+//! (same `field`/`message` pair); its single caller in core maps it back.
 //!
 //! A user's single effective assignment pairs a role with a `scope_mode`:
-//! `global` (org-level roles -- Owner, Admin, Auditor; branch/workspace scope
-//! is ignored) or `scoped` (each of the branch and workspace dimensions is an
-//! explicit `all` or a `list` -- empty lists never mean "all", per the ADR).
+//! `global` (org-level roles -- Owner, Admin, Auditor; branch/workspace
+//! scope is ignored) or `scoped` (each of the branch and workspace
+//! dimensions is an explicit `all` or a `list` -- empty lists never mean
+//! "all", per the ADR).
 //!
-//! The evaluation rule is fail-closed: a scoped assignment grants only when
-//! every requested dimension is either explicit `all` or contains the
-//! requested id; a missing request context on a `list` dimension denies; an
-//! unparsable `scope_mode` row is treated as no assignment at all.
+//! The evaluation rule is fail-closed: a scoped assignment grants only
+//! when every requested dimension is either explicit `all` or contains
+//! the requested id; a missing request context on a `list` dimension
+//! denies; an unparsable `scope_mode` row is treated as no assignment
+//! at all.
 
 use crate::errors::ValidationError;
 

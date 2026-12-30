@@ -275,7 +275,7 @@ fn lists_accounts_with_scope_order_and_lifecycle_fidelity() {
             .iter()
             .all(|account| account.id == "foreign")
     );
-    assert!(list_accounts(&conn, "tenant-1", "USD").unwrap().is_empty());
+    assert_eq!(list_accounts(&conn, "tenant-1", "USD").unwrap(), []);
 }
 
 #[test]
@@ -369,16 +369,8 @@ fn account_balances_use_normal_direction_and_include_zero_accounts() {
             },
         ]
     );
-    assert!(
-        account_balances(&conn, "tenant-2", "IDR")
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        account_balances(&conn, "tenant-1", "USD")
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(account_balances(&conn, "tenant-2", "IDR").unwrap(), []);
+    assert_eq!(account_balances(&conn, "tenant-1", "USD").unwrap(), []);
 }
 
 #[test]
@@ -523,7 +515,7 @@ fn income_statement_scopes_period_and_computes_net_income() {
     .unwrap();
     assert_eq!(full_year.total_expense_minor, 100);
     assert_eq!(full_year.net_income_minor, 9_500);
-    assert!(
+    assert_eq!(
         income_statement(
             &conn,
             "tenant-2",
@@ -532,8 +524,8 @@ fn income_statement_scopes_period_and_computes_net_income() {
             "2027-01-01T00:00:00Z"
         )
         .unwrap()
-        .rows
-        .is_empty()
+        .rows,
+        []
     );
 }
 
@@ -773,11 +765,11 @@ fn cash_flow_scopes_accounts_and_period_and_sums_direct_movements() {
     assert_eq!(full.rows.len(), 2);
     assert_eq!(full.rows[1].net_change_minor, -500);
     assert_eq!(full.total_net_change_minor, 1_500);
-    assert!(
+    assert_eq!(
         cash_flow(&conn, "tenant-2", "IDR", &cash_accounts, "", "9999")
             .unwrap()
-            .rows
-            .is_empty()
+            .rows,
+        []
     );
 }
 
@@ -852,15 +844,13 @@ fn account_statement_scopes_period_and_tracks_normal_balance() {
     assert_eq!(full.len(), 2);
     assert_eq!(full[1].direction, EntryDirection::Credit);
     assert_eq!(full[1].balance_minor, 9_500);
-    assert!(
-        account_statement(&conn, "tenant-2", "cash", "IDR", "", "9999")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        account_statement(&conn, "tenant-2", "cash", "IDR", "", "9999").unwrap(),
+        []
     );
-    assert!(
-        account_statement(&conn, "tenant-1", "cash", "USD", "", "9999")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        account_statement(&conn, "tenant-1", "cash", "USD", "", "9999").unwrap(),
+        []
     );
 }
 
@@ -1374,8 +1364,8 @@ fn trial_balance_is_tenant_and_currency_scoped_and_deterministic() {
             },
         ]
     );
-    assert!(trial_balance(&conn, "tenant-1", "USD").unwrap().is_empty());
-    assert!(trial_balance(&conn, "tenant-2", "IDR").unwrap().is_empty());
+    assert_eq!(trial_balance(&conn, "tenant-1", "USD").unwrap(), []);
+    assert_eq!(trial_balance(&conn, "tenant-2", "IDR").unwrap(), []);
 }
 
 #[test]
@@ -1410,19 +1400,17 @@ fn account_ledger_is_tenant_and_currency_scoped() {
     assert_eq!(rows[0].source_id, "sale-1");
     assert_eq!(rows[0].direction, EntryDirection::Debit);
     assert_eq!(rows[0].amount_minor, 10_000);
-    assert!(
-        account_ledger(&conn, "tenant-1", "cash", "USD")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        account_ledger(&conn, "tenant-1", "cash", "USD").unwrap(),
+        []
     );
-    assert!(
-        account_ledger(&conn, "tenant-2", "cash", "IDR")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        account_ledger(&conn, "tenant-2", "cash", "IDR").unwrap(),
+        []
     );
-    assert!(
-        account_ledger(&conn, "tenant-1", "sales", "IDR").unwrap()[0].direction
-            == EntryDirection::Credit
+    assert_eq!(
+        account_ledger(&conn, "tenant-1", "sales", "IDR").unwrap()[0].direction,
+        EntryDirection::Credit
     );
 }
 
@@ -1445,30 +1433,16 @@ fn lists_journals_with_tenant_currency_scope_and_offset_pagination() {
 
     let page = list_journals(&conn, "tenant-1", "IDR", 2, 1).unwrap();
     assert_eq!(page, all[1..3].to_vec());
-    assert!(
-        list_journals(&conn, "tenant-2", "IDR", 10, 0)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        list_journals(&conn, "tenant-1", "USD", 10, 0)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(list_journals(&conn, "tenant-2", "IDR", 10, 0).unwrap(), []);
+    assert_eq!(list_journals(&conn, "tenant-1", "USD", 10, 0).unwrap(), []);
 }
 
 #[test]
 fn inactive_account_rejects_new_postings_but_keeps_history() {
     let conn = connection();
     post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
-    assert_eq!(
-        set_account_active(&conn, "tenant-1", "cash", false).unwrap(),
-        true
-    );
-    assert_eq!(
-        set_account_active(&conn, "tenant-2", "cash", false).unwrap(),
-        false
-    );
+    assert!(set_account_active(&conn, "tenant-1", "cash", false).unwrap());
+    assert!(!set_account_active(&conn, "tenant-2", "cash", false).unwrap());
     let error = post_journal(&conn, &journal("journal-2", "sale-2")).unwrap_err();
     assert!(
         matches!(error, LedgerStoreError::MissingAccount { account_id, .. } if account_id == "cash")
@@ -1479,10 +1453,7 @@ fn inactive_account_rejects_new_postings_but_keeps_history() {
             .len(),
         1
     );
-    assert_eq!(
-        set_account_active(&conn, "tenant-1", "cash", true).unwrap(),
-        true
-    );
+    assert!(set_account_active(&conn, "tenant-1", "cash", true).unwrap());
     assert_eq!(
         post_journal(&conn, &journal("journal-2", "sale-2")).unwrap(),
         PostStatus::Posted
@@ -1540,17 +1511,17 @@ fn account_statement_with_opening_balance_carries_prior_rows_and_boundaries() {
     .unwrap();
     assert_eq!(before_boundary.rows.len(), 1);
     assert_eq!(before_boundary.rows[0].journal_id, "boundary-journal");
-    assert!(
+    assert_eq!(
         account_statement_with_opening_balance(&conn, "tenant-2", "cash", "IDR", "", "9999",)
             .unwrap()
-            .rows
-            .is_empty()
+            .rows,
+        []
     );
-    assert!(
+    assert_eq!(
         account_statement_with_opening_balance(&conn, "tenant-1", "cash", "USD", "", "9999",)
             .unwrap()
-            .rows
-            .is_empty()
+            .rows,
+        []
     );
 }
 
@@ -1687,10 +1658,9 @@ fn reports_ignore_persisted_cross_currency_account_lines() {
     assert_eq!(trial.len(), 1);
     assert_eq!(trial[0].account_id, "cash");
     assert_eq!(trial[0].debit_minor, 100);
-    assert!(
-        account_ledger(&conn, "tenant-1", "usd-cash", "IDR")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        account_ledger(&conn, "tenant-1", "usd-cash", "IDR").unwrap(),
+        []
     );
     assert_eq!(
         account_ledger(&conn, "tenant-1", "cash", "IDR")

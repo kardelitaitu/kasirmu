@@ -9,7 +9,8 @@
 //!
 //! - [`validate_regional_axis_value`](crate::regional::validate_regional_axis_value),
 //!   wrapped to preserve the exact `CoreError::Validation` field/message
-//!   semantics its callers match on (foundation: `foundation::ValidationError`);
+//!   semantics its callers match on (the foundation function returns
+//!   `foundation::ValidationError`);
 //! - the two `rusqlite` functions, [`load_active_market_profile`] and
 //!   [`verify_regional_mutation_allowed`].
 //!

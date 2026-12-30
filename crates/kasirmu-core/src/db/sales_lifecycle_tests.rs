@@ -1980,6 +1980,16 @@ fn webhook_events(conn: &Connection) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// Events of one type only. A stock-deducting sale also captures
+/// `stock.changed` (ADR-89 section 9), so the total row count is
+/// not the count of any one sale event.
+fn webhook_events_of_type(conn: &Connection, event_type: &str) -> Vec<(String, String, String)> {
+    webhook_events(conn)
+        .into_iter()
+        .filter(|event| event.0 == event_type)
+        .collect()
+}
+
 #[test]
 fn shortfall_retry_captures_completed_sale_completed_once() {
     let conn = fresh();
@@ -1996,12 +2006,20 @@ fn shortfall_retry_captures_completed_sale_completed_once() {
         &[],
     )
     .unwrap();
-    let events = webhook_events(&conn);
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0].0, "sale.completed");
-    assert_eq!(events[0].1, sale.id);
-    let body: serde_json::Value = serde_json::from_str(&events[0].2).unwrap();
+    let completed = webhook_events_of_type(&conn, "sale.completed");
+    assert_eq!(completed.len(), 1, "{completed:?}");
+    assert_eq!(completed[0].1, sale.id);
+    let body: serde_json::Value = serde_json::from_str(&completed[0].2).unwrap();
     assert_eq!(body["data"]["status"], "completed");
+    // The deduction itself announces too (ADR-89 section 9): one
+    // stock.changed for the sold line, absolute qty after the sale.
+    let stock = webhook_events_of_type(&conn, "stock.changed");
+    assert_eq!(stock.len(), 1, "{stock:?}");
+    let stock_body: serde_json::Value = serde_json::from_str(&stock[0].2).unwrap();
+    assert_eq!(stock_body["data"]["sku"], "WH-SHORTFALL-SKU");
+    assert_eq!(stock_body["data"]["delta"], -1);
+    assert_eq!(stock_body["data"]["qty"], 9);
+    assert_eq!(stock_body["data"]["reason"], "sale");
 }
 
 #[test]
@@ -2037,19 +2055,33 @@ fn void_pending_sale_captures_once_and_second_call_adds_no_event() {
     let sale = single_line_sale("WH-VOID-PENDING", Some("cashier-1"));
     s.complete_sale_deduction(&sale, None, &tender(1000), "cashier-1", None)
         .unwrap();
-    assert_eq!(webhook_events(&conn).len(), 1, "checkout capture");
+    assert_eq!(
+        webhook_events_of_type(&conn, "sale.completed").len(),
+        1,
+        "checkout capture"
+    );
     s.void_pending_sale(&sale.id).unwrap();
-    let events = webhook_events(&conn);
-    assert_eq!(events.len(), 2, "{events:?}");
-    let voided = events.iter().find(|e| e.0 == "sale.voided").unwrap();
+    let voided_events = webhook_events_of_type(&conn, "sale.voided");
+    assert_eq!(voided_events.len(), 1, "{voided_events:?}");
+    let voided = &voided_events[0];
     assert_eq!(voided.1, sale.id);
     let body: serde_json::Value = serde_json::from_str(&voided.2).unwrap();
     assert_eq!(body["data"]["from_status"], "pending");
     // Second call: the pending row is gone, so the door refuses
     // (NotFound) rather than re-voiding; either way no second event.
     // The CAS rows==0 arm inside is the idempotent-Ok race path.
+    let total_before_retry = webhook_events(&conn).len();
     assert!(s.void_pending_sale(&sale.id).is_err());
-    assert_eq!(webhook_events(&conn).len(), 2, "no second voided event");
+    assert_eq!(
+        webhook_events_of_type(&conn, "sale.voided").len(),
+        1,
+        "no second voided event"
+    );
+    assert_eq!(
+        webhook_events(&conn).len(),
+        total_before_retry,
+        "the refused retry captures nothing at all"
+    );
 }
 
 #[test]

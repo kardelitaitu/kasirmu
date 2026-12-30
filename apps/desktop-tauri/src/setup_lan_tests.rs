@@ -549,7 +549,7 @@ fn placed_event(kds_order_id: &str) -> crate::lan_server::KdsSyncEvent {
         stations: vec!["grill".to_string()],
         display_number: Some(99),
         table_number: Some("T9".to_string()),
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         items: vec![kasirmu_core::kds::KdsLineItem {
             id: "kds-line-recall-line".to_string(),
             kds_order_id: kds_order_id.to_string(),

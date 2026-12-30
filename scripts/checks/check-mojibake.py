@@ -120,16 +120,19 @@ HIGH = {ch: b for ch, b in CP1252_BYTE.items() if b >= 0x80}
 #: Illustrator source document.
 OPAQUE = {
     "tools/fuzz/corpus/cart_deser/invalid-utf8-sku": (
-        "fuzz corpus seed: deliberate invalid-UTF-8 input for the cart deserializer"
+        "fuzz corpus seed: deliberate invalid-UTF-8 input in a cart SKU for the "
+        "cart deserializer (cart_deser oracle)"
     ),
     "tools/fuzz/corpus/cart_deser/valid-invalid-utf8-unknown-field": (
-        "fuzz corpus seed: deliberate invalid-UTF-8 input for the cart deserializer"
+        "fuzz corpus seed: deliberate invalid-UTF-8 input in an unknown cart "
+        "field for the cart deserializer (cart_deser oracle)"
     ),
     "tools/fuzz/corpus/kasirpkg_parse/zip-magic-junk": (
         "fuzz corpus seed: deliberate binary junk for the kasirpkg parser"
     ),
     "tools/fuzz/corpus/lua_sandbox/load-invalid-utf8-comment": (
-        "fuzz corpus seed: deliberate invalid-UTF-8 input for the lua sandbox loader"
+        "fuzz corpus seed: deliberate invalid-UTF-8 input in a Lua comment for "
+        "the lua sandbox loader (lua_sandbox load oracle)"
     ),
     "tools/fuzz/corpus/money_parse/short-15": (
         "fuzz corpus seed: deliberate binary input for the money parser"
@@ -150,7 +153,8 @@ OPAQUE = {
         "fuzz corpus seed: deliberate binary input for the percentage parser"
     ),
     "tools/fuzz/corpus/sku_parse/invalid-utf8": (
-        "fuzz corpus seed: deliberate invalid-UTF-8 input for the sku parser"
+        "fuzz corpus seed: deliberate invalid-UTF-8 boundary input for the "
+        "SKU parser (sku_parse oracle)"
     ),
     "tools/fuzz/corpus/sync_conflict/stock-float-drift": (
         "fuzz corpus seed: deliberate binary input for the sync conflict parser"

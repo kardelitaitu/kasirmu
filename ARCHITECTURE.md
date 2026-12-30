@@ -583,8 +583,8 @@ All 6 restructuring phases have been completed.
   sentence. The 44 → 59 → 67 → 69 → 74 → 76 → 84 series is that history in one line.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
-  `apps/desktop-tauri/src/state.rs:655` (`migrations::run`), `apps/mobile-tauri/src/state.rs:502` (`migrations::run`, inside `open_store_db`, called from `AppState::new`),
-  `migrations::run` at `apps/cloud-server/src/db.rs:147` and `:156` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:916`
+  `apps/desktop-tauri/src/state.rs:655` (`migrations::run`, inside `open_prepared_db`, called from `AppState::new`), `apps/mobile-tauri/src/state.rs:502` (`migrations::run`, inside `open_store_db`, called from `AppState::new`),
+  `migrations::run` at `apps/cloud-server/src/db.rs:147` and `:156` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:980`
   (inside `build_serve_state`, called by `serve()`) and `crates/kasirmu-cli`. The `:212`/`:117`/`:134`/`:457` citations this line carried were
   correct when written and have drifted with the files they name — re-derive with
   `git grep -n 'migrations::run' -- apps crates`.

@@ -45,7 +45,7 @@ test.describe('Retail & Management Screens', () => {
   // ── Table Management ───────────────────────────────────────
 
   // ── DISABLED: the dev-mock does not enable this feature ────────────────
-// ui/src/dev-mock/handlers/system.ts:744 answers get_enabled_features with
+// ui/src/dev-mock/handlers/system.ts:1624 answers get_enabled_features with
 //   ['sales', 'inventory', 'reporting', 'staff', 'settings']
 // and this screen is registered behind a feature key that set does NOT contain
 // (see the register entry named on the test). The screen is therefore correctly
@@ -68,7 +68,7 @@ test.fixme('Tables screen renders floor plan', async ({ page }) => {
   // ── Gift Cards ─────────────────────────────────────────────
 
   // ── DISABLED: the dev-mock does not enable this feature ────────────────
-// ui/src/dev-mock/handlers/system.ts:744 answers get_enabled_features with
+// ui/src/dev-mock/handlers/system.ts:1624 answers get_enabled_features with
 //   ['sales', 'inventory', 'reporting', 'staff', 'settings']
 // and this screen is registered behind a feature key that set does NOT contain
 // (see the register entry named on the test). The screen is therefore correctly
@@ -94,7 +94,7 @@ test.fixme('Gift Cards screen renders with list', async ({ page }) => {
   // ── RE-ENABLED 2026-10-17: the feature gate hides the NAV ITEM, not the page ──
 //
 // This case was disabled on the reasoning that `self-service-kiosk` is absent from the
-// dev-mock's enabled set (ui/src/dev-mock/handlers/system.ts:744 answers
+// dev-mock's enabled set (ui/src/dev-mock/handlers/system.ts:1624 answers
 // ['sales','inventory','reporting','staff','settings']). That much is true — but it does
 // NOT follow that the screen is unreachable, and the test was wrong to conclude it.
 //
@@ -143,7 +143,7 @@ test('Kiosk screen renders attract screen or product grid', async ({ page }) => 
   // ── Category Management ────────────────────────────────────
 
   // ── DISABLED: the dev-mock does not enable this feature ────────────────
-// ui/src/dev-mock/handlers/system.ts:744 answers get_enabled_features with
+// ui/src/dev-mock/handlers/system.ts:1624 answers get_enabled_features with
 //   ['sales', 'inventory', 'reporting', 'staff', 'settings']
 // and this screen is registered behind a feature key that set does NOT contain
 // (see the register entry named on the test). The screen is therefore correctly
@@ -166,7 +166,7 @@ test.fixme('Categories screen renders with grid', async ({ page }) => {
   // ── Loyalty Management ─────────────────────────────────────
 
   // ── DISABLED: the dev-mock does not enable this feature ────────────────
-// ui/src/dev-mock/handlers/system.ts:744 answers get_enabled_features with
+// ui/src/dev-mock/handlers/system.ts:1624 answers get_enabled_features with
 //   ['sales', 'inventory', 'reporting', 'staff', 'settings']
 // and this screen is registered behind a feature key that set does NOT contain
 // (see the register entry named on the test). The screen is therefore correctly

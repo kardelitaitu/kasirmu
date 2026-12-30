@@ -56,7 +56,7 @@ fn void_app() -> tauri::App<tauri::test::MockRuntime> {
             ),
         );
     }
-    drop(sessions);
+    drop(sessions); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     tauri::test::mock_builder()
         .manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets()))

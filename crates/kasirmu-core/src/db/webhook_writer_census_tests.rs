@@ -403,7 +403,7 @@ fn every_stock_writer_is_classified() {
                 (count > 0).then_some((*kind, count))
             })
             .collect();
-        doors.sort();
+        doors.sort_unstable();
         if !doors.is_empty() {
             found.insert(path.clone(), doors);
         }
@@ -419,7 +419,7 @@ fn every_stock_writer_is_classified() {
     let table: BTreeMap<String, Vec<(&'static str, usize)>> = classified_stock_doors()
         .into_iter()
         .map(|(path, mut doors)| {
-            doors.sort();
+            doors.sort_unstable();
             (path.to_owned(), doors)
         })
         .collect();

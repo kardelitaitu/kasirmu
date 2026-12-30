@@ -986,6 +986,7 @@ pub fn cash_flow(
             .as_ref()
             .is_some_and(|item| item.journal_id != journal_id)
         {
+            // INVARIANT: the is_some_and check above just proved current is Some.
             rows.push(current.take().expect("checked current row"));
         }
         let item = current.get_or_insert_with(|| CashFlowRow {

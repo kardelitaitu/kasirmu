@@ -12,11 +12,16 @@
 //! minor units) end to end — never a float.
 //!
 //! This module is pure (no DB): it holds the state machine, the row shapes,
-//! and the derived predicates. Persistence lives in `crate::db::receivables`.
+//! and the derived predicates. Persistence lives in kasirmu-core's `db::receivables`.
+//!
+//! Moved here from `kasirmu-core` on 2026-12-30 (core-ceiling extraction,
+//! no behaviour change): pure domain types with no database access, so
+//! they belong in this tier; `kasirmu_core::receivable` paths are unchanged
+//! via re-export.
 
 use serde::{Deserialize, Serialize};
 
-use crate::Money;
+use crate::money::Money;
 
 /// Lifecycle status of a receivable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,10 +43,10 @@ impl ReceivableStatus {
     /// treat an unrecognized row as settled.
     pub fn from_db(s: &str) -> Self {
         match s {
-            "open" => Self::Open,
             "partial" => Self::Partial,
             "paid" => Self::Paid,
             "written_off" => Self::WrittenOff,
+            // "open" and any unknown value: fail toward "still owed".
             _ => Self::Open,
         }
     }

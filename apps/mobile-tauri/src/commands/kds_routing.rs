@@ -9,7 +9,7 @@
 //!
 //! Permission gate: `KDS_VIEW` for the read, `KDS_UPDATE` for the write, both
 //! enforced inside the bridge fn
-//! (`crates/kasirmu-bridge/src/kds_routing.rs:142` and `:177`), not here.
+//! (`crates/kasirmu-bridge/src/kds_routing.rs:88` and `:121`), not here.
 
 use tauri::{State, command};
 

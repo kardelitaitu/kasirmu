@@ -11,11 +11,16 @@
 //! minor units) end to end — never a float.
 //!
 //! This module is pure (no DB): it holds the state machine, the row shapes,
-//! and the derived predicates. Persistence lives in `crate::db::payables`.
+//! and the derived predicates. Persistence lives in kasirmu-core's `db::payables`.
+//!
+//! Moved here from `kasirmu-core` on 2026-12-30 (core-ceiling extraction,
+//! no behaviour change): pure domain types with no database access, so
+//! they belong in this tier; `kasirmu_core::payable` paths are unchanged
+//! via re-export.
 
 use serde::{Deserialize, Serialize};
 
-use crate::Money;
+use crate::money::Money;
 
 /// Lifecycle status of a payable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,10 +42,10 @@ impl PayableStatus {
     /// treat an unrecognized row as settled.
     pub fn from_db(s: &str) -> Self {
         match s {
-            "open" => Self::Open,
             "partial" => Self::Partial,
             "paid" => Self::Paid,
             "written_off" => Self::WrittenOff,
+            // "open" and any unknown value: fail toward "still owed".
             _ => Self::Open,
         }
     }

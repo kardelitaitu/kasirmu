@@ -183,7 +183,8 @@ fn receive_po_records_the_quantities_on_the_lines() {
     // PO-RECEIVE-SKIPS-LINE-COLUMNS-01. `receive_purchase_order` adjusted stock
     // and flipped the header, but never wrote the line columns — so a fully
     // received order still reported `short_qty() == qty` on every line
-    // (`purchase_order.rs:83-86`), and the screen that reads the lines showed the
+    // (`foundation/src/purchase_order.rs:90-93`), and the screen that reads the
+    // lines showed the
     // whole order as outstanding long after it had been received.
     let conn = fresh();
     seed_supplier(&conn);
@@ -609,7 +610,7 @@ fn create_po_empty_lines() {
     let po = store(&conn)
         .create_purchase_order("PO-EMPTY", "sup-po", "", "no items", None, &[])
         .unwrap();
-    assert!(po.lines.is_empty());
+    assert_eq!(po.lines, []);
     assert_eq!(po.order.subtotal_minor, 0);
     assert_eq!(po.order.status, "draft");
 }
@@ -1420,11 +1421,11 @@ fn receive_refuses_a_receipt_whose_sum_would_overflow() {
 /// WHAT IS GUARDED, verified rather than assumed:
 ///
 ///   * Sequential. Both doors re-read the order through `get_purchase_order` and
-///     refuse anything whose status is not `approved` (purchase_orders.rs:550,
-///     :672), so a second receive is refused and stock does not move twice. This
+///     refuse anything whose status is not `approved` (purchase_orders.rs:575,
+///     :697), so a second receive is refused and stock does not move twice. This
 ///     test is that guarantee.
 ///   * Concurrent. Each status UPDATE is a compare-and-set carrying
-///     `AND status='approved'` (purchase_orders.rs:579, :704), so a second
+///     `AND status='approved'` (purchase_orders.rs:602, :727), so a second
 ///     receive that read `approved` in the same window matches zero rows and is
 ///     refused instead of adjusting the same lines twice. The transaction is
 ///     still DEFERRED (`unchecked_transaction()`), so two connections can both
@@ -2006,7 +2007,7 @@ fn receive_conservation_property_seeded() {
         let mut create_lines = Vec::new();
         for _ in 0..line_count {
             // Both SKUs recur, so same-SKU lines must sum into one stock.
-            let sku = if recv_cons_next(&mut rng) % 2 == 0 {
+            let sku = if recv_cons_next(&mut rng).is_multiple_of(2) {
                 "SKU-001"
             } else {
                 "SKU-002"
@@ -2025,7 +2026,7 @@ fn receive_conservation_property_seeded() {
         let mut inputs: Vec<ReceivePoLineInput> = Vec::new();
         let mut expected: Vec<(i64, i64)> = Vec::new(); // (received, damaged)
         for line in &po.lines {
-            if recv_cons_next(&mut rng) % 5 == 0 {
+            if recv_cons_next(&mut rng).is_multiple_of(5) {
                 expected.push((0, 0));
                 continue;
             }
@@ -2088,7 +2089,7 @@ fn receive_conservation_property_seeded() {
                 line.qty,
                 "seed {seed}: received + damaged + short must conserve ordered"
             );
-            let idx = if line.sku == "SKU-001" { 0 } else { 1 };
+            let idx = usize::from(line.sku != "SKU-001");
             stock_delta[idx] += want_received;
         }
         assert_eq!(

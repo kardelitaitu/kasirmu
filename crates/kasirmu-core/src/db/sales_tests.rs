@@ -414,7 +414,7 @@ fn create_sale_rejects_negative_line_tax_amount() {
 fn list_sales_empty_db() {
     let conn = fresh();
     let sales = store(&conn).list_sales().unwrap();
-    assert!(sales.is_empty());
+    assert_eq!(sales, []);
 }
 
 #[test]
@@ -437,7 +437,7 @@ fn list_sales_returns_all() {
     assert_eq!(sales[0].id, sale2.id);
     assert_eq!(sales[1].id, sale.id);
     // Lines should be empty (not loaded).
-    assert!(sales[0].lines.is_empty());
+    assert_eq!(sales[0].lines, []);
 }
 
 #[test]
@@ -458,7 +458,7 @@ fn update_sale_status_active() {
         .update_sale_status(&sale.id, SaleStatus::Active)
         .unwrap();
     assert_eq!(updated.status, SaleStatus::Active);
-    assert!(!updated.updated_at.is_empty());
+    assert_ne!(updated.updated_at, "");
 }
 
 #[test]
@@ -593,7 +593,7 @@ fn hold_cart_creates_and_list() {
     let id = s
         .hold_cart("Cart 1", r#"{"items":[]}"#, 0, 0, "USD", "hold", None, None)
         .unwrap();
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
 
     let carts = s.list_held_carts().unwrap();
     assert_eq!(carts.len(), 1);
@@ -680,7 +680,7 @@ fn get_held_cart_found() {
     assert_eq!(full.item_count, 3);
     assert_eq!(full.total_minor, 1500);
     assert_eq!(full.currency, "EUR");
-    assert!(!full.created_at.is_empty());
+    assert_ne!(full.created_at, "");
 }
 
 #[test]
@@ -1502,7 +1502,8 @@ fn compute_tax_exclusive_adds_tax_to_sale_total() {
 // the stated purpose that "the recorded sale.total understated collected
 // revenue" -- but the term was never added, so the defect the migration names
 // is still live: `sale.total` excludes tip + service while the UI total
-// (usePosState.ts:234-244) and therefore the payment splits include them.
+// (ui/src/features/sales/usePosState.ts:298-302) and therefore the payment
+// splits include them.
 //
 // The customer pays 700 + 100 tip + 50 service = 850. `total` must say 850, or
 // revenue, loyalty and the drawer keep disagreeing with the payments table.
@@ -2390,7 +2391,7 @@ fn complete_sale_deduction_sufficient_stock_succeeds() {
 
     assert_eq!(result.sale_id, sale.id);
     assert_eq!(result.status, SaleStatus::Pending);
-    assert!(!result.deduct_tx_id.as_str().is_empty());
+    assert_ne!(result.deduct_tx_id.as_str(), "");
 
     // Verify the sale row exists and is completed.
     let loaded = s.get_sale(&sale.id).unwrap().unwrap();
@@ -4499,7 +4500,7 @@ fn list_sales_for_customer_no_sales_returns_empty() {
     let (items, total) = store(&conn)
         .list_sales_for_customer("cust-ghost", 100, 0)
         .unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, []);
     assert_eq!(total, 0);
 }
 
@@ -4588,7 +4589,7 @@ fn resolve_best_tax_rates_returns_empty_when_no_rates_exist() {
     let rates = s.resolve_best_tax_rates_for_sku("TEST-SKU").unwrap();
 
     // Assert: Empty vector should be returned
-    assert!(rates.is_empty());
+    assert_eq!(rates, []);
 }
 
 #[test]
@@ -4697,7 +4698,7 @@ fn list_sales_by_user_filters_correctly() {
 
     // Filter by unknown user — should get 0.
     let unknown = s.list_sales_by_user("nobody").unwrap();
-    assert!(unknown.is_empty());
+    assert_eq!(unknown, []);
 }
 
 // ── CRM-06: lifetime spend projection maintained at completion ─
@@ -6435,7 +6436,7 @@ fn hold_cart_refuses_a_negative_header_or_a_bad_currency() {
 
 /// PROMO-DISCOUNTS-TIP-AND-SERVICE-01: `compute_sale_tax_for_location` adds tip and
 /// service to `sale.total` BEFORE `compute_checkout_promotions` runs, and the engine
-/// reads `sale.total` as its base (`promotion_engine.rs:87,140,234`). So a "10% off"
+/// reads `sale.total` as its base (`promotion_engine.rs:89,142,250`). So a "10% off"
 /// promotion discounted the tip the customer chose — the staff were shorted by the
 /// same percentage — and `min_order_minor` could be met by a total inflated by tip.
 /// A tip is not merchandise: promotions must price the goods only.
