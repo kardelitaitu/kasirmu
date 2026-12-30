@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -106,8 +108,33 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 			// NOT required — absence is classified as `unknown`, never `mismatch`.
 			BuildFingerprint string `json:"build_fingerprint,omitempty"`
 		}
+		// The body is optional — empty/whitespace is a plain status
+		// poll — but a body that IS sent carries side-effecting
+		// intent (revoke, fingerprint binding). A malformed,
+		// wrong-typed, oversized, or trailing-data body must be
+		// refused, not silently dropped while answering 200 with
+		// device_revoked=false / hardware_verified=true: that false
+		// assurance tells the caller a revocation or attestation was
+		// processed when the server never read it. Refusal happens
+		// before any side effect below. Unknown fields stay
+		// tolerated for forward compatibility.
 		var statusBodyParsed bool
-		if err := json.NewDecoder(e.Request.Body).Decode(&statusReq); err == nil {
+		dec := json.NewDecoder(e.Request.Body)
+		if err := dec.Decode(&statusReq); err != nil {
+			if !errors.Is(err, io.EOF) {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "invalid JSON body",
+				})
+			}
+		} else {
+			// Exactly one JSON value: trailing data after the
+			// status object is not a status report.
+			var trailing any
+			if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "invalid JSON body",
+				})
+			}
 			statusBodyParsed = true
 		}
 		if statusBodyParsed && statusReq.MachineID != "" {
