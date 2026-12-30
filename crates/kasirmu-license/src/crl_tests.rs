@@ -244,13 +244,13 @@ fn crl_hash_only_payload_parses_and_old_cleartext_still_revokes() {
     );
 }
 
-/// The CRL signature must never print through `Debug` (logs and panic
-/// messages format with `{:?}`/`{:#?}`), while the payload — public,
-/// signed-but-not-secret revocation data — stays visible for diagnosis.
-/// This is the one secret-bearing `Debug` impl the lib.rs redaction pin
-/// does not reach, because it lives in this module.
+/// Neither the CRL signature nor the raw payload may print through Debug:
+/// a legacy payload embeds cleartext revoked keys, so the payload is
+/// secret-bearing until every issuer is hash-only. This is the one
+/// secret-bearing Debug impl the lib.rs redaction pin does not reach,
+/// because it lives in this module.
 #[test]
-fn crl_response_debug_redacts_signature_but_shows_payload() {
+fn crl_response_debug_redacts_signature_and_payload() {
     let response = CrlResponse {
         payload: "{\"issuer\":\"kasir.mu\"}".into(),
         signature: "SENTINEL-crl-signature".into(),
@@ -265,8 +265,8 @@ fn crl_response_debug_redacts_signature_but_shows_payload() {
             "Debug output shows no redaction marker: {rendered}"
         );
         assert!(
-            rendered.contains("kasir.mu"),
-            "Debug output lost the non-secret payload: {rendered}"
+            !rendered.contains("kasir.mu"),
+            "Debug output leaked the raw payload: {rendered}"
         );
     }
 }
@@ -583,4 +583,52 @@ fn crl_cache_decision_unusable_cached_floor_neither_starves_nor_drops() {
     let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
     assert!(!store);
     assert_eq!(effective.revoked_tenants, vec!["tenant-a"]);
+}
+
+#[test]
+fn crl_debug_never_prints_legacy_cleartext_key_or_payload() {
+    // Legacy entries carry the revoked licence key in cleartext in
+    // `key` (hash-only on the wire and in cache). A stray `{:?}` on
+    // the entry, its payload, or the raw response payload string
+    // must not put that key into a log line.
+    let entry = CrlEntry {
+        key: "LEGACY-CLEARTEXT-KEY".into(),
+        key_hash: "abc123hash".into(),
+        tenant_id: Some("t9".into()),
+        revoked_at: "2026-01-01T00:00:00Z".into(),
+        reason: None,
+    };
+    let debug = format!("{entry:?}");
+    assert!(
+        !debug.contains("LEGACY-CLEARTEXT-KEY"),
+        "CrlEntry Debug leaked the cleartext key: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "{debug}");
+    assert!(
+        debug.contains("abc123hash"),
+        "key_hash is the public handle and stays: {debug}"
+    );
+
+    let payload = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-01-01T00:00:00Z".into(),
+        entries: vec![entry],
+        revoked_tenants: vec![],
+        revoked_devices: vec![],
+    };
+    let debug = format!("{payload:?}");
+    assert!(
+        !debug.contains("LEGACY-CLEARTEXT-KEY"),
+        "CrlPayload Debug leaked the cleartext key: {debug}"
+    );
+
+    let response = CrlResponse {
+        payload: "{\"entries\":[{\"key\":\"LEGACY-CLEARTEXT-KEY\"}]}".into(),
+        signature: "sig".into(),
+    };
+    let debug = format!("{response:?}");
+    assert!(
+        !debug.contains("LEGACY-CLEARTEXT-KEY"),
+        "CrlResponse Debug leaked the raw payload: {debug}"
+    );
 }

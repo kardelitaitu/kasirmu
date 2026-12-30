@@ -107,7 +107,7 @@ static PARSED_CRL_CACHE: RwLock<Option<(String, Arc<ParsedCrlSets>)>> = RwLock::
 // ── Certificate / Licence Revocation List (CRL) ───────────────────────
 
 /// An entry in the Certificate/Licence Revocation List (ADR #58 §2.1/§2.2).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CrlEntry {
     /// Legacy cleartext key from old-server payloads. Parsed for
     /// backward compatibility (its digest is derived), never
@@ -127,6 +127,27 @@ pub struct CrlEntry {
     /// Reason or notes associated with the revocation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Redacted: the legacy cleartext `key` never prints (check-secret-debug
+/// gate); `key_hash` is the public handle and stays.
+impl std::fmt::Debug for CrlEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CrlEntry")
+            .field(
+                "key",
+                &if self.key.is_empty() {
+                    "<absent>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("key_hash", &self.key_hash)
+            .field("tenant_id", &self.tenant_id)
+            .field("revoked_at", &self.revoked_at)
+            .field("reason", &self.reason)
+            .finish()
+    }
 }
 
 /// The cryptographically signed CRL payload issued by the license server.
@@ -156,11 +177,12 @@ pub struct CrlResponse {
     pub signature: String,
 }
 
-/// Redacted: secret-named fields never print (check-secret-debug gate).
+/// Redacted: neither the signature nor the raw payload prints — a legacy
+/// payload embeds cleartext revoked keys (check-secret-debug gate).
 impl std::fmt::Debug for CrlResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CrlResponse")
-            .field("payload", &self.payload)
+            .field("payload", &"<redacted>")
             .field("signature", &"<redacted>")
             .finish()
     }
