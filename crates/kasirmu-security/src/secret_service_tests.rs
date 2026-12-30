@@ -397,3 +397,44 @@ fn locked_item_refuses_get_set_and_delete_without_mutation() {
     assert!(message.contains("locked"), "got: {message}");
     assert_eq!(fake.item_count("api-key"), 2);
 }
+
+/// Duplicate UNLOCKED items are the unlocked twin of the locked case
+/// above: search order is the service's, not a version order, so picking
+/// `items.first()` returns whichever value happens to be listed first.
+/// For the install key that is a coin flip between the key that
+/// decrypts existing rows and a stale shadow. Differing duplicates
+/// must refuse (mutating nothing, so set/delete can still heal by
+/// removing every match); identical duplicates carry no ambiguity in
+/// value and read normally.
+#[test]
+fn duplicate_unlocked_items_refuse_get_only_when_values_differ() {
+    let fake = FakeBackend::default();
+    fake.seed("api-key", b"stale-shadow".to_vec());
+    fake.seed("api-key", b"real-secret".to_vec());
+
+    let message = key_unavailable(get_secret(&fake, "api-key"));
+    assert!(message.contains("duplicate"), "got: {message}");
+    assert!(
+        !message.contains("stale-shadow") && !message.contains("real-secret"),
+        "refusal must not leak either value: {message}"
+    );
+    assert_eq!(fake.item_count("api-key"), 2, "refusal mutates nothing");
+    assert!(fake.creates().is_empty());
+
+    // A blank duplicate beside a real one is still differing: reading
+    // the blank as absent would mint over the real secret.
+    let fake = FakeBackend::default();
+    fake.seed("api-key", b"   ".to_vec());
+    fake.seed("api-key", b"real-secret".to_vec());
+    let message = key_unavailable(get_secret(&fake, "api-key"));
+    assert!(message.contains("duplicate"), "got: {message}");
+
+    // Identical duplicates are unambiguous in value.
+    let fake = FakeBackend::default();
+    fake.seed("api-key", b"same-secret".to_vec());
+    fake.seed("api-key", b"same-secret".to_vec());
+    assert_eq!(
+        get_secret(&fake, "api-key").unwrap().as_deref(),
+        Some("same-secret")
+    );
+}

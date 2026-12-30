@@ -105,19 +105,44 @@ fn search_unlocked(
 /// error, and non-UTF-8 secret bytes are refused rather than lossily
 /// decoded — a mangled secret read back as a different string would
 /// silently fail every later comparison.
+///
+/// Duplicate unlocked items are read in full and compared: search order
+/// is the service's, not a version order, so returning the first match
+/// is a coin flip between a live secret and a stale shadow (for the
+/// install key, between the key that decrypts existing rows and one
+/// that does not). Differing duplicates therefore refuse, naming
+/// neither value and mutating nothing — `set_secret`/`delete_secret`
+/// still heal by removing every match. Identical duplicates are
+/// unambiguous in value and read normally.
 pub(crate) fn get_secret(
     backend: &dyn SecretServiceBackend,
     name: &str,
 ) -> Result<Option<String>, SecurityError> {
     let items = search_unlocked(backend, name)?;
-    let Some(item) = items.first() else {
+    if items.is_empty() {
         return Ok(None);
-    };
+    }
     let session = backend.open_session()?;
-    let bytes = backend.get_secret_item(item, &session)?;
-    let secret = String::from_utf8(bytes)
-        .map_err(|e| SecurityError::KeyUnavailable(format!("secret is not valid UTF-8: {e}")))?;
-    Ok(crate::blank_secret_as_absent(Some(secret)))
+    let mut secret: Option<String> = None;
+    for item in &items {
+        let bytes = backend.get_secret_item(item, &session)?;
+        let value = String::from_utf8(bytes).map_err(|e| {
+            SecurityError::KeyUnavailable(format!("secret is not valid UTF-8: {e}"))
+        })?;
+        match &secret {
+            None => secret = Some(value),
+            Some(first) if *first == value => {}
+            Some(_) => {
+                return Err(SecurityError::KeyUnavailable(format!(
+                    "{} duplicate items for '{name}' hold differing values; \
+                     refusing to return whichever the service listed first — \
+                     rewrite or delete the entry to collapse it to one item",
+                    items.len()
+                )));
+            }
+        }
+    }
+    Ok(crate::blank_secret_as_absent(secret))
 }
 
 /// Write `value` under `name`, replacing any existing item.
