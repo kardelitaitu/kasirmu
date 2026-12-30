@@ -20319,3 +20319,30 @@ rather than left in an unverified state or committed on a compile that never ran
 **What this round establishes** — the same rule as the round-145 measurement trap: *a test that has not
 compiled has not been written.* The fixtures are ready to re-apply in one piece (they are a two-function
 append to `local_api_lan_tests.rs`) as soon as the tree builds again.
+
+## Round 440 — 2026-12-30 · the round that was blocked last time landed, with one boundary found
+
+Round 439's two fixtures were re-applied the moment the tree compiled again (a foreign lane's missing
+`crdt_batch_belongs_or_refuse` had blocked every check for ~7 minutes last round). One of them survived
+contact with the code; the other became a boundary.
+
+**Landed** (`local_api_lan_tests.rs`, 28 → 29 in the module):
+
+- `a_rotation_of_an_enabled_but_stopped_lan_that_can_start_clears_the_error` — enable, stop, plant a stale
+  reason, then rotate: the door starts the LAN again and **clears the recorded reason**
+  (`local_api_lan.rs:582`), which is the recovery half of the enabled-but-down story the existing test
+  only covered the failure half of;
+- `registered_rotate_and_export_wrappers_gate_then_delegate` — the two registered wrappers carry their
+  own `settings:edit` gate before delegating: a reader is refused at both, the editor exports a
+  certificate (`cert_pem` + fingerprint) and rotates it (`:698`, `:713`).
+
+**Found to be unreachable** (`:239`): `restart_lan_for_served_change`'s `Err(e) => Err(e)` arm needs an
+app whose image root is unresolved **while a listener is running** — and `AppState.local_api_image_dir` is
+a plain field reached through `&AppState`, so a test cannot set it to `Err` on a fixture whose state was
+built with a real cache dir. The fixture asserting that arm was dropped rather than faked, and the arm is
+recorded as a boundary rather than a gap.
+
+**Measured**: `commands/local_api_lan.rs` 452 / 475 → **455 / 475** (+3 lines).
+
+**Fixture note**: `LanCertDto` exposes `cert_pem`, `fingerprint`, `fingerprint_sha256` and
+`cert_expires_at` — there is no `pem` field, which cost one compile round.
