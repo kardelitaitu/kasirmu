@@ -19272,3 +19272,41 @@ terminal id, not repeat the frame; `OfflineQueueItem` has thirteen fields and it
 **Still dark in the function (40)**: the CRDT `ApplyFailed` arm, the KDS per-store failure arms, and
 the whole `StatusChanged` arm — the last needs a real `tables` row in the store (creation travels
 with the discovery handshake, so an unknown table is a no-op by design).
+
+## Round 403 — 2026-12-30 · the replicated table status goes end to end
+
+**What was dark.** The `StatusChanged` arm of `apply_uplink_message` — the only way this terminal
+hears that another one seated a party or freed a table — was entirely uncovered (about 45 lines),
+because the probe fixture had never put a row in a store's `tables` table.
+
+**Two tests** in `apps/desktop-tauri/src/setup_lan_db_tests.rs` (23 → 25):
+
+- `a_remote_table_status_is_applied_and_announced_once` — a store is opened, a table created through
+  `Store::create_table`, and a transition stamped a minute ahead of the local row is fed through the
+  uplink. Both reloads are asked for exactly once each (`tables:status-changed` and `tabs:changed`),
+  the payload carries the new status and the wire timestamp, and the store's row agrees afterwards —
+  so the arm's read-back and its announcement are pinned together, not just the emit.
+- `a_status_change_for_an_unknown_table_announces_nothing` — a row this terminal does not have is
+  not invented here (creation travels with the discovery handshake), and with nothing applied
+  neither the floor plan nor the open bills are reloaded.
+
+**Measured** (same-filter probe, `setup_lan::`):
+
+| | covered / total | % | dark in apply_uplink_message |
+|---|---|---|---|
+| round 402 | 845 / 964 | 87.7 | 40 |
+| round 403 | 869 / 964 | **90.1** | 18 |
+
+**Reading the remaining 18.** Most are not statements: they are the closing brace and the
+method-chain continuation lines of a block llvm attributes to its opening line (a bare brace,
+`.db_manager`, `.lock()`, `} else {`), plus the `as_millis()` line of the timestamp computation.
+The one genuinely uncovered path left inside the function is the CRDT `ApplyFailed` arm (the
+`warn!` and the `outcomes.push` after `apply_crdt_delta_batch` returns an error) — it needs a batch
+the store accepts the tenant for and then refuses to write, which is a fixture of its own rather
+than a line to chase cheaply.
+
+**Fixture facts banked.** `kasirmu_core::Table` carries `section: String` (an empty string, not
+`None`) — the only field that is not what a reader guesses from the name; `create_table` refuses a
+blank name and a negative capacity; and a remote transition only applies when its `occurred_at` is
+newer than the row's `updated_at`, so a probe must stamp it ahead (a minute is enough) or the arm
+silently answers `Ok(None)`.
