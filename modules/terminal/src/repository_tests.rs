@@ -362,3 +362,50 @@ fn get_terminal_matches_id_exactly_never_as_pattern() {
     assert_eq!(percent.name, "POS-percent");
     assert_eq!(percent.terminal_secret.as_deref(), Some("secret-percent"));
 }
+
+/// A stored inexact name must refuse, never resolve: the core
+/// create/update doors refuse a blank, padded, or control-bearing
+/// terminal name, so a row carrying one is legacy/mirrored material.
+/// The name is how an operator tells registers apart, and this lookup
+/// presents the secret alongside it — answering a blank or garbled
+/// name hands out a credentialed terminal no report can attribute to
+/// a named register. Interior plain space stays allowed: display
+/// names such as a numbered counter carry one legitimately.
+#[test]
+fn get_terminal_refuses_stored_inexact_name() {
+    let conn = fresh();
+    for (id, name) in [
+        ("t-blank-name", ""),
+        ("t-spaces-name", "   "),
+        ("t-padded-name", " POS-1"),
+        ("t-trailing-name", "POS-2 "),
+        ("t-control-name", "POS\u{1}3"),
+        ("t-legacy-name", "POS 1"),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![id, name, format!("dev-{id}"), "shared-secret"],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in [
+        "t-blank-name",
+        "t-spaces-name",
+        "t-padded-name",
+        "t-trailing-name",
+        "t-control-name",
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "name"),
+            "{id}: expected Validation on name, got {err:?}"
+        );
+    }
+    // Interior-space display name still resolves.
+    assert_eq!(
+        repo.get_terminal("t-legacy-name").unwrap().unwrap().name,
+        "POS 1"
+    );
+}
