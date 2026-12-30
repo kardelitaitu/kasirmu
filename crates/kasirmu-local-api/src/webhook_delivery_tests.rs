@@ -283,6 +283,59 @@ fn backoff_schedule_matches_adr() {
     }
 }
 
+#[test]
+fn failure_next_attempt_never_before_backoff_at_sub_ms_now() {
+    // Stored timestamps carry millisecond precision, so formatting
+    // `now + backoff` directly truncates a sub-millisecond `now`
+    // and schedules the retry up to 1 ms before the 1 m floor
+    // (the e2e flake: measured 59 s when jitter was 0). The stored
+    // deadline must round up to the stored precision, never down,
+    // and an already-exact millisecond must not gain a whole one.
+    assert_eq!(
+        backoff_after(1, "del_jitter6"),
+        Duration::from_secs(60),
+        "fixture id must pin zero jitter"
+    );
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    insert_delivery(
+        &f,
+        "del_jitter6",
+        "evt_1",
+        "delivering",
+        now(),
+        now(),
+        now(),
+    );
+    let mut claimed = fabricated_claim(&f, now());
+    claimed.delivery_id = "del_jitter6".to_string();
+    let outcome = SendOutcome::HttpFailure {
+        status: 500,
+        retry_after: None,
+    };
+    let next_attempt = |f: &Fixture| -> String {
+        f.store
+            .query_row("SELECT next_attempt_at FROM webhook_deliveries", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    // Sub-millisecond now: 12:00:00.123456789 + 60 s ceils to .124.
+    let t = now() + chrono::Duration::nanoseconds(123_456_789);
+    record_outcome(&f.global, &f.store, "store-1", &claimed, &outcome, t).unwrap();
+    assert_eq!(
+        next_attempt(&f),
+        ts(now() + chrono::Duration::milliseconds(60_124))
+    );
+    // Exact millisecond now: no rounding up beyond the deadline.
+    let t = now() + chrono::Duration::milliseconds(123);
+    record_outcome(&f.global, &f.store, "store-1", &claimed, &outcome, t).unwrap();
+    assert_eq!(
+        next_attempt(&f),
+        ts(now() + chrono::Duration::milliseconds(60_123))
+    );
+}
+
 #[tokio::test]
 async fn stale_lease_reclaimed_and_counted() {
     let f = fixture();

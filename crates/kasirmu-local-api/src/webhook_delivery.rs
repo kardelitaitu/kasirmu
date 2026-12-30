@@ -152,6 +152,20 @@ fn fmt_ts(ts: DateTime<Utc>) -> String {
     ts.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
+/// Format a scheduling deadline at the stored millisecond
+/// precision, rounding up: plain `fmt_ts` truncates, so a
+/// sub-millisecond `now + backoff` would be stored up to 1 ms
+/// before the deadline it names and a retry could come due
+/// before its backoff floor. Deadlines never round down.
+fn fmt_deadline(ts: DateTime<Utc>) -> String {
+    let sub_ms = ts.timestamp_subsec_nanos() % 1_000_000;
+    if sub_ms == 0 {
+        fmt_ts(ts)
+    } else {
+        fmt_ts(ts + chrono::Duration::nanoseconds(i64::from(1_000_000 - sub_ms)))
+    }
+}
+
 fn parse_ts(raw: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw)
         .ok()
@@ -465,7 +479,7 @@ fn claim(
         let changed = store.execute(
             "UPDATE webhook_deliveries SET status='delivering', attempts=attempts+1, \
              lease_until=?2, updated_at=?3 WHERE id=?1 AND status='pending'",
-            rusqlite::params![delivery_id, fmt_ts(lease_until), fmt_ts(now)],
+            rusqlite::params![delivery_id, fmt_deadline(lease_until), fmt_ts(now)],
         )?;
         if changed == 0 {
             continue;
@@ -556,7 +570,7 @@ fn record_outcome(
             store.execute(
                 "UPDATE webhook_deliveries SET status='pending', lease_until=NULL, \
                  last_error=?2, next_attempt_at=?3, updated_at=?4 WHERE id=?1",
-                rusqlite::params![claimed.delivery_id, code, fmt_ts(next), fmt_ts(now)],
+                rusqlite::params![claimed.delivery_id, code, fmt_deadline(next), fmt_ts(now)],
             )?;
             global.execute(
                 "UPDATE webhook_endpoints_local SET last_failure_at=?3, updated_at=?3 \
