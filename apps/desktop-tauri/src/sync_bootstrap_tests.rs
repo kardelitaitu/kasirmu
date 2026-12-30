@@ -1313,3 +1313,69 @@ async fn a_mirror_failure_still_pairs_under_a_persisted_legacy_id() {
         "an unwritable mirror declines even with a persisted legacy id"
     );
 }
+
+#[tokio::test]
+async fn an_unresolvable_terminal_row_never_re_pairs_over_a_stored_pairing() {
+    // A resolve ERROR is not "this device has no terminal row". Here the
+    // device's row exists but carries a padded id, so the resolver refuses
+    // it. Collapsing that error into `None` drops the stored pairing,
+    // falls through the mirror to the legacy id, and re-registers --
+    // rotating the device secret server-side over a pairing that may be
+    // perfectly good, on every launch, for as long as the row stays
+    // unreadable. The bootstrap must decline to pair (the caller falls
+    // back to open minting) and leave the stored pairing untouched, the
+    // same read-error-is-not-absent rule the legacy id already follows.
+    let (url, paths, _bodies, server) = spawn_recording_server().await;
+
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let device = kasirmu_bridge::health::get_device_id().await.unwrap();
+    let row_id = {
+        let conn = db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        let terminal = kasirmu_core::Terminal::new("Front counter", &device);
+        store.create_terminal(&terminal).unwrap();
+        Settings::set_sync_terminal_id(&conn, &terminal.id).unwrap();
+        Settings::set_sync_terminal_secret(&conn, "kept-secret").unwrap();
+        conn.execute(
+            &format!(
+                "UPDATE terminals SET id = ' padded-row ' WHERE id = '{}'",
+                terminal.id
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(
+            store
+                .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &device)
+                .is_err(),
+            "premise: the padded stored row id must make resolution fail, not read as absent"
+        );
+        terminal.id
+    };
+
+    let credentials = resolve_terminal_credentials(&db, &url).await;
+    server.await.unwrap();
+
+    assert!(
+        credentials.is_none(),
+        "an unresolvable terminal row yields no pairing to mint with"
+    );
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        !seen.iter().any(|p| p == "/api/v1/terminals"),
+        "a resolve error must not re-register over the stored pairing: {seen:?}"
+    );
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some(row_id.as_str()),
+        "the stored pairing id must survive a resolve error untouched"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("kept-secret"),
+        "the stored secret must not be rotated by a resolve error"
+    );
+}

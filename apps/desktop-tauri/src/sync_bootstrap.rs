@@ -273,14 +273,13 @@ async fn resolve_terminal_credentials(
 ) -> Option<(String, String)> {
     // Resolve the row id this DEVICE delivers as before anything else, in its
     // own scope: the identity the pairing should carry, if one can be found.
+    // A resolve ERROR is not "no row": it leaves any stored pairing untouched.
     let device_id = kasirmu_bridge::health::get_device_id().await.ok()?;
-    let resolved_row = {
-        let conn = db.lock().await;
-        let store = kasirmu_core::Store::new(&conn);
-        store
-            .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &device_id)
-            .ok()
-            .flatten()
+    let Ok(resolved_row) = kasirmu_core::Store::new(&*db.lock().await)
+        .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &device_id)
+        .inspect_err(|e| tracing::error!(error = %e, "sync bootstrap: terminal row unresolved; pairing untouched"))
+    else {
+        return None;
     };
 
     // Already paired — reuse the stored credentials, but only while the stored
