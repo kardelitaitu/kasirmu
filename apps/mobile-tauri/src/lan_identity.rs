@@ -17,21 +17,29 @@ const NOISE_STATIC_SETTING: &str = "lan_client.noise_static";
 /// logged loudly.
 pub(crate) fn load_or_create_noise_static(db: &rusqlite::Connection) -> Option<String> {
     match kasirmu_core::Settings::get(db, NOISE_STATIC_SETTING) {
-        Ok(Some(sealed)) => match kasirmu_core::crypto::decrypt_lan_psk(&sealed) {
-            // Opening is not enough: the plaintext must be a 32-byte hex
-            // secret. Wrong material sealed into the slot would otherwise
-            // be presented verbatim and fail every handshake with
-            // StaticKeyLength, bricking LAN sync instead of falling back
-            // to the ephemeral identity below.
-            Ok(secret) if is_static_secret_hex(secret.trim()) => Some(secret.trim().to_string()),
-            _ => {
-                tracing::error!(
-                    "sealed LAN noise static secret could not be opened; using an ephemeral LAN identity this session"
-                );
-                None
+        // A blank row is unset (LAN-PSK-BLANK-01), not corrupt: it carries
+        // no identity to recover, so it regenerates below instead of
+        // demoting the tablet to ephemeral forever; a padded sealed row
+        // still opens (trim before decrypting).
+        Ok(Some(sealed)) if !sealed.trim().is_empty() => {
+            match kasirmu_core::crypto::decrypt_lan_psk(sealed.trim()) {
+                // Opening is not enough: the plaintext must be a 32-byte hex
+                // secret. Wrong material sealed into the slot would otherwise
+                // be presented verbatim and fail every handshake with
+                // StaticKeyLength, bricking LAN sync instead of falling back
+                // to the ephemeral identity below.
+                Ok(secret) if is_static_secret_hex(secret.trim()) => {
+                    Some(secret.trim().to_string())
+                }
+                _ => {
+                    tracing::error!(
+                        "sealed LAN noise static secret could not be opened; using an ephemeral LAN identity this session"
+                    );
+                    None
+                }
             }
-        },
-        Ok(None) => {
+        }
+        Ok(Some(_)) | Ok(None) => {
             let secret = kasirmu_lan::PskV2Config::fresh_static_secret_hex().ok()?;
             let sealed = kasirmu_core::crypto::encrypt_lan_psk(&secret).ok()?;
             kasirmu_core::Settings::set(db, NOISE_STATIC_SETTING, &sealed).ok()?;
