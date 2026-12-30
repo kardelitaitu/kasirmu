@@ -1459,3 +1459,19 @@ fn blank_smtp_password_is_no_credential_like_blank_username() {
     .expect_err("a padded real password is still a credential");
     assert!(err.contains("plaintext"), "got: {err}");
 }
+
+/// The TLS-mode table behind `build_smtp_transport`: 465 is implicit
+/// TLS, `use_tls` elsewhere is required STARTTLS (587 submission),
+/// and neither is the plaintext local relay. Building the STARTTLS
+/// case with lettre `relay()` wraps it in implicit TLS instead, so
+/// a submission server never completes the handshake and no mail
+/// leaves — a failure `is_ok()` on the builder cannot see.
+#[test]
+fn smtp_tls_mode_table() {
+    assert_eq!(smtp_tls_mode(465, false), SmtpTlsMode::Implicit);
+    assert_eq!(smtp_tls_mode(465, true), SmtpTlsMode::Implicit);
+    assert_eq!(smtp_tls_mode(587, true), SmtpTlsMode::StartTls);
+    assert_eq!(smtp_tls_mode(25, true), SmtpTlsMode::StartTls);
+    assert_eq!(smtp_tls_mode(587, false), SmtpTlsMode::Plaintext);
+    assert_eq!(smtp_tls_mode(25, false), SmtpTlsMode::Plaintext);
+}

@@ -1382,3 +1382,43 @@ fn db_pool_size_huge_refuses_startup() {
     .expect("the documented cap itself is legal");
     assert_eq!(at_cap.db_pool_size, 1024);
 }
+
+/// The documented relay shape is credentialed submission on 587
+/// (STARTTLS), with 465 as the implicit-TLS alternative. Deriving
+/// `use_tls` from the port alone made the 587 shape read as
+/// credentialed PLAINTEXT, so `SmtpConfig::validate` refused every
+/// quota alert at send time while the boot looked healthy. A
+/// credentialed relay is a TLS relay on any port; only the
+/// unauthenticated local relay stays plaintext.
+#[test]
+fn credentialed_smtp_on_587_is_tls_not_a_plaintext_refusal() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SMTP_HOST", "smtp.example.com"),
+        ("OZ_SMTP_PORT", "587"),
+        ("OZ_SMTP_USER", "relay-user"),
+        ("OZ_SMTP_PASSWORD", "relay-password"),
+        ("OZ_SMTP_FROM", "alerts@example.com"),
+    ]))
+    .expect("credentialed 587 relay config resolves");
+    let smtp = config
+        .alert_smtp_config()
+        .expect("host configured, so an alert config exists");
+    assert!(
+        smtp.use_tls,
+        "credentialed submission must select TLS, not plaintext"
+    );
+    smtp.validate()
+        .expect("credentialed 587 must pass the send-time validation");
+
+    let local = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SMTP_HOST", "127.0.0.1"),
+        ("OZ_SMTP_PORT", "2525"),
+    ]))
+    .expect("unauthenticated local relay config resolves");
+    assert!(
+        !local.alert_smtp_config().expect("host configured").use_tls,
+        "unauthenticated local relay stays plaintext"
+    );
+}
