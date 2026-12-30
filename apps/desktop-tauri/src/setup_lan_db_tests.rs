@@ -980,7 +980,6 @@ fn lan_app_with_settings(
     name: &str,
     seed: &dyn Fn(&rusqlite::Connection),
 ) -> tauri::App<tauri::test::MockRuntime> {
-    use tauri::Manager as _;
     let dir = std::env::temp_dir().join(format!("kasirmu-lan-cfg-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
