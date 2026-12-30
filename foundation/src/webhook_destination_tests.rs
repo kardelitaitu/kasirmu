@@ -150,3 +150,64 @@ fn transition_prefixes_are_judged_by_the_ipv4_they_embed() {
     );
     assert_class(&["2002:808:808::1", "64:ff9b::808:808"], IpClass::Public);
 }
+
+#[test]
+fn range_edges_and_non_global_special_space_are_pinned() {
+    // Far edge of each range whose near edge alone cannot pin the prefix
+    // length: a one-bit narrower table entry must not let these escape.
+    assert_class(&["192.168.128.1", "fc80::1"], IpClass::PrivateOrLoopback);
+    assert_class(
+        &[
+            "0.128.0.1",
+            "192.0.0.129",
+            "192.0.2.129",
+            "198.51.100.129",
+            "203.0.113.129",
+            "ff01::1",
+            // IANA special-purpose space that is not globally reachable
+            // and was previously judged Public: discard-only, dummy,
+            // benchmarking, the second documentation block, SRv6 SIDs,
+            // deprecated site-local, and the 6a44 relay anycast.
+            "100::1",
+            "100:0:0:1::1",
+            "2001:2::1",
+            "3fff::1",
+            "3fff:fff::1",
+            "5f00::1",
+            "fec0::1",
+            "192.88.99.2",
+            // Outside the 2000::/3 global-unicast allocation there is no
+            // public IPv6 destination at all.
+            "1fff::1",
+            "4000::1",
+            "8000::1",
+            // Near-miss spellings of the transition prefixes are not the
+            // transition prefix: no embedded IPv4 may be read from them.
+            "64:ff9b:0:1::7f00:1",
+            "64:ff9b::1:7f00:1",
+            "::1:0:0",
+        ],
+        IpClass::AlwaysBlocked,
+    );
+    // Neighbours just outside a range stay public, including the
+    // globally reachable anycast blocks (AS112 / AMT) that a blanket
+    // special-purpose block would wrongly refuse.
+    assert_class(
+        &[
+            "192.169.0.1",
+            "169.255.0.1",
+            "198.51.101.1",
+            "192.31.196.1",
+            "192.52.193.1",
+            "192.175.48.1",
+            "192.88.99.3",
+            "2001:1::1",
+            "2001:3::1",
+            "2001:4:112::1",
+            "3fff:1000::1",
+            "2606::1",
+            "2606:db8::1",
+        ],
+        IpClass::Public,
+    );
+}
