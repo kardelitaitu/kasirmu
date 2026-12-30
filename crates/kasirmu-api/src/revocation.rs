@@ -223,8 +223,17 @@ impl RevocationTable {
     }
 
     /// Deny one `jti` until its own `exp`.
+    ///
+    /// Monotonic, like the cutoff twins: a repeated denial never
+    /// shrinks the horizon. Overwriting with a smaller `exp` let the
+    /// next [`Self::prune`] drop the entry and resurrect a token
+    /// that was still live, breaking the documented idempotence of
+    /// denying an already-denied id.
     pub fn deny_at(&mut self, jti: &str, exp: i64) {
-        self.denied.insert(jti.to_owned(), exp);
+        let horizon = self.denied.entry(jti.to_owned()).or_insert(exp);
+        if exp > *horizon {
+            *horizon = exp;
+        }
     }
 
     /// Drop entries that can no longer revoke anything.
@@ -509,7 +518,13 @@ pub async fn revoke_token(
 ) -> Result<RevocationOutcome, String> {
     let jti = jti.to_owned();
     mutate(backend, secret, move |table, now| {
-        let exp = exp.unwrap_or(now + crate::auth::MAX_TERMINAL_TOKEN_HOURS * 3600);
+        // A supplied horizon already in the past cannot be the live
+        // token's own exp; honouring it would let the next prune
+        // drop the denial and resurrect the token. Treat it as
+        // unknown, like a missing exp.
+        let exp = exp
+            .filter(|exp| *exp > now)
+            .unwrap_or(now + crate::auth::MAX_TERMINAL_TOKEN_HOURS * 3600);
         table.deny_at(&jti, exp);
         RevocationOutcome {
             scope: "token",

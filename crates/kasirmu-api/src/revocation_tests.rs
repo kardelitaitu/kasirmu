@@ -234,6 +234,54 @@ fn pruning_drops_a_terminal_cutoff_only_once_its_tokens_have_expired() {
     assert_eq!(table.reason(&claims), None);
 }
 
+/// Denying an already-denied jti is documented idempotent with the
+/// same effect, and the cutoff twins (`revoke_all_at`,
+/// `revoke_terminal_at`) never move backwards. `deny_at` must not
+/// either: a second deny carrying a smaller (or past) `exp` used to
+/// overwrite the horizon, so the next prune dropped the entry and
+/// the revoked token validated again until its real expiry.
+#[test]
+fn a_repeated_denial_never_shrinks_its_horizon() {
+    let mut table = RevocationTable::default();
+    table.deny_at("leaked", 10_000);
+    table.deny_at("leaked", 500);
+    table.prune(1_000);
+    assert_eq!(
+        table.reason(&claim("leaked", 100, None)),
+        Some(RevocationCause::Token),
+        "a repeated denial with a smaller exp must not resurrect the token"
+    );
+}
+
+/// The same resurrection through the operator door: a supplied `exp`
+/// already in the past (a typo, a stale mint response) must not make
+/// the denial evaporate at the next prune while the token itself is
+/// still live. An unusable horizon falls back to the unknown-exp
+/// horizon, exactly as if none had been supplied.
+#[tokio::test]
+async fn a_denial_with_a_past_exp_still_revokes() {
+    let secret = "revoke-past-exp-secret-0007";
+    let state = state_with(secret);
+    let backend = state_backend(&state);
+    install_backend(secret, backend.clone());
+    revoke_token(&backend, secret, "leaked", Some(1))
+        .await
+        .unwrap();
+    let raw = {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::get(&db, SETTINGS_KEY)
+            .unwrap()
+            .expect("the revocation record must persist")
+    };
+    let mut table = RevocationTable::parse(&raw).unwrap();
+    table.prune(chrono::Utc::now().timestamp());
+    assert_eq!(
+        table.reason(&claim("leaked", 100, None)),
+        Some(RevocationCause::Token),
+        "a past supplied exp must not let prune drop a live denial"
+    );
+}
+
 #[test]
 fn a_later_terminal_revoke_sweeps_cutoffs_that_have_run_out() {
     let now = 40 * 24 * 3600;
