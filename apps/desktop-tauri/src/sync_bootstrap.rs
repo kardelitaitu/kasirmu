@@ -336,14 +336,21 @@ async fn resolve_terminal_credentials(
             // `resolve_terminal_row_id` matches ANY row's id or device_id
             // in the tenant, so a pairing copied from another till (or
             // stored as this device's hostname) resolves while naming
-            // the wrong terminal in every minted claim.
-            if resolved_row.as_deref() == Some(id.as_str()) {
+            // the wrong terminal in every minted claim. The secret must
+            // also be presentable: the getter reads only an ALL-blank
+            // secret as absent, so a padded/control-bearing one would
+            // otherwise be reused and refused by the server on every
+            // launch, never repaired — the same whitespace/control
+            // verdict every minted-credential door applies.
+            if resolved_row.as_deref() == Some(id.as_str())
+                && !secret.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
                 return Some((id, secret));
             }
             tracing::info!(
                 paired = %id,
                 device = %device_id,
-                "sync bootstrap: stored pairing does not name this device's terminal row — re-pairing under the current terminal row"
+                "sync bootstrap: stored pairing is not reusable for this device — re-pairing under the current terminal row"
             );
         }
     }

@@ -1485,3 +1485,64 @@ fn mirror_terminal_row_adopts_a_row_that_landed_after_the_resolve() {
         "a freshly mirrored device must resolve to the returned row id"
     );
 }
+
+#[tokio::test]
+async fn a_whitespace_bearing_stored_secret_is_not_reused_and_re_pairs() {
+    // Every minted-credential door refuses a whitespace/control-bearing
+    // value: a registration secret or token in that shape is never handed
+    // back, because no later cycle can present it. The stored-pairing
+    // reuse arm must apply the same verdict. The settings getter only
+    // reads an ALL-blank secret as absent; a padded one reads verbatim,
+    // so without this guard the bootstrap mints with the padded secret
+    // on every launch, the server refuses it every time, and the pairing
+    // is never repaired. Re-pairing rotates the secret server-side and
+    // persists a usable one instead.
+    let (url, paths, _bodies, server) = spawn_recording_server().await;
+
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let device = kasirmu_bridge::health::get_device_id().await.unwrap();
+    let row_id = {
+        let conn = db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        let terminal = kasirmu_core::Terminal::new("Front counter", &device);
+        store.create_terminal(&terminal).unwrap();
+        Settings::set_sync_terminal_id(&conn, &terminal.id).unwrap();
+        Settings::set_sync_terminal_secret(&conn, " kept-secret ").unwrap();
+        assert_eq!(
+            Settings::get_sync_terminal_secret(&conn)
+                .unwrap()
+                .as_deref(),
+            Some(" kept-secret "),
+            "premise: a padded stored secret reads back verbatim, not absent"
+        );
+        terminal.id
+    };
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|p| p == "/api/v1/terminals"),
+        "a whitespace-bearing stored secret must re-pair, not be reused: {seen:?}"
+    );
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some(row_id.as_str()),
+        "the re-pairing still names this device's terminal row"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("dev-secret-rec"),
+        "the padded secret must be replaced by the freshly registered one"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("jwt-recorded"),
+        "the repaired pairing must mint and provision sync"
+    );
+}
