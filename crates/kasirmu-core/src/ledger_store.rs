@@ -61,6 +61,14 @@ pub enum LedgerStoreError {
         /// Source event identifier already stored on the journal.
         existing_source_id: String,
     },
+    /// A journal identifier was already committed by another tenant.
+    #[error("ledger journal {journal_id} already belongs to tenant {existing_tenant_id}")]
+    ConflictingJournalTenant {
+        /// Reused journal identifier.
+        journal_id: String,
+        /// Tenant that already owns the journal identifier.
+        existing_tenant_id: String,
+    },
     /// A retry reused a journal identity with different immutable content.
     #[error("ledger journal {journal_id} payload differs from the committed journal")]
     JournalPayloadMismatch {
@@ -896,19 +904,26 @@ pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, 
     let currency = journal.lines[0].currency.trim();
     let tx = conn.unchecked_transaction()?;
 
-    let existing_journal: Option<(String, String, String, String, String)> = tx.query_row(
-        "SELECT id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2",
-        params![journal.id, journal.tenant_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    let existing_journal: Option<(String, String, String, String, String, String)> = tx.query_row(
+        "SELECT id, tenant_id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1",
+        [journal.id.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     ).optional()?;
     if let Some((
         journal_id,
+        existing_tenant_id,
         existing_source_type,
         existing_source_id,
         existing_description,
         existing_currency,
     )) = existing_journal
     {
+        if existing_tenant_id != journal.tenant_id {
+            return Err(LedgerStoreError::ConflictingJournalTenant {
+                journal_id,
+                existing_tenant_id,
+            });
+        }
         if existing_source_type != journal.source_type || existing_source_id != journal.source_id {
             return Err(LedgerStoreError::ConflictingJournal {
                 journal_id,

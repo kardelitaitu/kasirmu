@@ -584,6 +584,29 @@ fn same_journal_identity_rejects_changed_payload() {
 }
 
 #[test]
+fn journal_id_cannot_cross_tenant_boundary() {
+    let conn = connection();
+    post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
+
+    let mut other_tenant = journal("journal-1", "sale-2");
+    other_tenant.tenant_id = "tenant-2".into();
+    let error = post_journal(&conn, &other_tenant).unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::ConflictingJournalTenant {
+            journal_id,
+            existing_tenant_id
+        } if journal_id == "journal-1" && existing_tenant_id == "tenant-1"
+    ));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn missing_account_leaves_database_unchanged() {
     let conn = connection();
     let mut journal = journal("journal-1", "sale-1");
