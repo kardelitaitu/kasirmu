@@ -265,15 +265,22 @@ fn merged_stock_effect_key(action: &str, payload: &Value) -> Option<String> {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(canonical.join("\n").as_bytes());
     let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    // The readable sku prefix is canonical too — the smallest sku the
+    // union carries, never the first delta in slot order. Reading it
+    // from the first slot made a multi-sku union merged with its
+    // sides swapped mint a different key over the same hash, so the
+    // receipt missed and both deltas applied again. The minimum
+    // leaves every single-sku key byte-identical to the old form.
     let sku = deltas
         .iter()
-        .find_map(|delta| {
+        .filter_map(|delta| {
             delta
                 .get("sku")
                 .or_else(|| delta.get("item_id"))
                 .and_then(|v| v.as_str())
                 .filter(|v| !v.trim().is_empty())
         })
+        .min()
         .unwrap_or("-");
     Some(format!("stock-merge:{sku}:{hash}"))
 }

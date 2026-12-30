@@ -1933,6 +1933,44 @@ fn merged_stock_delta_redelivered_under_fresh_id_dedupes_by_payload() {
     assert_eq!(inventory_qty(&store, "COFFEE"), 65, "57 + 10 - 2");
 }
 
+/// The merged-union effect key must not depend on slot order even when
+/// the union spans two skus: the hash half is sorted, but the readable
+/// sku prefix was read from the FIRST delta in slot order, so the same
+/// union merged (or redelivered) with its sides swapped minted
+/// `stock-merge:BAGEL:<hash>` instead of `stock-merge:COFFEE:<hash>`
+/// and the receipt missed — both deltas applied a second time. Slot
+/// order is not identity (see the single-sku pin above); a two-sku
+/// union is the shape that proves the prefix cannot be slot-derived.
+#[test]
+fn merged_multi_sku_union_redelivered_with_swapped_sides_dedupes() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let first = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":10},"remote":{"sku":"BAGEL","delta":-3}}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 60, "50 + 10");
+    assert_eq!(inventory_qty(&store, "BAGEL"), 27, "30 - 3");
+
+    // Same union under a fresh winner id, sides swapped: the other
+    // replica merged the pair in the opposite order.
+    let swapped = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"BAGEL","delta":-3},"remote":{"sku":"COFFEE","delta":10}}"#,
+    );
+    assert_ne!(swapped.id, first.id, "the merge winner id is fresh");
+    assert!(
+        !queue.apply_remote_atomic(&store, &swapped).unwrap(),
+        "a swapped-side redelivery of the same union must dedupe, not re-apply"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 60, "no second +10");
+    assert_eq!(inventory_qty(&store, "BAGEL"), 27, "no second -3");
+}
+
 #[test]
 fn apply_remote_consumes_crdt_merge_stock_movement() {
     let store_conn = migrations::fresh_db();
