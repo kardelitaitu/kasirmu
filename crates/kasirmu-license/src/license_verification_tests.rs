@@ -1317,3 +1317,127 @@ fn local_payload_verdict_exact_second_expiry_boundaries() {
         assert!(forgivable, "{status}");
     }
 }
+
+/// Status/malformed-date refusals of the verdict ladder (mutation
+/// slice 2026-12-30): the date-boundary tests above never exercised
+/// a non-granting status, so mutants that reported a paused /
+/// canceled / revoked / expired / unknown / malformed-date payload
+/// as active survived the whole crate suite. A server verdict of
+/// inactive wins whatever the dates say, an unrecognised status is
+/// inactive, and a malformed `expires_at` OR `grace_until` is
+/// inactive — none of them a debug-forgivable lapse. Status
+/// spelling is normalised (trim + case) before matching, and a
+/// `grace_period` status inside the paid window still reports
+/// GracePeriod, never Valid. An overflowing grace window fails
+/// closed to the expiry instant instead of granting forever.
+#[test]
+fn local_payload_verdict_status_and_malformed_date_refusals() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-30T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let mk = |status: &str| SignedSubscriptionPayload {
+        tenant_id: "default".into(),
+        tier_key: "pro".into(),
+        status: status.into(),
+        max_locations: None,
+        max_stores: None,
+        max_pos_instances: 1,
+        allowed_types: vec![],
+        addons: vec![],
+        starts_at: "2026-12-01T00:00:00Z".into(),
+        expires_at: "2027-01-30T00:00:00Z".into(),
+        grace_until: "2027-02-13T00:00:00Z".into(),
+        issued_at: "2026-12-29T00:00:00Z".into(),
+        is_trial: false,
+        trial_ends_at: None,
+        features: Default::default(),
+    };
+    // Known inactive verdicts: inactive despite future dates, and
+    // reported as that status — not as an unrecognised one.
+    for status in ["paused", "canceled", "revoked", "expired"] {
+        let (active, verdict, message, forgivable) = local_payload_verdict(&mk(status), now, 14);
+        assert!(!active, "status {status} must be inactive");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{status}");
+        assert!(!forgivable, "{status}");
+        let message = message.expect("inactive verdict carries a message");
+        assert!(
+            message.contains(status) && !message.contains("Unrecognized"),
+            "status {status} must be reported as itself: {message}"
+        );
+    }
+    // Unknown statuses fail closed the same way.
+    for status in ["trialing", ""] {
+        let (active, verdict, message, forgivable) = local_payload_verdict(&mk(status), now, 14);
+        assert!(!active, "unknown status {status:?} must be inactive");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{status:?}");
+        assert!(!forgivable, "{status:?}");
+        assert!(
+            message
+                .expect("unknown verdict carries a message")
+                .contains("Unrecognized"),
+            "{status:?}"
+        );
+    }
+    // A malformed expiry OR grace date is inactive, never a
+    // perpetual grace.
+    for field in ["expires_at", "grace_until"] {
+        let mut payload = mk("active");
+        if field == "expires_at" {
+            payload.expires_at = "not-a-date".into();
+        } else {
+            payload.grace_until = "not-a-date".into();
+        }
+        let (active, verdict, _, forgivable) = local_payload_verdict(&payload, now, 14);
+        assert!(!active, "malformed {field} must be inactive");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{field}");
+        assert!(!forgivable, "{field}");
+    }
+    // Status spelling is normalised before matching.
+    for status in [" Active ", "ACTIVE"] {
+        let (active, verdict, _, _) = local_payload_verdict(&mk(status), now, 14);
+        assert!(active, "status {status:?} must normalise to active");
+        assert_eq!(verdict, LocalPayloadVerdict::Valid, "{status:?}");
+    }
+    // `grace_period` inside the paid window is grace, never Valid.
+    let (active, verdict, _, forgivable) = local_payload_verdict(&mk(" Grace_Period "), now, 14);
+    assert!(active);
+    assert_eq!(verdict, LocalPayloadVerdict::GracePeriod);
+    assert!(!forgivable);
+    // An absurd grace window that overflows the calendar fails
+    // closed at the expiry instant: past expiry it is a plain
+    // lapse, not grace until the end of time.
+    let after_expiry = chrono::DateTime::parse_from_rfc3339("2027-02-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let (active, verdict, _, forgivable) =
+        local_payload_verdict(&mk("active"), after_expiry, 1_000_000_000);
+    assert!(!active, "overflowing grace window must fail closed");
+    assert_eq!(verdict, LocalPayloadVerdict::Expired);
+    assert!(forgivable);
+}
+
+/// Quota dual-name precedence (mutation slice 2026-12-30): when a
+/// payload carries BOTH wire names with different values, the
+/// primary `max_locations` wins on both response shapes, and a
+/// status response carrying neither name resolves to 0 — mutants
+/// swapping the precedence or defaulting the status shape to 1
+/// survived because every fixture carried at most one name.
+#[test]
+fn effective_max_locations_primary_name_wins_on_both_shapes() {
+    let payload: SignedSubscriptionPayload = serde_json::from_str(
+        r#"{"tenant_id":"t","tier_key":"pro","status":"active","max_locations":7,"max_stores":5,"starts_at":"a","expires_at":"b","grace_until":"c","issued_at":"d"}"#,
+    )
+    .unwrap();
+    assert_eq!(payload.effective_max_locations(), 7);
+
+    let status: LicenseStatusResponse = serde_json::from_str(
+        r#"{"tenant_id":"t","status":"active","tier":"pro","active":true,"max_locations":7,"max_stores":5}"#,
+    )
+    .unwrap();
+    assert_eq!(status.effective_max_locations(), 7);
+
+    let status: LicenseStatusResponse =
+        serde_json::from_str(r#"{"tenant_id":"t","status":"active","tier":"free","active":true}"#)
+            .unwrap();
+    assert_eq!(status.effective_max_locations(), 0);
+}
