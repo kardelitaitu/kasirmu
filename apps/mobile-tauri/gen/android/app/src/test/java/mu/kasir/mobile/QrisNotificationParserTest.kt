@@ -1364,6 +1364,60 @@ class QrisNotificationParserTest {
             "Saldo Rp\u00A01.000.000. QRIS masuk Rp 50.000"))
     }
 
+    // Passive outgoing forms with a ke destination: the direction
+    // verbs listed dibayarkan/terkirim but not dibayar/dikirim, so
+    // "Dana Rp 50.000 berhasil dikirim ke BUDI" and "Rp 50.000
+    // berhasil dibayar ke TOKO MAJU" matched only the payment
+    // keywords and read as money arriving -- the owner paying out
+    // could auto-confirm a pending sale of the same amount. The
+    // destination still decides: dibayar oleh <payer> (paid BY the
+    // customer) and dikirim ke rekening kamu (sent to the owner's
+    // own account) are settled-incoming phrasing and still parse.
+    @Test
+    fun passiveOutgoingKeDirectionNeverParsesAsPayment() {
+        for ((pkg, text) in listOf(
+            "com.bca" to
+                "Dana Rp 50.000 berhasil dikirim ke BUDI SANTOSO, " +
+                "transaksi berhasil",
+            "id.dana" to
+                "Rp 50.000 berhasil dibayar ke TOKO MAJU, " +
+                "pembayaran berhasil",
+            "com.bca" to
+                "Uang Rp 50.000 dikirimkan ke BUDI, transaksi berhasil",
+            "com.bca" to
+                "Rp 50.000 telah dikirim ke rekening BUDI, " +
+                "pembayaran berhasil",
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 dibayarkan ke TOKO MAJU " +
+                "berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 dibayar oleh BUDI, " +
+                "berhasil diterima",
+            "com.bca" to
+                "Dana Rp 50.000 dikirim ke rekening kamu, " +
+                "transaksi berhasil",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(50000L, settled!!.amountMinor)
+        }
+    }
+
     @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(

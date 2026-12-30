@@ -288,7 +288,8 @@ object QrisNotificationParser {
     // keywords and read as money arriving, auto-confirming a
     // pending sale against money that left. The destination
     // decides: an outgoing verb/noun (transfer/pembayaran/bayar/
-    // kirim/terkirim/dibayarkan, payment/paid/sent/send/pay)
+    // kirim and their passive dibayar/dikirim/terkirim forms,
+    // payment/paid/sent/send/pay)
     // followed within the clause by ke/kepada/to a named other
     // party refuses (the clause window may cross figure-internal
     // dots, "50.000", but not a sentence stop), as do
@@ -309,8 +310,9 @@ object QrisNotificationParser {
         """\b(?:dana|uang|saldo)\s+keluar\b""" +
             """|\bpayment\s+sent\b""" +
             """|\b(?:transfer|ditransfer|mentransfer|pembayaran|""" +
-            """bayar(?:kan)?|membayar(?:kan)?|dibayarkan|""" +
-            """kirim(?:kan)?|mengirim(?:kan)?|terkirim|""" +
+            """bayar(?:kan)?|membayar(?:kan)?|dibayar|dibayarkan|""" +
+            """kirim(?:kan)?|mengirim(?:kan)?|dikirim(?:kan)?|""" +
+            """terkirim|""" +
             """payment|paid|sent|send|pay)\b""" +
             """(?:[^.;\n]|\.(?=\d|\s\d)){0,80}?""" +
             """\b(?:kepada|ke|to)\s+""" +
@@ -372,8 +374,10 @@ object QrisNotificationParser {
     // refused below too; you/your receiving and destinations
     // naming the owner's own account (ke rekening anda, credited
     // to your account) do not match and still parse. The Rust
-    // twin does not carry these alternatives yet -- port owed
-    // there; never relax this side to match it. A pattern,
+    // twin carries the same alternatives in code
+    // (is_outgoing_payment), graded word for word by the parity
+    // gate; never relax this side to match a weaker twin. A
+    // pattern,
     // not REJECT_KEYWORDS entries, for the same parity reason as
     // TOP_UP_REGEX: that list is graded phrase for phrase against
     // the Rust twin, which carries these same patterns in code
