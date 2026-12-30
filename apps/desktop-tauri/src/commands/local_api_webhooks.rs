@@ -44,7 +44,7 @@ use rusqlite::Connection;
 use tokio::sync::Mutex;
 
 use crate::commands::authz::require_permission_for_session;
-use crate::commands::local_api::authorize_store_target;
+use crate::commands::local_api::{authorize_store_target, resolve_registered_store};
 use crate::error::AppError;
 use crate::local_api;
 use crate::local_api::webhook_doors;
@@ -65,24 +65,6 @@ fn door_err(e: WebhookDoorError) -> AppError {
 
 fn not_found() -> AppError {
     AppError::Invalid(webhook_doors::NOT_FOUND.to_string())
-}
-
-/// Authorize `permission` against the resolved target store and
-/// require it to be a registered store. Permission refusal
-/// precedes the existence answer.
-async fn resolve_webhook_store(
-    state: &AppState,
-    session: &kasirmu_core::session::SessionContext,
-    store_id: &str,
-    permission: &str,
-) -> Result<String, AppError> {
-    let target = authorize_store_target(state, session, store_id, permission, true).await?;
-    let db = state.db.lock().await;
-    if local_api::store_exists(&db, &target) {
-        Ok(target)
-    } else {
-        Err(AppError::Invalid(format!("unknown store: {target}")))
-    }
 }
 
 /// Fetch an endpoint by id and authorize its bound store under
@@ -213,7 +195,7 @@ async fn create_webhook_door(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
     let target =
-        resolve_webhook_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     // Preflight the audit home before registering (fail-closed).
     let store_conn = open_audit_store(state, &target)?;
     let cap = webhook_cap(state).await;
@@ -262,7 +244,7 @@ async fn list_webhooks_door(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
     let target =
-        resolve_webhook_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
     let db = state.db.lock().await;
     webhook_doors::list_webhooks(&db, &target).map_err(door_err)
 }
@@ -517,7 +499,7 @@ async fn list_webhook_deliveries_door(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
     let target =
-        resolve_webhook_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
     let (store_conn, _path) =
         local_api::open_store_connection(&state.db_manager, &target).map_err(AppError::Internal)?;
     let endpoint_id = endpoint_id

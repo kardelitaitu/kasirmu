@@ -3058,6 +3058,60 @@ async fn key_create_revokes_the_minted_key_when_its_store_audit_fails() {
     assert_eq!(live, 0, "the unauditable key must be revoked");
 }
 
+/// If the compensating revoke ALSO fails, the door must not claim
+/// the key was revoked: a live unaudited credential remains, and
+/// the operator needs its id to kill it by hand.
+#[tokio::test]
+async fn key_create_audit_failure_reports_a_failed_compensating_revoke() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let (conn, _path) =
+            local_api::open_api_store_connection(&state.db_manager, "store-1").unwrap();
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER block_key_audit BEFORE INSERT ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'audit blocked'); END;",
+        )
+        .unwrap();
+    }
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_key_revoke BEFORE UPDATE ON api_keys
+             BEGIN SELECT RAISE(ABORT, 'revoke blocked'); END;",
+        )
+        .unwrap();
+    }
+    let err = create_key_door(
+        &state,
+        "local-api-token",
+        "stranded",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap_err();
+    let live_id: String = {
+        let db = state.db.lock().await;
+        db.query_row(
+            "SELECT id FROM api_keys WHERE revoked_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert!(
+        matches!(err, AppError::Internal(ref m)
+            if m.contains("revoke failed") && m.contains(&live_id)
+                && !m.contains("key revoked:")),
+        "{err:?} must name the still-live key {live_id}"
+    );
+}
+
 /// Revocation is the deliberate asymmetry: a key that must die cannot be
 /// kept alive by a broken audit trail. The failure is logged, the key stays
 /// revoked, and the door still answers success.

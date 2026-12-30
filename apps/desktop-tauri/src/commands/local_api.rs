@@ -776,7 +776,7 @@ fn key_err(e: KeyDoorError) -> AppError {
 /// (empty = primary) and require it to be a registered store.
 /// Permission refusal precedes the existence answer, so a
 /// branch-scoped caller cannot probe other branches.
-async fn resolve_key_store(
+pub(crate) async fn resolve_registered_store(
     state: &AppState,
     session: &kasirmu_core::session::SessionContext,
     store_id: &str,
@@ -831,7 +831,8 @@ async fn create_key_door(
 ) -> Result<CreatedApiKeyDto, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    let target =
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     // Preflight the audit home before minting (see section doc).
     let (store_conn, _path) = local_api::open_api_store_connection(&state.db_manager, &target)
         .map_err(AppError::Internal)?;
@@ -862,10 +863,15 @@ async fn create_key_door(
     };
     if let Err(e) = audit {
         let db = state.db.lock().await;
-        let _ = key_doors::revoke_key(&db, &created.key.id, chrono::Utc::now());
-        return Err(AppError::Internal(format!(
-            "API key creation audit failed; key revoked: {e}"
-        )));
+        let msg = match key_doors::revoke_key(&db, &created.key.id, chrono::Utc::now()) {
+            Ok(true) => format!("API key creation audit failed; key revoked: {e}"),
+            Ok(false) => format!("API key creation audit failed ({e}); key already gone"),
+            Err(r) => format!(
+                "API key creation audit failed ({e}) and revoke failed: {r}; key {} may still be live -- revoke it manually",
+                created.key.id
+            ),
+        };
+        return Err(AppError::Internal(msg));
     }
     Ok(created)
 }
@@ -878,7 +884,8 @@ async fn list_keys_door(
 ) -> Result<Vec<ApiKeyDto>, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
-    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+    let target =
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
     let db = state.db.lock().await;
     key_doors::list_keys(&db, &target).map_err(key_err)
 }
@@ -929,7 +936,8 @@ async fn revoke_all_keys_door(
 ) -> Result<u32, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    let target =
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     let count = {
         let db = state.db.lock().await;
         key_doors::revoke_all_keys(&db, &target, chrono::Utc::now()).map_err(key_err)?
