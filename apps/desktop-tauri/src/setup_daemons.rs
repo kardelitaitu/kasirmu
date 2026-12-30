@@ -166,6 +166,57 @@ pub(crate) async fn memo_push_phase_two(
     kasirmu_core::sync_client::push_memos_to_server(config, rows).await
 }
 
+/// What one memo-expiry tick did, for the daemon log and for tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MemoTickOutcome {
+    /// No cloud sync configured (or nothing to push): the sweep ran alone.
+    Idle,
+    /// Phase one swept and phase two pushed this many rows.
+    Pushed { upserted: usize, deleted: usize },
+    /// Phase one swept; phase two could not reach the server.
+    PushFailed,
+}
+
+/// One memo-expiry tick: local retention, then the cloud push.
+///
+/// Split out of the daemon loop for the same reason as the retention and
+/// chain ticks - the rule is testable, the cadence is the caller's. The lock
+/// acquisition and the HTTP await stay in this order: phase one takes the
+/// guard and lets it die before phase two awaits, because the Store borrow is
+/// not Send.
+pub(crate) async fn memo_expiry_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    now: &str,
+) -> MemoTickOutcome {
+    let Some((config, snapshot)) = memo_sweep_phase_one(db, now).await else {
+        return MemoTickOutcome::Idle;
+    };
+    match memo_push_phase_two(&config, &snapshot).await {
+        Ok(ack) if ack.upserted > 0 || ack.deleted > 0 => {
+            tracing::info!(
+                "memo cloud push: {} upserted, {} deleted",
+                ack.upserted,
+                ack.deleted
+            );
+            MemoTickOutcome::Pushed {
+                upserted: ack.upserted as usize,
+                deleted: ack.deleted as usize,
+            }
+        }
+        Ok(_) => MemoTickOutcome::Pushed {
+            upserted: 0,
+            deleted: 0,
+        },
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "memo cloud push failed (retries next tick)"
+            );
+            MemoTickOutcome::PushFailed
+        }
+    }
+}
+
 /// Phase 1 of the memo daemon: the three local sweeps plus the outbound
 /// snapshot, under ONE lock acquisition and with no `await` inside the
 /// guarded block.
@@ -312,29 +363,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
             loop {
                 interval.tick().await;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                // Phase 1 — local sweeps + snapshot, under one lock
-                // acquisition with NO awaits inside the block: the
-                // `Store` borrow of the guard is not `Send`, so the
-                // guard must die here, lexically, before the HTTP
-                // await below.
-                let push_state = memo_sweep_phase_one(&db, &now).await;
-                // Phase 2 — HTTP push, no lock or borrow held.
-                if let Some((config, snapshot)) = push_state {
-                    match memo_push_phase_two(&config, &snapshot).await {
-                        Ok(ack) if ack.upserted > 0 || ack.deleted > 0 => {
-                            tracing::info!(
-                                "memo cloud push: {} upserted, {} deleted",
-                                ack.upserted,
-                                ack.deleted
-                            )
-                        }
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            error = %e,
-                            "memo cloud push failed (retries next tick)"
-                        ),
-                    }
-                }
+                memo_expiry_tick(&db, &now).await;
             }
         });
     }

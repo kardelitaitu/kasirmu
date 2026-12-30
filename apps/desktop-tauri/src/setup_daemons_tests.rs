@@ -964,3 +964,70 @@ async fn audit_chain_verify_tick_reports_a_sound_store_and_a_poisoned_guard() {
     assert_eq!(global_checked, 0);
     assert_eq!(broken_stores, 0, "a poisoned guard is skipped, not counted");
 }
+
+#[tokio::test]
+async fn memo_expiry_tick_is_idle_without_a_configured_server() {
+    let db = memo_db_with(&memo_row("memo-idle", "published", "", ""));
+    let outcome = memo_expiry_tick(&db, NOW).await;
+    assert_eq!(
+        outcome,
+        MemoTickOutcome::Idle,
+        "with no cloud server there is nothing to push, only the local sweep"
+    );
+}
+
+#[tokio::test]
+async fn memo_expiry_tick_reports_what_the_push_acknowledged() {
+    let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
+    let (url, server) = one_shot_http("200 OK", r#"{"upserted":2,"deleted":1}"#).await;
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+    }
+
+    let outcome = memo_expiry_tick(&db, NOW).await;
+    assert_eq!(
+        outcome,
+        MemoTickOutcome::Pushed {
+            upserted: 2,
+            deleted: 1
+        },
+        "the acknowledgement is carried out of the tick, not just logged"
+    );
+    let request = server.await.expect("server task");
+    assert!(
+        request.contains("POST /api/v1/memos/sync"),
+        "the tick must push to the memo sync endpoint: {request}"
+    );
+}
+
+#[tokio::test]
+async fn memo_expiry_tick_survives_a_rejected_push_and_retries_next_tick() {
+    let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
+    let (url, server) = one_shot_http("500 Internal Server Error", r#"{"error":"boom"}"#).await;
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+    }
+
+    let outcome = memo_expiry_tick(&db, NOW).await;
+    assert_eq!(
+        outcome,
+        MemoTickOutcome::PushFailed,
+        "a rejected push is a tick outcome, not a panic and not a silent success"
+    );
+    let _ = server.await;
+
+    // The row is still there for the next tick to retry.
+    let conn = db.lock().await;
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memos WHERE id = ?1",
+            ["memo-push"],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(remaining, 1, "a failed push must not consume the row");
+}
