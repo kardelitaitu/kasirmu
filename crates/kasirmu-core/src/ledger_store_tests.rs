@@ -317,6 +317,37 @@ fn account_ledger_is_tenant_and_currency_scoped() {
 }
 
 #[test]
+fn lists_journals_with_tenant_currency_scope_and_offset_pagination() {
+    let conn = connection();
+    for (id, source_id) in [
+        ("journal-1", "sale-1"),
+        ("journal-2", "sale-2"),
+        ("journal-3", "sale-3"),
+    ] {
+        post_journal(&conn, &journal(id, source_id)).unwrap();
+    }
+
+    let all = list_journals(&conn, "tenant-1", "IDR", 10, 0).unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].source_type, "sale");
+    assert_eq!(all[0].currency, "IDR");
+    assert_eq!(all[0].description, "Sale");
+
+    let page = list_journals(&conn, "tenant-1", "IDR", 2, 1).unwrap();
+    assert_eq!(page, all[1..3].to_vec());
+    assert!(
+        list_journals(&conn, "tenant-2", "IDR", 10, 0)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_journals(&conn, "tenant-1", "USD", 10, 0)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn inactive_account_rejects_new_postings_but_keeps_history() {
     let conn = connection();
     post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();

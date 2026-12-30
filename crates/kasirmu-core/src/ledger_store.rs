@@ -198,6 +198,59 @@ pub fn trial_balance(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// A journal header in the tenant's posting history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalSummary {
+    /// Journal identifier.
+    pub id: String,
+    /// Source event kind.
+    pub source_type: String,
+    /// Source event identifier.
+    pub source_id: String,
+    /// Journal description.
+    pub description: String,
+    /// Journal currency.
+    pub currency: String,
+    /// UTC posting timestamp.
+    pub posted_at: String,
+}
+
+/// List posted journals for one tenant with stable offset pagination.
+pub fn list_journals(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<JournalSummary>, LedgerStoreError> {
+    let mut statement = conn.prepare(
+        "SELECT id, source_type, source_id, description, currency, posted_at
+         FROM ledger_journals
+         WHERE tenant_id = ?1 AND currency = ?2
+         ORDER BY posted_at, id
+         LIMIT ?3 OFFSET ?4",
+    )?;
+    let rows = statement.query_map(
+        params![
+            tenant_id,
+            currency.trim(),
+            i64::from(limit),
+            i64::from(offset)
+        ],
+        |row| {
+            Ok(JournalSummary {
+                id: row.get(0)?,
+                source_type: row.get(1)?,
+                source_id: row.get(2)?,
+                description: row.get(3)?,
+                currency: row.get(4)?,
+                posted_at: row.get(5)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// One posted line in an account's journal history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountLedgerRow {
