@@ -74,6 +74,72 @@ fn post_sale_journal_from_payments_in_tx_loads_sale_and_tenders() {
 }
 
 #[test]
+fn post_sale_journal_from_payments_rejects_missing_mapping_atomically() {
+    let conn = connection();
+    conn.execute_batch(
+        "CREATE TABLE sales (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, total_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         CREATE TABLE payments (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, method TEXT NOT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         INSERT INTO sales (id, tenant_id, total_minor, currency) VALUES ('sale-missing-map', 'tenant-1', 1000, 'IDR');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency) VALUES ('p1', 'sale-missing-map', 'cash', 1000, 'IDR');"
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let error = post_sale_journal_from_payments_in_tx(
+        &tx,
+        "sale-missing-map",
+        "sales",
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, LedgerStoreError::InvalidJournal(LedgerError::MissingTenderAccount { method }) if method == "cash")
+    );
+    drop(tx);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn post_sale_journal_from_payments_rejects_currency_mismatch_atomically() {
+    let conn = connection();
+    conn.execute_batch(
+        "CREATE TABLE sales (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, total_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         CREATE TABLE payments (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, method TEXT NOT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         INSERT INTO sales (id, tenant_id, total_minor, currency) VALUES ('sale-currency', 'tenant-1', 1000, 'IDR');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency) VALUES ('p1', 'sale-currency', 'cash', 1000, 'USD');"
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let error = post_sale_journal_from_payments_in_tx(
+        &tx,
+        "sale-currency",
+        "sales",
+        &std::collections::BTreeMap::from([("cash".into(), "cash".into())]),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, LedgerStoreError::InvalidJournal(LedgerError::TenderCurrencyMismatch { currency, expected }) if currency == "USD" && expected == "IDR")
+    );
+    drop(tx);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn post_sale_journal_in_tx_composes_builder_and_caller_transaction() {
     let conn = connection();
     let tx = conn.unchecked_transaction().unwrap();
