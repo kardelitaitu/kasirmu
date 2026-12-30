@@ -10,7 +10,9 @@ use crate::commands;
 use crate::state::AppState;
 use tauri::Manager;
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn configure<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // ── Auto-provision cloud sync (debug builds only) ────────
     // A fresh dev DB ships with an empty `sync_server_url` and sync
     // disabled, so the background daemon silently no-ops until the

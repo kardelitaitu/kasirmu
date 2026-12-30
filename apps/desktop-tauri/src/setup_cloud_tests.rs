@@ -1,4 +1,6 @@
-use super::derive_sync_url_from_attested_origin;
+use super::{configure, derive_sync_url_from_attested_origin};
+use crate::state::AppState;
+use tauri::Manager as _;
 
 fn stored_sync_url(conn: &rusqlite::Connection) -> Option<String> {
     kasirmu_core::Settings::get_sync_server_url(conn).unwrap()
@@ -108,5 +110,26 @@ fn gated_off_derivation_never_touches_the_database() {
         derive_sync_url_from_attested_origin(&conn, None, false).unwrap(),
         false,
         "no attested origin must short-circuit before the database"
+    );
+}
+
+#[test]
+fn configure_wires_the_cloud_phases_over_a_mock_runtime() {
+    // The whole boot phase is spawn-and-return: the auto-provision, the
+    // attestation cascade and both sync daemons are handed to the
+    // startup runtime, so a mock runtime reaches every line without a
+    // window. In debug builds the auto-provision task is compiled in and
+    // is cancelled when the test runtime drops; nothing here waits on it.
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+
+    configure(&mut app).expect("configure wires the cloud phases");
+
+    assert!(
+        app.try_state::<AppState>().is_some(),
+        "the state must still be managed after the cloud phases are wired"
     );
 }
