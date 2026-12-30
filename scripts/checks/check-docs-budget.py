@@ -117,6 +117,16 @@ ALLOWLIST = {
     # 1,120 in the continuation. Revisit when the campaign record is quiet for a
     # lane day; recompute the cut then, the tail will have grown.
     "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md": "2026-12-27: live coverage-campaign append surface; split deferred under the active-writer rule; measured cut at line 954",
+    # 2026-12-31: the release history, at 2,007 lines. It crossed the cap
+    # organically in the 0.0.44 section (1,993 at e2dbce884; the docs audit
+    # bullets for that range took it over), exactly as the organic-growth
+    # watch in plan-docs-system-and-budget.md predicted. Dated release
+    # sections are historical and must not be renumbered or rewritten to
+    # fit (plan D6); the honest split is moving pre-0.0.44 sections into
+    # docs/records/releases/ with pointers left behind, which needs a
+    # citation sweep first. Revisit at the 0.0.44 tag, when the release
+    # notes file is written.
+    "CHANGELOG.md": "2026-12-31: release history crossed cap organically in 0.0.44 section; historical sections not rewritten (plan D6); split to records/releases deferred to 0.0.44 tag with citation sweep",
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
 # Closure is a property of the FIRST audit stamp's status segment (the field
