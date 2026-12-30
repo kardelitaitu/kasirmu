@@ -9,7 +9,10 @@ use super::*;
 
 use kasirmu_core::migrations;
 use kasirmu_lan::KdsSyncEvent;
-use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderReady, KdsOrderRecalled};
+use kasirmu_lan::{
+    CrdtDeltaBroadcast, CrdtSyncEvent, KdsLineItemBumped, KdsOrderPlaced, KdsOrderReady,
+    KdsOrderRecalled,
+};
 
 fn fresh() -> rusqlite::Connection {
     migrations::fresh_db()
@@ -895,4 +898,79 @@ fn a_status_change_for_an_unknown_table_announces_nothing() {
         "an unknown table must not be announced, got {:?}",
         probe.emit_names()
     );
+}
+
+#[test]
+fn a_crdt_batch_the_store_cannot_write_is_not_announced() {
+    // The tenant gate passes and the write still fails: the arm must
+    // report the failure instead of announcing a replication that did
+    // not happen.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-local")
+            .expect("stamp the tenant");
+        db.execute_batch("DROP TABLE offline_queue")
+            .expect("drop the outbox");
+    }
+
+    probe.run(
+        &serde_json::to_string(&CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+            batch: vec![foundation::sync_wire::OfflineQueueItem {
+                id: "item-1".to_string(),
+                action: "complete_sale".to_string(),
+                payload: "{}".to_string(),
+                status: foundation::sync_wire::OfflineQueueStatus::Pending,
+                retry_count: 0,
+                last_error: None,
+                tenant_id: "tenant-local".to_string(),
+                created_at: now(),
+                synced_at: None,
+                priority: foundation::sync_wire::SyncPriority::Normal,
+                origin_terminal_id: None,
+                sale_id: None,
+                v: 1,
+            }],
+            origin_terminal_id: "term-remote".to_string(),
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+
+    assert!(
+        probe.emit_names().is_empty(),
+        "a failed write must not be announced, got {:?}",
+        probe.emit_names()
+    );
+}
+
+#[test]
+fn a_line_bump_for_an_unknown_ticket_is_refused_without_a_write() {
+    // The wire scopes a bump by (ticket, line). A ticket this store does
+    // not hold, or a store whose line table is unreadable, must not move
+    // anything and must not announce.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        db.execute_batch("DROP TABLE kds_line_items")
+            .expect("drop the lines");
+    }
+
+    probe.run(
+        &serde_json::to_string(&KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
+            kds_order_id: "kds-1".to_string(),
+            sale_id: "sale-1".to_string(),
+            line_item_id: "li-1".to_string(),
+            stations: Vec::new(),
+            to_status: "ready".to_string(),
+            bumped_by: None,
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+
+    assert!(probe.emit_names().is_empty(), "nothing may be announced");
+    assert_eq!(probe.kds_announce_count(), 0);
 }
