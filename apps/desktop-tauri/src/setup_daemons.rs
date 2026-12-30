@@ -135,7 +135,16 @@ pub(crate) fn sweep_kds_health(db_manager: &platform_core::StoreDatabaseManager)
     }
 }
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// Spawn every background daemon this shell runs.
+///
+/// Generic over the runtime (R: tauri::Runtime) so a test can drive the
+/// real body over tauri::test::MockRuntime: the daemons only use App::state
+/// and App::handle, both of which every runtime provides, so the concrete
+/// Wry type was an accident of the call site rather than a requirement.
+/// Boot order and behaviour are unchanged.
+pub(crate) fn configure<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
     let prune_db = app.state::<AppState>().db.clone();
     platform_startup::spawn_daemon("prune daemon", async move {

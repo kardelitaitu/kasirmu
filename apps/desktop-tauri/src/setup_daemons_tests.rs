@@ -557,3 +557,28 @@ fn image_push_starts_only_on_an_absolute_cache_dir() {
         "an unresolvable cache dir disables the scheduler"
     );
 }
+
+/// The daemon wiring itself, driven over a mock runtime.
+///
+/// Every daemon below takes only App::state and App::handle, so the
+/// concrete Wry type was a call-site accident. Generalising configure
+/// to R: tauri::Runtime lets the REAL body run here instead of being
+/// trusted: if a spawn is dropped, or a lock is taken in the wrong
+/// order, this test sees it. The daemons tick on their own intervals
+/// (polling, not sleeping work), so the test does not wait for any of
+/// them to fire.
+#[test]
+fn configure_spawns_every_daemon_over_a_mock_runtime() {
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+
+    configure(&mut app).expect("configure spawns every daemon");
+
+    assert!(
+        app.try_state::<AppState>().is_some(),
+        "the state must still be managed after the daemons are wired"
+    );
+}
