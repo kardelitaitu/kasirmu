@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announce announces applied apps broadcast cannot changed crdt desktop device event handshake holder identity kds lease noise passphrase peer psk received refused shop snapshot src status store table tablet tauri terminal toko transition v1 v2"
+   "keywords": "announce announces applied apps broadcast cannot changed claim crdt desktop device event handshake identity kds lease noise passphrase peer psk received refused shop snapshot src status store table tablet tauri terminal toko transition v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
