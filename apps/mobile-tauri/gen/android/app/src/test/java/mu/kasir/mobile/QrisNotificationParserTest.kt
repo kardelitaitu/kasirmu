@@ -657,6 +657,57 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun outgoingOwnerPayerFormsNeverParseAsPayment() {
+        // Owner-as-payer phrasing with no ke/to destination: the
+        // English you/your forms and the Indonesian possessive
+        // forms (pembayaran anda/kamu, pembayaranmu) matched no
+        // reject phrase and no outgoing pattern -- the subject
+        // pattern anchors anda/kamu before the verb, and the
+        // direction pattern needs a destination -- so the owner
+        // paying a merchant read as money arriving and could
+        // auto-confirm a pending sale of the same amount.
+        for ((pkg, text) in listOf(
+            "id.dana" to "You paid Rp 50.000 via QRIS. Payment successful",
+            "id.dana" to "You have sent Rp 50.000 via QRIS successfully",
+            "com.bca" to "You transferred Rp 50.000 via QRIS successfully",
+            "ovo.id" to "You just paid Rp 50.000 using QRIS",
+            "id.dana" to "Your QRIS payment of Rp 50.000 was successful",
+            "com.bca" to
+                "Your payment Rp 50.000 has been received via QRIS",
+            "id.dana" to "Pembayaran QRIS Anda sebesar Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran Anda sebesar Rp 50.000 berhasil",
+            "id.dana" to "Transfer kamu sebesar Rp 50.000 berhasil",
+            "ovo.id" to "Pembayaranmu sebesar Rp 50.000 berhasil"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Owner-receiving text still parses: you/your receiving and
+        // possessive destinations naming the owner's own account
+        // are the settled-incoming phrasing, not the payer forms.
+        for (text in listOf(
+            "You received Rp 50.000 via QRIS payment from BUDI",
+            "QRIS payment received Rp 50.000, credited to your account",
+            "Pembayaran QRIS Rp 50.000 dari BUDI berhasil " +
+                "diterima ke rekening anda",
+            "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu"
+        )) {
+            val incoming = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(incoming)
+            assertEquals(50000L, incoming!!.amountMinor)
+        }
+    }
+
+    @Test
     fun promoOfferPushesNeverParseAsPayment() {
         // Promo/offer pushes from a real payment app carry the same
         // "qris"/"pembayaran" keywords and an Rp figure, but no money
