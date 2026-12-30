@@ -31,7 +31,7 @@ The CRM module owns the customer relationship management vertical. It handles cu
 - **API** — TypeScript API client (`ui/src/api/customers.ts`)
 - **Locale** — Fluent translation strings (`shared-ui/locales/customers.ftl`)
 
-In the current phase the runtime customer CRUD still runs through the files above (notably `crates/kasirmu-core/src/db/customers.rs`). The crate also contains `repository.rs` (`CrmRepository`) and `service.rs` (`CrmService`) as a not-yet-wired mirror (no `tests/boundary_contract.rs`), so the module remains a thin wrapper over the `kasirmu-core` implementation. The mirror create door refuses blank/padded customer ids, blank or >255-character names (stored trimmed), and unparseable currency codes (stored canonical uppercase), matching the core/bridge doors. A subsequent phase will move the implementation fully into `modules/crm/`.
+In the current phase the runtime customer CRUD still runs through the files above (notably `crates/kasirmu-core/src/db/customers.rs`). The crate also contains `repository.rs` (`CrmRepository`) and `service.rs` (`CrmService`) as a not-yet-wired mirror (no `tests/boundary_contract.rs`), so the module remains a thin wrapper over the `kasirmu-core` implementation. The mirror create door refuses blank/padded customer ids, blank or >255-character names (stored trimmed), unparseable currency codes (stored canonical uppercase), and supplied `created_at`/`updated_at` stamps that do not parse as RFC 3339 (empty or whitespace-only means absent and is stamped at insert; a valid supplied stamp is preserved verbatim), matching the core/bridge doors where they overlap. A subsequent phase will move the implementation fully into `modules/crm/`.
 
 ## Lifecycle
 

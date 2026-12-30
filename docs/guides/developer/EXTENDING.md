@@ -1076,7 +1076,7 @@ over http is refused even if it currently resolves privately.
 Always blocked in both classes, no opt-in admits them: link-local
 (including `169.254.169.254` metadata), multicast, CGNAT,
 documentation/benchmark, reserved, unspecified, `0.0.0.0/8`,
-`192.0.0.0/24`, and transition prefixes judged by the IPv4 they
+`192.0.0.0/24`, `192.88.99.2/32`, IPv6 outside the `2000::/3` global-unicast allocation (including the `3fff::/20` documentation and `2001:2::/48` benchmarking prefixes), and transition prefixes judged by the IPv4 they
 embed. Userinfo and fragments are refused; query strings are
 allowed but never logged. Loopback destinations on the desktop's
 own listener ports are refused. Enforcement is **per send, every
