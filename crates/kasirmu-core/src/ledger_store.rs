@@ -126,14 +126,16 @@ pub fn load_journal(
     for row in rows {
         lines.push(row?);
     }
-    Ok(Some(Journal {
+    let journal = Journal {
         id,
         tenant_id,
         source_type,
         source_id,
         description,
         lines,
-    }))
+    };
+    journal.validate()?;
+    Ok(Some(journal))
 }
 
 /// Load a journal, reverse every line, and post the reversal atomically.
