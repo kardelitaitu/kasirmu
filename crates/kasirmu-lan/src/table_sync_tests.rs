@@ -570,3 +570,52 @@ fn a_stale_acquire_replay_does_not_overwrite_the_newer_lease() {
     let replaced = tracker.try_acquire(newer, now + 30_000).unwrap();
     assert_eq!(replaced.held_cart_id.as_deref(), Some("cart-3"));
 }
+
+/// A release stamped in the same MILLISECOND as its acquisition is not a
+/// replay: release stamps are emitted at millisecond precision while an
+/// acquisition keeps nanoseconds, so ordering them naively reads the
+/// release as up to 999 us older than the lease it clears. Measured
+/// 2026-12-30 as an intermittent failure (8 of 30 runs) of the desktop
+/// case both_lease_doors_recover_a_poisoned_tracker_lock.
+#[test]
+fn a_release_in_the_same_millisecond_still_clears_its_lease() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+    let mut lock = table_lock("tbl-samems", "term-a");
+    lock.acquired_at = "2026-12-30T03:00:00.123456789Z".into();
+    tracker.try_acquire(lock, now).unwrap();
+
+    let release = TableLockReleased {
+        table_id: "tbl-samems".into(),
+        terminal_id: "term-a".into(),
+        released_at: "2026-12-30T03:00:00.123Z".into(),
+    };
+    assert!(
+        tracker.release(&release),
+        "a release truncated to the acquisition millisecond must clear the lease"
+    );
+    assert!(tracker.get_lease("tbl-samems", now).is_none());
+}
+
+/// The tolerance is a millisecond-scale allowance, not a licence to clear
+/// a lease from an earlier epoch: a release seconds before the current
+/// acquisition is still refused, which is what the replay guard exists for.
+#[test]
+fn a_release_beyond_the_skew_tolerance_is_still_refused() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+    let mut lock = table_lock("tbl-late", "term-a");
+    lock.acquired_at = "2026-12-30T03:00:05.000Z".into();
+    tracker.try_acquire(lock, now).unwrap();
+
+    let release = TableLockReleased {
+        table_id: "tbl-late".into(),
+        terminal_id: "term-a".into(),
+        released_at: "2026-12-30T03:00:02.000Z".into(),
+    };
+    assert!(
+        !tracker.release(&release),
+        "three seconds of lead is a replayed release, not clock truncation"
+    );
+    assert!(tracker.get_lease("tbl-late", now).is_some());
+}

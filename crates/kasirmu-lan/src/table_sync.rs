@@ -139,6 +139,39 @@ fn stamp_is_before(earlier: &str, later: &str) -> bool {
     }
 }
 
+/// Clock-skew tolerance applied to a RELEASE stamp.
+///
+/// A release names the instant the operator let go; the lease it clears
+/// names the instant it was taken. Release stamps are emitted at
+/// millisecond precision (SecondsFormat::Millis) while acquisition
+/// stamps keep nanoseconds, so a release that happens in the same
+/// millisecond as its acquisition parses as *earlier* by up to 999 us
+/// and used to be refused as a replayed stale release -- leaving a
+/// phantom conflict on the table until the TTL expired. Measured
+/// 2026-12-30: 8 failures in 30 runs of the desktop case
+/// both_lease_doors_recover_a_poisoned_tracker_lock, always on the
+/// "release must clear the tracker" assertion.
+///
+/// Two seconds absorbs truncation and modest clock jitter while staying
+/// far below the seconds-to-minutes gap a replayed release carries, so
+/// the replay guard keeps its teeth.
+const RELEASE_STAMP_SKEW_MS: i64 = 2_000;
+
+/// True when a release stamp predates the lease it would clear by more
+/// than RELEASE_STAMP_SKEW_MS. Unparseable stamps answer false, the same
+/// fail-open ordering rule stamp_is_before follows.
+fn release_predates_lease(released_at: &str, acquired_at: &str) -> bool {
+    match (
+        foundation::timestamp::parse_stamp(released_at),
+        foundation::timestamp::parse_stamp(acquired_at),
+    ) {
+        (Some(released), Some(acquired)) => {
+            released.timestamp_millis() + RELEASE_STAMP_SKEW_MS < acquired.timestamp_millis()
+        }
+        _ => false,
+    }
+}
+
 impl TableLeaseTracker {
     /// Create a new empty tracker.
     #[must_use]
@@ -282,7 +315,7 @@ impl TableLeaseTracker {
         if let Some(existing) = self.leases.get(&release.table_id)
             && existing.terminal_id == release.terminal_id
         {
-            if stamp_is_before(&release.released_at, &existing.acquired_at) {
+            if release_predates_lease(&release.released_at, &existing.acquired_at) {
                 tracing::warn!(
                     table_id = %release.table_id,
                     terminal_id = %release.terminal_id,
