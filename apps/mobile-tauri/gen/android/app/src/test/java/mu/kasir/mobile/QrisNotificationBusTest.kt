@@ -289,4 +289,51 @@ class QrisNotificationBusTest {
             unsub()
         }
     }
+
+    // A re-delivery carrying an invisible format character is the
+    // same notification, never a second confirmation: inside a
+    // word it rejoins when stripped, as the only separator it
+    // separates when spaced, and in the sender identity the same
+    // two readings apply. A genuinely different sender of the same
+    // amount in the same millisecond still passes.
+    @Test
+    fun dedupeIgnoresInvisibleFormatCharacters() {
+        val raw = uniqueRaw("FMTCHAR")
+        val now = System.currentTimeMillis()
+        var deliveries = 0
+        val unsub = QrisNotificationBus.subscribe { deliveries++ }
+        try {
+            QrisNotificationBus.post(
+                event(raw, timestamp = now, senderName = "BUDI SANTOSO")
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("masuk", "ma\u200Bsuk"),
+                    timestamp = now,
+                    senderName = "BUDI SANTOSO"
+                )
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("dari FMTCHAR", "dari\uFEFFFMTCHAR"),
+                    timestamp = now,
+                    senderName = "BUDI\u200BSANTOSO"
+                )
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("Rp", "Rp\uFEFF"),
+                    timestamp = now,
+                    senderName = "BU\u00ADDI SANTOSO"
+                )
+            )
+            assertEquals(1, deliveries)
+            QrisNotificationBus.post(
+                event(raw, timestamp = now, senderName = "SITI")
+            )
+            assertEquals(2, deliveries)
+        } finally {
+            unsub()
+        }
+    }
 }

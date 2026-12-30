@@ -64,8 +64,14 @@ object QrisNotificationBus {
         a.packageName == b.packageName &&
             a.amountMinor == b.amountMinor &&
             a.timestamp == b.timestamp &&
-            a.senderName?.let { normalize(it) } == b.senderName?.let { normalize(it) } &&
-            normalize(a.rawText) == normalize(b.rawText)
+            sameIdentityText(a.senderName, b.senderName) &&
+            sameIdentityText(a.rawText, b.rawText)
+
+    private fun sameIdentityText(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return a == b
+        val bVariants = normalizeVariants(b)
+        return normalizeVariants(a).any { it in bVariants }
+    }
 
     // Unicode whitespace, not just ASCII: bank notifications carry
     // NBSP and friends (the parser already treats them as
@@ -74,9 +80,30 @@ object QrisNotificationBus {
     // Rust fingerprint splits on Unicode whitespace the same way,
     // U+0085 (NEL) included -- it is category Cc, so \p{Z} alone
     // misses it and a NEL-spelled re-delivery confirmed twice.
-    private fun normalize(text: String): String =
-        text.split(Regex("[\\s\\p{Z}\\u0085]+")).filter { it.isNotEmpty() }
-            .joinToString(" ").lowercase()
+    //
+    // Invisible format characters (soft hyphen, zero-width space /
+    // non-joiner / joiner, word joiner, BOM) are ambiguous exactly
+    // as in the parser's keyword scan: stripped, one rejoins a
+    // split word ("ma\u200Bsuk" -> "masuk"); spaced, it separates
+    // joined words ("BUDI\u200BSANTOSO" -> "BUDI SANTOSO"). Both
+    // readings are identity variants and either matching dedupes:
+    // leaving the characters in the identity let a re-delivery
+    // carrying one confirm a second same-amount sale, while the
+    // parser had already accepted the text as the same payment.
+    private val FORMAT_CHARS_REGEX =
+        Regex("[\u00AD\u200B-\u200D\u2060\uFEFF]+")
+
+    private fun normalizeVariants(text: String): List<String> =
+        listOf(false, true).map { spaced ->
+            val prepared = if (spaced) {
+                text.replace(FORMAT_CHARS_REGEX, " ")
+            } else {
+                text.replace(FORMAT_CHARS_REGEX, "")
+            }
+            prepared.split(Regex("[\\s\\p{Z}\\u0085]+"))
+                .filter { it.isNotEmpty() }
+                .joinToString(" ").lowercase()
+        }.distinct()
 
     fun getRecent(): List<ParsedQrisPayment> = recentPayments.toList()
 }
