@@ -107,3 +107,22 @@ fn a_removed_lan_configuration_ends_the_session() {
     let session = lan_config();
     assert!(lan_config_changed(&session, None));
 }
+
+/// Both LAN daemons capture what they need (db, terminal id,
+/// image cache dir) at configure time via `state()`, like the
+/// sweep daemons in `setup_daemons`. If setup ordering ever
+/// regresses so state is not yet managed, configure must fail
+/// loudly at boot -- the old per-pass `try_state()` reads instead
+/// skipped silently: the image daemon warned once per jittered
+/// cycle, but `read_lan_config` returned `None` exactly like an
+/// unconfigured pairing, so LAN sync was dead for the process
+/// life with no log line, and every received event was dropped
+/// unapplied and unannounced.
+#[test]
+#[should_panic]
+fn configure_without_managed_state_fails_loudly_at_boot() {
+    let mut app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    let _ = configure(&mut app);
+}

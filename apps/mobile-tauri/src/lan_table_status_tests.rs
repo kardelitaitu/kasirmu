@@ -49,15 +49,3 @@ fn failed_apply_is_not_announced_and_preserves_error() {
     );
     assert_eq!(outcome.into_announcement(), None);
 }
-
-/// With no `AppState` nothing could have been applied, so nothing may be
-/// announced.
-#[test]
-fn missing_app_state_is_not_announced() {
-    let outcome = TableStatusOutcome::<&str, String>::NoAppState;
-    assert!(
-        !outcome.should_announce(),
-        "with no AppState nothing applied, so nothing may be announced"
-    );
-    assert_eq!(outcome.into_announcement(), None);
-}

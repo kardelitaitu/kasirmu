@@ -8,8 +8,8 @@
 //! The rule mirrors the CRDT, table-lease, and table-status arms: only a
 //! snapshot this store actually applied (or, for the KDS queue, at least
 //! attempted to ingest) is announced. The discovery arm used to emit
-//! unconditionally whenever a snapshot field was present, so a missing
-//! `AppState`, a failed table apply, a table snapshot that applied zero
+//! unconditionally whenever a snapshot field was present, so a failed
+//! table apply, a table snapshot that applied zero
 //! rows (empty, or every row stale/unstamped), and an empty KDS queue all
 //! announced a change that never landed — a `kds:orders-changed` refetch
 //! of an unchanged board, and a null `tables:status-changed` payload the
@@ -67,8 +67,6 @@ pub(crate) enum DiscoveredTablesOutcome<E> {
     /// The apply was attempted and failed; validation rejects the whole
     /// batch before any write, so nothing was applied.
     ApplyFailed(E),
-    /// No `AppState` was available, so nothing could be applied.
-    NoAppState,
 }
 
 impl<E> DiscoveredTablesOutcome<E> {
