@@ -285,6 +285,72 @@ pub fn sale_journal(
     Ok(journal)
 }
 
+/// Build a balanced refund journal from explicit tender-to-account mappings.
+///
+/// The configured returns account receives one debit and each tender account
+/// receives a credit. The tender amounts must equal the refund total; no account
+/// identifier is inferred from a payment method.
+pub fn refund_journal(
+    tenant_id: &str,
+    refund_id: &str,
+    sale_id: &str,
+    currency: &str,
+    refund_total_minor: i64,
+    tenders: &[SaleTender],
+    returns_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+) -> Result<Journal, LedgerError> {
+    let mut tendered_minor = 0_i64;
+    let mut credit_lines = Vec::with_capacity(tenders.len());
+    for (index, tender) in tenders.iter().enumerate() {
+        let method = tender.method.trim().to_ascii_lowercase();
+        if method.is_empty() {
+            return Err(LedgerError::EmptyTenderMethod { index });
+        }
+        if tender.amount_minor <= 0 {
+            return Err(LedgerError::NonPositiveTender { index });
+        }
+        tendered_minor = tendered_minor
+            .checked_add(tender.amount_minor)
+            .ok_or(LedgerError::AmountOverflow { index })?;
+        let account_id = tender_accounts
+            .get(&method)
+            .filter(|account_id| !account_id.trim().is_empty())
+            .ok_or(LedgerError::MissingTenderAccount { method })?;
+        credit_lines.push(JournalLine {
+            account_id: account_id.clone(),
+            currency: currency.to_owned(),
+            amount_minor: tender.amount_minor,
+            direction: EntryDirection::Credit,
+        });
+    }
+    if refund_total_minor <= 0 || tendered_minor != refund_total_minor {
+        return Err(LedgerError::SaleTotalMismatch {
+            expected: refund_total_minor,
+            tendered: tendered_minor,
+        });
+    }
+
+    let mut lines = Vec::with_capacity(credit_lines.len() + 1);
+    lines.push(JournalLine {
+        account_id: returns_account_id.to_owned(),
+        currency: currency.to_owned(),
+        amount_minor: refund_total_minor,
+        direction: EntryDirection::Debit,
+    });
+    lines.extend(credit_lines);
+    let journal = Journal {
+        id: format!("refund:{refund_id}"),
+        tenant_id: tenant_id.to_owned(),
+        source_type: "refund".into(),
+        source_id: refund_id.to_owned(),
+        description: format!("Refund {refund_id} for sale {sale_id}"),
+        lines,
+    };
+    journal.validate()?;
+    Ok(journal)
+}
+
 impl Journal {
     /// Build a balanced journal that reverses every line in this journal.
     ///

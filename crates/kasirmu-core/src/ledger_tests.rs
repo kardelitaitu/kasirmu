@@ -240,6 +240,77 @@ fn journal_amount_totals_reject_integer_overflow() {
 }
 
 #[test]
+fn refund_journal_credits_explicit_tenders_and_debits_returns() {
+    let tenders = vec![
+        SaleTender {
+            method: " CASH ".into(),
+            amount_minor: 600,
+        },
+        SaleTender {
+            method: "card".into(),
+            amount_minor: 400,
+        },
+    ];
+    let accounts = std::collections::BTreeMap::from([
+        ("cash".into(), "cash-account".into()),
+        ("card".into(), "card-account".into()),
+    ]);
+    let journal = refund_journal(
+        "tenant-1",
+        "refund-1",
+        "sale-1",
+        "IDR",
+        1_000,
+        &tenders,
+        "sales-returns",
+        &accounts,
+    )
+    .unwrap();
+    assert_eq!(journal.id, "refund:refund-1");
+    assert_eq!(journal.source_type, "refund");
+    assert_eq!(journal.source_id, "refund-1");
+    assert_eq!(journal.lines[0].account_id, "sales-returns");
+    assert_eq!(journal.lines[0].direction, EntryDirection::Debit);
+    assert_eq!(journal.lines[0].amount_minor, 1_000);
+    assert_eq!(journal.lines[1].account_id, "cash-account");
+    assert_eq!(journal.lines[1].direction, EntryDirection::Credit);
+    assert_eq!(journal.lines[1].amount_minor, 600);
+    assert_eq!(journal.lines[2].account_id, "card-account");
+    assert_eq!(journal.lines[2].direction, EntryDirection::Credit);
+    assert_eq!(journal.lines[2].amount_minor, 400);
+    assert_eq!(journal.validate(), Ok(()));
+}
+
+#[test]
+fn refund_journal_rejects_missing_mapping_and_total_mismatch() {
+    let tenders = vec![SaleTender {
+        method: "cash".into(),
+        amount_minor: 1_000,
+    }];
+    let empty = std::collections::BTreeMap::new();
+    assert_eq!(
+        refund_journal(
+            "tenant-1", "refund-1", "sale-1", "IDR", 1_000, &tenders, "returns", &empty
+        )
+        .unwrap_err(),
+        LedgerError::MissingTenderAccount {
+            method: "cash".into()
+        }
+    );
+    let accounts = std::collections::BTreeMap::from([("cash".into(), "cash-account".into())]);
+    assert_eq!(
+        refund_journal(
+            "tenant-1", "refund-1", "sale-1", "IDR", 999, &tenders, "returns", &accounts
+        )
+        .unwrap_err(),
+        LedgerError::SaleTotalMismatch {
+            expected: 999,
+            tendered: 1_000
+        }
+    );
+}
+
+#[test]
 fn reversal_inverts_directions_and_remains_balanced() {
     let original = journal(vec![
         line("cash", EntryDirection::Debit, 10_000),
