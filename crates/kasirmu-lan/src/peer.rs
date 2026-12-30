@@ -799,6 +799,12 @@ pub(crate) async fn handle_peer_with_auth(
     if matches!(replay_key, ReplayKey::Device(_)) {
         claim_keys.push(replay_key.clone());
     }
+    // Newest session owns buffering for these keys for as long as it
+    // lives: if this identity still has a zombie session in phase 3,
+    // its failed live writes must not park copies of events this
+    // session receives live (duplicate replay next reconnect). Held
+    // until the connection ends; dropping it releases the claim.
+    let session = offline_buffer.claim_session(&claim_keys);
     let merged = offline_buffer.drain_merged(&claim_keys).await;
     if let ReplayKey::Device(device_id) = &replay_key {
         let device_count = merged
@@ -856,7 +862,9 @@ pub(crate) async fn handle_peer_with_auth(
             );
             // Re-buffer the failed line plus every still-queued one,
             // each under the key it was drained from (caps enforced by
-            // `push`).
+            // `push`). Deliberately not session-gated: this session
+            // drained these lines exclusively, so a newer session
+            // never saw them and dropping them would lose events.
             let mut undelivered: VecDeque<(ReplayKey, String)> =
                 std::iter::once((key, event)).collect();
             undelivered.append(&mut pending);
@@ -905,7 +913,7 @@ pub(crate) async fn handle_peer_with_auth(
                                         error = %e,
                                         "LAN peer disconnected, event buffered"
                                     );
-                                    offline_buffer.push(&replay_key, &peer_addr, msg).await;
+                                    session.buffer_live(&replay_key, &peer_addr, msg).await;
                                     return;
                                 }
                                 Err(_) => {
@@ -914,7 +922,7 @@ pub(crate) async fn handle_peer_with_auth(
                                         timeout_secs = PEER_SEND_TIMEOUT.as_secs(),
                                         "LAN peer stopped reading — disconnecting so it reconnects"
                                     );
-                                    offline_buffer.push(&replay_key, &peer_addr, msg).await;
+                                    session.buffer_live(&replay_key, &peer_addr, msg).await;
                                     return;
                                 }
                             }
@@ -1031,7 +1039,7 @@ pub(crate) async fn handle_peer_with_auth(
                                     error = %e,
                                     "LAN peer disconnected, event buffered"
                                 );
-                                offline_buffer.push(&replay_key, &peer_addr, msg).await;
+                                session.buffer_live(&replay_key, &peer_addr, msg).await;
                                 return;
                             }
                         }

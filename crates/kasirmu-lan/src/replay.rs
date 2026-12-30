@@ -14,6 +14,21 @@
 //! touched here — the buffer stores already-serialised JSON lines
 //! verbatim for byte-identical replay.
 //!
+//! # Session ownership
+//!
+//! A reconnecting device can briefly hold two live sessions (the
+//! fresh socket plus a zombie the server has not noticed dying).
+//! Both sit in the broadcast loop, so an event the fresh session
+//! receives live would be buffered a second time by the zombie when
+//! its write finally fails, and replayed as a duplicate on the next
+//! reconnect. [`OfflineReplayBuffer::claim_session`] therefore makes
+//! the newest session the buffering owner of its claim keys (its
+//! address queue plus its device queue): a superseded session's
+//! failed live write is dropped, never parked. Re-buffering lines a
+//! session exclusively drained for replay is not gated — the newer
+//! session never saw those, so dropping them would lose events
+//! instead of deduplicating them.
+//!
 //! # Eviction order
 //!
 //! The total cap evicts strictly by **insertion order**, which is exactly
@@ -192,12 +207,118 @@ impl BufferInner {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OfflineReplayBuffer {
     inner: Arc<Mutex<BufferInner>>,
+    /// Live-session ownership per replay key (see module docs). A
+    /// plain std mutex: claim/release are synchronous, and release
+    /// happens in `Drop`, which cannot await the async buffer lock.
+    sessions: Arc<std::sync::Mutex<SessionRegistry>>,
+}
+
+/// Which live session currently owns buffering for each replay key.
+/// Per key a stack of session generations, newest last: claiming
+/// pushes, dropping a session removes its generation wherever it
+/// sits, so when the newest session ends an older still-live
+/// session owns buffering again instead of nobody doing so.
+#[derive(Debug, Default)]
+struct SessionRegistry {
+    next_generation: u64,
+    owners: HashMap<ReplayKey, Vec<u64>>,
+}
+
+/// One live peer session's claim on its replay keys, held for the
+/// whole connection. Dropping it releases the claim (see
+/// [`SessionRegistry`]).
+#[derive(Debug)]
+pub(crate) struct ReplaySession {
+    buffer: OfflineReplayBuffer,
+    claims: Vec<(ReplayKey, u64)>,
+}
+
+impl ReplaySession {
+    /// Whether this session is still the newest claimant of `key`
+    /// and may therefore buffer a failed live write under it. A key
+    /// this session never claimed is never bufferable by it.
+    pub(crate) fn allows(&self, key: &ReplayKey) -> bool {
+        let Some((_, generation)) = self.claims.iter().find(|(claimed, _)| claimed == key) else {
+            return false;
+        };
+        let registry = self
+            .buffer
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        registry.owners.get(key).and_then(|stack| stack.last()) == Some(generation)
+    }
+
+    /// Buffer one undelivered live event under `key`, unless a newer
+    /// session of the same identity has superseded this one — that
+    /// session received the same broadcast and either delivered it
+    /// or buffers its own copy, so parking this copy too would
+    /// replay a duplicate on the next reconnect.
+    pub(crate) async fn buffer_live(&self, key: &ReplayKey, peer_addr: &str, line: String) {
+        if self.allows(key) {
+            self.buffer.push(key, peer_addr, line).await;
+        } else {
+            tracing::debug!(
+                key = %key.label(),
+                peer = %peer_addr,
+                "superseded LAN session dropped its copy of a live event instead of double-buffering it"
+            );
+        }
+    }
+}
+
+impl Drop for ReplaySession {
+    fn drop(&mut self) {
+        let mut registry = self
+            .buffer
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (key, generation) in &self.claims {
+            if let Some(stack) = registry.owners.get_mut(key) {
+                stack.retain(|claimed| claimed != generation);
+                if stack.is_empty() {
+                    registry.owners.remove(key);
+                }
+            }
+        }
+    }
 }
 
 impl OfflineReplayBuffer {
     /// An empty buffer.
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Claim buffering ownership of `keys` for a new live session,
+    /// superseding any older session that claimed the same keys
+    /// (see the module docs on session ownership). The returned
+    /// claim must be held for the whole connection; dropping it
+    /// releases the keys back to the next-newest live claimant.
+    pub(crate) fn claim_session(&self, keys: &[ReplayKey]) -> ReplaySession {
+        let mut registry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut claims: Vec<(ReplayKey, u64)> = Vec::with_capacity(keys.len());
+        for key in keys {
+            if claims.iter().any(|(claimed, _)| claimed == key) {
+                continue;
+            }
+            registry.next_generation += 1;
+            let generation = registry.next_generation;
+            registry
+                .owners
+                .entry(key.clone())
+                .or_default()
+                .push(generation);
+            claims.push((key.clone(), generation));
+        }
+        ReplaySession {
+            buffer: self.clone(),
+            claims,
+        }
     }
 
     /// Buffer one undelivered JSON line under `key`, recording

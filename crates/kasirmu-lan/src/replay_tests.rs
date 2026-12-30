@@ -713,3 +713,56 @@ async fn drain_merged_interleaves_queues_in_insertion_order() {
     );
     buffer.assert_invariants().await;
 }
+
+/// Session ownership: the newest session claiming a key owns
+/// buffering for it, so a superseded zombie cannot double-buffer a
+/// live event the fresh session received. A device session claims
+/// its address queue too, superseding an older address-only session
+/// at that address (the addr+device double-buffer twin). Dropping
+/// the newest claim restores the older still-live session instead
+/// of leaving the identity with no buffering owner.
+#[tokio::test]
+async fn session_claim_supersedes_older_and_release_restores_it() {
+    let buffer = OfflineReplayBuffer::new();
+    let zombie = buffer.claim_session(&[addr("10.0.0.5:41000"), dev("term-1")]);
+    assert!(zombie.allows(&dev("term-1")));
+    assert!(
+        !zombie.allows(&dev("other")),
+        "a session may only buffer under keys it claimed"
+    );
+
+    // Fresh reconnect of the same device from a new address.
+    let fresh = buffer.claim_session(&[addr("10.0.0.5:42000"), dev("term-1")]);
+    assert!(
+        !zombie.allows(&dev("term-1")),
+        "the newest device session owns buffering"
+    );
+    assert!(fresh.allows(&dev("term-1")));
+
+    // The zombie's failed live write is dropped, not parked; the
+    // fresh session's own copy is the only one buffered.
+    zombie
+        .buffer_live(&dev("term-1"), "10.0.0.5:41000", "dup".into())
+        .await;
+    assert_eq!(buffer.event_count().await, 0);
+    fresh
+        .buffer_live(&dev("term-1"), "10.0.0.5:42000", "kept".into())
+        .await;
+    assert_eq!(
+        buffer.drain(&dev("term-1")).await.events,
+        vec!["kept".to_string()]
+    );
+
+    // Fresh session ends while the zombie task still lives: the
+    // zombie owns buffering again rather than nobody doing so.
+    drop(fresh);
+    assert!(zombie.allows(&dev("term-1")));
+
+    // Addr+device twin: an address-only session is superseded when
+    // a device session claims that same address queue.
+    let addr_only = buffer.claim_session(&[addr("10.0.0.5:43000")]);
+    let device = buffer.claim_session(&[addr("10.0.0.5:43000"), dev("term-2")]);
+    assert!(!addr_only.allows(&addr("10.0.0.5:43000")));
+    assert!(device.allows(&addr("10.0.0.5:43000")));
+    assert!(device.allows(&dev("term-2")));
+}
