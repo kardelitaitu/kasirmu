@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 19745,
+   "lines": 19778,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16842,7 +16842,8 @@
     "Round 414 — 2026-12-30 · the memo expiry tick leaves its loop",
     "Round 415 — 2026-12-30 · a pair at 90.39 %, and the probe race quantified",
     "Round 416 — 2026-12-30 · the last two timer bodies leave their loops",
-    "Round 417 — 2026-12-30 · a clean pair: identical covered, identical denominators"
+    "Round 417 — 2026-12-30 · a clean pair: identical covered, identical denominators",
+    "Round 418 — 2026-12-30 · a zero-delta pair, and how a pair can lie"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1"
   },

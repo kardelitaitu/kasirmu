@@ -19742,3 +19742,36 @@ genuinely file statements: `AppState::new` (517-526 and its twenty field initial
 `app_setup::configure`, `app_builder::run`, and the enabled-LAN boot path. Every one needs the
 concrete `AppHandle<Wry>` — seam 3 — while the rest of the dark count is decorators, signatures and
 `tracing!` continuations that no test can ever move.
+
+## Round 418 — 2026-12-30 · a zero-delta pair, and how a pair can lie
+
+**What was tried.** A mock-runtime test for `setup_lan::configure` (the function went generic over
+`tauri::Runtime` in round 142, so `tauri::test::mock_builder()` can reach it). The intent was the PSK
+classification block and the KDS discovery payload — 63 statement-level dark lines in that file. The
+test compiled and passed on the first run.
+
+**What the pair said: nothing.** Measured with the same filter on both sides:
+
+| run | covered / total | % |
+|---|---|---|
+| with the new test | 874 / 966 | 90.5 |
+| after `git checkout` of the test file | 874 / 966 | 90.5 |
+
+Identical, to the line. **A zero-delta pair after adding a test that demonstrably runs is not a
+measurement of zero gain — it is a measurement that cannot be trusted.** Cargo can reuse the previous
+test binary when the only change is in a test file it considers unchanged by its fingerprints, and
+then the "before" run is secretly the after run. Round 145 hit exactly this from the other direction
+(a `git checkout` defeated by the index lock, so the "before" measured the after tree); the lesson is
+the same and it needs to be structural:
+
+> **A before/after pair must be validated by something other than the number you want to trust.**
+> The cheapest witness is the test count in the run's own output (1095 with the test, 1094 without).
+> If the counts do not differ, the pair is one run measured twice.
+
+**What was done.** The test was reverted unshipped rather than committed on an unproven claim, and the
+63 dark statement lines in `setup_lan.rs` stay on the board without a story attached to them. The
+specific arms that would need driving are named from the report rather than guessed: the PSK
+classification arms (51-58), the KDS discovery serialisation fallback (112-117), the lease provider
+(127-132), the enrolment spawn (154-160) and the uplink handler wiring (172-187).
+
+**No commit beyond this note** — a round that only measured badly should say so and cost nothing.
