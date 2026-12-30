@@ -195,6 +195,23 @@ fn verify_stripe_signature_malformed_header() {
     assert!(!verify_stripe_signature(b"{}", "", secret));
 }
 
+#[test]
+fn verify_stripe_signature_extreme_timestamps_refuse_without_panicking() {
+    // The `t=` value is attacker-controlled and parsed before the HMAC
+    // check, so an extreme timestamp must be an ordinary freshness
+    // refusal (401), never an arithmetic panic in the handler. The
+    // workspace release profile sets overflow-checks = true, so
+    // `(now - i64::MIN).abs()` panicked instead of refusing.
+    let secret = "whsec_test";
+    for ts in [i64::MIN, i64::MIN + 1, i64::MAX] {
+        let header = format!("t={ts},v1=00");
+        assert!(
+            !verify_stripe_signature(b"{}", &header, secret),
+            "extreme timestamp {ts} must refuse, not panic or verify"
+        );
+    }
+}
+
 // ── Square signature verification ─────────────────────────────
 
 #[test]
