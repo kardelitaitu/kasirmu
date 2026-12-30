@@ -70,7 +70,13 @@
 //!   trailing garbage appended, or truncated by one byte, must
 //!   demote to `RawJson` (and a KDS line's scope must fail open) —
 //!   a parser that started accepting a prefix of a frame would
-//!   otherwise pass every whole-line check;
+//!   otherwise pass every whole-line check; the same metamorphic
+//!   refusal holds for an accepted discover line (trailing
+//!   garbage, a second object, one-byte truncation, or a BOM
+//!   prefix must refuse — the `Value` verdict oracle abstains on
+//!   lines `Value` itself cannot parse, so without this a
+//!   prefix-accepting discover parser would pass), and a BOM
+//!   prefix must demote a typed wire line and fail its scope open;
 //! - duplicate and escaped key spellings are adjudicated, not
 //!   skipped: a repeated known top-level key (plain or `\uXXXX`
 //!   escaped) must refuse a discover line, demote a typed line to
@@ -774,15 +780,18 @@ fn check_nested_fidelity(
 }
 
 /// Metamorphic demotion of a typed event's own serialisation:
-/// trailing garbage (a second frame glued on, a stray byte) and
-/// one-byte truncation must both demote to `RawJson`, never parse
-/// as a typed prefix. For KDS the station scope must fail open on
-/// the mutated line instead of scoping delivery by a partial read.
+/// trailing garbage (a second frame glued on, a stray byte),
+/// one-byte truncation, and a BOM prefix (which `str::trim` does
+/// not strip, unlike Unicode whitespace) must all demote to
+/// `RawJson`, never parse as a typed prefix. For KDS the station
+/// scope must fail open on the mutated line instead of scoping
+/// delivery by a partial read.
 #[cfg(feature = "kasirmu-lan-fuzz")]
 fn check_wire_mutations(wire: &str, is_kds: bool) {
     for mutated in [
         format!("{wire} {{}}"),
         format!("{wire}x"),
+        format!("\u{feff}{wire}"),
         wire[..wire.len() - 1].to_owned(),
     ] {
         assert!(
@@ -799,6 +808,29 @@ fn check_wire_mutations(wire: &str, is_kds: bool) {
     }
 }
 
+/// Metamorphic refusal of an accepted discover line, mirroring
+/// `check_wire_mutations`: trailing garbage, a second object,
+/// one-byte truncation, and a BOM prefix must all refuse. The
+/// verdict oracle cannot adjudicate these lines itself (a
+/// `serde_json::Value` parse fails on them, so it abstains), so
+/// without this check a discover parser that started accepting a
+/// prefix of a frame — gluing a second frame's subscription onto
+/// the first — would pass every whole-line check.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn check_discover_mutations(trimmed: &str) {
+    for mutated in [
+        format!("{trimmed} {{}}"),
+        format!("{trimmed}x"),
+        format!("\u{feff}{trimmed}"),
+        trimmed[..trimmed.len() - 1].to_owned(),
+    ] {
+        assert!(
+            fuzz_parse_discover_msg(&mutated).is_none(),
+            "mutated discover line must refuse: {mutated:?}"
+        );
+    }
+}
+
 #[cfg(feature = "kasirmu-lan-fuzz")]
 fn check_discover(line: &str, scope: Option<&Vec<String>>) {
     let parsed = fuzz_parse_discover_msg(line);
@@ -812,6 +844,7 @@ fn check_discover(line: &str, scope: Option<&Vec<String>>) {
     let Some((want_queue, want_tables, subscription)) = parsed else {
         return;
     };
+    check_discover_mutations(line.trim());
 
     // Bounds/strictness invariants hold even when the independent
     // Value reading below is unavailable (e.g. an unknown field
