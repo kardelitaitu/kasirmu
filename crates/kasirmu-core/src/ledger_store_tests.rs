@@ -513,6 +513,33 @@ fn cash_flow_scopes_accounts_and_period_and_sums_direct_movements() {
 }
 
 #[test]
+fn cash_flow_rejects_total_overflow() {
+    let conn = connection();
+    for (id, source_id) in [("cash-max-1", "cash-max-1"), ("cash-max-2", "cash-max-2")] {
+        let mut entry = journal(id, source_id);
+        entry.lines[0].amount_minor = i64::MAX;
+        entry.lines[1].amount_minor = i64::MAX;
+        post_journal(&conn, &entry).unwrap();
+    }
+
+    let cash_accounts = vec!["cash".to_owned()];
+    let error = cash_flow(
+        &conn,
+        "tenant-1",
+        "IDR",
+        &cash_accounts,
+        "",
+        "9999-12-31T00:00:00Z",
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::ReportOverflow { report, field }
+            if report == "cash_flow" && field == "total_net_change_minor"
+    ));
+}
+
+#[test]
 fn account_statement_scopes_period_and_tracks_normal_balance() {
     let conn = connection();
     let opening = journal("opening-journal", "opening-1");

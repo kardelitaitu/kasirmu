@@ -798,14 +798,26 @@ pub fn cash_flow(
             net_change_minor: 0,
             currency: row_currency,
         });
-        item.net_change_minor = item.net_change_minor.saturating_add(change);
+        item.net_change_minor =
+            item.net_change_minor
+                .checked_add(change)
+                .ok_or(LedgerStoreError::ReportOverflow {
+                    report: "cash_flow",
+                    field: "row_net_change_minor",
+                })?;
     }
     if let Some(item) = current {
         rows.push(item);
     }
-    let total_net_change_minor = rows.iter().fold(0_i64, |total, row| {
-        total.saturating_add(row.net_change_minor)
-    });
+    let mut total_net_change_minor = 0_i64;
+    for row in &rows {
+        total_net_change_minor = total_net_change_minor
+            .checked_add(row.net_change_minor)
+            .ok_or(LedgerStoreError::ReportOverflow {
+                report: "cash_flow",
+                field: "total_net_change_minor",
+            })?;
+    }
     Ok(CashFlowStatement {
         rows,
         total_net_change_minor,
