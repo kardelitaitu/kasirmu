@@ -55,6 +55,8 @@ opts in may oversell; a location that does not must be refused.
 >    The real Layer 2 is a **conditional trigger pair** on `stock_summary`.
 >    Describing the floor as defended unconditionally was a false assurance.
 
+**Current aggregate behaviour (2026-12-31).** The legacy `inventory` aggregate write floors at zero — `MAX(COALESCE((SELECT SUM(ss.qty) FROM stock_summary ss WHERE ss.item_id = ?1), ?3), 0)` (`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:425-436`), the same floor the ledger rebuild applies — because `inventory.qty` carries an unconditional `CHECK (qty >= 0)`. An opted-in location oversold below the strict locations' holdings therefore cannot make the cross-location SUM negative, leave the aggregate stale, or refuse a later adjustment at a strict location with a CHECK failure; the per-location `stock_summary` row and the ledger keep the true negative, only this derived aggregate floors. Pinned by `negative_opt_in_location_does_not_block_strict_location_adjustments` (`crates/kasirmu-core/src/db/products_stock_adjust_tests.rs:1449`).
+
 Where it is enforced — **two independent layers**, and the second is
 **conditional on the location binding**, which is the same conditionality as the
 invariant itself:

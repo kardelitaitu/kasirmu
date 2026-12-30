@@ -34,7 +34,7 @@
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 217,
+   "lines": 219,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -44,7 +44,7 @@
     "5. Minted identities are never trimmed into another identity",
     "What this document is not"
    ],
-   "keywords": "adjust booked bound cart claim claimed closed core crates cumulative currency every exists fails foundation guard header inventory kasirmu lines lokasi money negative opname penjualan platform products produk qty retur sinkronisasi split src still stok summary tests unit value",
+   "keywords": "adjust booked bound cannot cart claim claimed closed core crates cumulative currency every exists fails foundation header inventory kasirmu lines lokasi money negative opname penjualan platform products produk qty retur sinkronisasi split src still stok summary tests unit value",
    "audited": "2026-10-19"
   },
   {
