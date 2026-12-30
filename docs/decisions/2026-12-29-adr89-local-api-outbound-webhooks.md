@@ -800,7 +800,9 @@ implementation, from a writer census of the tree at `15afdb46a`:
   at one event per entity per poll window. Advancing `occurred_at` is
   latest-state semantics: it can make the event deliverable to a just-created
   endpoint and reclassifies against disabled intervals. Post-fan-out bodies
-  are never rewritten.
+  are never rewritten. One exception, added 2026-12-30: a coalesced
+  product.updated unions changed_fields across captures instead of
+  latest-wins for that field (see the product.updated bullet).
 - **`stock.changed`**: absolute `qty` per product+location (entity
   `product_id:location_id`), with `sku`, `delta`, `reason`. Capture inside
   the canonical stock writer and its legacy arms, origin-gated: sync
@@ -821,15 +823,30 @@ implementation, from a writer census of the tree at `15afdb46a`:
   events with disjoint `changed_fields`; receivers must not dedupe by
   version. Tax-rate-only changes are uncaptured in v1.1 (residual).
   Category-unlink bulk and variants are suppressed/out of scope; image
-  Superseding note (2026-12-30, `bb12b3416` + `022845ab7`): tax-rate
-  assignment changes capture `product.updated` with
-  `changed_fields:["tax_rate_ids"]` on real set change, closing the
-  residual above; pre-fan-out coalescing unions `changed_fields`
-  (first-seen order, deduped) instead of latest-body-wins for that
-  field, so one UI save normally yields one event naming every
-  touched field.
   assignment captures `changed_fields:["image_hash"]` on real change.
   Import/snapshot/sync suppressed by seat; legacy sync create/delete reroute
   to suppressed arms.
+  Superseding note (2026-12-30, residuals closed): tax-rate assignment
+  changes capture `product.updated` with
+  `changed_fields:["tax_rate_ids"]` on a real set change (reordering or
+  duplicating the same ids captures nothing; the create door rides the
+  same seat, so an opening assignment announces like opening stock),
+  closing the tax residual (`022845ab7`). Pre-fan-out coalescing unions
+  `changed_fields` (first-seen order, deduped) instead of
+  latest-body-wins for that field, so one UI save normally yields one
+  event naming every touched field; two events still occur when
+  fan-out lands between the save's transactions, and receivers must
+  still not dedupe by version (`bb12b3416`). Category-unlink bulk
+  captures `changed_fields:["category_id"]` per unlinked product and
+  variant create/update/delete capture `changed_fields:["variants"]`
+  on the stored parent (a same-value variant update is an empty diff
+  and captures nothing), closing the suppression residual
+  (`acd023e5c`); a product capture-seat census pins every direct and
+  field seat by file and count, with suppressed writers exactly the
+  files absent from its table. The dead `modules/inventory` stock
+  handler — never registered, writing `inventory`/`stock_summary`
+  directly around the canonical stock writer and its capture — was
+  removed rather than rerouted, and the census now fails if any
+  module writes stock outside the canonical writer (`c8cc4b736`).
 - **Downgrade**: an older binary reading an endpoint subscribed to v1.1
   types fails closed (`CorruptRow`) per existing registry validation.
