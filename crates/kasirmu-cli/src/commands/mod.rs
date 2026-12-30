@@ -708,7 +708,7 @@ pub fn run() -> std::result::Result<(), CliError> {
             settings::run_settings(&kasirmu_core::db::Store::new(&conn), args)
         }
         Command::Audit(args) => audit::run_audit(&kasirmu_core::db::Store::new(&conn), args),
-        Command::Restore { input } => run_restore(conn, &input),
+        Command::Restore { input } => run_restore(conn, &input).map(|_| ()),
         Command::Export {
             output,
             types,

@@ -102,6 +102,17 @@ fn store_db_filename_rejects_non_matches() {
         "missing store- prefix"
     );
     assert!(!is_store_db_filename("store-abc.db"), "wrong extension");
+    // The prefix must anchor at the start: a foreign file that merely
+    // contains the marker would otherwise be migrated and seeded by the
+    // per-store loop (mutation survivor: starts_with -> contains).
+    assert!(
+        !is_store_db_filename("xstore-abc.sqlite"),
+        "prefix not anchored"
+    );
+    assert!(
+        !is_store_db_filename("my-store-abc.sqlite"),
+        "prefix not anchored"
+    );
     assert!(!is_store_db_filename(""), "empty name");
 }
 

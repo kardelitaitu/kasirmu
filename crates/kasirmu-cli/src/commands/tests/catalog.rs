@@ -683,7 +683,12 @@ fn restore_migrates_an_unmigrated_candidate_forward() {
     }
 
     let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
-    super::run_restore(conn, backup_path.to_str().unwrap()).unwrap();
+    let migrated = super::run_restore(conn, backup_path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        migrated,
+        kasirmu_core::migrations::ALL.len() as i64,
+        "restore must report every migration it applied to the candidate"
+    );
 
     let check = Connection::open(&db_path).unwrap();
     let applied: i64 = check

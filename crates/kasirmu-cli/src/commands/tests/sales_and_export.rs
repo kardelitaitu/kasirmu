@@ -582,6 +582,48 @@ fn init_db_refuses_to_reseed_an_already_initialised_store() {
     );
 }
 
+/// Mutation survivor: the already-initialised guard is an OR — either
+/// marker alone (a store name with no setup flag, or the setup flag with
+/// no store name) must refuse, or re-running init-db would reset the
+/// live name/currency to My Store/USD. The reseed test above sets both
+/// markers (a completed first run), so an AND mutant passed it.
+#[test]
+fn init_db_refuses_when_either_initialised_marker_is_set_alone() {
+    for marker in ["store-name", "setup-complete"] {
+        let mut conn = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+        if marker == "store-name" {
+            kasirmu_core::Settings::set_store_name(&conn, "Warung Sedap").unwrap();
+        } else {
+            kasirmu_core::Settings::set(
+                &conn,
+                kasirmu_core::settings::keys::SETUP_COMPLETE,
+                "true",
+            )
+            .unwrap();
+        }
+        let args = InitDbArgs {
+            preset: "simple-retail".into(),
+        };
+        run_init_db(&mut conn, &args)
+            .expect_err("init-db must refuse when either marker is set alone");
+        assert_eq!(
+            kasirmu_core::Settings::get_default_currency(&conn)
+                .unwrap()
+                .as_deref(),
+            Some("IDR"),
+            "{marker}: a refused init-db must not re-denominate the store"
+        );
+        if marker == "setup-complete" {
+            assert_eq!(
+                kasirmu_core::Settings::get_store_name(&conn).unwrap(),
+                None,
+                "a refused init-db must not seed the default store name"
+            );
+        }
+    }
+}
+
 /// CLI-INITDB-RESEEDS-DATA-STORE-01: the "already initialised" guard only
 /// looked at `setup_complete` and `store.name` — the two markers init-db
 /// itself sets. A store carrying business data but neither marker (measured:
