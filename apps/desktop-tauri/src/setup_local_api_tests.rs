@@ -285,3 +285,23 @@ fn lan_boot_error_is_surfaced_when_lan_should_have_started() {
         Some("cache".to_string())
     );
 }
+
+#[test]
+fn a_relative_cache_dir_is_refused_before_any_serving() {
+    // resolve_local_api_image_dir already had an Ok(absolute) case and an
+    // Err(_) case; the refusal that actually protects the checkout — a
+    // cache dir that resolved to a RELATIVE path — was never driven.
+    let err = resolve_local_api_image_dir(Ok::<std::path::PathBuf, std::io::Error>(
+        std::path::PathBuf::from("relative/cache"),
+    ))
+    .expect_err("a relative cache dir must be refused");
+    assert!(
+        err.contains("is not absolute"),
+        "the refusal must name the absolute-path rule, got: {err}"
+    );
+    let ok = resolve_local_api_image_dir(Ok::<std::path::PathBuf, std::io::Error>(
+        std::path::PathBuf::from("/tmp/kasirmu-cache"),
+    ))
+    .expect("an absolute cache dir is accepted");
+    assert_eq!(ok, std::path::PathBuf::from("/tmp/kasirmu-cache/images"));
+}
