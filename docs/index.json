@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 19669,
+   "lines": 19691,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16839,7 +16839,8 @@
     "Round 411 — 2026-12-30 · the audit chain verification tick leaves its loop",
     "Round 412 — 2026-12-30 · a pair at 90.35 %, and a flake named rather than retried away",
     "Round 413 — 2026-12-30 · the flake narrowed to load, and the chain tick's own arms closed",
-    "Round 414 — 2026-12-30 · the memo expiry tick leaves its loop"
+    "Round 414 — 2026-12-30 · the memo expiry tick leaves its loop",
+    "Round 415 — 2026-12-30 · a pair at 90.39 %, and the probe race quantified"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1"
   },

@@ -19666,3 +19666,25 @@ difference was which `tracing!` fired.
 
 **Measured** (same filtered command, `setup_daemons::`): 258/306 = 84.3 % → **276/321 = 86.0 %**
 (+18 covered; denominator +15 from the tick and its outcome enum).
+
+## Round 415 — 2026-12-30 · a pair at 90.39 %, and the probe race quantified
+
+Rounds 413-414 added 26 covered lines to the crate; this round re-measured and moved the floor.
+
+**The pair:**
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10896 / 12055 | 90.39 | 87 | 1091 passed / 1 skipped |
+| B | 10903 / 12055 | 90.44 | 87 | 1091 passed / 1 skipped |
+
+**Both sweeps green**, and the denominators identical — but covered now differs by **seven** lines
+across two files: `setup_cloud.rs` (38 vs 41) and `setup_daemons.rs` (260 vs 264). Both are spawned
+work (the attestation coroutine and the daemon ticks) that had not finished when the sweep ended. The
+earlier rounds saw this race as one or two lines; the extractions moved more logic into spawned tasks,
+so the spread grew. That is worth stating plainly: **the metric on any single run is a floor, not a
+point**, and the protocol's insistence on identical denominators is what keeps the pair honest.
+
+**Ratchet**: `kasirmu-app` 88.3 → **88.4** (block `_ratchet_app_2026_12_30k`). The measurement moved
+0.05-0.1 points, so the floor follows by one tenth; a floor that chased the top of the noise band
+would be a floor that breaks on the next sweep.
