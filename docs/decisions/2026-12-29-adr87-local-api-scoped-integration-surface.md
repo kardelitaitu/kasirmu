@@ -59,8 +59,15 @@ extensions checked both directions against `READ_KEY_MAP` /
 `e1bafb3b8` — EXTENDING scoped-integration truth and worked curl/Python
 recipes for the four integration presets; wiki Local-API pages updated
 locally, unpublished). Cloud-only operations merged by the cloud server
-(sync, webhooks, docs, payment) do not yet carry the auth extensions;
-`annotate_auth` is exported for that census. Final verification landed 2026-12-29 (bf707be82): a committed end-to-end test drives a real loopback mount with real global/store SQLite files through key creation, sales/refunds/stock/daily reads, scoped writes without the admin key, refusal taxonomy, revocation, rotation, wrong-store and cloud-mount refusals; the EXTENDING accounting recipe ran verbatim against the same mount shape. Phase 1+2 verdict: good with residuals — cloud-only operations still lack auth extensions, D9 Stage B/C and the OZ_TERMINAL_READ_TIER escape hatch remain release-train work, tier gating is undecided, and the wiki pages are unpublished until this branch merges. Not yet landed: Phase 3 (LAN exposure, webhooks).
+(sync, webhooks, docs, payment) did not yet carry the auth extensions at
+that point; `annotate_auth` was exported for that census. That residual
+closed 2026-12-30 (`858c4191c`): the cloud server now runs `annotate_auth`
+with `MountSurface::Cloud` over its cloud-only paths before merging them
+(`apps/cloud-server/src/openapi.rs`), and the census in
+`crates/kasirmu-api/src/spec/auth.rs` classifies all 19 cloud-only
+operations — 8 `tenant-bearer`, 3 `provider-signature`, 4 `admin-key`,
+4 `public` — with an unclassified operation panicking by name instead of
+shipping unannotated. Final verification landed 2026-12-29 (bf707be82): a committed end-to-end test drives a real loopback mount with real global/store SQLite files through key creation, sales/refunds/stock/daily reads, scoped writes without the admin key, refusal taxonomy, revocation, rotation, wrong-store and cloud-mount refusals; the EXTENDING accounting recipe ran verbatim against the same mount shape. Phase 1+2 verdict: good with residuals — cloud-only operations still lacked auth extensions at the verdict (closed 2026-12-30, `858c4191c`, above), D9 Stage B/C and the OZ_TERMINAL_READ_TIER escape hatch remain release-train work, tier gating is undecided, and the wiki pages are unpublished until this branch merges. Not yet landed: Phase 3 (LAN exposure, webhooks).
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api lanes own enforcement
 **Related:** ADR-75 (legacy token full access is loopback-only; this record decides its §5
@@ -81,7 +88,7 @@ this decision:
 
 - **Write auth has four tiers, not two.** Public mint; admin-router routes behind
   `require_admin_middleware`; protected routes with an in-handler operator gate
-  (`require_admin_write`, `crates/kasirmu-api/src/routes/tokens.rs:166`) requiring the
+  (`require_admin_write`, `crates/kasirmu-api/src/routes/tokens.rs:203`) requiring the
   `X-Admin-Key` header; and protected JWT-only routes (sales create/status, images, topology)
   with no permission check. On the local mount the admin key **is** the per-install signing
   secret (`crates/kasirmu-local-api/src/lib.rs:664`), so a script that wants to adjust stock
@@ -89,13 +96,13 @@ this decision:
   factor would be decorative; it must replace it on grantable routes.
 - **The read presets match almost no routes.** `dashboard` and `audit` carry
   `reports:view` / `analytics:view` / `audit:view`
-  (`crates/kasirmu-api/src/read_tiers.rs:158-161`), none of which gates a GET route today.
+  (`DASHBOARD_PRESET` / `AUDIT_PRESET`, `crates/kasirmu-api/src/read_tiers.rs:418-426`), none of which gates a GET route today.
   There is no sales list, no refunds list, no stock snapshot, and no daily summary, so an
   accounting integration cannot sync incrementally at all.
 - **Refunds are invisible to sales sync.** Refunds live in a separate table and do not bump
   the sale's `updated_at` or change its status, so a sales-only feed understates refunds.
 - **There is no local-only scope.** The OpenAPI split knows `SCOPE_BOTH` and `SCOPE_CLOUD`
-  (`crates/kasirmu-api/src/spec/mod.rs:27-29`) and nothing else; the same router mounts in
+  (`SCOPE_BOTH` / `SCOPE_CLOUD`, `crates/kasirmu-api/src/spec/mod.rs:42-44`) and nothing else; the same router mounts in
   cloud (Postgres) and local (SQLite). Any endpoint whose query is SQLite-only and
   tenant-unscoped — the existing daily-revenue and payment-breakdown report queries are both —
   cannot be served on the cloud mount without leaking across tenants.

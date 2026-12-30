@@ -9,6 +9,7 @@
 //! explicit `delete_category_with_unlink` API.
 use super::*;
 use crate::Category;
+use crate::db::webhook_capture::capture_product_field_in_tx;
 
 // ── Category CRUD ─────────────────────────────────────────────────────
 
@@ -212,8 +213,19 @@ impl Store<'_> {
     /// unlinked so the UI can show the consequence — replacing the implicit
     /// FK-dependent behavior of [`Store::delete_category`] for the
     /// management screen.
+    ///
+    /// ADR-89 section 9: each unlinked product captures
+    /// `product.updated` with `changed_fields: ["category_id"]`
+    /// inside the same transaction — the bulk unlink is a real
+    /// category change per product, not a suppressed side effect.
+    /// A missing category refuses before any capture.
     pub fn delete_category_with_unlink(&self, id: &str) -> Result<i64, CoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        let unlinked_skus: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT sku FROM products WHERE category_id = ?1")?;
+            stmt.query_map(params![id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let unlinked = tx.execute(
             "UPDATE products SET category_id = NULL WHERE category_id = ?1",
             params![id],
@@ -224,6 +236,9 @@ impl Store<'_> {
                 entity: "category",
                 id: id.to_owned(),
             });
+        }
+        for sku in &unlinked_skus {
+            capture_product_field_in_tx(&tx, sku, "category_id")?;
         }
         tx.commit()?;
         // `try_from` rather than `as i64`: `tx.execute` returns a row count

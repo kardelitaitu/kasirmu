@@ -391,6 +391,15 @@ pub fn parse_notification(
         _ => text.to_string(),
     };
     let scan_texts = keyword_scan_variants(&combined_text);
+    // Refusals additionally scan the exotic-joined reading; the
+    // payment keyword deliberately does not (see
+    // exotic_joined_variant).
+    let exotic_joined = exotic_joined_variant(&combined_text);
+    let refusal_texts: Vec<&str> = scan_texts
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(exotic_joined.as_str()))
+        .collect();
 
     // 1. The package must be an exact known payment app AND the text must
     //    carry an incoming-payment keyword. Either alone is forgeable or
@@ -408,16 +417,16 @@ pub fn parse_notification(
     }
 
     // 2. Reject debits, outward transfers, and OTPs
-    if scan_texts
+    if refusal_texts
         .iter()
         .any(|t| REJECT_KEYWORDS.iter().any(|k| t.contains(k)))
     {
         return None;
     }
-    if scan_texts.iter().any(|t| is_wallet_top_up(t)) {
+    if refusal_texts.iter().any(|t| is_wallet_top_up(t)) {
         return None;
     }
-    if scan_texts.iter().any(|t| is_outgoing_payment(t)) {
+    if refusal_texts.iter().any(|t| is_outgoing_payment(t)) {
         return None;
     }
 
@@ -477,6 +486,59 @@ fn keyword_scan_variants(text: &str) -> [String; 2] {
         }
     }
     [stripped, spaced]
+}
+
+/// Refusal-only third reading, twin of the Android parser's
+/// `exoticJoinedVariant`: exotic whitespace (NBSP and kin) and
+/// format characters removed outright instead of spaced, ASCII
+/// whitespace collapsed as usual. Exotic whitespace is ambiguous
+/// exactly like a format character -- between words it separates
+/// ("tidak\u{00a0}diterima"), inside a word it splits
+/// ("ga\u{00a0}gal", "tidak diter\u{00a0}ima",
+/// "Anda memba\u{00a0}yar") -- but both readings above space it,
+/// so an NBSP split inside a reject word evaded every refusal
+/// while the plain payment keywords still matched, and money
+/// that never settled (or already left) read as money arriving.
+/// Scanning this reading for refusals only closes that without
+/// widening acceptance: a payment keyword split by NBSP stays
+/// unrecognised and falls back to manual confirmation, never
+/// the reverse. ASCII space/tab/newline are not removed -- they
+/// are ordinary word separators, and joining across them would
+/// invent reject substrings across legitimate word boundaries;
+/// exotic whitespace between words can still join two words
+/// into a refusal here, which is fail-safe (manual
+/// confirmation). The removed set is every Unicode space except
+/// the ASCII space itself, plus U+0085 and the format
+/// characters: NBSP, ogham, en/em and thin spaces,
+/// line/paragraph separators, narrow NBSP, medium mathematical
+/// space, ideographic space.
+fn exotic_joined_variant(text: &str) -> String {
+    let mut joined = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\u{0085}'
+                | '\u{00a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{00ad}'
+                | '\u{200b}'..='\u{200d}'
+                | '\u{2060}'
+                | '\u{feff}'
+        ) {
+            // Removed outright: a split word rejoins.
+        } else if c.is_whitespace() {
+            push_scan_space(&mut joined);
+        } else {
+            joined.extend(c.to_lowercase());
+        }
+    }
+    joined
 }
 
 fn push_scan_space(out: &mut String) {

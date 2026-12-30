@@ -51,7 +51,7 @@ impl<'a> InventoryRepository<'a> {
     /// spelling can never exact-match a stored row, and answering
     /// `Ok(None)` would tell a caller holding a garbled spelling of
     /// an existing product that it does not exist. Same refusal
-    /// shape as the sale-line SKU guards in `handlers.rs`; interior
+    /// shape as the sale-line SKU guards in the core checkout; interior
     /// plain space stays allowed so a stored legacy id carrying one
     /// can still exact-match.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {

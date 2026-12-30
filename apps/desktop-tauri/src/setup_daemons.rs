@@ -138,13 +138,135 @@ pub(crate) fn sweep_kds_health(db_manager: &platform_core::StoreDatabaseManager)
     }
 }
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// Spawn every background daemon this shell runs.
+///
+/// Generic over the runtime (`R: tauri::Runtime`) so a test can drive the
+/// real body over `tauri::test::MockRuntime`: the daemons only use `App::state`
+/// and `App::handle`, both of which every runtime provides, so the concrete
+/// Wry type was an accident of the call site rather than a requirement.
+/// Boot order and behaviour are unchanged.
+/// Phase 2 of the memo daemon: the outbound push.
+///
+/// Lifted out of the spawned loop for the same reason phase 1 was: the
+/// acknowledgement handling only runs after a timer, and the rule it
+/// enforces -- an empty ack is not news, a non-empty one is -- is worth a
+/// test against a loopback server rather than a read of the match arms.
+pub(crate) async fn memo_push_phase_two(
+    config: &kasirmu_core::sync_client::SyncConfig,
+    rows: &[kasirmu_core::sync_client::MemoPushRow],
+) -> Result<kasirmu_core::sync_client::MemoSyncAck, kasirmu_core::sync_client::SyncHttpError> {
+    kasirmu_core::sync_client::push_memos_to_server(config, rows).await
+}
+
+/// Phase 1 of the memo daemon: the three local sweeps plus the outbound
+/// snapshot, under ONE lock acquisition and with no `await` inside the
+/// guarded block.
+///
+/// Both properties are load-bearing. `Store` borrows the guard and is not
+/// `Send`, so the guard must die lexically before the HTTP push in phase 2;
+/// and keeping phase 1 as its own function is what makes the sweeps and the
+/// snapshot narrowing testable without a running app -- the caller needs
+/// only the connection and the current stamp.
+async fn memo_sweep_phase_one(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    now: &str,
+) -> Option<(
+    kasirmu_core::sync_client::SyncConfig,
+    Vec<kasirmu_core::sync_client::MemoPushRow>,
+)> {
+    let conn = db.lock().await;
+    let store = kasirmu_core::db::Store::new(&conn);
+    log_memo_sweep(
+        store.sweep_all_expired(now),
+        "memo expiry sweep: expired",
+        "memo(s)",
+        "memo expiry sweep failed",
+    );
+    log_memo_sweep(
+        store.sweep_ended_to_archived(now),
+        "memo retention sweep: archived",
+        "memo(s)",
+        "memo retention sweep failed",
+    );
+    log_memo_sweep(
+        store.sweep_expired_archives(now, kasirmu_core::memo::RETENTION_WINDOW_DAYS),
+        "memo retention sweep: deleted",
+        "archived memo(s)",
+        "memo retention delete failed",
+    );
+    memo_snapshot(&store)
+}
+
+/// Log one memo sweep's outcome: a non-empty sweep is news, an empty one
+/// is not, and a failure must not pass silently. The caller passes its
+/// exact log phrases so the three sweeps stay distinguishable in the log
+/// (the retention delete's failure line names the delete, not the sweep).
+fn log_memo_sweep(
+    result: Result<usize, kasirmu_core::CoreError>,
+    done: &str,
+    unit: &str,
+    failed: &str,
+) {
+    match result {
+        Ok(n) if n > 0 => tracing::info!("{done} {n} {unit}"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "{failed}"),
+    }
+}
+
+/// The outbound memo snapshot, when sync is configured: no config (or an
+/// unreadable one) means nothing to push, and a failed snapshot collect
+/// is logged rather than pushed as an empty batch.
+fn memo_snapshot(
+    store: &kasirmu_core::db::Store<'_>,
+) -> Option<(
+    kasirmu_core::sync_client::SyncConfig,
+    Vec<kasirmu_core::sync_client::MemoPushRow>,
+)> {
+    match kasirmu_core::sync_client::SyncConfig::from_settings(store) {
+        Ok(Some(config)) => match store.collect_memo_sync_snapshot() {
+            Ok(snapshot) => Some((config, snapshot)),
+            Err(e) => {
+                tracing::warn!(error = %e, "memo snapshot failed");
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "memo sync config read failed");
+            None
+        }
+    }
+}
+
+/// Spawn every background daemon in boot order. Each daemon
+/// is its own `spawn_*` helper below; this fn only fixes the
+/// order. Infallible by construction -- a daemon that cannot
+/// run degrades inside its own task (log + retry next tick),
+/// never failing the boot -- so it returns `()` instead of a
+/// `Result` that is always `Ok`.
+pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
+    spawn_prune_daemon(app);
+    spawn_image_push_daemon(app);
+    spawn_email_report_scheduler(app);
+    spawn_session_cleanup_daemon(app);
+    spawn_kds_health_daemon(app);
+    spawn_memo_expiry_daemon(app);
+    spawn_topology_retention_daemon(app);
+    spawn_audit_retention_daemon(app);
+    spawn_trash_purge_daemon(app);
+    spawn_audit_chain_verification_daemon(app);
+}
+
+fn spawn_prune_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
     let prune_db = app.state::<AppState>().db.clone();
     platform_startup::spawn_daemon("prune daemon", async move {
         platform_sync::daemon::SyncDaemon::start_prune_task(prune_db);
     });
+}
 
+fn spawn_image_push_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background image push daemon (spec 0046b §3.6) ───────
     // Drains the local `image_push_queue` to the cloud batch
     // endpoint on a jittered cadence (60–300 s). No-ops until sync
@@ -163,13 +285,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             }
         });
     }
+}
 
+fn spawn_email_report_scheduler<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background email report scheduler ──────────────────
     let email_db = app.state::<AppState>().db.clone();
     platform_startup::spawn_daemon("email report scheduler", async move {
         crate::email_scheduler::run_scheduler_loop(email_db).await;
     });
+}
 
+fn spawn_session_cleanup_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background session cleanup daemon (TTL expiry) ──────
     // Runs every 5 minutes to sweep expired sessions from the
     // in-memory store. Expired sessions are also caught during
@@ -185,7 +311,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             }
         });
     }
+}
 
+fn spawn_kds_health_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── KDS device health monitoring daemon ──────────────────
     // Runs every 60 seconds, per store database, to:
     // 1. Mark connected devices as stale if they haven't pinged recently
@@ -210,7 +338,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             }
         });
     }
+}
 
+fn spawn_memo_expiry_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Memo expiry sweep daemon ───────────────────────────────
     // Runs every 5 minutes to transition published Memos past their
     // `expires_at` to `expired` — the domain's Published → Expired
@@ -238,62 +368,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 // `Store` borrow of the guard is not `Send`, so the
                 // guard must die here, lexically, before the HTTP
                 // await below.
-                let push_state = {
-                    let conn = db.lock().await;
-                    let store = kasirmu_core::db::Store::new(&conn);
-                    match store.sweep_all_expired(&now) {
-                        Ok(n) if n > 0 => {
-                            tracing::info!("memo expiry sweep: expired {n} memo(s)")
-                        }
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(error = %e, "memo expiry sweep failed"),
-                    }
-                    match store.sweep_ended_to_archived(&now) {
-                        Ok(n) if n > 0 => {
-                            tracing::info!("memo retention sweep: archived {n} memo(s)")
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(error = %e, "memo retention sweep failed")
-                        }
-                    }
-                    match store
-                        .sweep_expired_archives(&now, kasirmu_core::memo::RETENTION_WINDOW_DAYS)
-                    {
-                        Ok(n) if n > 0 => {
-                            tracing::info!("memo retention sweep: deleted {n} archived memo(s)")
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(error = %e, "memo retention delete failed")
-                        }
-                    }
-                    // Cloud reconciliation (2026-09-07 cloud-read
-                    // ruling): push the tenant's COMPLETE memo
-                    // state — the cloud upserts and deletes by
-                    // omission, so a previously failed push
-                    // self-corrects on this tick. Best-effort: a
-                    // failure only logs; the next tick re-pushes.
-                    match kasirmu_core::sync_client::SyncConfig::from_settings(&store) {
-                        Ok(Some(config)) => match store.collect_memo_sync_snapshot() {
-                            Ok(snapshot) => Some((config, snapshot)),
-                            Err(e) => {
-                                tracing::warn!(error = %e, "memo snapshot failed");
-                                None
-                            }
-                        },
-                        Ok(None) => None,
-                        Err(e) => {
-                            tracing::warn!(error = %e, "memo sync config read failed");
-                            None
-                        }
-                    }
-                };
+                let push_state = memo_sweep_phase_one(&db, &now).await;
                 // Phase 2 — HTTP push, no lock or borrow held.
                 if let Some((config, snapshot)) = push_state {
-                    let ack =
-                        kasirmu_core::sync_client::push_memos_to_server(&config, &snapshot).await;
-                    match ack {
+                    match memo_push_phase_two(&config, &snapshot).await {
                         Ok(ack) if ack.upserted > 0 || ack.deleted > 0 => {
                             tracing::info!(
                                 "memo cloud push: {} upserted, {} deleted",
@@ -311,7 +389,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             }
         });
     }
+}
 
+fn spawn_topology_retention_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Topology revision retention (ADR #46 §4) ───────────────
     // Deflates restorable snapshots beyond the newest
     // TOPOLOGY_REVISION_RESTORABLE_KEEP per branch while keeping every
@@ -349,7 +429,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             }
         });
     }
+}
 
+fn spawn_audit_retention_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Audit retention sweep daemon (todo-global-saas-2.md P1) ─
     // Enforces the adopted tier schedule (Free purge-all, Plus 90d,
     // Pro 180d, Premium 1y, Enterprise 3y default) on every DB that
@@ -380,8 +462,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 // fail-closed rule: no valid row, no sweep.
                 let tier = {
                     let conn = db.lock().await;
-                    let store = kasirmu_core::db::Store::new(&conn);
-                    audit_retention_tier(&store)
+                    audit_retention_tier_for(&conn)
                 };
                 let Some(tier) = tier else {
                     tracing::warn!(
@@ -392,8 +473,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 // Global DB first…
                 {
                     let conn = db.lock().await;
-                    let store = kasirmu_core::db::Store::new(&conn);
-                    match store.sweep_audit_retention(&tier, &now) {
+                    match audit_sweep_with_tier(&conn, &tier, &now) {
                         Ok(n) if n > 0 => tracing::info!(
                             "audit retention sweep (global): deleted {n} expired audit row(s) (tier: {})",
                             tier.name()
@@ -434,7 +514,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             }
         });
     }
+}
 
+fn spawn_trash_purge_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Staff/role trash purge daemon (90-day erasure) ─────────
     // Closes the trash retention window on schedule: expired staff are
     // anonymised and expired custom roles deleted whether or not anyone
@@ -470,7 +552,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             }
         });
     }
+}
 
+fn spawn_audit_chain_verification_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Audit log hash chain integrity verification daemon (P1) ──
     // Periodically walks every open DB's audit log hash chain and logs
     // a warning if tampering is detected. The `verify_audit_chain()`
@@ -559,8 +643,6 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             }
         });
     }
-
-    Ok(())
 }
 
 /// Resolve the tier the audit retention sweep may purge under, or
@@ -591,6 +673,29 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 /// status -- from purging. Mirrors the mobile twin in
 /// `apps/mobile-tauri/src/audit_retention.rs` (0f61a9581); keep
 /// the two decisions identical.
+/// Resolve the retention tier from a connection, the same fail-closed rule
+/// `audit_retention_tier` owns: no valid subscription row, no sweep.
+pub(crate) fn audit_retention_tier_for(
+    conn: &rusqlite::Connection,
+) -> Option<kasirmu_core::SubscriptionTier> {
+    let store = kasirmu_core::db::Store::new(conn);
+    audit_retention_tier(&store)
+}
+
+/// Sweep one connection with an already-resolved tier.
+///
+/// Split from the daemon loop so the sweep can be driven per connection:
+/// the global DB and every open store share the tier resolved once per
+/// tick, but each has its own audit table.
+pub(crate) fn audit_sweep_with_tier(
+    conn: &rusqlite::Connection,
+    tier: &kasirmu_core::SubscriptionTier,
+    now: &str,
+) -> Result<usize, kasirmu_core::CoreError> {
+    let store = kasirmu_core::db::Store::new(conn);
+    store.sweep_audit_retention(tier, now)
+}
+
 fn audit_retention_tier(store: &kasirmu_core::db::Store) -> Option<kasirmu_core::SubscriptionTier> {
     let ent = kasirmu_core::entitlements::build_entitlements(
         store,

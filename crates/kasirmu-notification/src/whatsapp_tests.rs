@@ -1463,3 +1463,30 @@ async fn custom_http_client_is_actually_used_for_sends() {
     assert!(status.accepted);
     assert!(rx.await.unwrap().contains("/123456/messages"));
 }
+
+#[test]
+fn parse_retry_after_year_must_be_four_digits_not_overflow() {
+    // IMF-fixdate year is exactly 4DIGIT. The unbounded i64 parse
+    // accepted 5+-digit years (retry suppressed for millennia before
+    // the handler clamp) and extreme years overflowed the civil-date
+    // conversion: a panic under the release profile
+    // (overflow-checks = true), a wrapped epoch in dev. A non-4-digit
+    // year is malformed, so the caller default applies.
+    for value in [
+        "Wed, 01 Jan 10000 00:00:00 GMT",
+        "Wed, 01 Jan 999 00:00:00 GMT",
+        "Wed, 01 Jan +2098 00:00:00 GMT",
+        "Wed, 01 Jan +209 00:00:00 GMT",
+        "Wed, 01 Jan -209 00:00:00 GMT",
+        "Wed, 01 Jan -2098 00:00:00 GMT",
+        "Wed, 01 Jan 9223372036854775807 00:00:00 GMT",
+        "Wed, 01 Jan -9223372036854775808 00:00:00 GMT",
+    ] {
+        assert_eq!(parse_retry_after(value, 0), None, "Retry-After: {value:?}");
+    }
+    // The largest representable IMF-fixdate still parses exactly.
+    assert_eq!(
+        parse_retry_after("Fri, 31 Dec 9999 23:59:59 GMT", 0),
+        Some(253_402_300_799)
+    );
+}

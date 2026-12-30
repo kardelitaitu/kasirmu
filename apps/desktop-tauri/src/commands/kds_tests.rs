@@ -1015,10 +1015,13 @@ async fn a_failed_queue_read_keeps_the_previous_snapshot() {
     );
 }
 
-/// A poisoned snapshot lock is logged and swallowed, exactly like the publish:
-/// the transition that triggered the refresh has already committed.
+/// A poisoned snapshot lock must heal on the next refresh, not wedge the
+/// cache for the session: the LAN provider maps a poisoned read to an
+/// empty queue, so discarding every rebuild served reconnecting peers
+/// no tickets at all. The snapshot is replaced whole, so recovering
+/// the guard cannot publish half-written state.
 #[tokio::test]
-async fn a_poisoned_snapshot_lock_does_not_fail_the_refresh() {
+async fn a_poisoned_snapshot_lock_heals_on_the_next_refresh() {
     let (state, _temp_dir) = kds_state();
     let app = kds_mock_app(state);
     let state = app.state::<AppState>();
@@ -1034,8 +1037,174 @@ async fn a_poisoned_snapshot_lock_does_not_fail_the_refresh() {
     let ctx = state.inner().bridge_ctx();
     refresh_kds_queue_cache(&ctx, KDS_TOKEN, &state.inner().kds_queue_cache, None).await;
 
+    // The provider's exact read shape: a poisoned lock used to make
+    // this an empty snapshot, indistinguishable from an empty queue.
+    let served = state
+        .inner()
+        .kds_queue_cache
+        .read()
+        .ok()
+        .as_deref()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        served
+            .tickets
+            .iter()
+            .map(|ticket| ticket.order.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["kds-a"],
+        "the refresh must publish the live queue through the poisoned lock"
+    );
+    assert_eq!(served.tickets[0].line_items.len(), 2, "{served:?}");
     assert!(
-        state.inner().kds_queue_cache.read().is_err(),
-        "the refresh must not silently clear the poison it cannot write through"
+        state.inner().kds_queue_cache.read().is_ok(),
+        "the poison must be cleared once the whole snapshot is swapped in"
+    );
+}
+
+/// The reconnect snapshot is shared with the `setup_lan` rebuild, which
+/// collects every active ticket in every open store with no instance
+/// filter, while this refresh reads only the session's store and
+/// instance. Replacing the whole snapshot from that scoped read
+/// evicted every other instance's (and every other store's) ticket:
+/// a kitchen-2 peer reconnecting after a local transition was served
+/// a queue with its ticket missing until the next uplink rebuild.
+/// A cached ticket this session cannot see is foreign, not served,
+/// so the refresh must carry it over; only this session's own
+/// tickets leave by leaving the scoped queue.
+#[tokio::test]
+async fn a_scoped_refresh_preserves_foreign_snapshot_tickets() {
+    for foreign in ["other-instance", "other-store"] {
+        let (state, _temp_dir) = kds_state();
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        // Seed the snapshot the setup_lan rebuild would have written:
+        // this session's ticket plus one it cannot see.
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+            let mut ticket = guard.tickets[0].clone();
+            ticket.order.id = "kds-foreign".into();
+            ticket.line_items.truncate(1);
+            ticket.line_items[0].id = "kds-lforeign".into();
+            ticket.line_items[0].kds_order_id = "kds-foreign".into();
+            if foreign == "other-instance" {
+                ticket.order.target_instance_id = Some(OTHER_INSTANCE.into());
+            } else {
+                ticket.order.store_id = Some("other-store".into());
+            }
+            guard.tickets.push(ticket);
+        }
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        let mut ids = snapshot_ids(&state);
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            vec!["kds-a".to_string(), "kds-foreign".to_string()],
+            "{foreign}: the scoped refresh must not evict a ticket it cannot see"
+        );
+    }
+}
+
+/// The cached terminal identity can hold a legacy provisioning row
+/// verbatim (padded, blank, or garbled), while peers bind the claimed
+/// `bumped_by` identity exactly: a padded spelling names no bound
+/// terminal and a blank/control spelling is not an identity at all.
+/// The bump doors must normalise the cache before publishing, reading
+/// blank/garbled as absent (an unattributed bump still publishes),
+/// exactly as the table-lease doors already do.
+#[tokio::test]
+async fn bump_doors_normalise_cached_terminal_identity() {
+    struct Capture(Arc<std::sync::Mutex<Vec<KdsSyncEvent>>>);
+    impl foundation::contracts::EventHandler<KdsSyncEvent> for Capture {
+        fn handle(&self, event: &KdsSyncEvent) -> foundation::contracts::ModuleResult {
+            self.0.lock().unwrap().push(event.clone());
+            Ok(())
+        }
+    }
+
+    let (state, _temp_dir) = kds_state();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    state
+        .kernel
+        .lock()
+        .await
+        .event_bus()
+        .subscribe("kds.sync", Box::new(Capture(captured.clone())));
+    let app = kds_mock_app(state);
+    let state = app.state::<AppState>();
+    let bumped_by = |captured: &Arc<std::sync::Mutex<Vec<KdsSyncEvent>>>| {
+        captured
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                KdsSyncEvent::OrderReady(e) => Some(e.bumped_by.clone()),
+                KdsSyncEvent::LineItemBumped(e) => Some(e.bumped_by.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    *state.inner().terminal_id.lock().await = Some("  desktop-7  ".to_string());
+    kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "ready".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    assert_eq!(
+        bumped_by(&captured),
+        vec![Some("desktop-7".to_string())],
+        "order_ready must carry the trimmed identity peers can bind"
+    );
+
+    *state.inner().terminal_id.lock().await = Some("   ".to_string());
+    kds_ok(
+        "update_kds_line_item_status_scoped",
+        update_kds_line_item_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-l1".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    *state.inner().terminal_id.lock().await = Some("desk\u{7}top".to_string());
+    kds_ok(
+        "update_kds_line_item_status_scoped",
+        update_kds_line_item_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-l2".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    assert_eq!(
+        bumped_by(&captured),
+        vec![Some("desktop-7".to_string()), None, None],
+        "a blank or garbled cached identity is absent, never a named bumper"
     );
 }

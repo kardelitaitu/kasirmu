@@ -117,14 +117,14 @@ These are public (no auth). Since 2026-09-03 the spec has a **single
 source of truth**: `crates/kasirmu-api/src/spec/` (`mod.rs` + `paths.rs` +
 `schemas.rs` + `auth.rs`) builds the shared
 document; `apps/cloud-server/src/openapi.rs` merges its cloud-only
-paths (sync, webhooks, docs UI, host health/metrics) on top. Every
+paths (sync, payment, webhooks, docs UI, host health/metrics) on top. Every
 operation carries `x-oz-scope`:
 
 - `"both"` — served by the cloud server **and** the desktop local API;
 - `"cloud"` — cloud-server-only;
 - `"local"` — desktop local API only (never served by the cloud; the route answers 404 there).
 
-Shared/local operations also carry machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP`): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes are `true` only in the desktop local document, `false` in the base/cloud document; `apiKeyAuth` is advertised only locally). A third, LAN document (`lan_spec`, ADR-88 D5) is served key-gated by the LAN listener when LAN mode is enabled (§7.8): it subtracts every operation a named key cannot reach, stamps `x-admin-key`/`x-legacy-full-access` false throughout, advertises `apiKeyAuth` only, and classes grantable writes `grantable-write` and the key-gated spec itself `key-gated-spec`. **Cloud-only operations merged by the cloud server do not carry these extensions yet** — absence there means "unclassified", not "public".
+Every operation also carries machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP` plus the reasoned census for the operations those maps do not cover): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes on the shared surface are `true` only in the desktop local document, `false` in the base/cloud document — the cloud-only `tenant-bearer` operations below are the stated exception; `apiKeyAuth` is advertised only locally). A third, LAN document (`lan_spec`, ADR-88 D5) is served key-gated by the LAN listener when LAN mode is enabled (§7.8): it subtracts every operation a named key cannot reach, stamps `x-admin-key`/`x-legacy-full-access` false throughout, advertises `apiKeyAuth` only, and classes grantable writes `grantable-write` and the key-gated spec itself `key-gated-spec`. Cloud-only operations merged by the cloud server carry the same four extensions: `apps/cloud-server/src/openapi.rs` runs `annotate_auth` with `MountSurface::Cloud` over the cloud-only paths before merging them, and the census in `spec/auth.rs` classifies all 19 — 8 `tenant-bearer` (sync/payment: any valid tenant JWT, no permission keys checked, legacy accepted even for writes, so `x-legacy-full-access` is `true`), 3 `provider-signature` (the Stripe/Square/Midtrans webhook receivers: provider signature only, no bearer and no admin key), 4 `admin-key` (`/metrics` and the outbound webhook registry), and 4 `public` (host health and the docs UI). An operation with no classification panics in `annotate_auth` naming it, so a new cloud route cannot be documented silently unclassified; missing extensions are a spec-generation failure, not an auth class.
 
 Scripts can therefore discover from the running server which surface
 they are talking to. Drift-guard tests in `openapi_tests.rs` (spec 0047)
@@ -202,19 +202,35 @@ subset when it is wired):
 > hand-maintained copy of a generated contract; it drifts in one direction only, and
 > silently, because nothing fails when a route is merely undocumented.
 
-Cloud-only additions (not part of the `kasirmu-api` crate):
+Cloud-only additions (not part of the `kasirmu-api` crate; merged by the cloud
+server, §2.3) — all 19 operations, one row each, grouped by the
+`x-auth-class` the census in `crates/kasirmu-api/src/spec/auth.rs` stamps on
+them: 8 `tenant-bearer` (any valid tenant JWT, no permission keys checked,
+legacy tokens accepted even for writes), 3 `provider-signature` (provider
+signature only, no bearer token and no admin key), 4 `admin-key`, and
+4 `public`:
 
-| Method | Path | Auth | Notes |
+| Method | Path | Auth (`x-auth-class`) | Notes |
 |---|---|---|---|
-| GET | `/health`, `/api/health` | none | richer health (DB ping, sync queue depth) |
-| GET | `/metrics` | admin key (fail-closed; dev waiver does not publish it) | Prometheus text format |
-| POST | `/api/sync/push` | JWT | push offline-queue items |
-| POST | `/api/sync/pull` | JWT | pull other terminals' items (`since` cursor) |
-| GET | `/api/sync/status` | JWT | pending/conflict counts |
-| GET | `/api/sync/snapshot` | JWT | full snapshot pull (ETag/304, 15-min per-tenant cache) |
-| POST | `/api/webhooks/stripe`, `/api/webhooks/square` | HMAC signature | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
-| POST | `/api/webhooks/midtrans` | SHA-512 signature | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
-| GET/POST | `/api/webhooks` · DELETE `/api/webhooks/{id}` | admin key | **outbound** webhook endpoint registry for your scripts (§7.4) |
+| GET | `/health` | `public` | richer health (DB ping, sync queue depth) |
+| GET | `/api/health` | `public` | richer health (DB ping, sync queue depth) |
+| GET | `/api/docs` | `public` | Swagger UI (§2.3) |
+| GET | `/api/docs/scalar` | `public` | Scalar API reference (§2.3) |
+| GET | `/metrics` | `admin-key` (fail-closed; dev waiver does not publish it) | Prometheus text format |
+| GET | `/api/webhooks` | `admin-key` | **outbound** webhook endpoint registry for your scripts, secrets redacted (§7.4) |
+| POST | `/api/webhooks` | `admin-key` | register an **outbound** webhook endpoint (§7.4) |
+| DELETE | `/api/webhooks/{id}` | `admin-key` | remove an **outbound** webhook endpoint (§7.4) |
+| POST | `/api/sync/push` | `tenant-bearer` | push offline-queue items |
+| POST | `/api/sync/pull` | `tenant-bearer` | pull other terminals' items (`since` cursor) |
+| GET | `/api/sync/status` | `tenant-bearer` | pending/conflict counts |
+| GET | `/api/sync/snapshot` | `tenant-bearer` | full snapshot pull (ETag/304, 15-min per-tenant cache) |
+| GET | `/api/sync/conflicts` | `tenant-bearer` | list sync conflicts |
+| POST | `/api/sync/conflicts/{id}/resolve` | `tenant-bearer` | resolve a sync conflict |
+| POST | `/api/payment/midtrans/qris` | `tenant-bearer` | create a Midtrans QRIS charge; amount outside `1..=1_000_000_000_000` minor units refused locally as `400`, other processor errors `502` |
+| GET | `/api/payment/midtrans/{order_id}/status` | `tenant-bearer` | Midtrans charge status |
+| POST | `/api/webhooks/stripe` | `provider-signature` (HMAC) | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
+| POST | `/api/webhooks/square` | `provider-signature` (HMAC) | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
+| POST | `/api/webhooks/midtrans` | `provider-signature` (SHA-512) | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
 
 > Refund evidence is terminal for a Stripe/Square payment, because
 > delivery order is not guaranteed and a delayed gross paid event
@@ -668,6 +684,10 @@ and `DELETE /api/webhooks/{id}`.
 **Events fire when terminals sync** (the push path), so they reflect
 register activity — including offline work that syncs later. Sales
 created directly through the REST API on cloud do not (v1 limitation).
+Fan-out attempts every matching endpoint independently: one failed enqueue
+does not starve the rest, and the failures are reported together after the
+loop. A stored endpoint whose URL or signing secret is blank is refused at
+delivery planning rather than signed with an empty key.
 
 **Delivery contract**: `POST` JSON
 
@@ -991,15 +1011,21 @@ above it. `product.updated` has `entity_id` = the product
 `sku` and data `{"id","sku","version","changed_fields"}` —
 field **names** only, never values, from `name`, `price_minor`,
 `currency`, `category_id`, `barcode`, `product_type`, `brand`,
-`rack_location`, `unit`, `is_active`, `image_hash`; local-only
+`rack_location`, `unit`, `is_active`, `image_hash`, `tax_rate_ids`, `variants`; local-only
 fields (cost, default supplier, notes) are excluded entirely,
-and category-unlink bulk and variant changes emit no event in
-v1.1. Read the product back through the scoped API for current
-values. One save can emit two `product.updated` events
-with disjoint `changed_fields` (the save spans more than one
-transaction), so do not dedupe by `version`; a tax-rate-only
-change emits no event in v1.1 — that gap is a known residual, so
-reconcile tax assignments by polling if you depend on them.
+Deleting a category with unlink captures `product.updated`
+with `changed_fields:["category_id"]` per unlinked product, and variant
+create/update/delete capture `changed_fields:["variants"]` on the parent
+product (a same-value variant update captures nothing). Neither bumps the
+product `version`. Read the product back through the scoped API for current
+values. A tax-rate assignment change captures `product.updated`
+with `changed_fields:["tax_rate_ids"]` (names only, never rate ids)
+when the assigned set really changes; reordering or duplicating the
+same ids captures nothing. One save spans three transactions
+(update, tax rates, attributes): while the captured event has not
+fanned out, the captures coalesce into one event (below); if fan-out
+happens between transactions, a later capture inserts a fresh event,
+so still do not dedupe by `version`.
 `product.deleted` is its own type, never a flag on
 `product.updated`: read-back returns 404 after a delete, so its
 data is self-contained — the same `{"id","sku","version",
@@ -1010,11 +1036,12 @@ any endpoint yet, a newer capture for the same type and entity
 rewrites it in place (same event id, latest body and
 `occurred_at`) — a multi-line checkout collapses to one
 `stock.changed` per product, and delivery is at most one event
-per type and entity per poll window. The rewrite is
-latest-capture-wins, not a merge: a coalesced
-`product.updated` names only the most recent transaction's
-`changed_fields`, so treat the event as "this product changed,
-read it back", never as a complete field list. Once fanned
+per type and entity per poll window. Scalar state is
+latest-capture-wins, with one exception: `changed_fields` unions
+across coalesced captures (first-seen order, deduped), so a
+coalesced `product.updated` names every field touched since the
+event was captured — still treat the event as "this product
+changed, read it back" for values. Once fanned
 out, a body is never rewritten. `store_id` is the capture-time store
 stamp and can read `default` (the store database's local primary
 row) rather than the global store id the endpoint binds — do not
@@ -1076,7 +1103,7 @@ over http is refused even if it currently resolves privately.
 Always blocked in both classes, no opt-in admits them: link-local
 (including `169.254.169.254` metadata), multicast, CGNAT,
 documentation/benchmark, reserved, unspecified, `0.0.0.0/8`,
-`192.0.0.0/24`, and transition prefixes judged by the IPv4 they
+`192.0.0.0/24`, `192.88.99.2/32`, IPv6 outside the `2000::/3` global-unicast allocation (including the `3fff::/20` documentation and `2001:2::/48` benchmarking prefixes), and transition prefixes judged by the IPv4 they
 embed. Userinfo and fragments are refused; query strings are
 allowed but never logged. Loopback destinations on the desktop's
 own listener ports are refused. Enforcement is **per send, every

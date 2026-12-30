@@ -1,5 +1,7 @@
 use super::*;
-use crate::ledger::{EntryDirection, JournalLine};
+use crate::ledger::{
+    EntryDirection, JournalLine, RefundJournalParams, SaleJournalParams, SaleTender,
+};
 
 fn connection() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -31,6 +33,213 @@ fn journal(id: &str, source_id: &str) -> Journal {
             },
         ],
     }
+}
+
+#[test]
+fn post_sale_journal_from_payments_in_tx_loads_sale_and_tenders() {
+    let conn = connection();
+    conn.execute_batch(
+        "CREATE TABLE sales (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, total_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         CREATE TABLE payments (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, method TEXT NOT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('card', 'tenant-1', '1100', 'Card', 'asset', 'IDR');
+         INSERT INTO sales (id, tenant_id, total_minor, currency) VALUES ('sale-payments', 'tenant-1', 1000, 'IDR');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency) VALUES ('p1', 'sale-payments', 'cash', 600, 'IDR'), ('p2', 'sale-payments', 'card', 400, 'IDR');"
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let accounts = std::collections::BTreeMap::from([
+        ("cash".into(), "cash".into()),
+        ("card".into(), "card".into()),
+    ]);
+    let status =
+        post_sale_journal_from_payments_in_tx(&tx, "sale-payments", "sales", &accounts).unwrap();
+    assert_eq!(status, PostStatus::Posted);
+    tx.commit().unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_lines WHERE direction = 'debit'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT SUM(amount_minor) FROM ledger_lines WHERE direction = 'debit'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1000
+    );
+}
+
+#[test]
+fn post_sale_journal_from_payments_rejects_missing_mapping_atomically() {
+    let conn = connection();
+    conn.execute_batch(
+        "CREATE TABLE sales (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, total_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         CREATE TABLE payments (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, method TEXT NOT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         INSERT INTO sales (id, tenant_id, total_minor, currency) VALUES ('sale-missing-map', 'tenant-1', 1000, 'IDR');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency) VALUES ('p1', 'sale-missing-map', 'cash', 1000, 'IDR');"
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let error = post_sale_journal_from_payments_in_tx(
+        &tx,
+        "sale-missing-map",
+        "sales",
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, LedgerStoreError::InvalidJournal(LedgerError::MissingTenderAccount { method }) if method == "cash")
+    );
+    drop(tx);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn post_sale_journal_from_payments_rejects_currency_mismatch_atomically() {
+    let conn = connection();
+    conn.execute_batch(
+        "CREATE TABLE sales (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, total_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         CREATE TABLE payments (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, method TEXT NOT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         INSERT INTO sales (id, tenant_id, total_minor, currency) VALUES ('sale-currency', 'tenant-1', 1000, 'IDR');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency) VALUES ('p1', 'sale-currency', 'cash', 1000, 'USD');"
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let error = post_sale_journal_from_payments_in_tx(
+        &tx,
+        "sale-currency",
+        "sales",
+        &std::collections::BTreeMap::from([("cash".into(), "cash".into())]),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, LedgerStoreError::InvalidJournal(LedgerError::TenderCurrencyMismatch { currency, expected }) if currency == "USD" && expected == "IDR")
+    );
+    drop(tx);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn post_sale_journal_in_tx_composes_builder_and_caller_transaction() {
+    let conn = connection();
+    let tx = conn.unchecked_transaction().unwrap();
+    let tenders = vec![SaleTender {
+        method: " CASH ".into(),
+        amount_minor: 1_000,
+    }];
+    let accounts = std::collections::BTreeMap::from([("cash".into(), "cash".into())]);
+    let status = post_sale_journal_in_tx(
+        &tx,
+        SaleJournalParams {
+            tenant_id: "tenant-1",
+            sale_id: "sale-posted",
+            currency: "IDR",
+            sale_total_minor: 1_000,
+            tenders: &tenders,
+            revenue_account_id: "sales",
+            tender_accounts: &accounts,
+        },
+    )
+    .unwrap();
+    assert_eq!(status, PostStatus::Posted);
+    tx.commit().unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT source_type, source_id FROM ledger_journals",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        )
+        .unwrap(),
+        ("sale".to_owned(), "sale-posted".to_owned())
+    );
+    assert_eq!(conn.query_row("SELECT account_id, direction, amount_minor FROM ledger_lines WHERE direction = 'debit'", [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))).unwrap(), ("cash".to_owned(), "debit".to_owned(), 1_000));
+}
+
+#[test]
+fn post_refund_journal_in_tx_composes_builder_and_caller_transaction() {
+    let conn = connection();
+    let tx = conn.unchecked_transaction().unwrap();
+    let tenders = vec![SaleTender {
+        method: "cash".into(),
+        amount_minor: 1_000,
+    }];
+    let accounts = std::collections::BTreeMap::from([("cash".into(), "cash".into())]);
+    let status = post_refund_journal_in_tx(
+        &tx,
+        RefundJournalParams {
+            tenant_id: "tenant-1",
+            refund_id: "refund-1",
+            sale_id: "sale-1",
+            currency: "IDR",
+            refund_total_minor: 1_000,
+            tenders: &tenders,
+            returns_account_id: "sales",
+            tender_accounts: &accounts,
+        },
+    )
+    .unwrap();
+    assert_eq!(status, PostStatus::Posted);
+    tx.commit().unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT source_type, source_id FROM ledger_journals",
+            [],
+            |row| { Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)) }
+        )
+        .unwrap(),
+        ("refund".to_owned(), "refund-1".to_owned())
+    );
+    assert_eq!(
+        conn.query_row("SELECT account_id, direction, amount_minor FROM ledger_lines WHERE direction = 'credit'", [], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+        })
+        .unwrap(),
+        ("cash".to_owned(), "credit".to_owned(), 1_000)
+    );
+}
+
+#[test]
+fn post_journal_in_tx_commits_with_caller_transaction() {
+    let conn = connection();
+    let tx = conn.unchecked_transaction().unwrap();
+
+    post_journal_in_tx(&tx, &journal("journal-in-tx", "sale-in-tx")).unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
 }
 
 #[test]

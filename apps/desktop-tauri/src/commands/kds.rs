@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use tauri::{Emitter, State};
 
+use foundation::identity::trimmed_identity_strict_control;
 use kasirmu_core::KdsOrder;
 use kasirmu_lan::{
     KdsLineItemBumped, KdsOrderPlaced, KdsOrderReady, KdsOrderRecalled, KdsQueueSnapshot,
@@ -77,9 +78,7 @@ fn sink_for(app: Option<&tauri::AppHandle>) -> Option<Arc<dyn EventSink>> {
 /// an already-committed kitchen transition must never turn into a failed
 /// command response because the LAN side hiccuped.
 async fn publish_kds_sync(state: &AppState, event: KdsSyncEvent) {
-    let kernel = state.kernel.lock().await;
-    let bus = kernel.event_bus();
-    if let Err(e) = bus.publish(&event) {
+    if let Err(e) = state.kernel.lock().await.event_bus().publish(&event) {
         tracing::warn!(error = %e, "kds.sync publish failed");
     }
 }
@@ -134,6 +133,17 @@ async fn refresh_kds_queue_cache(
     // keep the poisoned snapshot, and refuse every later refresh
     // for that unchanged order forever, while a live re-read heals
     // it -- and a genuinely implausible live read still refuses.
+    // This refresh reads only the session's store and instance, but
+    // the snapshot it replaces is the setup_lan rebuild's: every
+    // active ticket in every open store, no instance filter. A
+    // cached ticket this session cannot see (another instance's
+    // target, another store's row) is foreign, not served, so it is
+    // carried over below instead of evicted -- a peer for that
+    // instance/store reconnecting after a local transition must
+    // still be served its ticket. Only this session's own tickets
+    // leave by leaving the scoped queue. An unresolvable session
+    // preserves nothing, exactly the old replace-whole behaviour.
+    let (session, mut foreign) = (ctx.resolve_session(session_token).ok(), Vec::new());
     let mut cached_tickets: HashMap<_, _> = HashMap::new();
     if let Ok(guard) = cache.read() {
         let (mut ambiguous, mut owners) = (HashSet::new(), HashMap::new());
@@ -153,6 +163,15 @@ async fn refresh_kds_queue_cache(
             if bad {
                 cached_tickets.remove(oid);
                 ambiguous.insert(oid);
+            } else if session.as_ref().is_some_and(|s| {
+                matches!(&ticket.order.target_instance_id, Some(t) if t != &s.instance_id)
+                    || matches!(&ticket.order.store_id, Some(st) if st != &s.store_id)
+            }) {
+                // Foreign tickets are never a reuse source for this
+                // session's orders (a same-id foreign ticket would
+                // lend another store's lines), and one whose id this
+                // queue also carries is ambiguous, so it drops.
+                foreign.extend((!orders.iter().any(|o| o.id == oid)).then(|| ticket.clone()));
             } else {
                 let rows = (ticket.line_items.clone(), ticket.stations.clone());
                 cached_tickets.insert(ticket.order.id.clone(), rows);
@@ -188,6 +207,16 @@ async fn refresh_kds_queue_cache(
             stations,
         });
     }
+    // Carry the foreign tickets over, unless one shares a line id
+    // with a live ticket: that is the ambiguous shape the rebuild
+    // refuses, and dropping the foreign copy publishes a clean
+    // snapshot where refusing would keep the ambiguous previous one.
+    let mut live = HashSet::new();
+    for ticket in &tickets {
+        live.extend(ticket.line_items.iter().map(|i| &i.id));
+    }
+    foreign.retain(|f| f.line_items.iter().all(|i| !live.contains(&i.id)));
+    tickets.extend(foreign);
     // A malformed ticket/line/station identity refuses the whole
     // refresh, as in the setup_lan rebuild: ids are producer-minted
     // and matched verbatim downstream, so a blank or padded spelling
@@ -207,10 +236,17 @@ async fn refresh_kds_queue_cache(
         generated_at: chrono::Utc::now().to_rfc3339(),
         tickets,
     };
-    match cache.write() {
-        Ok(mut guard) => *guard = snapshot,
-        Err(e) => tracing::warn!(error = %e, "kds-sync cache refresh: write lock failed"),
-    }
+    // Recover a poisoned guard instead of discarding the rebuild: the
+    // snapshot is replaced whole, so no half-written state survives,
+    // while discarding wedged the cache -- the LAN provider serves a
+    // poisoned read as an empty queue. Clearing the poison under the
+    // write guard heals that read path with the swap.
+    let mut guard = cache.write().unwrap_or_else(|poisoned| {
+        tracing::warn!("kds-sync cache refresh: snapshot lock poisoned; recovering guard");
+        poisoned.into_inner()
+    });
+    *guard = snapshot;
+    cache.clear_poison();
 }
 
 /// List KDS orders for the store resolved from a session token. ADR #7.
@@ -286,7 +322,11 @@ pub async fn update_kds_status_scoped(
         let stations = resolve_kds_targets(&ctx, &session_token, &order.id)
             .await
             .unwrap_or_default();
-        let bumped_by = ctx.terminal_id().await;
+        // Normalise the cached identity like the table-lease doors:
+        // the cache can hold a legacy provisioning row verbatim, and
+        // peers bind the claimed bumper exactly, so a padded spelling
+        // names no bound terminal while blank/garbled is absent.
+        let bumped_by = trimmed_identity_strict_control(ctx.terminal_id().await);
         let occurred_at = chrono::Utc::now().to_rfc3339();
         let event = if order.status == "ready" {
             KdsSyncEvent::OrderReady(KdsOrderReady {
@@ -471,7 +511,7 @@ pub async fn update_kds_line_item_status_scoped(
                 line_item_id: item.id.clone(),
                 stations,
                 to_status: item.item_status.clone(),
-                bumped_by: ctx.terminal_id().await,
+                bumped_by: trimmed_identity_strict_control(ctx.terminal_id().await),
                 occurred_at: chrono::Utc::now().to_rfc3339(),
             });
             publish_kds_sync(&state, event).await;

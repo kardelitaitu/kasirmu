@@ -36,6 +36,7 @@ NOT the key that any settings or PII ciphertext is derived from.
 | `tls` | TLS configuration helpers |
 | `install_key` | Per-install at-rest key **resolution** — `resolve_install_key`, the generate-once `InstallKeySource`/`InstallKeyResolution` verdicts, and the `begin_/resume_/retire_` rotation trio. This is the seam that hands 32 raw bytes to `kasirmu_crypto::set_install_key`; the two crates are deliberate siblings and neither depends on the other |
 | `keychain_status` | Backend-independent keychain status-code classification — `status_means_item_not_found` and the `errSec*` constants. Deliberately NOT `cfg`-gated, so the predicate is testable on every host rather than only macOS |
+| `machine_id` | Machine identity anchors — `generate_machine_id` (15-char) and `generate_hardware_fingerprint` (`hw_<64hex>`) hash the same OS anchor (wmic UUID / registry MachineGuid / `/etc/machine-id` / dbus fallback); empty, all-zero/all-F placeholder, and literal `uninitialized` machine-id contents refuse and fall through, so uninitialised images never share an anchor — a host with no queryable anchor uses a per-process random fallback |
 | `linux` | `LibSecretKeyring` — Linux Secret Service (libsecret/DBus) |
 | `macos` | `MacOsKeychain` — macOS Keychain (Security framework) |
 | `windows` | `WindowsCredentialManager` — Windows Credential Manager |

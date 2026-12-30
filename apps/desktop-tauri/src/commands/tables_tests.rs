@@ -737,3 +737,67 @@ async fn both_lease_doors_recover_a_poisoned_tracker_lock() {
         "a foreign lease must survive this terminal's release"
     );
 }
+
+/// Desktop twin of the mobile lease-identity bug: the cached terminal
+/// identity can hold a legacy provisioning row verbatim (padded or
+/// blank), while the lease tracker refuses a blank/padded `terminal_id`
+/// outright and every peer does the same. Publishing the cache as-is
+/// therefore refuses the claim as a phantom conflict (or broadcasts a
+/// release no tracker matches) instead of holding the lease. The doors
+/// must normalise the cache, falling back when it is blank.
+#[tokio::test]
+async fn lease_doors_normalise_cached_terminal_identity() {
+    let (state, token) = state_with_owner();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            claim_table_lease_scoped,
+            release_table_lease_scoped
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state = app.state::<AppState>();
+    let holder = |table: &str| {
+        state
+            .inner()
+            .table_lease_tracker
+            .read()
+            .unwrap()
+            .get_lease(table, now_epoch_ms())
+            .map(|l| (l.terminal_id.clone(), l.terminal_label.clone()))
+    };
+
+    *state.inner().terminal_id.lock().await = Some("  desktop-7  ".to_string());
+    claim_table_lease_scoped(
+        token.clone(),
+        "sale-lease-norm-1".into(),
+        Some("Table 12".into()),
+        state.clone(),
+    )
+    .await
+    .expect("claim with padded cached identity must hold the lease");
+    assert_eq!(
+        holder("Table 12"),
+        Some(("desktop-7".to_string(), Some("desktop-7".to_string()))),
+        "claim must be recorded under the trimmed identity peers accept"
+    );
+    release_table_lease_scoped(token.clone(), "sale-lease-norm-1".into(), state.clone())
+        .await
+        .expect("release with padded cached identity");
+    assert_eq!(holder("Table 12"), None, "release must clear the lease");
+
+    *state.inner().terminal_id.lock().await = Some("   ".to_string());
+    claim_table_lease_scoped(
+        token,
+        "sale-lease-norm-2".into(),
+        Some("Table 13".into()),
+        state.clone(),
+    )
+    .await
+    .expect("claim with blank cached identity must hold the lease");
+    assert_eq!(
+        holder("Table 13"),
+        Some(("local-terminal".to_string(), Some("terminal".to_string()))),
+        "a blank cached identity is absent, so the fallback identity must publish"
+    );
+}

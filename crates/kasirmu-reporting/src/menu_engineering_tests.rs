@@ -1289,7 +1289,7 @@ fn menu_engineering_does_not_multiply_a_line_whose_sku_exists_in_two_tenants() {
 }
 
 /// `MENU-ENGINEERING-REFUNDS-NOT-NETTED-01`: a refund never transitions its sale
-/// (`db/refunds.rs:75-76` keeps it `completed`), and this report never read the
+/// (`db/refunds.rs:185` keeps it `completed`), and this report never read the
 /// refund ledger — so refunded units and revenue still counted as sold with full
 /// margin. The revenue reports surface refunds (REP-04); the product matrix must at
 /// least stop counting them as sales.
@@ -1831,5 +1831,113 @@ fn menu_engineering_keeps_a_zero_volume_row_with_nonzero_net_margin() {
     assert_eq!(
         row.total_margin_minor, -200,
         "window margin 700 minus refunded margin (1000 - 100 snapshot cost)"
+    );
+}
+
+/// Mutation pins: revenue ties break on `sku`, then `product_id`, then
+/// currency — each key in turn, so equal-revenue rows for one sku
+/// (reused sku, two currencies) still print in data order.
+#[test]
+fn sort_menu_rows_breaks_revenue_ties_on_product_then_currency() {
+    let mut rows: Vec<MenuEngineeringRow> = [
+        ("id-b", "SAME", "USD"),
+        ("id-a", "SAME", "USD"),
+        ("id-a", "SAME", "IDR"),
+        ("id-a", "AAA", "USD"),
+    ]
+    .iter()
+    .map(|(product_id, sku, currency)| {
+        let mut row = merge_probe_row(1, 100, 1_000);
+        row.product_id = (*product_id).to_string();
+        row.sku = (*sku).to_string();
+        row.currency = (*currency).to_string();
+        row
+    })
+    .collect();
+    sort_menu_rows(&mut rows);
+    let order: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|r| (r.sku.as_str(), r.product_id.as_str(), r.currency.as_str()))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            ("AAA", "id-a", "USD"),
+            ("SAME", "id-a", "IDR"),
+            ("SAME", "id-a", "USD"),
+            ("SAME", "id-b", "USD"),
+        ]
+    );
+}
+
+/// Mutation pin: the published volume median is the ceil of the exact
+/// median, the same threshold rule as margin — volumes {1, 2} publish
+/// 2 (a volume of 1 is below the 1.5 median), never the floor.
+#[test]
+fn volume_median_of_even_set_publishes_the_ceil() {
+    let rows = vec![merge_probe_row(1, 0, 0), merge_probe_row(2, 0, 0)];
+    assert_eq!(volume_median_of(&rows), 2);
+    let rows = vec![merge_probe_row(2, 0, 0), merge_probe_row(4, 0, 0)];
+    assert_eq!(volume_median_of(&rows), 3, "exact mean stays exact");
+    let rows = vec![merge_probe_row(-2, 0, 0), merge_probe_row(-1, 0, 0)];
+    assert_eq!(
+        volume_median_of(&rows),
+        -1,
+        "ceil of -1.5 is -1, toward zero"
+    );
+}
+
+/// Mutation pin: refund netting matches on sku as well as product
+/// and currency. One product sold under two skus keeps two rows; a
+/// refund of the old sku must net that row only, not whichever row
+/// for the product happens to come first.
+#[test]
+fn subtract_refunds_nets_only_the_refunded_sku_row() {
+    let conn = fresh();
+    seed_product(&conn, "OLD-SKU", 1000, 300);
+    let sale_id = complete_sale(&conn, "OLD-SKU", 1, 1000);
+    seed_refund(
+        &conn,
+        "rf-sku-match",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        "OLD-SKU",
+        1,
+        1000,
+    );
+    let product_id: String = conn
+        .query_row("SELECT id FROM products WHERE sku = 'OLD-SKU'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let mut rows: Vec<MenuEngineeringRow> = ["NEW-SKU", "OLD-SKU"]
+        .iter()
+        .map(|sku| {
+            let mut row = merge_probe_row(10, 7_000, 10_000);
+            row.product_id = product_id.clone();
+            row.sku = (*sku).to_string();
+            row
+        })
+        .collect();
+    subtract_refunds(
+        &conn,
+        &mut rows,
+        "2000-01-01T00:00:00.000Z",
+        "2099-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    assert_eq!(
+        (rows[0].total_volume, rows[0].total_revenue_minor),
+        (10, 10_000),
+        "the other sku row is untouched"
+    );
+    assert_eq!(
+        (
+            rows[1].total_volume,
+            rows[1].total_revenue_minor,
+            rows[1].total_margin_minor
+        ),
+        (9, 9_000, 6_300),
+        "the refunded sku row nets volume, revenue and margin"
     );
 }

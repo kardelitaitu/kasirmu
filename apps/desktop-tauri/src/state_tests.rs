@@ -1709,3 +1709,168 @@ fn an_unreadable_settings_table_falls_back_to_local_defaults() {
     assert_eq!(runtime.cache_ttl, 300);
     assert_eq!(runtime.session_ttl_seconds, DEFAULT_SESSION_TTL_SECONDS);
 }
+
+// ── local API accessors (round 389) ───────────────────────────────────
+//
+// The two accessors below are what the credential and enable doors gate
+// on: a minted token is a credential for the SERVED store, which is the
+// handle's store when one runs and the persisted selection otherwise.
+// Both were dark — every existing test drove the doors, never these
+// projections directly.
+
+#[tokio::test]
+async fn local_api_serves_is_false_until_a_handle_is_installed() {
+    let state = AppState::for_test();
+    assert!(
+        !state.local_api_serves("store-1").await,
+        "without a running server nothing is served"
+    );
+    let expected = {
+        let db = state.db.lock().await;
+        crate::local_api::resolve_store_id(&db)
+    };
+    assert_eq!(
+        state.local_api_served_store_id().await,
+        expected,
+        "with no handle the projection is the persisted selection"
+    );
+}
+
+#[tokio::test]
+async fn local_api_serves_follows_the_installed_handle_not_the_selection() {
+    let state = AppState::for_test();
+    let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-image");
+    let mut handle = kasirmu_local_api::start(
+        state.db.clone(),
+        std::path::PathBuf::from(":memory:"),
+        image_dir.path().to_path_buf(),
+        "round-389-secret".into(),
+        0,
+    )
+    .await
+    .expect("start the loopback server on an ephemeral port");
+    handle.store_id = Some("store-b".into());
+    *state.local_api.lock().await = Some(handle);
+
+    assert!(state.local_api_serves("store-b").await);
+    assert!(
+        !state.local_api_serves("store-a").await,
+        "a different store is not served, whatever the persisted selection says"
+    );
+    assert_eq!(
+        state.local_api_served_store_id().await,
+        "store-b",
+        "the handle's store wins over the persisted selection"
+    );
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop_async().await;
+    }
+}
+
+#[tokio::test]
+async fn served_store_id_falls_back_to_the_persisted_selection() {
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let expected = {
+        let db = state.db.lock().await;
+        crate::local_api::resolve_store_id(&db)
+    };
+    assert_eq!(state.local_api_served_store_id().await, expected);
+
+    let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-image-fallback");
+    let mut handle = kasirmu_local_api::start(
+        state.db.clone(),
+        std::path::PathBuf::from(":memory:"),
+        image_dir.path().to_path_buf(),
+        "round-389-fallback".into(),
+        0,
+    )
+    .await
+    .expect("start the loopback server on an ephemeral port");
+    handle.store_id = Some("store-b".into());
+    *state.local_api.lock().await = Some(handle);
+    assert_eq!(state.local_api_served_store_id().await, "store-b");
+
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop_async().await;
+    }
+    assert_eq!(
+        state.local_api_served_store_id().await,
+        expected,
+        "with the server stopped the projection returns to the persisted selection"
+    );
+}
+
+// ── data-dir preparation seam (round 390) ────────────────────────────
+//
+// resolve_db_path used to take an AppHandle and do all of this inline, so
+// the one-time legacy migration and the owner-only hardening had never
+// been driven. Both decisions are about a directory, so they are now a
+// function of one.
+
+fn prepare_scratch(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("kasirmu_prepare_db_{label}_"))
+        .tempdir()
+        .expect("create scratch dir")
+}
+
+#[test]
+fn prepare_db_path_answers_the_canonical_file_in_a_fresh_directory() {
+    let base = prepare_scratch("fresh");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+
+    let resolved = prepare_db_path(&dir).expect("prepare a fresh directory");
+
+    assert_eq!(resolved, dir.join("kasir.db"));
+    assert!(
+        !resolved.exists(),
+        "preparing the path must not create the database file"
+    );
+}
+
+#[test]
+fn a_legacy_database_is_migrated_into_the_new_directory() {
+    let base = prepare_scratch("legacy");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    let legacy = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy, b"legacy store contents").expect("write legacy db");
+
+    let resolved = prepare_db_path(&dir).expect("migrate the legacy database");
+
+    assert_eq!(
+        std::fs::read(&resolved).expect("the migrated file exists"),
+        b"legacy store contents",
+        "an upgrading install must keep its data"
+    );
+    assert!(
+        !legacy.exists(),
+        "the migration secure-deletes the unprotected original"
+    );
+}
+
+#[test]
+fn a_refused_migration_names_both_paths() {
+    let base = prepare_scratch("refused");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    // migrate_legacy_db short-circuits when the NEW path already exists, so the
+    // failure has to come from the source: a directory named oz-pos.db cannot
+    // be copied as a file.
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(legacy_dir.join("oz-pos.db")).expect("block the source path");
+
+    let error = prepare_db_path(&dir).expect_err("an unwritable target is refused");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("migrating db from"),
+        "the refusal must name the migration: {message}"
+    );
+    assert!(
+        message.contains("kasir.db"),
+        "the refusal must name the destination: {message}"
+    );
+}

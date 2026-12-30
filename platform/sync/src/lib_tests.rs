@@ -2242,6 +2242,72 @@ fn apply_push_outcomes_truncated_results_leave_trailing_items_pending() {
     );
 }
 
+/// Failure injection, twin parity: one item whose outcome write fails
+/// must not abort the batch. The daemon (`apply_push_results`) and PG
+/// (`pg_daemon::apply_push_outcomes`) appliers continue past a failed
+/// per-item write and return the first error; this applier used `?`, so
+/// a poison row mid-batch left every Accepted sibling before it
+/// unmarked (their ids were still only in `synced_ids`) and every
+/// outcome after it unprocessed. On replay the same poison row blocks
+/// the same batch again, so the accepted items re-push forever and
+/// the tail never resolves. The failed row stays pending, siblings
+/// resolve, and the error still surfaces.
+#[test]
+fn apply_push_outcomes_unwritable_row_does_not_abort_batch() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let before = store.enqueue_offline("sale.create", "{\"n\":1}").unwrap();
+    let poison = store.enqueue_offline("sale.create", "{\"n\":2}").unwrap();
+    let after = store.enqueue_offline("sale.create", "{\"n\":3}").unwrap();
+
+    // Fail ONLY the poison row's outcome write.
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER lib_push_outcome_block_poison \
+             BEFORE UPDATE ON offline_queue WHEN NEW.id = '{}' \
+             BEGIN SELECT RAISE(ABORT, 'push outcome write blocked'); END;",
+        poison.id
+    ))
+    .unwrap();
+
+    let results = vec![
+        transport::PushOutcome::Accepted,
+        transport::PushOutcome::Rejected {
+            reason: "server refused".into(),
+        },
+        transport::PushOutcome::Accepted,
+    ];
+    let err = apply_push_outcomes(
+        &queue,
+        &store,
+        &[before.clone(), poison.clone(), after.clone()],
+        &results,
+    )
+    .expect_err("the unwritable row must surface, not report a clean batch");
+    assert!(
+        err.to_string().contains("push outcome write blocked"),
+        "the surfaced error carries the write failure, got: {err}"
+    );
+
+    let all = store.list_all_offline().unwrap();
+    let got = |id: &str| all.iter().find(|i| i.id == id).unwrap().status;
+    assert_eq!(
+        got(&before.id),
+        kasirmu_core::offline::OfflineQueueStatus::Synced,
+        "an Accepted sibling before the poison row must still be marked synced"
+    );
+    assert_eq!(
+        got(&poison.id),
+        kasirmu_core::offline::OfflineQueueStatus::Pending,
+        "the unwritable row stays pending for retry"
+    );
+    assert_eq!(
+        got(&after.id),
+        kasirmu_core::offline::OfflineQueueStatus::Synced,
+        "outcomes after the poison row must still be processed"
+    );
+}
+
 /// TAX-CEIL-01 follow-up: the platform APPLY path re-validates the authoring
 /// ceiling. A snapshot rate above `MAX_TAX_RATE_BPS` is skipped, the valid
 /// sibling still imports.

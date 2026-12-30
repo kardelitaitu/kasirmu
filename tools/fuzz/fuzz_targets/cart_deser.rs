@@ -86,17 +86,22 @@
 //! accepts them today — the oracle pins refusal of declared-schema
 //! ambiguity, not a stricter JSON dialect.
 //!
-//! Depth-capped raw tree (fixed 2026-12-30): production skips an
-//! unknown field's value iteratively, so a cart carrying an unknown
-//! field nested hundreds of arrays deep is accepted, while the
-//! previous oracle re-parsed the input as a `serde_json::Value` and
-//! an uncapped raw tree — both recursion-limited — and panicked on
-//! that accepted cart: a false crash that would mask real findings
-//! in Fuzz Nightly. The raw tree now carries scalar values itself
-//! (one parse serves fidelity and structure) and collapses any
-//! subtree deeper than the schema can reach via `IgnoredAny`, the
-//! same skip production performs; schema levels are at most four
-//! deep, so no declared field can hide in a collapsed subtree.
+//! Path-aware raw tree (fixed 2026-12-30): production skips an
+//! unknown field's value with `IgnoredAny`, and that skip is laxer
+//! than materialising the value — it accepts nesting hundreds of
+//! arrays deep, numbers outside `f64` range (`5e1000`, a 400-digit
+//! integer), invalid UTF-8 inside a string, and lone-surrogate
+//! escapes, all of which a `serde_json::Value` re-parse refuses.
+//! An oracle that materialises unknown values therefore panics on
+//! accepted carts: false crashes that mask real findings in Fuzz
+//! Nightly (the depth case first, then `5e1000` in a line-level
+//! unknown field in run 52735058408). The raw tree now follows
+//! only declared schema paths (cart / lines / line / money, by
+//! name from objects and by position from sequences) and collapses
+//! every unknown field's value via `IgnoredAny` — the same skip
+//! production performs — so no declared field can hide in a
+//! collapsed subtree and the oracle is exactly as strict as the
+//! door it judges, no stricter.
 //!
 //! Byte door (added 2026-12-30): the target feeds the raw fuzz
 //! bytes to `serde_json::from_slice` instead of skipping non-UTF-8
@@ -362,18 +367,20 @@ fn assert_serialised_keys(cart: &Cart) {
 /// Duplicate-preserving raw JSON tree serving both raw oracles:
 /// map entries keep declaration order and duplicates (keys arrive
 /// unescaped, so an escaped spelling of a known key is the same
-/// entry), sequences keep every element, and scalars carry their
-/// value for the fidelity oracle.
+/// entry), sequences keep every element, and declared scalar
+/// fields carry their value for the fidelity oracle.
 ///
-/// Depth cap: schema levels are at most four deep (cart, lines,
-/// line, money), so a subtree nested deeper than
-/// [`RAW_DEPTH_CAP`] can only be an unknown field's value, which
-/// production skips iteratively without a recursion limit. Such a
-/// subtree is collapsed via `IgnoredAny` — the same skip — instead
-/// of recursing into `serde_json`'s recursion limit and panicking
-/// on an accepted cart (the false crash this cap fixes). A
-/// collapsed subtree reads as `Scalar(Null)` and is never walked:
-/// the structural scan follows only declared schema paths.
+/// Path-aware materialisation: only declared schema paths are
+/// walked (cart, its `lines`, each line, each money amount).
+/// An unknown field's value is collapsed via `IgnoredAny` — the
+/// same skip production performs — and reads as `Scalar(Null)`.
+/// Materialising it instead would make the oracle stricter than
+/// production: the skip accepts deep nesting, numbers outside
+/// `f64` range, invalid UTF-8 in strings, and lone-surrogate
+/// escapes that a value parse refuses, so the oracle panicked on
+/// accepted carts (see module docs). Collapsing cannot hide a
+/// declared field: the structural scan follows only schema paths,
+/// and a known name inside an unknown value is not schema.
 #[cfg(feature = "kasirmu-core-fuzz")]
 #[derive(Debug)]
 enum RawNode {
@@ -382,14 +389,57 @@ enum RawNode {
     Scalar(serde_json::Value),
 }
 
-/// Deepest raw nesting materialised; deeper subtrees collapse.
-/// Comfortably above the four schema levels, far below any stack
-/// or parser recursion limit.
+/// Which schema level a raw node sits at, deciding which of its
+/// children are declared fields worth materialising.
 #[cfg(feature = "kasirmu-core-fuzz")]
-const RAW_DEPTH_CAP: usize = 8;
+#[derive(Clone, Copy)]
+enum RawContext {
+    Cart,
+    Lines,
+    Line,
+    Money,
+    /// A declared scalar field (id, sku, qty, label, ...).
+    Scalar,
+    /// An unknown field's value, or content production refuses
+    /// structurally (extra sequence elements, sequence-form money
+    /// elements, a container where a scalar belongs): collapsed so
+    /// the structural/fidelity assertions report the shape instead
+    /// of the re-parse dying on a value production never reads.
+    Ignored,
+}
+
+/// The context of one child of `parent`, addressed by name from a
+/// map or by declaration position from a sequence.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn raw_child_context(parent: RawContext, key: Option<&str>, index: Option<usize>) -> RawContext {
+    use RawContext::{Cart, Ignored, Line, Lines, Money, Scalar};
+    match parent {
+        Cart => match (key, index) {
+            (Some("lines"), _) | (None, Some(2)) => Lines,
+            (Some(name), _) if CART_KEYS.contains(&name) => Scalar,
+            (None, Some(position)) if position < CART_KEYS.len() => Scalar,
+            _ => Ignored,
+        },
+        Lines => match index {
+            Some(_) => Line,
+            None => Ignored,
+        },
+        Line => match (key, index) {
+            (Some("unit_price" | "overridden_price"), _) | (None, Some(3 | 4)) => Money,
+            (Some(name), _) if LINE_KEYS.contains(&name) => Scalar,
+            (None, Some(position)) if position < LINE_KEYS.len() => Scalar,
+            _ => Ignored,
+        },
+        Money => match key {
+            Some(name) if MONEY_KEYS.contains(&name) => Scalar,
+            _ => Ignored,
+        },
+        Scalar | Ignored => Ignored,
+    }
+}
 
 #[cfg(feature = "kasirmu-core-fuzz")]
-struct RawSeed(usize);
+struct RawSeed(RawContext);
 
 #[cfg(feature = "kasirmu-core-fuzz")]
 impl<'de> serde::de::DeserializeSeed<'de> for RawSeed {
@@ -399,7 +449,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for RawSeed {
     where
         D: serde::Deserializer<'de>,
     {
-        if self.0 > RAW_DEPTH_CAP {
+        if matches!(self.0, RawContext::Ignored) {
             let _ = <serde::de::IgnoredAny as serde::Deserialize>::deserialize(deserializer)?;
             return Ok(RawNode::Scalar(serde_json::Value::Null));
         }
@@ -408,7 +458,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for RawSeed {
 }
 
 #[cfg(feature = "kasirmu-core-fuzz")]
-struct RawVisitor(usize);
+struct RawVisitor(RawContext);
 
 #[cfg(feature = "kasirmu-core-fuzz")]
 impl<'de> serde::de::Visitor<'de> for RawVisitor {
@@ -424,7 +474,8 @@ impl<'de> serde::de::Visitor<'de> for RawVisitor {
     {
         let mut entries = Vec::new();
         while let Some(key) = access.next_key::<String>()? {
-            let value = access.next_value_seed(RawSeed(self.0 + 1))?;
+            let child = raw_child_context(self.0, Some(&key), None);
+            let value = access.next_value_seed(RawSeed(child))?;
             entries.push((key, value));
         }
         Ok(RawNode::Map(entries))
@@ -435,7 +486,9 @@ impl<'de> serde::de::Visitor<'de> for RawVisitor {
         A: serde::de::SeqAccess<'de>,
     {
         let mut items = Vec::new();
-        while let Some(value) = access.next_element_seed(RawSeed(self.0 + 1))? {
+        while let Some(value) =
+            access.next_element_seed(RawSeed(raw_child_context(self.0, None, Some(items.len()))))?
+        {
             items.push(value);
         }
         Ok(RawNode::Seq(items))
@@ -482,7 +535,7 @@ impl<'de> serde::Deserialize<'de> for RawNode {
     where
         D: serde::Deserializer<'de>,
     {
-        serde::de::DeserializeSeed::deserialize(RawSeed(0), deserializer)
+        serde::de::DeserializeSeed::deserialize(RawSeed(RawContext::Cart), deserializer)
     }
 }
 
@@ -591,7 +644,7 @@ fn check_cart_structure(node: &RawNode) {
 }
 
 /// Raw-vs-stored fidelity plus refusal-side structure for an
-/// accepted cart (see module docs), from one depth-capped raw
+/// accepted cart (see module docs), from one path-aware raw
 /// re-parse: duplicate known keys, extra sequence elements, and
 /// sequence-form money must stay refused, so their presence in an
 /// accepted cart is a crash, and every declared field must match

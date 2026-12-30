@@ -597,6 +597,12 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		if handledErr, handled := refusePausedOrRevoked(e, sub, "changing tier"); handled {
 			return handledErr
 		}
+		switch sub.GetString("status") {
+		case "expired":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is expired; renew or grant-subscription to revive"})
+		case "grace_period":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is in grace period; renew or grant-subscription before changing tier"})
+		}
 
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
 		sub.Set("tier_key", req.TierKey)

@@ -32,12 +32,23 @@
 //!   most exactly 100x), 64 MiB total uncompressed, and a manifest
 //!   that is a JSON object without duplicate keys at any depth
 //!   carrying non-blank string `id`/`name`/`version`.
-//! * A reference-invalid archive must refuse; a reference-valid one
-//!   must open, and on `Ok` every observable must match the
-//!   reference exactly: entry names in archive order, classification
-//!   and stored filename, entry bytes by exact name, first-wins
-//!   filename lookup, `scripts()`/`migrations()`, the parsed
-//!   manifest value, and the archive path.
+//! * A reference-invalid archive must refuse with the `Archive`
+//!   error variant specifically (not just any error); a
+//!   reference-valid one must open, and on `Ok` every observable
+//!   must match the reference exactly: entry names in archive
+//!   order, classification, stored filename and the entry
+//!   accessors, entry bytes by exact name, `scripts()`/
+//!   `migrations()`, the parsed manifest value, and the archive
+//!   path.
+//! * Both lookup doors are checked against the documented
+//!   semantics for a battery of queries per entry (exact name,
+//!   bare filename, backslash form, foreign-prefixed filename,
+//!   case-variant, `./` prefix, trailing slash): `read_entry`
+//!   answers exact-name first, then first-wins by last path
+//!   component after backslash normalisation; `read_entry_exact`
+//!   never falls back. Reparsing the same bytes must answer
+//!   identically, so a filename winner decided by hash-map order
+//!   cannot hide behind one lucky parse.
 //!
 //! Known residual the reference deliberately mirrors rather than
 //! widens: decomposed-form detection covers the combining-mark
@@ -375,11 +386,16 @@ fuzz_target!(|data: &[u8]| {
     let result = KasirpkArchive::from_bytes(data, "fuzz.kasirpkg");
 
     let Some(expected) = expected else {
-        assert!(
-            result.is_err(),
-            "reference-invalid archive must refuse, got Ok with {} entries",
-            result.map(|a| a.len()).unwrap_or(0)
-        );
+        match result {
+            Err(kasirmu_plugin::PluginError::Archive(_)) => {}
+            Err(e) => {
+                panic!("reference-invalid archive must refuse as an Archive error, got {e:?}")
+            }
+            Ok(archive) => panic!(
+                "reference-invalid archive must refuse, got Ok with {} entries",
+                archive.len()
+            ),
+        }
         return;
     };
     let archive = match result {
@@ -417,6 +433,17 @@ fuzz_target!(|data: &[u8]| {
             }
             (kind, entry) => panic!("classification mismatch: reference {kind:?}, got {entry:?}"),
         }
+        assert_eq!(entry.filename(), stored.filename, "entry filename()");
+        assert_eq!(
+            entry.is_script(),
+            stored.kind == RefKind::Script,
+            "entry is_script()"
+        );
+        assert_eq!(
+            entry.is_migration(),
+            stored.kind == RefKind::Migration,
+            "entry is_migration()"
+        );
         assert_eq!(
             archive.read_entry_exact(&stored.name),
             Some(stored.data.as_slice()),
@@ -435,27 +462,93 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(archive.has_scripts(), !scripts.is_empty());
     assert_eq!(archive.has_migrations(), !migrations.is_empty());
 
-    // Filename lookup is first-wins among entries sharing a basename.
-    let mut first_by_filename: HashMap<&str, &[u8]> = HashMap::new();
-    for stored in &expected.entries {
-        first_by_filename
-            .entry(stored.filename.as_str())
-            .or_insert(stored.data.as_slice());
-    }
-    for (filename, bytes) in first_by_filename {
-        // An exact stored name equal to the filename beats the index;
-        // that entry is itself in the map under its own name, and if
-        // it is not the first with this basename the exact door wins.
-        let exact = expected
+    // Lookup doors, against the documented semantics: `read_entry`
+    // answers an exact stored name first, otherwise the first entry
+    // (archive order) whose filename equals the query's last path
+    // component after backslash normalisation — so an exact-name
+    // entry beats the filename index for a bare-filename query, but
+    // a backslash query for the same basename resolves through the
+    // index and can answer with the earlier duplicate.
+    // `read_entry_exact` never falls back to the filename index.
+    let ref_read_entry = |query: &str| -> Option<&[u8]> {
+        if let Some(entry) = expected.entries.iter().find(|e| e.name == query) {
+            return Some(entry.data.as_slice());
+        }
+        let normalised = query.replace('\\', "/");
+        let target = normalised.rsplit('/').next().unwrap_or(&normalised);
+        expected
             .entries
             .iter()
-            .find(|e| e.name == filename)
-            .map(|e| e.data.as_slice());
+            .find(|e| e.filename == target)
+            .map(|e| e.data.as_slice())
+    };
+    for stored in &expected.entries {
+        for query in [
+            stored.name.clone(),
+            stored.filename.clone(),
+            stored.name.replace('/', "\\"),
+            format!("elsewhere/{}", stored.filename),
+            format!("elsewhere\\{}", stored.filename),
+            stored.filename.to_uppercase(),
+            format!("./{}", stored.filename),
+            format!("{}/", stored.filename),
+        ] {
+            assert_eq!(
+                archive.read_entry(&query),
+                ref_read_entry(&query),
+                "read_entry door: {query:?}"
+            );
+        }
         assert_eq!(
-            archive.read_entry(filename),
-            Some(exact.unwrap_or(bytes)),
-            "first-wins filename lookup: {filename:?}"
+            archive.read_entry_exact(&stored.filename),
+            expected
+                .entries
+                .iter()
+                .find(|e| e.name == stored.filename)
+                .map(|e| e.data.as_slice()),
+            "read_entry_exact must not fall back: {:?}",
+            stored.filename
         );
+        let backslash_name = stored.name.replace('/', "\\");
+        assert_eq!(
+            archive.read_entry_exact(&backslash_name),
+            if stored.name.contains('/') {
+                None
+            } else {
+                Some(stored.data.as_slice())
+            },
+            "read_entry_exact backslash form: {backslash_name:?}"
+        );
+    }
+    assert_eq!(
+        archive.read_entry("no-such-entry-zzz.lua"),
+        ref_read_entry("no-such-entry-zzz.lua"),
+        "read_entry missing name"
+    );
+    assert_eq!(archive.read_entry(""), None, "read_entry empty query");
+    assert_eq!(
+        archive.read_entry_exact(""),
+        None,
+        "read_entry_exact empty query"
+    );
+
+    // Reparsing the same bytes must answer identically: the
+    // filename-index winner is chosen at parse time, and a winner
+    // decided by hash-map iteration order would eventually flip
+    // between parses of a duplicate-basename archive.
+    for _ in 0..2 {
+        let again = KasirpkArchive::from_bytes(data, "fuzz.kasirpkg")
+            .expect("reparse of a reference-valid archive must open");
+        assert_eq!(again.entries(), archive.entries(), "reparse entries");
+        assert_eq!(again.manifest(), archive.manifest(), "reparse manifest");
+        for stored in &expected.entries {
+            assert_eq!(
+                again.read_entry(&stored.filename),
+                archive.read_entry(&stored.filename),
+                "reparse filename lookup: {:?}",
+                stored.filename
+            );
+        }
     }
 });
 

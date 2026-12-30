@@ -88,6 +88,24 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
 /// skipped. Detached like every shell daemon — there is no
 /// clean-shutdown hook to join it on; a send interrupted by
 /// process exit is reclaimed by its lease on next boot.
+/// Ports of the two loopback servers while they are RUNNING.
+///
+/// They join the configured own-ports refusal set: a handle bound to a
+/// port the persisted setting does not name (port 0 or a restart race
+/// divergence) is still OUR server, so a webhook aimed at it must not be
+/// refused as an SSRF attempt. Split from the spawn so the projection can
+/// be driven without a real listener.
+async fn webhook_running_ports(state: &AppState) -> Vec<u16> {
+    let mut ports = Vec::new();
+    if let Some(handle) = state.local_api.lock().await.as_ref() {
+        ports.push(handle.port);
+    }
+    if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
+        ports.push(handle.port);
+    }
+    ports
+}
+
 fn spawn_webhook_daemon(app: &tauri::App) {
     let state = app.state::<AppState>();
     let db_path = state.db_path.clone();
@@ -102,18 +120,7 @@ fn spawn_webhook_daemon(app: &tauri::App) {
         .await;
         loop {
             interval.tick().await;
-            // Running-handle ports join the configured own-ports
-            // refusal set (port 0 / restart race divergence).
-            let mut extra_ports = Vec::new();
-            {
-                let state = app_handle.state::<AppState>();
-                if let Some(handle) = state.local_api.lock().await.as_ref() {
-                    extra_ports.push(handle.port);
-                }
-                if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
-                    extra_ports.push(handle.port);
-                }
-            }
+            let extra_ports = webhook_running_ports(&app_handle.state::<AppState>()).await;
             match webhook_daemon_tick(&db_path, &db_manager, Arc::clone(&sender), extra_ports).await
             {
                 Ok(None) => {}
@@ -197,7 +204,10 @@ fn lan_boot_error_to_surface(
     }
 }
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// Infallible by construction: a bind failure is logged and
+/// surfaced in Settings status, never failing the boot -- so
+/// this returns `()` instead of a `Result` that is always `Ok`.
+pub(crate) fn configure(app: &mut tauri::App) {
     // ── Outbound webhook delivery daemon (ADR-89 D7) ──
     // Unconditional: independent of both listener toggles.
     spawn_webhook_daemon(app);
@@ -307,8 +317,6 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             });
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]

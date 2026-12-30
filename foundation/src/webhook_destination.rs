@@ -4,18 +4,21 @@
 //! (`apps/cloud-server/src/outbound_webhooks.rs`) so the desktop local
 //! API's outbound webhooks and the cloud sender judge addresses by the
 //! same table — two classifiers that drift are one classifier too many.
-//! The cloud verdict is preserved exactly: [`is_public_unicast`] is true
-//! for precisely the addresses the cloud classifier accepts. What the
-//! extraction adds is the split of the non-public space into the two
-//! classes ADR-89 D5 needs:
+//! What the extraction adds is the split of the non-public space into
+//! the two classes ADR-89 D5 needs:
 //!
 //! - [`IpClass::PrivateOrLoopback`] — RFC 1918, ULA and loopback. A
 //!   destination may resolve here only when the endpoint was explicitly
 //!   created in the private class.
 //! - [`IpClass::AlwaysBlocked`] — link-local (including the cloud
 //!   metadata address), multicast, CGNAT shared space, documentation
-//!   and benchmark ranges, reserved space, the unspecified address and
-//!   `0.0.0.0/8`. No destination class admits these.
+//!   and benchmark ranges, reserved space, the unspecified address,
+//!   `0.0.0.0/8`, and every IPv6 address outside the `2000::/3`
+//!   global-unicast allocation (discard-only, dummy, SRv6 SID and
+//!   deprecated site-local space included). No destination class
+//!   admits these. Globally reachable anycast blocks (AS112, AMT)
+//!   stay Public: they are routed public destinations, not private
+//!   space in disguise.
 //!
 //! Classification is on the parsed [`IpAddr`], never on a host string:
 //! callers parse first (the URL parser normalises numeric forms such as
@@ -60,8 +63,7 @@ pub fn classify_ip(ip: IpAddr) -> IpClass {
     }
 }
 
-/// True when `ip` is global unicast — the cloud classifier's verdict,
-/// preserved exactly by the extraction to this module.
+/// True when `ip` is global unicast.
 #[must_use]
 pub fn is_public_unicast(ip: IpAddr) -> bool {
     classify_ip(ip) == IpClass::Public
@@ -86,6 +88,7 @@ const ALWAYS_BLOCKED_V4_RANGES: &[(u32, u8)] = &[
     (0xa9fe_0000, 16), // 169.254.0.0/16 link-local (cloud metadata)
     (0xc000_0000, 24), // 192.0.0.0/24 IETF protocol assignments
     (0xc000_0200, 24), // 192.0.2.0/24 TEST-NET-1
+    (0xc058_6302, 32), // 192.88.99.2/32 6a44 relay anycast
     (0xc612_0000, 15), // 198.18.0.0/15 benchmark
     (0xc633_6400, 24), // 198.51.100.0/24 TEST-NET-2
     (0xcb00_7100, 24), // 203.0.113.0/24 TEST-NET-3
@@ -128,16 +131,27 @@ fn classify_v6(ip: Ipv6Addr) -> IpClass {
     if let Some(v4) = v6_embedded_v4(&s) {
         return classify_v4(v4);
     }
+    if (s[0] & 0xe000) != 0x2000 {
+        // Outside 2000::/3 there is no global-unicast destination:
+        // discard-only 100::/64, dummy 100:0:0:1::/64, SRv6 SIDs
+        // 5f00::/16, deprecated site-local fec0::/10 and the rest of
+        // the unallocated/reserved space are never webhook targets.
+        // The NAT64 embedding above is judged before this check, so a
+        // public embedded target stays reachable.
+        return IpClass::AlwaysBlocked;
+    }
     IpClass::Public
 }
 
 /// Prefixes that are never a webhook destination in any class:
-/// link-local, multicast, documentation, local-use NAT64,
-/// IPv4-compatible and Teredo.
+/// link-local, multicast, documentation, benchmarking, local-use
+/// NAT64, IPv4-compatible and Teredo.
 fn v6_always_blocked_prefix(s: &[u16; 8]) -> bool {
     (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
         || (s[0] & 0xff00) == 0xff00 // ff00::/8 multicast
         || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
+        || (s[0] == 0x3fff && s[1] < 0x1000) // 3fff::/20 documentation (RFC 9637)
+        || (s[0] == 0x2001 && s[1] == 0x0002) // 2001:2::/48 benchmarking
         // 64:ff9b:1::/48 local-use NAT64 (RFC 8215): embedding format
         // depends on the translator, so no address in it can be vetted.
         || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1)

@@ -42,7 +42,6 @@ next: none | perf: N/A
 #![deny(unsafe_code)]
 
 pub mod error;
-pub mod handlers;
 pub mod models;
 pub mod product_dto;
 pub mod repository;
@@ -94,9 +93,12 @@ impl Module for InventoryModule {
     fn on_load(&mut self) -> ModuleResult {
         info!("inventory module: on_load — validating configuration");
         // In future phases, this will:
-        // 1. Register event handlers with the event bus (e.g., handle sale.completed to decrement stock)
-        // 2. Validate that the database has the required tables
-        // 3. Pre-load any in-memory caches (e.g., category list, barcode index)
+        // 1. Validate that the database has the required tables
+        // 2. Pre-load any in-memory caches (e.g., category list, barcode index)
+        // Stock deduction on sale.completed is NOT a future handler:
+        // it runs inside the core checkout transaction through the
+        // canonical stock writer, and the dead duplicate handler
+        // that bypassed that writer was removed (ADR-89 section 9).
         Ok(())
     }
 

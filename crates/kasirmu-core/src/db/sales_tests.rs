@@ -3076,10 +3076,15 @@ fn complete_sale_deduction_rejects_negative_line_qty() {
 
     match result {
         Err(CoreError::Validation { field, message }) => {
-            assert_eq!(field, "qty", "expected field 'qty', got '{field}'");
+            // Every settlement door funnels through validate_sale_charges
+            // BEFORE the per-line quantity loop, and a negative qty makes the
+            // sale (and its line) totals negative too — so the refusal names
+            // the total. The intent is unchanged: this hand-built sale must
+            // never reach the ledger.
+            assert_eq!(field, "total", "expected field 'total', got '{field}'");
             assert!(
-                message.contains("positive"),
-                "expected a positive-qty message, got: {message}"
+                message.contains("must be non-negative"),
+                "expected a non-negative-total message, got: {message}"
             );
         }
         other => panic!("negative qty must not complete the sale, got: {other:?}"),
@@ -3157,10 +3162,48 @@ fn complete_sale_with_resolved_shortfalls_rejects_negative_line_qty() {
 
     match result {
         Err(CoreError::Validation { field, .. }) => {
-            assert_eq!(field, "qty", "expected field 'qty', got '{field}'");
+            // Same ordering as complete_sale_deduction: the negative total is
+            // refused before the per-line quantity guard runs.
+            assert_eq!(field, "total", "expected field 'total', got '{field}'");
         }
         other => panic!("negative qty must not complete the sale, got: {other:?}"),
     }
+}
+
+/// Same class as the negative-qty refusals above, one field over: the
+/// settlement doors insert the sale row directly and never pass through
+/// `validate_sale_money`, so a hand-built sale with a positive qty/total
+/// but a negative subtotal (or line total / tax) used to settle and store
+/// the negative amount verbatim, poisoning every report that sums it.
+/// `create_sale` and the cloud materializer refuse this shape; the
+/// settlement choke point (`validate_sale_charges`) must too.
+#[test]
+fn complete_sale_deduction_rejects_negative_subtotal_with_positive_qty() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "COFFEE", 10);
+
+    let mut sale = make_single_line_sale("COFFEE", 2, 350);
+    sale.subtotal = price(-700);
+    let result = s.complete_sale_deduction(&sale, None, &tender(700), "cashier-1", None);
+
+    match result {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(
+                field, "subtotal",
+                "expected field 'subtotal', got '{field}'"
+            );
+            assert!(
+                message.contains("must be non-negative"),
+                "expected a non-negative-subtotal message, got: {message}"
+            );
+        }
+        other => panic!("negative subtotal must not complete the sale, got: {other:?}"),
+    }
+    assert!(
+        s.get_sale(&sale.id).unwrap().is_none(),
+        "a refused sale must not reach the ledger"
+    );
 }
 
 // ── complete_sale_with_resolved_shortfalls (ADR-19 §6b) ─────

@@ -684,4 +684,37 @@ it('shows start form when no active shift exists', async () => {
       vi.useRealTimers();
     }
   });
+
+  // The summary read runs BEFORE the close write, so a refused read must
+  // leave the shift open: closing first and discovering the summary is
+  // unavailable afterwards would strand the operator with a closed shift
+  // and no record of what it contained. The refusal is also retryable --
+  // the pending guard must release on the error path, not only on success,
+  // or the End button stays dead for a shift that is still running.
+  it('keeps the shift open and retryable when the summary read fails before close', async () => {
+    mockGetActiveShift.mockResolvedValue(activeShift);
+    mockListTransactionsForShift.mockRejectedValueOnce(
+      new Error('summary read unavailable'),
+    );
+    const user = userEvent.setup();
+    renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    await waitFor(() => { expect(screen.getByText('End Shift')).toBeInTheDocument(); });
+
+    await user.click(screen.getByText('End Shift'));
+    await waitFor(() => { expect(screen.getByText('Failed to end shift')).toBeInTheDocument(); });
+
+    // The close write was never attempted, the shift is still shown running,
+    // no summary is presented, and the backend text stays off screen.
+    expect(mockEndShift).not.toHaveBeenCalled();
+    expect(screen.getByText('End Shift').closest('button')).not.toBeDisabled();
+    expect(screen.queryByText('Shift Summary')).toBeNull();
+    expect(screen.queryByText(/summary read unavailable/)).toBeNull();
+
+    // Retrying re-reads the summary and only then closes the shift.
+    await user.click(screen.getByText('End Shift'));
+    await waitFor(() => { expect(screen.getByText('Shift Summary')).toBeInTheDocument(); });
+    expect(mockListTransactionsForShift).toHaveBeenCalledTimes(2);
+    expect(mockEndShift).toHaveBeenCalledTimes(1);
+    expect(mockEndShift).toHaveBeenCalledWith('mock-session-token', 'shift-active-1');
+  });
 });

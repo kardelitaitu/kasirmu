@@ -549,3 +549,35 @@ fn anonymous_subscriptions_are_owned_by_the_empty_module_id() {
         "the module handler survives anonymous removal"
     );
 }
+
+/// Handlers run in registration order — the documented dispatch contract
+/// modules rely on when a later handler must observe an earlier one's
+/// effect. (Mutation survivor: publish iterated `entries.iter().rev()`;
+/// the earlier "in order" test only checked both handlers ran.)
+#[test]
+fn publish_calls_handlers_in_registration_order() {
+    struct OrderHandler {
+        label: &'static str,
+        log: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+    impl EventHandler<TestEvent> for OrderHandler {
+        fn handle(&self, _event: &TestEvent) -> ModuleResult {
+            self.log.lock().unwrap().push(self.label);
+            Ok(())
+        }
+    }
+
+    let bus = EventBus::new();
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    for label in ["first", "second", "third"] {
+        bus.subscribe(
+            "test.event",
+            Box::new(OrderHandler {
+                label,
+                log: Arc::clone(&log),
+            }),
+        );
+    }
+    bus.publish(&TestEvent { value: 1 }).unwrap();
+    assert_eq!(*log.lock().unwrap(), vec!["first", "second", "third"]);
+}

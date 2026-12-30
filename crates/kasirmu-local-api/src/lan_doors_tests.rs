@@ -579,3 +579,21 @@ fn current_tier_fails_closed_and_disabled_intent_wins_at_boot() {
         "disabled intent is decided before the running check"
     );
 }
+
+#[test]
+fn identity_rows_debug_redacts_sealed_key_and_cert() {
+    let rows = IdentityRows {
+        cert: Some("CERT-PEM-BODY".to_string()),
+        key: Some("SEALED-KEY-BODY".to_string()),
+    };
+    let debug = format!("{rows:?}");
+    assert!(
+        !debug.contains("SEALED-KEY-BODY"),
+        "IdentityRows Debug leaked the sealed key row: {debug}"
+    );
+    assert!(
+        !debug.contains("CERT-PEM-BODY"),
+        "IdentityRows Debug leaked the cert row: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "{debug}");
+}

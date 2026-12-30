@@ -1,0 +1,153 @@
+//! LAN uplink event construction for tablet-originated KDS and table
+//! transitions.
+//!
+//! The tablet is a LAN client: a status change committed here reaches the
+//! desktop and peer tablets only as a raw JSON frame handed to
+//! `send_lan_uplink`, whose global handle has no test seam. The
+//! construction used to live inline in `commands::kds`, where no test
+//! could reach it; it now lives here (same extraction as `lan_kds`), and
+//! the command only sends what this returns.
+//!
+//! The rule mirrors the desktop producer: a committed transition to
+//! `ready` publishes `kds.order_ready`; a move back to `preparing` or
+//! `pending` publishes `kds.order_recalled` with the recall-to status in
+//! the event. Every other status (`served`, `cancelled`, anything
+//! unrecognised) publishes nothing — those tickets leave peers' boards
+//! through the discovery snapshot, not an uplink frame. Stations stay
+//! empty (broadcast to every peer): tablet tickets are untargeted, the
+//! same legacy path `create_kds_order_from_sale_scoped` documents. A
+//! line-item bump publishes only when its parent ticket resolved, so
+//! the frame always names the sale it belongs to (desktop parity).
+
+use kasirmu_core::{KdsLineItem, KdsOrder, Table};
+
+/// The uplink frame for one committed KDS status transition, serialised
+/// ready for `send_lan_uplink`, or `None` when the resulting status
+/// publishes nothing. `terminal_id` is the bumping terminal (ready frames
+/// only; recalled frames carry no bumper on the wire), normalised like
+/// every cached terminal identity: the cache can hold a legacy
+/// provisioning row verbatim, and peers bind the claimed bumper
+/// exactly, so a padded spelling names no bound terminal while a
+/// blank/garbled one is absent (desktop parity). `occurred_at` is
+/// the transition instant, both supplied by the caller so the frame is
+/// deterministic under test.
+pub(crate) fn kds_status_uplink(
+    order: &KdsOrder,
+    terminal_id: Option<String>,
+    occurred_at: String,
+) -> Option<String> {
+    let event = match order.status.as_str() {
+        "ready" => kasirmu_lan::KdsSyncEvent::OrderReady(kasirmu_lan::KdsOrderReady {
+            kds_order_id: order.id.clone(),
+            sale_id: order.sale_id.clone(),
+            stations: vec![],
+            display_number: order.display_number,
+            ready_at: order.ready_at.clone(),
+            bumped_by: foundation::identity::trimmed_identity_strict_control(terminal_id),
+            occurred_at,
+        }),
+        "preparing" | "pending" => {
+            kasirmu_lan::KdsSyncEvent::Recalled(kasirmu_lan::KdsOrderRecalled {
+                kds_order_id: order.id.clone(),
+                sale_id: order.sale_id.clone(),
+                line_item_id: None,
+                stations: vec![],
+                recall_to: order.status.clone(),
+                reason: None,
+                occurred_at,
+            })
+        }
+        _ => return None,
+    };
+    serde_json::to_string(&event).ok()
+}
+
+/// The uplink frame for one committed KDS line-item bump, serialised
+/// ready for `send_lan_uplink`, or `None` when the bump cannot be
+/// attributed to a sale. `sale_id` is the parent ticket's sale as
+/// resolved by the caller: `None` when the parent lookup missed or
+/// failed, and a blank value is the same unattributable bump (core
+/// refuses blank sale ids at ticket creation); a padded value is
+/// normalised through `foundation::identity`, as every other shell
+/// identity is; the bumper gets the same cached-terminal-identity
+/// normalisation as the ready frame. Either way nothing
+/// publishes — peers must never receive a bump they cannot attribute,
+/// which is the desktop producer's rule; this shell used to emit the
+/// frame with an empty `sale_id` instead. Stations stay empty
+/// (broadcast), as in `kds_status_uplink`.
+pub(crate) fn kds_line_bumped_uplink(
+    item: &KdsLineItem,
+    sale_id: Option<String>,
+    terminal_id: Option<String>,
+    occurred_at: String,
+) -> Option<String> {
+    let sale_id = foundation::identity::trimmed_identity(sale_id)?;
+    let event = kasirmu_lan::KdsSyncEvent::LineItemBumped(kasirmu_lan::KdsLineItemBumped {
+        kds_order_id: item.kds_order_id.clone(),
+        sale_id,
+        line_item_id: item.id.clone(),
+        stations: vec![],
+        to_status: item.item_status.clone(),
+        bumped_by: foundation::identity::trimmed_identity_strict_control(terminal_id),
+        occurred_at,
+    });
+    serde_json::to_string(&event).ok()
+}
+
+/// The uplink frame for one committed table status change, serialised
+/// ready for `send_lan_uplink`. Peers replace their floor-plan row with
+/// the carried table verbatim, so the whole row travels, not a delta.
+pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
+    let event = kasirmu_lan::TableSyncEvent::StatusChanged(kasirmu_lan::TableStatusChanged {
+        table: table.clone(),
+        occurred_at,
+    });
+    serde_json::to_string(&event).ok()
+}
+
+/// The uplink frame for a table-lease claim, plus the table key the
+/// claim broadcasts under. The lease is keyed by the table number when
+/// the UI names one (peers match it against their floor plan) and by
+/// the tab id otherwise; `held_cart_id` always carries the tab so a
+/// peer can raise its conflict warning against the open bill. The
+/// caller remembers the returned key so the release door, which only
+/// carries the tab id, can publish under the same key.
+pub(crate) fn table_lease_claim_uplink(
+    tab_id: &str,
+    table_number: Option<&str>,
+    terminal_id: &str,
+    acquired_at: String,
+) -> (String, Option<String>) {
+    let table_id = table_number.unwrap_or(tab_id).to_string();
+    let event = kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
+        table_id: table_id.clone(),
+        terminal_id: terminal_id.to_string(),
+        terminal_label: Some(terminal_id.to_string()),
+        held_cart_id: Some(tab_id.to_string()),
+        lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+        acquired_at,
+    });
+    (table_id, serde_json::to_string(&event).ok())
+}
+
+/// The uplink frame releasing a table lease. `table_id` must be the
+/// key the claim broadcast under (see `table_lease_claim_uplink`): a
+/// peer tracker clears only a lease whose table and terminal both
+/// match, so publishing the tab id for a table-number claim would
+/// leave the lease standing until its TTL.
+pub(crate) fn table_lease_release_uplink(
+    table_id: &str,
+    terminal_id: &str,
+    released_at: String,
+) -> Option<String> {
+    let event = kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
+        table_id: table_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        released_at,
+    });
+    serde_json::to_string(&event).ok()
+}
+
+#[cfg(test)]
+#[path = "lan_uplink_tests.rs"]
+mod tests;

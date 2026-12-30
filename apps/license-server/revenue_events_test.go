@@ -4,9 +4,12 @@ package main
 // capture, and stats endpoint real-revenue aggregation.
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -455,5 +458,91 @@ func TestAdminStats_RecentRevenueFeed(t *testing.T) {
 	}
 	if !sawPaddle || !sawMidtrans {
 		t.Errorf("feed missing providers: paddle=%v midtrans=%v", sawPaddle, sawMidtrans)
+	}
+}
+
+func TestRevenueBooking_AmountBounds(t *testing.T) {
+	resetRateLimiters()
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, _ := seedDashboardTenant(t, app, "rev-bounds@test.com")
+
+	// Webhook amounts outside 1..=MAX_MINOR_UNITS (the shared house
+	// ceiling, foundation::money::MAX_MINOR_UNITS = 1e12) must not
+	// book: an over-ceiling or non-positive gateway figure recorded
+	// here also consumes the event_id dedup key, so a corrected
+	// redelivery could never land.
+	for _, amount := range []int64{1_000_000_000_001, 9223372036854775807, 0, -5} {
+		saved, err := saveRevenueEvent(app, revenueEvent{
+			Provider: "paddle", EventID: "evt-bounds", TenantID: tenantID,
+			NativeAmountMinor: amount, NativeCurrency: "USD",
+		})
+		if err == nil || saved {
+			t.Errorf("revenue event amount=%d: saved=%v err=%v, want refusal", amount, saved, err)
+		}
+		saved, err = saveRevenueAdjustment(app, revenueAdjustment{
+			Provider: "paddle", EventID: "adj-bounds", TenantID: tenantID,
+			Kind: "refund", NativeAmountMinor: amount, NativeCurrency: "USD",
+		})
+		if err == nil || saved {
+			t.Errorf("revenue adjustment amount=%d: saved=%v err=%v, want refusal", amount, saved, err)
+		}
+	}
+	if _, err := app.FindFirstRecordByData("revenue_events", "event_id", "evt-bounds"); err == nil {
+		t.Fatal("out-of-bounds revenue event was recorded")
+	}
+	if _, err := app.FindFirstRecordByData("revenue_adjustments", "event_id", "adj-bounds"); err == nil {
+		t.Fatal("out-of-bounds revenue adjustment was recorded")
+	}
+
+	// The ceiling itself stays legitimate, and the refusals above
+	// must not have consumed the dedup keys.
+	saved, err := saveRevenueEvent(app, revenueEvent{
+		Provider: "paddle", EventID: "evt-bounds", TenantID: tenantID,
+		NativeAmountMinor: 1_000_000_000_000, NativeCurrency: "USD",
+	})
+	if err != nil || !saved {
+		t.Fatalf("ceiling revenue event: saved=%v err=%v", saved, err)
+	}
+	saved, err = saveRevenueAdjustment(app, revenueAdjustment{
+		Provider: "paddle", EventID: "adj-bounds", TenantID: tenantID,
+		Kind: "refund", NativeAmountMinor: 1_000_000_000_000, NativeCurrency: "USD",
+	})
+	if err != nil || !saved {
+		t.Fatalf("ceiling revenue adjustment: saved=%v err=%v", saved, err)
+	}
+}
+
+// An over-ceiling webhook amount is refused at booking (f6408f0a6),
+// but the capture call sites discarded the save error: revenue was
+// silently lost with no operator-visible log, despite the capture
+// comments promising "failures are logged". The refusal must be
+// logged (both provider twins) while still recording nothing and
+// never failing the webhook (best-effort capture, 200 already sent).
+func TestRevenueCapture_OverBoundAmountRefusalIsLogged(t *testing.T) {
+	setMidtransEnv(t)
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+	seedMidtransCheckoutIntent(t, app, "OZ-REV-OVER", "plus", "month", "", "149000", "rev-over@example.com")
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	midtransCaptureRevenue(app, midtransNotification{
+		TransactionID: "txn_rev_over", OrderID: "OZ-REV-OVER",
+		GrossAmount: "1000000000001", PaymentType: "qris", CustomField2: "rev-over@example.com",
+	})
+	paddleCaptureRevenue(app, paddleEvent{EventID: "evt_rev_over", EventType: "transaction.completed",
+		Data: json.RawMessage(`{"id":"txn_paddle_over","status":"completed","custom_data":{"email":"rev-over@example.com"},"totals":{"grand_total":1000000000001}}`)})
+
+	if n := countRecords(t, app, "revenue_events"); n != 0 {
+		t.Errorf("revenue_events = %d, want 0 (over-ceiling amounts must not book)", n)
+	}
+	out := buf.String()
+	for _, want := range []string{"txn_rev_over", "evt_rev_over", "outside"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("capture refusal log missing %q; log was: %q", want, out)
+		}
 	}
 }

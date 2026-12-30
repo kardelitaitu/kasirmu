@@ -442,6 +442,14 @@ fn apply_push_outcomes(
     results: &[transport::PushOutcome],
 ) -> Result<(), SyncError> {
     let mut synced_ids = Vec::new();
+    // Per-item failures continue the batch, mirroring the daemon and
+    // PG appliers: aborting on the first unwritable row left Accepted
+    // siblings unmarked (their ids still only in `synced_ids`) and the
+    // tail unprocessed, and replaying the batch hit the same row and
+    // aborted again — the accepted items re-pushed forever. The first
+    // failure is returned after the batch so the cycle still reports
+    // the broken write, and the failed row stays pending for retry.
+    let mut first_error: Option<SyncError> = None;
     for (item, outcome) in batch.iter().zip(results.iter()) {
         match outcome {
             transport::PushOutcome::Accepted => {
@@ -451,7 +459,16 @@ fn apply_push_outcomes(
                 // SYNC-02: single shared conflict-application service --
                 // identical ADR #21 strategy whether the conflict is
                 // processed here or by the daemon.
-                queue.apply_push_conflict(store, item, server_item)?;
+                if let Err(e) = queue.apply_push_conflict(store, item, server_item) {
+                    tracing::error!(
+                        item_id = %item.id,
+                        error = %e,
+                        "sync engine: failed to apply conflict resolution"
+                    );
+                    if first_error.is_none() {
+                        first_error = Some(e.into());
+                    }
+                }
             }
             transport::PushOutcome::Rejected { reason }
                 if kasirmu_core::sync_client::is_duplicate_id_rejection(reason) =>
@@ -465,13 +482,31 @@ fn apply_push_outcomes(
                 synced_ids.push(item.id.clone());
             }
             transport::PushOutcome::Rejected { reason } => {
-                queue.mark_failed(store, &item.id, reason)?;
+                if let Err(e) = queue.mark_failed(store, &item.id, reason) {
+                    tracing::error!(
+                        item_id = %item.id,
+                        error = %e,
+                        "sync engine: failed to mark item failed"
+                    );
+                    if first_error.is_none() {
+                        first_error = Some(e.into());
+                    }
+                }
             }
         }
     }
 
-    if !synced_ids.is_empty() {
-        queue.mark_synced_batch(store, &synced_ids)?;
+    if !synced_ids.is_empty()
+        && let Err(e) = queue.mark_synced_batch(store, &synced_ids)
+    {
+        tracing::error!(
+            count = synced_ids.len(),
+            error = %e,
+            "sync engine: failed to mark batch synced"
+        );
+        if first_error.is_none() {
+            first_error = Some(e.into());
+        }
     }
 
     // `zip` stops at the shorter side. Trailing items keeping their previous
@@ -486,15 +521,20 @@ fn apply_push_outcomes(
             items = batch.len(),
             "sync engine: outcome count mismatch — trailing items stay queued"
         );
-        return Err(SyncError::Transport(format!(
-            "push returned {} outcome(s) for {} item(s): {} item(s) left unacknowledged",
-            results.len(),
-            batch.len(),
-            batch.len().saturating_sub(results.len()),
-        )));
+        if first_error.is_none() {
+            first_error = Some(SyncError::Transport(format!(
+                "push returned {} outcome(s) for {} item(s): {} item(s) left unacknowledged",
+                results.len(),
+                batch.len(),
+                batch.len().saturating_sub(results.len()),
+            )));
+        }
     }
 
-    Ok(())
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Whether a snapshot tax rate's scope can be honoured in this database.
@@ -1307,8 +1347,10 @@ impl SyncEngine {
             // (clock skew / late delivery), which would re-fetch history on
             // every cycle. ISO-8601 timestamps are fixed-format, so
             // lexicographic ordering equals chronological ordering here.
-            let page_max = pull_result.items.iter().map(|i| i.created_at.clone()).max();
-            let new_since = std::cmp::max(pull_since.clone(), page_max);
+            let new_since = crate::daemon::daemon_tick::monotonic_anchor(
+                pull_since.as_deref(),
+                &pull_result.items,
+            );
             store.set_sync_pull_state(new_since.as_deref(), pull_result.next_cursor.as_deref())?;
             let sent_cursor = cursor.clone();
             pull_since = new_since;

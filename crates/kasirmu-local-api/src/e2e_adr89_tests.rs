@@ -197,6 +197,10 @@ fn open_db(path: &std::path::Path) -> Connection {
 }
 
 async fn fixture(statuses: Vec<u16>) -> Fixture {
+    fixture_subscribed(statuses, vec!["sale.completed".into()]).await
+}
+
+async fn fixture_subscribed(statuses: Vec<u16>, event_types: Vec<String>) -> Fixture {
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-e2e-adr89");
     let dir = scratch.path().to_path_buf();
     let global = open_db(&dir.join("global.sqlite"));
@@ -232,7 +236,7 @@ async fn fixture(statuses: Vec<u16>) -> Fixture {
             receiver.port
         ),
         "private",
-        vec!["sale.completed".into()],
+        event_types,
         "user-owner",
         &OWN_PORTS,
         Some(5),
@@ -297,6 +301,63 @@ impl Fixture {
             .create_sale_for_tenant(&sale, "default", kasirmu_core::db::sales::SaleOrigin::Api)
             .unwrap();
         sale
+    }
+
+    /// A product created through the originator door with opening
+    /// stock and a local-only cost that must never reach a body.
+    fn create_stocked_product(&self, sku: &str, initial_stock: i64) -> kasirmu_core::Product {
+        kasirmu_core::Store::new(&self.store)
+            .create_product_with_attributes(
+                sku,
+                "E2E Widget",
+                idr_price(100_000),
+                None,
+                None,
+                initial_stock,
+                None,
+                &kasirmu_core::db::CreateProductAttributes {
+                    cost_minor: 777_001,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    }
+
+    /// One stock adjustment at the canonical default location (where
+    /// opening stock lands), through the capturing originator door or
+    /// its sync-suppressed twin.
+    fn adjust_stock(&self, sku: &str, delta: i64, reason: &str, suppressed: bool) -> i64 {
+        let store = kasirmu_core::Store::new(&self.store);
+        let tx = self.store.unchecked_transaction().unwrap();
+        let location = kasirmu_core::inventory::LocationId::from(
+            kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+        );
+        let qty = if suppressed {
+            store.adjust_stock_at_location_with_reason_suppressed(
+                &tx,
+                sku,
+                delta,
+                &location,
+                Some(reason),
+                None,
+                None,
+                None,
+            )
+        } else {
+            store.adjust_stock_at_location_with_reason(
+                &tx,
+                sku,
+                delta,
+                &location,
+                Some(reason),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        tx.commit().unwrap();
+        qty
     }
 
     /// (delivery_id, status, attempts, last_error, next_attempt_at)
@@ -736,4 +797,334 @@ async fn sale_captured_with_store_local_default_stamp_still_delivers() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].json()["entity_id"], sale.id.as_str());
     assert_signed(&got[0], &f.secret);
+}
+
+// ── ADR-89 v1.1 stock/product proofs ────────────────────────────────
+
+fn idr_price(minor_units: i64) -> kasirmu_core::Money {
+    kasirmu_core::Money {
+        minor_units,
+        currency: "IDR".parse().unwrap(),
+    }
+}
+
+/// An endpoint subscribed to all four v1.1 types through the door
+/// service, against the same loopback receiver.
+async fn fixture_v11() -> Fixture {
+    fixture_subscribed(
+        vec![],
+        vec![
+            "stock.changed".into(),
+            "stock.low".into(),
+            "product.updated".into(),
+            "product.deleted".into(),
+        ],
+    )
+    .await
+}
+
+/// Sorted `data` keys of a delivered body: the exact payload-key
+/// contract EXTENDING section 7.7 documents.
+fn data_keys(body: &serde_json::Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = body["data"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// The single delivery of `event_type` in `got`, signed and bound to
+/// the endpoint's store by header.
+fn only_delivery<'a>(f: &Fixture, got: &'a [Received], event_type: &str) -> &'a Received {
+    let matches: Vec<&Received> = got
+        .iter()
+        .filter(|req| req.header("x-oz-event") == event_type)
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "exactly one {event_type} delivery, got {:?}",
+        got.iter()
+            .map(|req| req.header("x-oz-event"))
+            .collect::<Vec<_>>()
+    );
+    let req = matches[0];
+    assert_signed(req, &f.secret);
+    assert_eq!(req.header("x-oz-store-id"), STORE_ID);
+    assert_eq!(
+        req.header("x-oz-event-id"),
+        req.json()["id"].as_str().unwrap()
+    );
+    req
+}
+
+/// Phase 1 of the v1.1 flow: opening stock delivers one
+/// signed `stock.changed` with the absolute qty.
+async fn assert_v11_opening_stock(
+    f: &Fixture,
+    sku: &str,
+    created: &kasirmu_core::Product,
+    stock_entity: &str,
+) {
+    // Opening stock: one stock.changed, absolute qty, exact keys.
+    let report = f.tick(Utc::now()).await;
+    assert_eq!(
+        (report.materialised, report.delivered),
+        (1, 1),
+        "{report:?}"
+    );
+    let got = f.receiver.received();
+    assert_eq!(got.len(), 1);
+    let body = only_delivery(f, &got, "stock.changed").json();
+    assert_eq!(body["entity_id"], stock_entity);
+    assert_eq!(
+        data_keys(&body),
+        ["delta", "location_id", "product_id", "qty", "reason", "sku"]
+    );
+    assert_eq!(body["data"]["sku"], sku);
+    assert_eq!(body["data"]["product_id"], created.id.as_str());
+    assert_eq!(
+        body["data"]["location_id"],
+        kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID
+    );
+    assert_eq!(body["data"]["qty"], 20, "absolute opening qty");
+    assert_eq!(body["data"]["delta"], 20);
+    assert_eq!(body["data"]["reason"], "initial-stock");
+}
+
+/// Phase 2: crossing the configured threshold downward
+/// delivers `stock.changed` + `stock.low`, absolute qty.
+async fn assert_v11_threshold_crossing(
+    f: &Fixture,
+    sku: &str,
+    created: &kasirmu_core::Product,
+    stock_entity: &str,
+) {
+    // Configure a global threshold, then cross it downward: 20 -> 4.
+    f.store
+        .execute(
+            "INSERT INTO stock_thresholds (id, product_id, location_id, threshold, enabled)
+             VALUES ('thr-e2e-v11', ?1, NULL, 5, 1)",
+            [&created.id],
+        )
+        .unwrap();
+    assert_eq!(f.adjust_stock(sku, -16, "damaged", false), 4);
+    // Fan-out materialises both; delivery is serial per endpoint, so
+    // the pair drains over two ticks (claim contract, D7).
+    let report = f.tick(Utc::now()).await;
+    assert_eq!(
+        (report.materialised, report.delivered),
+        (2, 1),
+        "{report:?}"
+    );
+    let report = f.tick(Utc::now()).await;
+    assert_eq!(
+        (report.materialised, report.delivered),
+        (0, 1),
+        "{report:?}"
+    );
+    let got = f.receiver.received();
+    assert_eq!(got.len(), 3);
+    let changed = only_delivery(f, &got[1..], "stock.changed").json();
+    assert_eq!(changed["entity_id"], stock_entity);
+    assert_eq!(changed["data"]["qty"], 4, "absolute qty, not the delta");
+    assert_eq!(changed["data"]["delta"], -16);
+    assert_eq!(changed["data"]["reason"], "damaged");
+    let low = only_delivery(f, &got[1..], "stock.low").json();
+    assert_eq!(low["entity_id"], stock_entity);
+    assert_eq!(
+        data_keys(&low),
+        ["location_id", "product_id", "qty", "sku", "threshold"]
+    );
+    assert_eq!(low["data"]["sku"], sku);
+    assert_eq!(low["data"]["product_id"], created.id.as_str());
+    assert_eq!(low["data"]["qty"], 4);
+    assert_eq!(low["data"]["threshold"], 5);
+}
+
+/// Phase 3: a product update delivers changed field names
+/// only, at the bumped version (returned for phase 4).
+async fn assert_v11_product_update(f: &Fixture, sku: &str, created: &kasirmu_core::Product) -> i64 {
+    // Product update: changed field names only, at the bumped version.
+    let updated = kasirmu_core::Store::new(&f.store)
+        .update_product(
+            sku,
+            "E2E Widget Renamed",
+            idr_price(125_000),
+            None,
+            None,
+            Some("retail"),
+            Some(created.version),
+        )
+        .unwrap();
+    assert_eq!(updated.version, created.version + 1);
+    let report = f.tick(Utc::now()).await;
+    assert_eq!(
+        (report.materialised, report.delivered),
+        (1, 1),
+        "{report:?}"
+    );
+    let got = f.receiver.received();
+    assert_eq!(got.len(), 4);
+    let body = only_delivery(f, &got[3..], "product.updated").json();
+    assert_eq!(body["entity_id"], sku);
+    assert_eq!(data_keys(&body), ["changed_fields", "id", "sku", "version"]);
+    assert_eq!(body["data"]["id"], created.id.as_str());
+    assert_eq!(body["data"]["sku"], sku);
+    assert_eq!(body["data"]["version"], updated.version);
+    assert_eq!(
+        body["data"]["changed_fields"],
+        serde_json::json!(["name", "price_minor"]),
+        "field names only, never values"
+    );
+    updated.version
+}
+
+/// Phase 4: delete delivers its own self-contained type at
+/// the tombstone version.
+async fn assert_v11_product_delete(
+    f: &Fixture,
+    sku: &str,
+    created: &kasirmu_core::Product,
+    updated_version: i64,
+) {
+    // Delete: its own type, self-contained, tombstone version.
+    let tombstone = kasirmu_core::Store::new(&f.store)
+        .delete_product_versioned(sku)
+        .unwrap();
+    assert_eq!(tombstone, updated_version + 1);
+    let report = f.tick(Utc::now()).await;
+    assert_eq!(
+        (report.materialised, report.delivered),
+        (1, 1),
+        "{report:?}"
+    );
+    let got = f.receiver.received();
+    assert_eq!(got.len(), 5);
+    let body = only_delivery(f, &got[4..], "product.deleted").json();
+    assert_eq!(body["entity_id"], sku);
+    assert_eq!(data_keys(&body), ["changed_fields", "id", "sku", "version"]);
+    assert_eq!(body["data"]["id"], created.id.as_str());
+    assert_eq!(body["data"]["sku"], sku);
+    assert_eq!(body["data"]["version"], tombstone);
+    assert_eq!(body["data"]["changed_fields"], serde_json::json!([]));
+}
+
+/// Phase 5: the local-only cost rode in no body, and a
+/// further tick redelivers nothing.
+async fn assert_v11_no_cost_leak_or_redelivery(f: &Fixture) {
+    let got = f.receiver.received();
+    // The local-only cost never rode in any body, and a further tick
+    // redelivers nothing.
+    for req in &got {
+        let raw = String::from_utf8_lossy(&req.body);
+        assert!(!raw.contains("777001"), "cost leaked: {raw}");
+        assert!(!raw.contains("cost"), "cost field leaked: {raw}");
+    }
+    let report = f.tick(Utc::now()).await;
+    assert_eq!(
+        (report.materialised, report.claimed, report.delivered),
+        (0, 0, 0)
+    );
+    assert_eq!(f.receiver.received().len(), 5);
+}
+
+/// v1.1 main flow: opening stock announces `stock.changed` (no
+/// `product.created`), an adjustment crossing a configured threshold
+/// delivers `stock.changed` + `stock.low` with absolute qty, a
+/// product update delivers field names only, and delete delivers its
+/// own self-contained type — every delivery signed, no cost anywhere.
+#[tokio::test]
+async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
+    let f = fixture_v11().await;
+    let sku = "E2E-V11-1";
+    let created = f.create_stocked_product(sku, 20);
+    let stock_entity = format!(
+        "{}:{}",
+        created.id,
+        kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID
+    );
+
+    assert_v11_opening_stock(&f, sku, &created, &stock_entity).await;
+    assert_v11_threshold_crossing(&f, sku, &created, &stock_entity).await;
+    let updated_version = assert_v11_product_update(&f, sku, &created).await;
+    assert_v11_product_delete(&f, sku, &created, updated_version).await;
+    assert_v11_no_cost_leak_or_redelivery(&f).await;
+}
+
+/// A burst of adjustments before one tick coalesces to a single
+/// `stock.changed` carrying the latest absolute qty (pre-fan-out
+/// rewrite, same entity), after the opening-stock event already
+/// fanned out as its own delivery.
+#[tokio::test]
+async fn v11_burst_of_adjustments_coalesces_to_one_stock_changed() {
+    let f = fixture_v11().await;
+    let sku = "E2E-V11-BURST";
+    f.create_stocked_product(sku, 30);
+    assert_eq!(f.tick(Utc::now()).await.delivered, 1);
+    assert_eq!(f.receiver.received().len(), 1);
+
+    assert_eq!(f.adjust_stock(sku, -5, "sale", false), 25);
+    assert_eq!(f.adjust_stock(sku, -5, "damaged", false), 20);
+    assert_eq!(f.adjust_stock(sku, -5, "stock-count", false), 15);
+
+    let report = f.tick(Utc::now()).await;
+    assert_eq!(
+        (report.materialised, report.delivered),
+        (1, 1),
+        "burst is one delivery: {report:?}"
+    );
+    let got = f.receiver.received();
+    assert_eq!(got.len(), 2, "opening stock plus one coalesced burst");
+    let body = only_delivery(&f, &got[1..], "stock.changed").json();
+    assert_eq!(body["data"]["qty"], 15, "latest absolute qty wins");
+    assert_eq!(body["data"]["delta"], -5);
+    assert_eq!(body["data"]["reason"], "stock-count", "latest body wins");
+    let events: i64 = f
+        .store
+        .query_row(
+            "SELECT COUNT(*) FROM webhook_events WHERE type = 'stock.changed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(events, 2, "fanned-out opening event plus coalesced burst");
+}
+
+/// A sync-suppressed adjustment moves stock identically but captures
+/// and delivers nothing: the originator terminal already announced.
+#[tokio::test]
+async fn v11_sync_suppressed_adjustment_delivers_nothing() {
+    let f = fixture_v11().await;
+    let sku = "E2E-V11-SYNC";
+    let created = f.create_stocked_product(sku, 10);
+    assert_eq!(f.tick(Utc::now()).await.delivered, 1);
+    assert_eq!(f.receiver.received().len(), 1);
+
+    assert_eq!(f.adjust_stock(sku, -4, "remote-sync", true), 6);
+    let qty: i64 = f
+        .store
+        .query_row(
+            "SELECT COALESCE(SUM(qty), 0) FROM stock_summary WHERE item_id = ?1",
+            [&created.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 6, "suppressed adjustment still moves stock");
+
+    let report = f.tick(Utc::now()).await;
+    assert_eq!(
+        (report.materialised, report.claimed, report.delivered),
+        (0, 0, 0),
+        "sync-applied stock announces nothing: {report:?}"
+    );
+    assert_eq!(f.receiver.received().len(), 1);
+    let events: i64 = f
+        .store
+        .query_row("SELECT COUNT(*) FROM webhook_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(events, 1, "only the opening-stock event was captured");
 }

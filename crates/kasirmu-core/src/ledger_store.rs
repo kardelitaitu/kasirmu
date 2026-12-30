@@ -5,10 +5,13 @@
 //! and lines in one transaction. The source key makes retries idempotent.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
-use crate::ledger::{Account, EntryDirection, Journal, JournalLine, LedgerError, validate_account};
+use crate::ledger::{
+    Account, EntryDirection, Journal, JournalLine, LedgerError, RefundJournalParams,
+    SaleJournalParams, SaleTender, refund_journal, sale_journal, validate_account,
+};
 
 /// Outcome of attempting to post a source journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1342,12 +1345,116 @@ pub fn account_statement_with_opening_balance(
     })
 }
 
+/// Build and persist a sale journal inside a caller-owned SQLite transaction.
+///
+/// The tender-to-account mapping is explicit: missing mappings fail before any ledger
+/// row is written, and the caller controls commit or rollback with the source sale.
+///
+/// # Errors
+///
+/// Returns [`LedgerStoreError::InvalidJournal`] when the sale inputs do not produce a
+/// valid balanced journal, or a persistence error when the ledger write is rejected.
+pub fn post_sale_journal_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    params: SaleJournalParams<'_>,
+) -> Result<PostStatus, LedgerStoreError> {
+    let journal = sale_journal(params)?;
+    post_journal_in_tx(tx, &journal)
+}
+
+/// Build and persist a refund journal inside a caller-owned SQLite transaction.
+///
+/// The returns account and tender mappings are explicit inputs. The caller controls
+/// commit or rollback so the posting can share the refund mutation transaction.
+pub fn post_refund_journal_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    params: RefundJournalParams<'_>,
+) -> Result<PostStatus, LedgerStoreError> {
+    let journal = refund_journal(params)?;
+    post_journal_in_tx(tx, &journal)
+}
+
+/// Load persisted sale payments and post their balanced journal in a caller-owned transaction.
+///
+/// The sale tenant, total, and currency are read from the sales row. Every payment
+/// row must use that currency; tender-to-account and revenue mappings remain explicit
+/// caller inputs, so this boundary never infers account identifiers from tender names.
+///
+/// Missing sales or payment rows are surfaced as database errors, while invalid
+/// currencies or totals are returned as [`LedgerStoreError::InvalidJournal`].
+pub fn post_sale_journal_from_payments_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+    revenue_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+) -> Result<PostStatus, LedgerStoreError> {
+    let (tenant_id, sale_total_minor, sale_currency): (String, i64, String) = tx.query_row(
+        "SELECT tenant_id, total_minor, currency FROM sales WHERE id = ?1",
+        [sale_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let tenders = {
+        let mut statement = tx.prepare(
+            "SELECT method, amount_minor, currency FROM payments WHERE sale_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map([sale_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut tenders = Vec::new();
+        for row in rows {
+            let (method, amount_minor, currency) = row?;
+            if currency.trim() != sale_currency.trim() {
+                return Err(LedgerStoreError::InvalidJournal(
+                    LedgerError::TenderCurrencyMismatch {
+                        currency,
+                        expected: sale_currency.clone(),
+                    },
+                ));
+            }
+            tenders.push(SaleTender {
+                method,
+                amount_minor,
+            });
+        }
+        tenders
+    };
+    post_sale_journal_in_tx(
+        tx,
+        SaleJournalParams {
+            tenant_id: &tenant_id,
+            sale_id,
+            currency: &sale_currency,
+            sale_total_minor,
+            tenders: &tenders,
+            revenue_account_id,
+            tender_accounts,
+        },
+    )
+}
+
 /// Validate and atomically persist one general-ledger journal.
 /// Account checks and all inserts share one transaction; source keys are idempotent.
 pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let status = post_journal_in_tx(&tx, journal)?;
+    tx.commit()?;
+    Ok(status)
+}
+
+/// Validate and persist one journal inside a caller-owned SQLite transaction.
+///
+/// The caller controls commit or rollback, allowing journal posting to share a
+/// transaction with the source event that produced it.
+pub fn post_journal_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+) -> Result<PostStatus, LedgerStoreError> {
     journal.validate()?;
     let currency = journal.lines[0].currency.trim();
-    let tx = conn.unchecked_transaction()?;
 
     let existing_journal: Option<(String, String, String, String, String, String)> = tx.query_row(
         "SELECT id, tenant_id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1",
@@ -1413,7 +1520,6 @@ pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, 
         if !payload_matches {
             return Err(LedgerStoreError::JournalPayloadMismatch { journal_id });
         }
-        tx.commit()?;
         return Ok(PostStatus::AlreadyPosted);
     }
 
@@ -1424,7 +1530,6 @@ pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, 
     ).optional()?;
     if let Some(existing_id) = existing_id {
         if existing_id == journal.id {
-            tx.commit()?;
             return Ok(PostStatus::AlreadyPosted);
         }
         return Err(LedgerStoreError::ConflictingSource {
@@ -1458,7 +1563,6 @@ pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, 
         };
         tx.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![line_id, journal.id, line.account_id, direction, line.amount_minor, line.currency.trim()])?;
     }
-    tx.commit()?;
     Ok(PostStatus::Posted)
 }
 

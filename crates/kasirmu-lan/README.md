@@ -36,7 +36,7 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 
 ## Invariants
 
-- KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing.
+- KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing. Size is capped the same way on both sides: the peer binds a `device_id` of at most 128 bytes and the first 64 station ids of at most 128 bytes each (empty/oversized entries dropped before the 64 cap, never truncated), and the client normalises its discover to exactly that shape before sending (`build_discover_str`, warn-logged when it drops anything) so an oversized config can no longer produce an undeliverable discover that wedges every reconnect; padded/control spellings within the caps are still dropped by the peer, not the client.
 
 - **Station-scoped KDS delivery does not fail open on padding.** A station-scoped peer receives a scoped `kds.*` event only when its station id or device id matches the event's `stations`; an empty `stations` list is broadcast-intent, and legacy/unparsable lines still fail open to every peer. Surrounding whitespace on the wire line does not lose the scope: `event_station_scope` trims the line before the tag-prefix check, mirroring `LanEvent::parse`, so a whitespace-padded grill ticket is never delivered to the fry station.
 - **Raw LAN lines are classified by tag or payload shape, never by substring.** The desktop forwarder serialises `CourseFired` / `SaleCompleted` verbatim, so neither genuine payload carries its event name. On the tablet, `classify_raw_lan_event` (`apps/mobile-tauri/src/lan_raw_event.rs`) accepts an exact `type` tag (`order.course_fired` / `sale.completed`), consulting `event` only when `type` is absent; an unrecognised tag falls through to shape. Untagged, a course frame needs a non-blank `sale_id` and `course_id` plus an `items` array, and its optional fields, when present, must be producer-shaped — `store_id` absent, null, or a clean identity, and `display_number` absent, null, or an integer ≥ 1; a malformed optional makes the frame not a course frame — and a sale frame needs a non-blank `sale_id`, a `line_items` array, a numeric `total_minor` and a non-blank `currency` (course shape wins if both match; arrays may be empty). A course frame emits the full payload as `kds:course-fired` and then `kds:orders-changed`; a sale frame emits only `kds:orders-changed`. Anything else — malformed or non-object JSON, an incomplete shape, or a payload merely mentioning an event name in a note or product name — emits nothing.
@@ -76,7 +76,14 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   carrying a line id twice, a cached line whose `kds_order_id` names
   another ticket, or one line id resident on two cached tickets (both
   carriers) — is a cache miss, never a reuse: it is dropped and re-read
-  from the current store.
+  from the current store. Every committed desktop kitchen transition
+  refreshes that cache — status change, create-from-sale, line-item bump,
+  and item replacement (`update_kds_order_items_scoped`, which re-reads the
+  replaced order dirty so a reconnecting peer is served the new summary,
+  item count, and line rows, not the pre-replacement ticket). The refresh
+  is best-effort: if it fails, the previous snapshot stays and the command
+  still reports the committed transition, so the snapshot can lag until
+  the next transition refreshes it.
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
 - **Only noise-psk-v2 serves.** The v1 selector (`0x01`) and the legacy JSON
@@ -113,7 +120,9 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   or a plain line of 65,535 bytes or more (the newline counts, so
   65,534 bytes is the largest carryable plain payload). Such an event is
   dropped with a `tracing::warn!` naming the peer and byte count, at
-  replay flush and in the live broadcast loops alike; the queue behind
+  replay flush, in the live broadcast loops, and on the client uplink
+  alike (an oversized uplink is dropped, never a disconnect; the
+  session and queued lines survive); the queue behind
   it still flushes and the connection stays up. Buffering it instead
   would park an undeliverable line at the head of the replay queue and
   wedge every reconnect behind it. Carryable lines that fail

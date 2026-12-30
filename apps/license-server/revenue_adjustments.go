@@ -41,30 +41,16 @@ func saveRevenueAdjustment(app core.App, adj revenueAdjustment) (bool, error) {
 	if adj.EventID == "" {
 		return false, nil
 	}
+	if err := requireBoundedRevenueAmount(adj.NativeAmountMinor); err != nil {
+		return false, err
+	}
 
 	// Idempotency: skip if already recorded (webhook retry).
-	existing, err := app.FindFirstRecordByData("revenue_adjustments", "event_id", adj.EventID)
-	if err == nil && existing != nil {
+	if revenueAlreadyRecorded(app, "revenue_adjustments", adj.EventID) {
 		return false, nil
 	}
-	if err != nil && !isNoRowsError(err) {
-		log.Printf("revenue_adjustments: lookup failed for event=%s: %v", adj.EventID, err)
-	}
 
-	// Normalize amounts into both currencies (mirror saveRevenueEvent).
-	var amountUsd, amountIdr float64
-	switch strings.ToUpper(adj.NativeCurrency) {
-	case "USD":
-		amountUsd = float64(adj.NativeAmountMinor) / 100.0
-		fx, _, _ := getFxRate()
-		amountIdr = amountUsd * fx
-	case "IDR":
-		amountIdr = float64(adj.NativeAmountMinor)
-		fx, _, _ := getFxRate()
-		if fx > 0 {
-			amountUsd = amountIdr / fx
-		}
-	}
+	amountUsd, amountIdr := normalizeRevenueAmounts(adj.NativeAmountMinor, adj.NativeCurrency)
 
 	coll, err := app.FindCollectionByNameOrId("revenue_adjustments")
 	if err != nil {
@@ -77,12 +63,8 @@ func saveRevenueAdjustment(app core.App, adj revenueAdjustment) (bool, error) {
 	rec.Set("currency", strings.ToUpper(adj.NativeCurrency))
 	rec.Set("amount_usd", round2(amountUsd))
 	rec.Set("amount_idr", int64(amountIdr))
-	if adj.TenantID != "" {
-		rec.Set("tenant_id", adj.TenantID)
-	}
-	if adj.Notes != "" {
-		rec.Set("notes", adj.Notes)
-	}
+	setRevenueFieldIfPresent(rec, "tenant_id", adj.TenantID)
+	setRevenueFieldIfPresent(rec, "notes", adj.Notes)
 	if err := app.Save(rec); err != nil {
 		return false, err
 	}

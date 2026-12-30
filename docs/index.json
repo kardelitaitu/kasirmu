@@ -1883,7 +1883,7 @@
    "path": "docs/decisions/2026-09-19-adr54-google-sign-in.md",
    "class": "claims",
    "title": "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
-   "lines": 971,
+   "lines": 972,
    "headings": [
     "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
     "1. Context",
@@ -1914,7 +1914,7 @@
     "9. Open questions",
     "10. References"
    ],
-   "keywords": "address admin amplop api app because both bound bridge browser callback calls cannot carries client command consent consume control device door entry envelope exchange flow form half host kasirmu key license link lisensi login machine must oauth otp page password pengguna rather read record refusal refused registered request returns row set shell shipped sinkronisasi src state step still sync tauri tenant terminal test token uri url user v0 v1 v2 verified",
+   "keywords": "address admin amplop api app because both bound bridge browser callback calls cannot carries client command consent consume control core device door envelope exchange flow form half host kasirmu key license link lisensi login machine must oauth otp page password pengguna rather read record refusal refused registered request returns row set shell shipped sinkronisasi src state step still sync tauri tenant terminal test token uri url user v0 v1 v2 verified",
    "audited": "2026-10-11"
   },
   {
@@ -2635,7 +2635,7 @@
    "path": "docs/decisions/2026-12-29-adr87-local-api-scoped-integration-surface.md",
    "class": "claims",
    "title": "ADR-87: The local API becomes a scoped integration surface",
-   "lines": 287,
+   "lines": 294,
    "headings": [
     "ADR-87: The local API becomes a scoped integration surface",
     "1. Context",
@@ -2645,7 +2645,7 @@
     "5. Consequences",
     "6. Slice sequence"
    ],
-   "keywords": "admin auth both census cloud daily door grantable image images inventory kasirmu list mint mount never opname permissions post preset push refund refunds retur routes sales scope sinkronisasi src status stock stok store sync terminal tokens toko v1 view"
+   "keywords": "admin auth both census cloud daily door grantable image images inventory kasirmu list mint mount never opname permissions post preset push refund refunds retur routes sales scope sinkronisasi src stock stok store sync tenant terminal tokens toko v1 view"
   },
   {
    "path": "docs/decisions/2026-12-29-adr88-local-api-lan-exposure.md",
@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 820,
+   "lines": 853,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2681,7 +2681,7 @@
     "8. Amendment (2026-12-30) — X-OZ-Store-Id is the authoritative store binding",
     "9. Amendment (2026-12-30) — v1.1 stock and product events"
    ],
-   "keywords": "address against amplop apps attempt audit body bound cancel cap capture class closed cloud crates create created creation daemon dead default delivery desktop destination disable door endpoint entity envelope every exactly fan global http inside inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan produk read receiver record refund registry resume retry retur row sale sales seats secret section send sinkronisasi src stok surface sync toko transaction type v2 void window"
+   "keywords": "address against amplop apps attempt audit body bound cancel cap capture changed class closed cloud crates create created creation daemon dead default delivery desktop destination door endpoint entity envelope every exactly fan global http inside inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan produk read receiver record refund registry resume retur row sale sales seats secret section send sinkronisasi src stok surface sync table toko transaction type v2 void window"
   },
   {
    "path": "docs/decisions/README.md",
@@ -2696,7 +2696,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented jeda key kuota lan langganan option owner pause penjualan phase plan quota read refund retur row ruling sale scope scoped shipped sideload sideloading sinkronisasi status store subscription sync table tier todo toko topology v1 v2 v3",
+   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented jeda key kuota landed langganan option owner pause penjualan phase plan quota read refund retur row ruling sale scope scoped shipped sideload sideloading sinkronisasi status store subscription sync table tier todo toko topology v1 v2 v3",
    "audited": "2026-12-08"
   },
   {
@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1613,
+   "lines": 1640,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2788,14 +2788,14 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answer any app attempt audit auth back below bind body boot both bound cannot capture carries cashier certificate changed check class client closed contract crates created credential cursor data days default delivery document door enable enabled entity envelope error event every exactly exchange expired fails fields fingerprint full gated grantable host http identity images install invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never nothing openapi operations operator opname panel payment pem pembayaran penjualan permissions ping plan poll port pos post produk push put rates receiver reference refund refused register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signed sinkronisasi sku src start state still stok store tenant tls toko topology type unknown updated v1 v7 validation verify view writes",
+   "keywords": "above address against amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential cursor data days default delete delivery document door empty enable enabled entity envelope error event every exactly exchange expired fails fields fingerprint full gated grantable health host http identity images install invalid json kasirmu kategori keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never nothing openapi operations operator opname order pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type updated v1 v7 view writes",
    "audited": "2026-12-09"
   },
   {
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 393,
+   "lines": 395,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2804,9 +2804,20 @@
     "Clone and build (manual)",
     "Run the tests",
     "Lint and format",
-    "Local validation helper"
+    "Local validation helper",
+    "Project structure (at a glance)",
+    "Skills you'll read most",
+    "Your first commit",
+    "Troubleshooting",
+    "\"error: package kasirmu-core cannot be built because it requires rustc 1.88 or newer\"",
+    "cargo tauri dev fails on Linux with \"webkit2gtk not found\"",
+    "Tests pass locally but fail in CI",
+    "npm install / npm ci fails in ui/",
+    "\"permission denied\" running scripts/check.sh",
+    "Drift guard reports findings on day 1",
+    "Where to go next"
    ],
-   "keywords": "agents api bash bindings cargo check clippy command commit crates drift every features files fmt gate install job kasirmu migration path pre push red release rust scripts skills staged step tauri v2 v26 warnings workspace",
+   "keywords": "agents app bash below cli clippy command crates every feature features file files fmt gate git grep hook job name node path pre push red release rust staged step v2 v26 warnings workspace yml",
    "audited": "2026-12-09"
   },
   {
@@ -2974,7 +2985,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply bindings call cart cashier dev diskon entry error every fail field function kasirmu key load loaded log lua mode must name never open pajak pos read refused refuses register scripts signature string tax time v1 write",
+   "keywords": "any apply because bindings call cart cashier dev diskon entry error every fail field function invocation kasirmu key load loaded log lua mode must name never pajak pos read refused refuses register scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -4257,7 +4268,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1998,
+   "lines": 1985,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4324,14 +4335,14 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dir directory dispatch docker drops edit either email empty envelope event exactly false full function github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform production push rather read records recovery refuses release reports resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume web window without workflow written yml",
+   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dir directory docker drops edit either email empty envelope event exactly false full function github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform production push rather read records recovery refuses release reports resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume warning web window without workflow written yml",
    "audited": "2026-12-17"
   },
   {
    "path": "docs/operations/upgrade-and-rollback-procedure.md",
    "class": "claims",
    "title": "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
-   "lines": 225,
+   "lines": 224,
    "headings": [
     "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
     "1. Cryptographic Signature & Manifest Verification",
@@ -4348,7 +4359,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "amplop app boot build candidate cashier core data dir dmg envelope exits install installer json karyawan kasir lock migrations msi must nsis path plugin pos read request run schema settings sqlite src staff store tauri toko update updater v2 windows",
+   "keywords": "amplop app boot build candidate cashier core data dmg envelope exits install installer json karyawan kasir lock migrations msi must nsis path plugin pos read request run schema settings sqlite src staff store tauri toko update updater v2 windows without",
    "audited": "2026-12-18"
   },
   {
@@ -16427,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 18963,
+   "lines": 19179,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16816,7 +16827,7 @@
     "Round 366 — the LAN rollback arms, and the deadlock a coverage test exposed (2026-12-30)",
     "Round 367 — the served-change restart and the double-start failure (2026-12-30)"
    ],
-   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk tauri tmp toko v1"
+   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk target tauri tmp toko v1"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
@@ -21532,7 +21543,7 @@
     "Parsing",
     "Related"
    ],
-   "keywords": "action array capabilities default dependencies empty fields json kernel load lokasi must permissions platform sales src string",
+   "keywords": "array capabilities default dependencies empty fields inventory json kernel load lokasi must opname permissions platform sales src stock stok string",
    "audited": "2026-12-08"
   },
   {

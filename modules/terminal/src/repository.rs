@@ -78,6 +78,14 @@ impl<'a> TerminalRepository<'a> {
     /// tampered/restored material, and reading any nonzero as active would present
     /// — secret included — a terminal the exact-match eligibility
     /// gates (`is_active = 1`) treat as inactive.
+    ///
+    /// A stored blank, whitespace-padded, or control-bearing `name`
+    /// refuses the lookup outright as well: the core create/update
+    /// doors refuse such a name, so the row is legacy/mirrored
+    /// material, and the name is how an operator tells registers
+    /// apart — answering it would present the secret for a terminal
+    /// no report can attribute to a named register. Interior plain
+    /// space stays allowed so a display name carrying one resolves.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
         validate_identity_exact("id", id).map_err(terminal_identity_error)?;
         let rows: Vec<(Terminal, i64)> = self.ns.own().query(
@@ -105,6 +113,7 @@ impl<'a> TerminalRepository<'a> {
         let Some((terminal, is_active)) = rows.into_iter().next() else {
             return Ok(None);
         };
+        validate_identity_exact("name", &terminal.name).map_err(terminal_identity_error)?;
         validate_identity_exact("device_id", &terminal.device_id)
             .map_err(terminal_identity_error)?;
         let mut terminal = terminal;
@@ -122,7 +131,7 @@ impl<'a> TerminalRepository<'a> {
 /// and control-bearing spellings refuse; interior plain space is part
 /// of the value and kept) onto this module's error, keeping the
 /// field the seam named. Shared by the id argument and the stored
-/// `device_id` projection so the two doors cannot drift.
+/// `name`/`device_id` projections so the doors cannot drift.
 fn terminal_identity_error(err: foundation::ValidationError) -> TerminalError {
     TerminalError::validation(err.field, format!("terminal {}", err.message))
 }

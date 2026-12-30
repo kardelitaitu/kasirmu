@@ -405,3 +405,27 @@ fn grants_per_plugin_permission_cap_boundary() {
         "error must name the cap, got: {err}"
     );
 }
+
+// ── Mutation-survivor pins (Coding Agent #3, 2026-12-30) ──────────
+
+/// An unknown top-level field ALONGSIDE the valid fields must refuse:
+/// the typo'd-key test above is also caught by the missing `grants`
+/// field, so it cannot prove `deny_unknown_fields` on its own. A
+/// grants file carrying an extra key is a document this build does
+/// not fully understand, and the approval store must fail closed
+/// rather than arm the subset it recognises.
+#[test]
+fn unknown_extra_top_level_field_is_rejected() {
+    let dir = kasirmu_test_support::tempdir();
+    std::fs::write(
+        dir.path().join(GRANTS_FILE_NAME),
+        r#"{"schema_version":1,"grants":{"p":["cart:read"]},"extra":true}"#,
+    )
+    .unwrap();
+
+    let err = load(dir.path()).expect_err("extra top-level field must refuse");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}

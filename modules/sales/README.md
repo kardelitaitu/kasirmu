@@ -43,7 +43,7 @@ The Sales module is the core point-of-sale vertical. It owns the entire sale pip
 
 ## Currently Owns
 
-- **POS helpers** — pure helpers behind the bridge POS doors (`modules/sales/src/pos_helpers.rs`, moved from `kasirmu-bridge` 2026-12-28; the bridge keeps the session-scoped doors, DTOs and wrappers)
+- **POS helpers** — pure helpers behind the bridge POS doors (`modules/sales/src/pos_helpers.rs`, moved from `kasirmu-bridge` 2026-12-28; the bridge keeps the session-scoped doors, DTOs and wrappers). Stock-route target selection (`runtime_stock_target_instances`) skips blank, absent, or non-string targets, so a blank route never shadows a later real warehouse route; distinct targets keep runtime-plan (allocation-priority) order.
 - **Backend** — Sales CRUD and business logic (`crates/kasirmu-core/src/db/sales.rs`)
 - **Commands** — POS pipeline Tauri commands (`apps/desktop-tauri/src/commands/pos.rs`)
 - **Frontend** — Sale screens (`ui/src/features/sales/`)

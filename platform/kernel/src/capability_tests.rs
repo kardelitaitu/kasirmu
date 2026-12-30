@@ -215,3 +215,37 @@ fn reregistering_a_module_replaces_its_declaration() {
     assert_eq!(declared.required().len(), 1);
     assert!(declared.required().contains(&cap("write:sales")));
 }
+
+/// `is_granted` answers from the grant set, not the requirement set: a
+/// required-but-ungranted capability is not granted, and a granted
+/// capability the module never required still is.
+/// (Mutation survivor: `granted.contains` swapped to `required.contains` —
+/// every earlier fixture required exactly what it was granted.)
+#[test]
+fn is_granted_distinguishes_grant_from_requirement() {
+    let mut registry = CapabilityRegistry::new();
+    registry.register(
+        "sales",
+        ModuleCapabilities::none()
+            .require(cap("read:inventory"))
+            .grant(cap("write:sales")),
+    );
+    assert!(!registry.is_granted("sales", &cap("read:inventory")));
+    assert!(registry.is_granted("sales", &cap("write:sales")));
+    assert!(!registry.is_granted("unregistered", &cap("write:sales")));
+}
+
+/// The split is on the FIRST colon: an empty namespace stays empty however
+/// many colons follow, and a trailing colon belongs to the action.
+/// (Mutation survivor: `split_once` weakened to `rsplit_once`, which
+/// accepted `:read:sales` and refused `read:sales:`.)
+#[test]
+fn parse_splits_on_the_first_colon_only() {
+    assert!(matches!(
+        Capability::parse(":read:sales"),
+        Err(KernelError::InvalidCapability { .. })
+    ));
+    let trailing = cap("read:sales:");
+    assert_eq!(trailing.namespace(), "read");
+    assert_eq!(trailing.as_str(), "read:sales:");
+}

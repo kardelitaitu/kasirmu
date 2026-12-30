@@ -46,7 +46,7 @@ use foundation::{Currency, Money};
 use kasirmu_api::auth::{ApiTokenClaims, auth_middleware, require_tenant_claim_middleware};
 use kasirmu_payment::drivers::qris::QrisPaymentProcessor;
 use kasirmu_payment::types::PaymentRequest;
-use kasirmu_payment::{PaymentProcessor, PaymentProcessorRegistry};
+use kasirmu_payment::{PaymentError, PaymentProcessor, PaymentProcessorRegistry};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
@@ -313,10 +313,17 @@ async fn qris_charge_handler(
     // `sale` is the honest two-phase entry point: it charges and returns as
     // soon as the QR exists; it does NOT poll for settlement (PAY-6).
     let result = processor.sale(&request).await.map_err(|e| {
-        (
-            StatusCode::BAD_GATEWAY,
-            format!("midtrans charge failed: {e}"),
-        )
+        // `InvalidAmount` is refused locally before any gateway call
+        // (e.g. an amount over the `MAX_MINOR_UNITS` ceiling): the
+        // caller's error, permanent on retry, so it answers 400 like
+        // the sibling body validations above — not 502, which would
+        // misclassify it as a transient upstream outage. Every other
+        // processor error really is the gateway's side of the wire.
+        let status = match e {
+            PaymentError::InvalidAmount(_) => StatusCode::BAD_REQUEST,
+            _ => StatusCode::BAD_GATEWAY,
+        };
+        (status, format!("midtrans charge failed: {e}"))
     })?;
 
     if !result.success {

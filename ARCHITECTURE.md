@@ -430,10 +430,11 @@ kasir.mu/
 │   ├─ kasirmu-bridge/      Headless command middleware (BridgeCtx, BridgeError) shared by the desktop and tablet IPC shims
 │   ├─ kasirmu-cli/         Internal CLI tool (ADR-79 G7.4 + D-CLI: not published, internal workflow artifact only) for data import/export and maintenance
 │   ├─ kasirmu-crypto/      Cryptographic primitives (key generation, hashing, encryption)
+│   ├─ kasirmu-export/      Analytics export (bundle types, CSV writer, report email, SMTP scheduling, cloud warehouse destinations)
 │   ├─ kasirmu-hal/         Hardware abstraction layer (printers, scanners, cash drawers, customer displays, scales, EDC payment terminals)
 │   ├─ kasirmu-lan/         Headless LAN event forwarder to KDS tablet peers (noise-psk-v2 only; v1 removed 2026-12-26)
 │   ├─ kasirmu-local-api/   Loopback REST API server for the register (embeds the kasirmu-api router on 127.0.0.1)
-│   ├─ kasirmu-license/     Licence verification/CRL/server-origin (extracted from core 2026-12-25; core re-exports, `license_cache` SQLite half stays in core)
+│   ├─ kasirmu-license/     Licence verification/CRL/server-origin/device-link (extracted from core 2026-12-25, device-link 2026-12-30; core re-exports, `license_cache` SQLite half stays in core)
 │   ├─ kasirmu-logging/     Structured logging setup
 │   ├─ kasirmu-lua/         Lua scripting integration
 │   ├─ kasirmu-media/       Media/image handling

@@ -83,6 +83,21 @@ use appliers::{
 };
 use appliers_payloads::{LocationDeletedPayload, LocationPayload};
 
+/// Whether an envelope `created_at` may name the durable pull
+/// anchor. The anchor is the resume point every later pull filters
+/// on, so a stamp no producer clock could have minted — garbage
+/// sorting after every real stamp, or a far-future year — must
+/// never become it: the next pull would ask for rows after the
+/// poison stamp and every real mutation would fall behind the
+/// anchor and never be fetched. Same verdict the payload arms
+/// quarantine on (`refuse_implausible_created_at`), reused as a
+/// filter so the page still applies/quarantines per arm while the
+/// anchor advances only over plausible rows; the poison row
+/// re-serves and the receipt ledger absorbs the replay.
+pub(crate) fn anchorable_created_at(created_at: &str) -> bool {
+    refuse_implausible_created_at(created_at).is_ok()
+}
+
 /// Wraps the offline queue database operations with sync-specific helpers.
 pub struct SyncQueue;
 

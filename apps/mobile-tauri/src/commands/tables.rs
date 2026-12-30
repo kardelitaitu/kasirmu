@@ -180,11 +180,9 @@ pub async fn update_table_status_scoped(
     let table = store.update_table_status(&id, &status)?;
     drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
-    let event = kasirmu_lan::TableSyncEvent::StatusChanged(kasirmu_lan::TableStatusChanged {
-        table: table.clone(),
-        occurred_at: chrono::Utc::now().to_rfc3339(),
-    });
-    if let Ok(json) = serde_json::to_string(&event) {
+    if let Some(json) =
+        crate::lan_uplink::table_status_uplink(&table, chrono::Utc::now().to_rfc3339())
+    {
         crate::send_lan_uplink(json);
     }
 
@@ -195,19 +193,15 @@ pub async fn update_table_status_scoped(
 async fn lease_terminal_id(state: &AppState, session_token: &str) -> Result<String, AppError> {
     let session = state.resolve_session(session_token)?;
     require_permission_for_session(state, &session, kasirmu_core::permissions::TABLES_EDIT).await?;
-    Ok(state
-        .terminal_id
-        .lock()
-        .await
-        .clone()
-        .unwrap_or_else(|| "local-terminal".to_string()))
-}
-
-/// Publish a table-sync lease event on the LAN uplink, if one is up.
-fn broadcast_lease(event: kasirmu_lan::TableSyncEvent) {
-    if let Ok(json) = serde_json::to_string(&event) {
-        crate::send_lan_uplink(json);
-    }
+    // Normalise like the LAN daemon does: the cache can hold a legacy
+    // provisioning row verbatim after boot, and every peer's lease
+    // tracker refuses a blank/padded terminal identity, so publishing
+    // the cache as-is would broadcast a lease no peer accepts while
+    // this door still answers Ok.
+    Ok(
+        crate::state::normalize_terminal_id(state.terminal_id.lock().await.clone())
+            .unwrap_or_else(|| "local-terminal".to_string()),
+    )
 }
 
 /// Table key each outstanding claim broadcast under, by terminal + tab.
@@ -263,16 +257,16 @@ pub async fn claim_table_lease_scoped(
         validate_identity_exact("table_number", table_number)
             .map_err(|e| AppError::Invalid(e.to_string()))?;
     }
-    let lock = kasirmu_lan::TableLockAcquired {
-        table_id: table_number.unwrap_or_else(|| tab_id.clone()),
-        terminal_id: terminal_id.clone(),
-        terminal_label: Some(terminal_id.clone()),
-        held_cart_id: Some(tab_id.clone()),
-        lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
-        acquired_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    };
-    remember_lease_table(&terminal_id, &tab_id, &lock.table_id);
-    broadcast_lease(kasirmu_lan::TableSyncEvent::LockAcquired(lock));
+    let (table_id, frame) = crate::lan_uplink::table_lease_claim_uplink(
+        &tab_id,
+        table_number.as_deref(),
+        &terminal_id,
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    );
+    remember_lease_table(&terminal_id, &tab_id, &table_id);
+    if let Some(json) = frame {
+        crate::send_lan_uplink(json);
+    }
     Ok(())
 }
 
@@ -286,14 +280,16 @@ pub async fn release_table_lease_scoped(
 ) -> Result<(), AppError> {
     let terminal_id = lease_terminal_id(&state, &session_token).await?;
     validate_identity("tab_id", &tab_id).map_err(|e| AppError::Invalid(e.to_string()))?;
-    let released = kasirmu_lan::TableLockReleased {
-        // Publish the key the claim broadcast under; the tab id alone
-        // matches nothing on a peer when a table number was claimed.
-        table_id: take_lease_table(&terminal_id, &tab_id).unwrap_or(tab_id),
-        terminal_id,
-        released_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    };
-    broadcast_lease(kasirmu_lan::TableSyncEvent::LockReleased(released));
+    // Publish the key the claim broadcast under; the tab id alone
+    // matches nothing on a peer when a table number was claimed.
+    let table_id = take_lease_table(&terminal_id, &tab_id).unwrap_or(tab_id);
+    if let Some(json) = crate::lan_uplink::table_lease_release_uplink(
+        &table_id,
+        &terminal_id,
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    ) {
+        crate::send_lan_uplink(json);
+    }
     Ok(())
 }
 

@@ -15,6 +15,7 @@ package main
 // retries non-2xx; Midtrans may resend) are idempotent.
 
 import (
+	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -40,39 +41,86 @@ type revenueEvent struct {
 	Notes             string // metadata (payment_type, bundle, etc.)
 }
 
+// maxRevenueAmountMinor is the house ingest ceiling for a booked
+// amount, mirroring foundation::money::MAX_MINOR_UNITS in the Rust
+// workspace: no ledger row may carry more minor units than this,
+// whatever a signed gateway webhook echoes.
+const maxRevenueAmountMinor int64 = 1_000_000_000_000
+
+// requireBoundedRevenueAmount refuses a webhook amount outside
+// 1..=maxRevenueAmountMinor before it books (and before it consumes
+// the event_id dedup key, so a corrected redelivery can still land).
+func requireBoundedRevenueAmount(amount int64) error {
+	if amount <= 0 || amount > maxRevenueAmountMinor {
+		return fmt.Errorf("revenue amount %d is outside 1..=%d minor units", amount, maxRevenueAmountMinor)
+	}
+	return nil
+}
+
+// revenueAlreadyRecorded is the shared idempotency probe for both
+// revenue ledgers: true when the collection already holds a row for
+// eventID (a webhook retry). A lookup failure other than "no rows"
+// is logged and reported as not-recorded -- the insert proceeds and
+// the unique index rejects a true duplicate, so a transient read
+// failure cannot silently drop a payment or a refund.
+func revenueAlreadyRecorded(app core.App, collection, eventID string) bool {
+	existing, err := app.FindFirstRecordByData(collection, "event_id", eventID)
+	if err == nil && existing != nil {
+		return true
+	}
+	if err != nil && !isNoRowsError(err) {
+		log.Printf("%s: lookup failed for event=%s: %v", collection, eventID, err)
+	}
+	return false
+}
+
+// normalizeRevenueAmounts converts a native minor-unit amount into
+// both stored currencies. Midtrans gross_amount is an integer
+// string in IDR; Paddle totals are decimal in USD. The native
+// amount arrives in minor units (LSE-7): USD cents, IDR whole
+// rupiah. An unrecognised currency normalizes to zeroes, as both
+// callers always have.
+func normalizeRevenueAmounts(nativeMinor int64, nativeCurrency string) (amountUsd, amountIdr float64) {
+	switch strings.ToUpper(nativeCurrency) {
+	case "USD":
+		amountUsd = float64(nativeMinor) / 100.0
+		fx, _, _ := getFxRate()
+		amountIdr = amountUsd * fx
+	case "IDR":
+		amountIdr = float64(nativeMinor)
+		fx, _, _ := getFxRate()
+		if fx > 0 {
+			amountUsd = amountIdr / fx
+		}
+	}
+	return amountUsd, amountIdr
+}
+
+// setRevenueFieldIfPresent writes an optional ledger field only
+// when the provider supplied it, keeping absent fields absent
+// rather than storing empty strings.
+func setRevenueFieldIfPresent(rec *core.Record, field, value string) {
+	if value != "" {
+		rec.Set(field, value)
+	}
+}
+
 // saveRevenueEvent persists a completed payment idempotently. Returns
 // (saved bool, err) — saved=false when the event_id already exists.
 func saveRevenueEvent(app core.App, ev revenueEvent) (bool, error) {
 	if ev.EventID == "" {
 		return false, nil
 	}
+	if err := requireBoundedRevenueAmount(ev.NativeAmountMinor); err != nil {
+		return false, err
+	}
 
 	// Idempotency: skip if the event is already recorded (webhook retry).
-	existing, err := app.FindFirstRecordByData("revenue_events", "event_id", ev.EventID)
-	if err == nil && existing != nil {
+	if revenueAlreadyRecorded(app, "revenue_events", ev.EventID) {
 		return false, nil
 	}
-	if err != nil && !isNoRowsError(err) {
-		log.Printf("revenue_events: lookup failed for event=%s: %v", ev.EventID, err)
-		// Fall through to insert; the unique index will reject duplicates.
-	}
 
-	// Normalize amounts into both currencies. Midtrans gross_amount is an
-	// integer string in IDR; Paddle totals are decimal in USD. The native
-	// amount arrives in minor units (LSE-7): USD cents, IDR whole rupiah.
-	var amountUsd, amountIdr float64
-	switch strings.ToUpper(ev.NativeCurrency) {
-	case "USD":
-		amountUsd = float64(ev.NativeAmountMinor) / 100.0
-		fx, _, _ := getFxRate()
-		amountIdr = amountUsd * fx
-	case "IDR":
-		amountIdr = float64(ev.NativeAmountMinor)
-		fx, _, _ := getFxRate()
-		if fx > 0 {
-			amountUsd = amountIdr / fx
-		}
-	}
+	amountUsd, amountIdr := normalizeRevenueAmounts(ev.NativeAmountMinor, ev.NativeCurrency)
 
 	coll, err := app.FindCollectionByNameOrId("revenue_events")
 	if err != nil {
@@ -85,15 +133,9 @@ func saveRevenueEvent(app core.App, ev revenueEvent) (bool, error) {
 	rec.Set("currency", strings.ToUpper(ev.NativeCurrency))
 	rec.Set("amount_usd", round2(amountUsd))
 	rec.Set("amount_idr", int64(amountIdr))
-	if ev.TierKey != "" {
-		rec.Set("tier_key", ev.TierKey)
-	}
-	if ev.SubscriptionID != "" {
-		rec.Set("subscription_id", ev.SubscriptionID)
-	}
-	if ev.Notes != "" {
-		rec.Set("notes", ev.Notes)
-	}
+	setRevenueFieldIfPresent(rec, "tier_key", ev.TierKey)
+	setRevenueFieldIfPresent(rec, "subscription_id", ev.SubscriptionID)
+	setRevenueFieldIfPresent(rec, "notes", ev.Notes)
 	if err := app.Save(rec); err != nil {
 		return false, err
 	}

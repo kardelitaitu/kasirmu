@@ -69,3 +69,49 @@ fn device_info_includes_device_path() {
     let info = scale.device_info();
     assert_eq!(info.serial, "/dev/hidraw0");
 }
+
+#[test]
+fn device_info_formats_ids_as_zero_padded_lowercase_hex() {
+    // The existing identity test uses 0x1234/0x5678, which cannot tell
+    // zero-padded lowercase hex from unpadded or uppercase hex: every
+    // digit is already significant and numeric. IDs with leading zeros
+    // and hex letters pin the exact `{:04x}` shape an operator matches
+    // against `lsusb` output.
+    let scale = HidWeightScale::new(0x00ab, 0x0cd0, "/dev/ttyUSB-scale".into());
+    let info = scale.device_info();
+    assert_eq!(info.vendor, "00ab");
+    assert_eq!(info.model, "0cd0");
+    assert_eq!(info.serial, "/dev/ttyUSB-scale");
+
+    let edge = HidWeightScale::new(0x0000, 0xffff, "COM9".into());
+    let info = edge.device_info();
+    assert_eq!(info.vendor, "0000");
+    assert_eq!(info.model, "ffff");
+    assert_eq!(info.serial, "COM9");
+}
+
+#[test]
+fn device_path_is_preserved_exactly() {
+    // The path is the device identity a future HID implementation will
+    // open, so it must round-trip byte-for-byte: no trimming, no case
+    // folding, and no substituting a conventional default path. A path
+    // that differs from every other fixture in this file also proves
+    // the refusal names this scale, not a hardcoded one.
+    let path = " /dev/HidRaw-Scale ";
+    let scale = HidWeightScale::new(0x00ab, 0x0cd0, path.into());
+    assert_eq!(scale.device_path(), path);
+    assert_eq!(scale.device_info().serial, path);
+
+    let err = scale
+        .read_weight()
+        .expect_err("the stub must never report a weight");
+    assert!(
+        matches!(err, HalError::Unsupported(_)),
+        "expected Unsupported, got {err:?}"
+    );
+    assert_eq!(err.kind(), crate::error::HalErrorKind::Unsupported);
+    assert!(
+        err.to_string().contains(path),
+        "the refusal must name the exact device path: {err}"
+    );
+}

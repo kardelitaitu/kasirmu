@@ -28,6 +28,33 @@ fn req() -> NewWebhook {
 }
 
 #[test]
+fn new_and_update_webhook_debug_redact_tokenised_url() {
+    let mut new = req();
+    new.url = "https://example.com/hook?token=query-secret".to_string();
+    let debug = format!("{new:?}");
+    assert!(
+        !debug.contains("query-secret"),
+        "NewWebhook Debug leaked URL query: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "{debug}");
+    assert!(debug.contains("accounting hook"), "{debug}");
+
+    let update = UpdateWebhook {
+        name: "accounting hook".to_string(),
+        url: "https://example.com/hook?token=query-secret".to_string(),
+        class: DestinationClass::PublicHttps,
+        event_types: vec!["sale.completed".to_string()],
+        own_ports: vec![3099],
+    };
+    let debug = format!("{update:?}");
+    assert!(
+        !debug.contains("query-secret"),
+        "UpdateWebhook Debug leaked URL query: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "{debug}");
+}
+
+#[test]
 fn create_roundtrip_seals_secret_and_scopes_by_store() {
     let conn = conn();
     let created = create_on(&conn, req(), now()).unwrap();
@@ -74,8 +101,23 @@ fn create_roundtrip_seals_secret_and_scopes_by_store() {
     assert!(!debug.contains(secret.as_str()));
     // The endpoint's own Debug redacts the secret prefix and the
     // (possibly tokenised) URL too, not just the full secret.
-    assert!(!debug.contains(&created.endpoint.secret_prefix));
-    assert!(!debug.contains("example.com/hooks"));
+    assert!(
+        !debug.contains(&created.endpoint.secret_prefix),
+        "endpoint Debug leaked secret_prefix: {debug}"
+    );
+    assert!(
+        !debug.contains("example.com/hooks"),
+        "endpoint Debug leaked URL: {debug}"
+    );
+    let endpoint_debug = format!("{:?}", created.endpoint);
+    assert!(
+        !endpoint_debug.contains(&created.endpoint.secret_prefix),
+        "WebhookEndpoint Debug leaked secret_prefix: {endpoint_debug}"
+    );
+    assert!(
+        !endpoint_debug.contains("example.com/hooks"),
+        "WebhookEndpoint Debug leaked URL: {endpoint_debug}"
+    );
 
     // Store binding: another store sees nothing, by list or by id,
     // and the decrypt door refuses with the NotFound shape.

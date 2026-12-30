@@ -518,6 +518,35 @@ fn a_null_optional_collection_and_an_unknown_arm_import_as_absent() {
 }
 
 #[test]
+fn an_unknown_arm_with_an_unmaterialisable_value_imports_as_absent() {
+    // Regression pin for Fuzz Nightly run 52735058408: invalid
+    // UTF-8 inside a string under an unknown payload arm crashed
+    // the kasirpkg_import oracle, whose whole-payload `Value`
+    // re-parse refused what production skips. The contract: an
+    // unknown arm is skipped unmaterialised, so values only the
+    // ignored-any skip tolerates — invalid UTF-8, a number outside
+    // `f64` range, a lone-surrogate escape, deep nesting — import
+    // as absent and never reach the payload. The same values
+    // inside a known collection refuse (rows are materialised;
+    // pinned by the float-overflow corpus seed and shape tests).
+    let deep = format!("{}5e1000{}", "[".repeat(500), "]".repeat(500));
+    let cases: Vec<Vec<u8>> = vec![
+        b"{\"products\":[],\"p(oducts\":[{\"sku\":\"\xffA\"}],\"categories\":[]}".to_vec(),
+        br#"{"products":[],"categories":[],"future":5e1000}"#.to_vec(),
+        br#"{"products":[],"categories":[],"future":"\ud800"}"#.to_vec(),
+        format!(r#"{{"products":[],"categories":[],"future":{deep}}}"#).into_bytes(),
+    ];
+    for json in &cases {
+        let archive = archive_around("password", FORMAT_VERSION, json);
+        let (_header, payload) = import_kasirpkg(&archive, "password")
+            .expect("unknown arm with unmaterialisable value must import as absent");
+        assert!(payload.products.is_empty());
+        assert!(payload.categories.is_empty());
+        assert_eq!(payload.sales, None);
+    }
+}
+
+#[test]
 fn sale_lines_exactly_at_the_budget_import() {
     // The lines budget is inclusive like every other bound here:
     // the parser peeks for a crossing line at the cap, finds the

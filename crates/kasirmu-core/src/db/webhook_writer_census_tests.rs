@@ -20,6 +20,15 @@
 //! classified capture seats. A new stock door, a sync applier
 //! drifting back to a capturing signature, or a capture call
 //! appearing at a new seat fails here until a human classifies it.
+//!
+//! The product census applies it to the product seats: every
+//! production `capture_product_in_tx` /
+//! `capture_product_field_in_tx` call site is classified by file
+//! and count, so a capture appearing at a sync/import/shared door
+//! — or vanishing from an originator seat, including the
+//! tax-assignment, category-unlink and variant seats — fails here
+//! until a human classifies it. Suppressed product writers are
+//! exactly the files absent from the table.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,12 +54,14 @@ fn classified() -> BTreeMap<&'static str, Vec<Writer>> {
             "crates/kasirmu-core/src/db/sales_checkout.rs",
             vec![Capturing("checkout settlement")],
         ),
-        // finalize_sale, finalize_sale_in_tx (shared helpers),
+        // finalize_sale_with_ledger, finalize_sale, finalize_sale_in_tx
+        // (shared helpers; capture already happened at checkout seat),
         // shortfall-retry insert ('completed'), void_pending_sale
         // CAS, void_sale CAS.
         (
             "crates/kasirmu-core/src/db/sales_lifecycle.rs",
             vec![
+                Suppressed("finalize_sale_with_ledger helper"),
                 Suppressed("finalize_sale helper"),
                 Suppressed("finalize_sale_in_tx sync helper"),
                 Capturing("shortfall-retry settlement"),
@@ -448,5 +459,128 @@ fn every_stock_writer_is_classified() {
     assert_eq!(
         capture_seats, expected_seats,
         "stock capture seat set drifted from the census"
+    );
+}
+
+/// ADR-89 section 9 product classification: repo-relative path ->
+/// `(capture kind, call count)`. `direct` seats diff the product
+/// row itself (update, attributes, delete, image); `field` seats
+/// name one sub-entity field (tax-rate assignment, category
+/// unlink, variants). Every other production file — sync
+/// appliers, imports, snapshot/restore, shared helpers — is a
+/// suppressed writer by absence.
+fn classified_product_seats() -> BTreeMap<&'static str, Vec<(&'static str, usize)>> {
+    BTreeMap::from([
+        // Variant create (own-tx and joined arms), update (both
+        // arms), delete: five field seats on the parent product.
+        ("crates/kasirmu-core/src/db/products.rs", vec![("field", 5)]),
+        // Update diff, attributes diff, delete tombstone.
+        (
+            "crates/kasirmu-core/src/db/products_capture.rs",
+            vec![("direct", 3)],
+        ),
+        // Category-unlink bulk: one field seat, looped per product.
+        (
+            "crates/kasirmu-core/src/db/products_categories.rs",
+            vec![("field", 1)],
+        ),
+        // Image assign and clear/promote.
+        (
+            "crates/kasirmu-core/src/db/products_images.rs",
+            vec![("direct", 2)],
+        ),
+        // Tax-rate assignment set change.
+        (
+            "crates/kasirmu-core/src/db/tax/assignments.rs",
+            vec![("field", 1)],
+        ),
+    ])
+}
+
+#[test]
+fn every_product_capture_seat_is_classified() {
+    const SEATS: [(&str, &str); 2] = [
+        ("capture_product_field_in_tx(", "field"),
+        ("capture_product_in_tx(", "direct"),
+    ];
+    let root = repo_root();
+    let mut files = Vec::new();
+    for area in ["crates", "modules", "platform", "foundation", "apps"] {
+        collect_rs(&root.join(area), &root, &mut files);
+    }
+    files.sort();
+
+    let mut found: BTreeMap<String, Vec<(&'static str, usize)>> = BTreeMap::new();
+    for rel in &files {
+        let path = rel.to_string_lossy().replace('\\', "/");
+        // The capture core's own definition file is not a seat.
+        if path == "crates/kasirmu-core/src/db/webhook_capture.rs" {
+            continue;
+        }
+        let source = std::fs::read_to_string(root.join(rel)).expect("read production source");
+        let mut seats: Vec<(&'static str, usize)> = SEATS
+            .iter()
+            .filter_map(|(needle, kind)| {
+                let count = source.matches(needle).count();
+                (count > 0).then_some((*kind, count))
+            })
+            .collect();
+        seats.sort_unstable();
+        if !seats.is_empty() {
+            found.insert(path, seats);
+        }
+    }
+
+    let table: BTreeMap<String, Vec<(&'static str, usize)>> = classified_product_seats()
+        .into_iter()
+        .map(|(path, mut seats)| {
+            seats.sort_unstable();
+            (path.to_owned(), seats)
+        })
+        .collect();
+    assert_eq!(
+        found, table,
+        "unclassified or vanished product capture seat: classify it in \
+         webhook_writer_census_tests.rs (capturing originator seat vs \
+         suppressed sync/import door) before landing it"
+    );
+}
+
+#[test]
+fn no_module_writes_stock_outside_the_canonical_writer() {
+    // ADR-89 section 9: stock capture lives inside the canonical
+    // stock writer, so a module writing `inventory` /
+    // `stock_summary` / `stock_movements` directly bypasses both
+    // the ledger and `stock.changed` capture. The dead
+    // `InventoryStockHandler` was exactly that bypass (never
+    // registered, test-only) and was removed; this pin keeps a
+    // successor from reappearing unclassified. A module that must
+    // move stock routes through a classified `adjust_stock*` door.
+    const BYPASSES: [&str; 3] = [
+        "UPDATE INVENTORY",
+        "UPDATE STOCK_SUMMARY",
+        "INSERT INTO STOCK_MOVEMENTS",
+    ];
+    let root = repo_root();
+    let mut files = Vec::new();
+    collect_rs(&root.join("modules"), &root, &mut files);
+    files.sort();
+    let mut found: Vec<String> = Vec::new();
+    for rel in &files {
+        let source = std::fs::read_to_string(root.join(rel)).expect("read production source");
+        let upper = source.to_ascii_uppercase();
+        for needle in BYPASSES {
+            if upper.contains(needle) {
+                found.push(format!(
+                    "{}: {needle}",
+                    rel.to_string_lossy().replace('\\', "/")
+                ));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "module stock writer bypasses the canonical writer and its \
+         webhook capture: {found:?}"
     );
 }

@@ -19,7 +19,7 @@ next: none for the guard path | perf: N/A
 //! refund priced below the line's unit price can be repeated inside the sale
 //! total while restoring more units than were ever deducted.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -57,6 +57,32 @@ impl Store<'_> {
     ///   deductions in REVERSE, crediting the most recently deducted location
     ///   first, stopping when the refund qty is satisfied.
     pub fn create_refund(&self, refund: &Refund) -> Result<(), CoreError> {
+        self.create_refund_impl(refund, None)
+    }
+
+    /// Process a refund and post its explicitly allocated tender reversal in the same transaction.
+    ///
+    /// The caller supplies the refund tender allocation and account mappings. No payment method
+    /// is inferred as an account, and partial refunds must state their own allocation explicitly.
+    pub fn create_refund_with_ledger(
+        &self,
+        refund: &Refund,
+        tenders: &[crate::ledger::SaleTender],
+        returns_account_id: &str,
+        tender_accounts: &BTreeMap<String, String>,
+    ) -> Result<(), CoreError> {
+        self.create_refund_impl(refund, Some((tenders, returns_account_id, tender_accounts)))
+    }
+
+    fn create_refund_impl(
+        &self,
+        refund: &Refund,
+        ledger: Option<(
+            &[crate::ledger::SaleTender],
+            &str,
+            &BTreeMap<String, String>,
+        )>,
+    ) -> Result<(), CoreError> {
         // Originator parity with the sync ingest currency audit
         // (2b73d96c5): `Currency`'s bytes are pub, so a caller can mint
         // `Currency(*b"usd")` — or garbage — bypassing `FromStr`
@@ -548,6 +574,31 @@ impl Store<'_> {
                 params![line.id, refund.id, line.sale_line_id, line.sku, line.qty,
                         line.unit_price.minor_units, line.line_total.minor_units, cur_str, line.created_at],
             )?;
+        }
+
+        if let Some((tenders, returns_account_id, tender_accounts)) = ledger {
+            crate::ledger_store::post_refund_journal_in_tx(
+                &tx,
+                crate::ledger::RefundJournalParams {
+                    tenant_id: sale_tenant
+                        .as_deref()
+                        .ok_or_else(|| CoreError::Validation {
+                            field: "tenant_id",
+                            message: "refund sale has no tenant".into(),
+                        })?,
+                    refund_id: &refund.id,
+                    sale_id: &refund.sale_id,
+                    currency: &cur_str,
+                    refund_total_minor: refund.total.minor_units,
+                    tenders,
+                    returns_account_id,
+                    tender_accounts,
+                },
+            )
+            .map_err(|error| CoreError::Validation {
+                field: "ledger",
+                message: error.to_string(),
+            })?;
         }
 
         // ── 1b. TRANSACTIONAL OUTBOX (C4 S2, the producer) ──────────

@@ -142,7 +142,7 @@ impl Store<'_> {
     /// `db::workspaces`. Routing it through the canonical fn during the
     /// v0.0.10 transition would require updating those tests + the
     /// production callsites in `app/*/commands/products.rs` +
-    /// `modules/inventory/src/handlers.rs` — out of scope for Criterion
+    /// `modules/inventory/src/service.rs` — out of scope for Criterion
     /// 19-2 (which delivers the new canonical API surface, not the
     /// migration of existing callers).
     ///

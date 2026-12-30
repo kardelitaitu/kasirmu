@@ -15,7 +15,7 @@ criteria). Tickets: `docs/records/superseded/phase4-implementation-tickets.md`.
 
 ## 1. One table, one owner
 
-`modules/ownership.json` is the single source of the table→module map (14 modules, 31
+`modules/ownership.json` is the single source of the table→module map (15 modules, 32
 tables). `scripts/dev/generate-ownership-map.mjs` renders it into
 `crates/kasirmu-core/src/db/ownership.rs` (`pub const TABLE_OWNERS` at :12 and
 `pub fn owner_of` at :49 of that file, fail-closed: an unknown table is `None`,

@@ -6,6 +6,8 @@
 //! they belong in this tier; `kasirmu_core::ledger` paths are unchanged
 //! via re-export.
 
+use std::collections::BTreeMap;
+
 use thiserror::Error;
 
 /// General-ledger chart-of-accounts class.
@@ -181,6 +183,224 @@ pub enum LedgerError {
         /// Zero-based line index that overflowed its side total.
         index: usize,
     },
+    /// A sale tender did not name a payment method.
+    #[error("sale tender {index} method must not be empty")]
+    EmptyTenderMethod {
+        /// Zero-based tender index.
+        index: usize,
+    },
+    /// A sale tender amount was not positive.
+    #[error("sale tender {index} amount must be positive")]
+    NonPositiveTender {
+        /// Zero-based tender index.
+        index: usize,
+    },
+    /// No ledger account was configured for a sale tender method.
+    #[error("sale tender account is not configured for method {method}")]
+    MissingTenderAccount {
+        /// Normalized tender method.
+        method: String,
+    },
+    /// A persisted payment used a different currency than its sale.
+    #[error("sale payment currency {currency} differs from sale currency {expected}")]
+    TenderCurrencyMismatch {
+        /// Payment currency read from persistence.
+        currency: String,
+        /// Sale currency read from persistence.
+        expected: String,
+    },
+    /// Tender amounts did not equal the persisted sale total.
+    #[error("sale total {expected} differs from tender total {tendered}")]
+    SaleTotalMismatch {
+        /// Persisted sale total in minor units.
+        expected: i64,
+        /// Sum of tender amounts in minor units.
+        tendered: i64,
+    },
+}
+
+/// One tender included in a sale settlement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaleTender {
+    /// Payment method key used to resolve the configured ledger account.
+    pub method: String,
+    /// Tender amount in sale currency minor units.
+    pub amount_minor: i64,
+}
+
+/// Inputs for [`sale_journal`]: one sale settlement and its explicit
+/// tender-to-account mapping. Named fields keep the many same-typed
+/// identifiers (tenant, sale, currency, accounts) from being transposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaleJournalParams<'a> {
+    /// Owning tenant identifier.
+    pub tenant_id: &'a str,
+    /// Source sale identifier.
+    pub sale_id: &'a str,
+    /// ISO currency code shared by every line.
+    pub currency: &'a str,
+    /// Persisted sale total in minor units; tenders must sum to it.
+    pub sale_total_minor: i64,
+    /// Tenders included in the settlement.
+    pub tenders: &'a [SaleTender],
+    /// Configured revenue account credited for the sale total.
+    pub revenue_account_id: &'a str,
+    /// Tender method (trimmed lowercase) to ledger account identifier.
+    pub tender_accounts: &'a BTreeMap<String, String>,
+}
+
+/// Build a balanced sale journal from explicit tender-to-account mappings.
+///
+/// Every tender becomes a debit line and the configured revenue account receives
+/// one credit for the persisted sale total. Mapping keys are normalized to
+/// lowercase ASCII before lookup; no account identifier is guessed.
+pub fn sale_journal(params: SaleJournalParams<'_>) -> Result<Journal, LedgerError> {
+    let SaleJournalParams {
+        tenant_id,
+        sale_id,
+        currency,
+        sale_total_minor,
+        tenders,
+        revenue_account_id,
+        tender_accounts,
+    } = params;
+    let mut tendered_minor = 0_i64;
+    let mut lines = Vec::with_capacity(tenders.len() + 1);
+    for (index, tender) in tenders.iter().enumerate() {
+        let method = tender.method.trim().to_ascii_lowercase();
+        if method.is_empty() {
+            return Err(LedgerError::EmptyTenderMethod { index });
+        }
+        if tender.amount_minor <= 0 {
+            return Err(LedgerError::NonPositiveTender { index });
+        }
+        tendered_minor = tendered_minor
+            .checked_add(tender.amount_minor)
+            .ok_or(LedgerError::AmountOverflow { index })?;
+        let account_id = tender_accounts
+            .get(&method)
+            .filter(|account_id| !account_id.trim().is_empty())
+            .ok_or(LedgerError::MissingTenderAccount { method })?;
+        lines.push(JournalLine {
+            account_id: account_id.clone(),
+            currency: currency.to_owned(),
+            amount_minor: tender.amount_minor,
+            direction: EntryDirection::Debit,
+        });
+    }
+    if sale_total_minor <= 0 || tendered_minor != sale_total_minor {
+        return Err(LedgerError::SaleTotalMismatch {
+            expected: sale_total_minor,
+            tendered: tendered_minor,
+        });
+    }
+    lines.push(JournalLine {
+        account_id: revenue_account_id.to_owned(),
+        currency: currency.to_owned(),
+        amount_minor: sale_total_minor,
+        direction: EntryDirection::Credit,
+    });
+    let journal = Journal {
+        id: format!("sale:{sale_id}"),
+        tenant_id: tenant_id.to_owned(),
+        source_type: "sale".into(),
+        source_id: sale_id.to_owned(),
+        description: format!("Sale {sale_id}"),
+        lines,
+    };
+    journal.validate()?;
+    Ok(journal)
+}
+
+/// Inputs for [`refund_journal`]: one refund settlement and its explicit
+/// tender-to-account mapping. Named fields keep the many same-typed
+/// identifiers (tenant, refund, sale, currency, accounts) from being
+/// transposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefundJournalParams<'a> {
+    /// Owning tenant identifier.
+    pub tenant_id: &'a str,
+    /// Source refund identifier.
+    pub refund_id: &'a str,
+    /// Sale the refund reverses, named in the journal description.
+    pub sale_id: &'a str,
+    /// ISO currency code shared by every line.
+    pub currency: &'a str,
+    /// Refund total in minor units; tenders must sum to it.
+    pub refund_total_minor: i64,
+    /// Caller-allocated tender reversal; partial refunds state their own.
+    pub tenders: &'a [SaleTender],
+    /// Configured sales-returns account debited for the refund total.
+    pub returns_account_id: &'a str,
+    /// Tender method (trimmed lowercase) to ledger account identifier.
+    pub tender_accounts: &'a BTreeMap<String, String>,
+}
+
+/// Build a balanced refund journal from explicit tender-to-account mappings.
+///
+/// The configured returns account receives one debit and each tender account
+/// receives a credit. The tender amounts must equal the refund total; no account
+/// identifier is inferred from a payment method.
+pub fn refund_journal(params: RefundJournalParams<'_>) -> Result<Journal, LedgerError> {
+    let RefundJournalParams {
+        tenant_id,
+        refund_id,
+        sale_id,
+        currency,
+        refund_total_minor,
+        tenders,
+        returns_account_id,
+        tender_accounts,
+    } = params;
+    let mut tendered_minor = 0_i64;
+    let mut credit_lines = Vec::with_capacity(tenders.len());
+    for (index, tender) in tenders.iter().enumerate() {
+        let method = tender.method.trim().to_ascii_lowercase();
+        if method.is_empty() {
+            return Err(LedgerError::EmptyTenderMethod { index });
+        }
+        if tender.amount_minor <= 0 {
+            return Err(LedgerError::NonPositiveTender { index });
+        }
+        tendered_minor = tendered_minor
+            .checked_add(tender.amount_minor)
+            .ok_or(LedgerError::AmountOverflow { index })?;
+        let account_id = tender_accounts
+            .get(&method)
+            .filter(|account_id| !account_id.trim().is_empty())
+            .ok_or(LedgerError::MissingTenderAccount { method })?;
+        credit_lines.push(JournalLine {
+            account_id: account_id.clone(),
+            currency: currency.to_owned(),
+            amount_minor: tender.amount_minor,
+            direction: EntryDirection::Credit,
+        });
+    }
+    if refund_total_minor <= 0 || tendered_minor != refund_total_minor {
+        return Err(LedgerError::SaleTotalMismatch {
+            expected: refund_total_minor,
+            tendered: tendered_minor,
+        });
+    }
+
+    let mut lines = Vec::with_capacity(credit_lines.len() + 1);
+    lines.push(JournalLine {
+        account_id: returns_account_id.to_owned(),
+        currency: currency.to_owned(),
+        amount_minor: refund_total_minor,
+        direction: EntryDirection::Debit,
+    });
+    lines.extend(credit_lines);
+    let journal = Journal {
+        id: format!("refund:{refund_id}"),
+        tenant_id: tenant_id.to_owned(),
+        source_type: "refund".into(),
+        source_id: refund_id.to_owned(),
+        description: format!("Refund {refund_id} for sale {sale_id}"),
+        lines,
+    };
+    journal.validate()?;
+    Ok(journal)
 }
 
 impl Journal {

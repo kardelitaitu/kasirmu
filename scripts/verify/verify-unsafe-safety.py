@@ -17,7 +17,9 @@ audit stamps are doc comments that SAY "no unsafe in production paths" or "8
 unsafe blocks (not 6 — prior stamp miscount)", and a naive match counts all of
 them.  The same trap made an earlier `unsafe` inventory report 27 sites where
 the true count was 7 directories.  This script therefore matches CONSTRUCTS
-only: `unsafe {`, `unsafe fn/impl/trait/extern`, `#[unsafe(...)]`, and the
+only: `unsafe {`, `unsafe fn/impl/trait/extern` (visibility- and qualifier-
+prefixed spellings included -- `pub unsafe fn`, `pub(crate) unsafe extern`,
+`pub async unsafe fn`), `#[unsafe(...)]`, and the
 `#![deny|allow(unsafe_code)]` attributes themselves (which are declarations, not
 constructs, and are skipped).
 
@@ -75,6 +77,15 @@ def fixture_root():
 # literal starts with that exact phrase. An unanchored `\bunsafe\s+impl\b`
 # matches the checker's own subject matter.
 #
+# The visibility/qualifier prefix is part of the anchored arm, measured
+# 2026-12-30: the bare anchor could not see `pub unsafe` items at all, so
+# the two `pub unsafe extern "system" fn` JNI entry points in
+# apps/mobile-tauri/src/lib.rs were invisible to this gate -- they carry
+# SAFETY markers today, but removing one (or adding an unmarked
+# `pub unsafe fn` anywhere) passed with the census simply not counting
+# the item. The anchor itself stays: a qualifier prefix at line start is
+# still an item position, not prose, and comment lines are filtered below.
+#
 # `unsafe {` stays unanchored: it legitimately appears mid-expression
 # (`let x = unsafe { .. }`, `Some(v) => unsafe { .. }`), and comment lines are
 # filtered separately below.
@@ -82,7 +93,7 @@ CONSTRUCT_RE = re.compile(
     r"""
     \#\[unsafe\(                                  # #[unsafe(no_mangle)] etc.
     | \bunsafe\s*\{                               # unsafe { ... }
-    | ^\s*unsafe\s+(fn|impl|trait|extern)\b       # a real item, not prose
+    | ^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|default)\s+)*unsafe\s+(?:auto\s+)?(fn|impl|trait|extern)\b  # a real item, not prose
     """,
     re.VERBOSE,
 )
@@ -118,7 +129,7 @@ def scan(root: Path) -> tuple[list[str], int]:
     # word, and 0 in any populated one. Only a real error (not 1) is still raised.
     proc = subprocess.run(
         ["git", "grep", "-l", "-E", "unsafe", "--", "*.rs"],
-        cwd=root, capture_output=True, text=True,
+        cwd=root, capture_output=True, text=True, check=False,
     )
     if proc.returncode not in (0, 1):
         raise subprocess.CalledProcessError(
@@ -240,6 +251,26 @@ def self_test() -> int:
     ):
         expect(f"a mid-expression block IS a construct: {mid[:34]!r}", _matches(mid))
 
+    # (7d) a QUALIFIED item is still a construct. The bare anchor missed every
+    # `pub unsafe` spelling (measured 2026-12-30: both JNI entry points in the
+    # mobile shell were invisible, census and all), so an unmarked
+    # `pub unsafe fn` passed by never being counted. Prose naming the same
+    # shape stays prose: comment lines are filtered and a string literal
+    # cannot start an item.
+    for real in (
+        "pub unsafe fn raw_entry(p: *mut u8) {}",
+        "    pub(crate) unsafe fn raw_handle(&self) -> *mut c_void {",
+        'pub unsafe extern "system" fn jni_entry() {}',
+        "pub unsafe trait Marker {}",
+        "pub async unsafe fn poll_raw() {}",
+    ):
+        expect(f"a qualified item IS a construct: {real[:38]!r}", _matches(real))
+    for prose in (
+        "// pub unsafe fn raw_entry is discussed, not defined",
+        '        !trimmed.starts_with("pub unsafe fn")',
+    ):
+        expect(f"qualified prose is not a construct: {prose[:38]!r}", not _matches(prose))
+
     # (8) THE WHOLE PIPELINE, over a scratch repository. The sabotage sweep found `scan`
     # SURVIVED on 2026-11-06: replacing its body with `return [], 0` left this self-test
     # green, because every case above grades _matches()/_has_finding() and none graded the
@@ -300,20 +331,17 @@ def self_test() -> int:
     shell += 1
     rc, text = _shell({"probe.rs": MARKED})
     if rc != 0 or "(1 construct(s), every one justified)" not in text:
-        print("  x a justified construct must read OK with its census (rc=%r text=%r)"
-              % (rc, text[-90:]), file=sys.stderr)
+        print(f"  x a justified construct must read OK with its census (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
         return 1
     shell += 1
     rc, text = _shell({"probe.rs": UNMARKED})
     if rc != 1 or "probe.rs:2" not in text or "lack a " not in text:
-        print("  x an unmarked construct must fail naming file:line (rc=%r text=%r)"
-              % (rc, text[-90:]), file=sys.stderr)
+        print(f"  x an unmarked construct must fail naming file:line (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
         return 1
     shell += 1
     rc, text = _shell({"probe.rs": PROSE})
     if rc != 1 or "no unsafe constructs found anywhere" not in text:
-        print("  x prose-only matches give an EMPTY population, rc 1 (rc=%r text=%r)"
-              % (rc, text[-90:]), file=sys.stderr)
+        print(f"  x prose-only matches give an EMPTY population, rc 1 (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
         return 1
     shell += 1
     # the /target/ skip is graded through main: an unmarked construct under a
@@ -323,12 +351,27 @@ def self_test() -> int:
     # the constant actually guards.)
     rc, text = _shell({"probe.rs": MARKED, "crates/demo/target/skip.rs": UNMARKED})
     if rc != 0 or "(1 construct(s), every one justified)" not in text:
-        print("  x a construct under /target/ must be skipped (rc=%r text=%r)"
-              % (rc, text[-90:]), file=sys.stderr)
+        print(f"  x a construct under /target/ must be skipped (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
+        return 1
+    shell += 1
+    # A qualified item through main(): the marked block keeps the population
+    # non-empty, the padding puts the SAFETY marker outside the lookback, and
+    # the unmarked `pub unsafe fn` must fail by name -- before the qualifier
+    # arm this fixture read OK with a census of 1.
+    rc, text = _shell({"probe.rs": MARKED + chr(10) * 12
+                       + "pub unsafe fn raw_entry(p: *mut u8) {}" + chr(10)})
+    if rc != 1 or "1 of 2 unsafe construct(s)" not in text or "probe.rs:17" not in text:
+        print(f"  x an unmarked pub unsafe fn must fail naming file:line (rc={rc!r} text={text[-120:]!r})", file=sys.stderr)
+        return 1
+    shell += 1
+    rc, text = _shell({"probe.rs": "// SAFETY: the API contract guarantees non-null."
+                       + chr(10) + "pub unsafe fn raw_entry(p: *mut u8) {}" + chr(10)})
+    if rc != 0 or "(1 construct(s), every one justified)" not in text:
+        print(f"  x a marked pub unsafe fn must read OK with its census (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
         return 1
     print("self-test: all cases passed -- reports an unmarked construct, "
           "accepts a documented group, does not count prose, and grades its "
-          "own shell exits (%d shell cases)" % shell)
+          f"own shell exits ({shell} shell cases)")
     # r271: the ladder is CALLED, not merely defined. r263 measured the failure
     # this line prevents -- a ladder that existed, was counted by the census, and
     # never ran, so "--self-test" printed the case line and nothing else.
@@ -440,8 +483,7 @@ def _shell_ladder_body() -> int:
                    if "could not list sources" in said else "no verdict over the fixture")
             print('  x rung 1: a fixture with one unmarked construct must read '
                   '"unsafe-safety FAIL: 1 of 2 unsafe construct(s) ..." naming '
-                  'probe.rs:15 (rc=%r, %s, said=%r)'
-                  % (rc, why, said[-300:]), file=sys.stderr)
+                  f'probe.rs:15 (rc={rc!r}, {why}, said={said[-300:]!r})', file=sys.stderr)
             return 1
         shell += 1
 
@@ -452,8 +494,7 @@ def _shell_ladder_body() -> int:
         rc, said = run_over(root)
         if rc != 0 or "(1 construct(s), every one justified)" not in said:
             print('  x rung 2: a fixture with one justified construct must read '
-                  '"(1 construct(s), every one justified)" rc 0 (rc=%r said=%r)'
-                  % (rc, said[-300:]), file=sys.stderr)
+                  f'"(1 construct(s), every one justified)" rc 0 (rc={rc!r} said={said[-300:]!r})', file=sys.stderr)
             return 1
         shell += 1
 
@@ -463,7 +504,7 @@ def _shell_ladder_body() -> int:
         rc, said = run_over(root)
         if rc != 1 or "no unsafe constructs found anywhere" not in said:
             print('  x rung 3: a prose-only fixture must read "no unsafe constructs '
-                  'found anywhere" rc 1 (rc=%r said=%r)' % (rc, said[-300:]),
+                  f'found anywhere" rc 1 (rc={rc!r} said={said[-300:]!r})',
                   file=sys.stderr)
             return 1
         shell += 1
@@ -477,7 +518,7 @@ def _shell_ladder_body() -> int:
         rc, said = run_over(root)
         if rc != 0 or "(1 construct(s), every one justified)" not in said:
             print('  x rung 4: an unmarked construct under a NESTED target/ must be '
-                  'skipped (rc=%r said=%r)' % (rc, said[-300:]), file=sys.stderr)
+                  f'skipped (rc={rc!r} said={said[-300:]!r})', file=sys.stderr)
             return 1
         shell += 1
 
@@ -496,11 +537,11 @@ def _shell_ladder_body() -> int:
             sys.stdout, sys.stderr = own_stdout, own_stderr
         if rc != 0:
             print('  x rung 5: --self-test through argv must pass rc 0 and skip the '
-                  'nested ladder (rc=%r)' % (rc,), file=sys.stderr)
+                  f'nested ladder (rc={rc!r})', file=sys.stderr)
             return 1
         shell += 1
 
-    print("SELF-TEST LADDER OK (%d fixture-repository rungs through main())" % shell)
+    print(f"SELF-TEST LADDER OK ({shell} fixture-repository rungs through main())")
     return 0
 
 

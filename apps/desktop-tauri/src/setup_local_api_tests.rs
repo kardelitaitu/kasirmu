@@ -285,3 +285,56 @@ fn lan_boot_error_is_surfaced_when_lan_should_have_started() {
         Some("cache".to_string())
     );
 }
+
+#[test]
+fn a_relative_cache_dir_is_refused_before_any_serving() {
+    // resolve_local_api_image_dir already had an Ok(absolute) case and an
+    // Err(_) case; the refusal that actually protects the checkout — a
+    // cache dir that resolved to a RELATIVE path — was never driven.
+    let err = resolve_local_api_image_dir(Ok::<std::path::PathBuf, std::io::Error>(
+        std::path::PathBuf::from("relative/cache"),
+    ))
+    .expect_err("a relative cache dir must be refused");
+    assert!(
+        err.contains("is not absolute"),
+        "the refusal must name the absolute-path rule, got: {err}"
+    );
+    let cache = kasirmu_test_support::ScratchDir::new("kasirmu-cache");
+    let ok = resolve_local_api_image_dir(Ok::<std::path::PathBuf, std::io::Error>(
+        cache.path().to_path_buf(),
+    ))
+    .expect("an absolute cache dir is accepted");
+    assert_eq!(ok, cache.path().join("images"));
+}
+
+#[tokio::test]
+async fn no_running_server_contributes_no_extra_ports() {
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    assert!(
+        webhook_running_ports(&state).await.is_empty(),
+        "a stopped shell contributes nothing to the own-ports refusal set"
+    );
+}
+
+#[tokio::test]
+async fn a_running_loopback_server_contributes_its_bound_port() {
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-webhook-ports");
+    let handle = kasirmu_local_api::start(
+        state.db.clone(),
+        std::path::PathBuf::from(":memory:"),
+        image_dir.path().to_path_buf(),
+        "round-395-secret".into(),
+        0,
+    )
+    .await
+    .expect("start the loopback server on an ephemeral port");
+    let bound = handle.port;
+    *state.local_api.lock().await = Some(handle);
+
+    assert_eq!(
+        webhook_running_ports(&state).await,
+        vec![bound],
+        "the running handle's bound port must join the refusal set even when the setting names another"
+    );
+}

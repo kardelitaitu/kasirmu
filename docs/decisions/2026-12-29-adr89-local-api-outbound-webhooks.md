@@ -24,6 +24,10 @@ independent of both local-API listener toggles — it drains on boot, then
 polls every 15 seconds; capture has no notify seam into the shell, so
 delivery latency after a sale is poll-bound, and a stock install delivers
 captured events.
+v1.1 stock/product events (`stock.changed`, `stock.low`, `product.updated`,
+`product.deleted`, section 9) have landed, with the end-to-end delivery pair
+in `crates/kasirmu-local-api/src/e2e_adr89_tests.rs`; the disabled-interval
+ledger is stripped from database copies with the rest of the registry.
 Capture runs inside the money mutation's transaction, so a capture failure other than
 the exactly-once conflict rolls the sale/void/refund back with it. The one default that is commercial
 rather than technical — tier gating and endpoint caps in D9 — remains flagged as vetoable
@@ -50,7 +54,12 @@ cancelled rows all prune after 30 days, delivered from delivery and
 dead-letter/cancelled from the transition that parked them, which bounds
 the dead-letter requeue window; pending/delivering rows never prune, and
 an event referenced by a pending row or an in-window dead letter is kept
-however old it is). Remaining:
+however old it is) and the credential-strip arm for the interval ledger
+(closed 2026-12-30 — `wipe_credentials` strips
+`webhook_disabled_intervals` with the registry/events/deliveries in every
+database-copy arm, transplant-pinned to zero rows and no interval bytes;
+the local-api coverage floor residual also closed 2026-12-30 at 97.41%
+per-crate, twice identical, against floor 93.3). Remaining:
 the envelope `store_id` can read `"default"` when neither the sale row nor
 a primary location names a store (receiver-distinguishable binding closed by
 the `X-OZ-Store-Id` amendment below; the body stamp itself is unchanged);
@@ -791,7 +800,9 @@ implementation, from a writer census of the tree at `15afdb46a`:
   at one event per entity per poll window. Advancing `occurred_at` is
   latest-state semantics: it can make the event deliverable to a just-created
   endpoint and reclassifies against disabled intervals. Post-fan-out bodies
-  are never rewritten.
+  are never rewritten. One exception, added 2026-12-30: a coalesced
+  product.updated unions changed_fields across captures instead of
+  latest-wins for that field (see the product.updated bullet).
 - **`stock.changed`**: absolute `qty` per product+location (entity
   `product_id:location_id`), with `sku`, `delta`, `reason`. Capture inside
   the canonical stock writer and its legacy arms, origin-gated: sync
@@ -815,5 +826,27 @@ implementation, from a writer census of the tree at `15afdb46a`:
   assignment captures `changed_fields:["image_hash"]` on real change.
   Import/snapshot/sync suppressed by seat; legacy sync create/delete reroute
   to suppressed arms.
+  Superseding note (2026-12-30, residuals closed): tax-rate assignment
+  changes capture `product.updated` with
+  `changed_fields:["tax_rate_ids"]` on a real set change (reordering or
+  duplicating the same ids captures nothing; the create door rides the
+  same seat, so an opening assignment announces like opening stock),
+  closing the tax residual (`022845ab7`). Pre-fan-out coalescing unions
+  `changed_fields` (first-seen order, deduped) instead of
+  latest-body-wins for that field, so one UI save normally yields one
+  event naming every touched field; two events still occur when
+  fan-out lands between the save's transactions, and receivers must
+  still not dedupe by version (`bb12b3416`). Category-unlink bulk
+  captures `changed_fields:["category_id"]` per unlinked product and
+  variant create/update/delete capture `changed_fields:["variants"]`
+  on the stored parent (a same-value variant update is an empty diff
+  and captures nothing), closing the suppression residual
+  (`acd023e5c`); a product capture-seat census pins every direct and
+  field seat by file and count, with suppressed writers exactly the
+  files absent from its table. The dead `modules/inventory` stock
+  handler — never registered, writing `inventory`/`stock_summary`
+  directly around the canonical stock writer and its capture — was
+  removed rather than rerouted, and the census now fails if any
+  module writes stock outside the canonical writer (`c8cc4b736`).
 - **Downgrade**: an older binary reading an endpoint subscribed to v1.1
   types fails closed (`CorruptRow`) per existing registry validation.

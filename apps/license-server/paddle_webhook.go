@@ -1021,7 +1021,7 @@ func paddleCaptureRevenue(app core.App, ev paddleEvent) {
 	if txn.SubscriptionID != "" {
 		notes = "subscription_id=" + txn.SubscriptionID
 	}
-	saveRevenueEvent(app, revenueEvent{
+	if _, err := saveRevenueEvent(app, revenueEvent{
 		Provider:          "paddle",
 		EventID:           ev.EventID,
 		TenantID:          tenant.Id,
@@ -1030,7 +1030,9 @@ func paddleCaptureRevenue(app core.App, ev paddleEvent) {
 		NativeCurrency:    "USD",
 		SubscriptionID:    txn.SubscriptionID,
 		Notes:             notes,
-	})
+	}); err != nil {
+		log.Printf("paddle revenue: failed to record event=%s: %v", ev.EventID, err)
+	}
 }
 
 // paddleCaptureAdjustment records a revoked/refunded Paddle transaction as
@@ -1064,7 +1066,7 @@ func paddleCaptureAdjustment(app core.App, ev paddleEvent, kind string) {
 	if txn.SubscriptionID != "" {
 		notes = "subscription_id=" + txn.SubscriptionID
 	}
-	saveRevenueAdjustment(app, revenueAdjustment{
+	if _, err := saveRevenueAdjustment(app, revenueAdjustment{
 		Provider:          "paddle",
 		EventID:           ev.EventID,
 		TenantID:          tenantID,
@@ -1072,7 +1074,9 @@ func paddleCaptureAdjustment(app core.App, ev paddleEvent, kind string) {
 		NativeAmountMinor: cents,
 		NativeCurrency:    "USD",
 		Notes:             notes,
-	})
+	}); err != nil {
+		log.Printf("paddle adjustment: failed to record event=%s: %v", ev.EventID, err)
+	}
 }
 
 // paddleSubscriptionRefundAdjustment handles subscription.payment_refunded:
@@ -1138,7 +1142,7 @@ func paddleSubscriptionRefundAdjustment(app core.App, ev paddleEvent) {
 	if tier != "" {
 		notes += " tier=" + tier
 	}
-	saveRevenueAdjustment(app, revenueAdjustment{
+	if _, err := saveRevenueAdjustment(app, revenueAdjustment{
 		Provider:          "paddle",
 		EventID:           ev.EventID,
 		TenantID:          tenantID,
@@ -1146,7 +1150,9 @@ func paddleSubscriptionRefundAdjustment(app core.App, ev paddleEvent) {
 		NativeAmountMinor: cents,
 		NativeCurrency:    "USD",
 		Notes:             notes,
-	})
+	}); err != nil {
+		log.Printf("paddle adjustment: failed to record event=%s: %v", ev.EventID, err)
+	}
 }
 
 // subscriptionTimes resolves starts_at/expires_at from the Paddle payload:
@@ -1939,9 +1945,23 @@ func paddleResume(app core.App, ev paddleEvent) error {
 	}
 	subRecord.Set("status", "active")
 	startsAt, expiresAt := subscriptionTimes(sub, subRecord.GetString("tier_key"))
+	if sub.CurrentBillingPeriod == nil {
+		// No period in the snapshot: subscriptionTimes invented an
+		// expiry from now (billing cycle / tier default), so a
+		// period-less resume would resurrect a lapsed subscription
+		// for a full unpaid cycle. Keep the persisted period
+		// instead, mirroring paddleUpdate; only a snapshot carrying
+		// an actual billing period moves the window.
+		if existing := subRecord.GetDateTime("expires_at").Time(); !existing.IsZero() {
+			expiresAt = existing.Format(time.RFC3339)
+		}
+		if existing := subRecord.GetDateTime("starts_at").Time(); !existing.IsZero() {
+			startsAt = existing.Format(time.RFC3339)
+		}
+	}
 	subRecord.Set("starts_at", startsAt)
 	subRecord.Set("expires_at", expiresAt)
-	// Resume starts a fresh billing period — persist the refreshed grace
+	// Resume restores the billing period — persist the refreshed grace
 	// window on the record AND re-sync the license key's expiry, or /me and
 	// the POS would keep the canceled-era dates while the signed payload
 	// says otherwise.

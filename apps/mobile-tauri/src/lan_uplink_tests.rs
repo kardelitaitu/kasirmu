@@ -1,0 +1,369 @@
+//! Tests for LAN uplink event construction (`lan_uplink.rs`).
+//!
+//! The contract these pin: the exact wire frame a tablet-originated KDS
+//! status transition publishes to the desktop and peer tablets. The
+//! receiving side demuxes on the `type` tag and applies by
+//! `kds_order_id`, so a wrong tag, a swapped id, or a frame published for
+//! a status that must stay silent is a board divergence no local test
+//! would otherwise see — the send itself is a no-op without a LAN handle.
+
+use super::*;
+
+fn order(status: &str) -> KdsOrder {
+    KdsOrder {
+        id: "kds-1".to_string(),
+        sale_id: "sale-1".to_string(),
+        store_id: Some("store-1".to_string()),
+        target_instance_id: None,
+        status: status.to_string(),
+        items_summary: "2x Soup".to_string(),
+        item_count: 2,
+        display_number: Some(42),
+        ticket_prefix: String::new(),
+        received_at: "2026-12-30T05:00:00Z".to_string(),
+        started_at: Some("2026-12-30T05:01:00Z".to_string()),
+        ready_at: Some("2026-12-30T05:05:00Z".to_string()),
+        served_at: None,
+        prep_time_seconds: 300,
+        kitchen_zone: None,
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+    }
+}
+
+fn frame(status: &str) -> serde_json::Value {
+    let json = kds_status_uplink(
+        &order(status),
+        Some("tablet-7".to_string()),
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .unwrap_or_else(|| panic!("status {status} must publish an uplink frame"));
+    serde_json::from_str(&json).expect("uplink frame is valid JSON")
+}
+
+/// A ready transition publishes `kds.order_ready` carrying the ticket's
+/// identity, display number and ready stamp, the bumping terminal, and
+/// empty stations (broadcast: tablet tickets are untargeted).
+#[test]
+fn ready_publishes_order_ready_frame() {
+    let v = frame("ready");
+    assert_eq!(v["type"], "kds.order_ready");
+    assert_eq!(v["kds_order_id"], "kds-1");
+    assert_eq!(v["sale_id"], "sale-1");
+    assert_eq!(v["stations"], serde_json::json!([]));
+    assert_eq!(v["display_number"], 42);
+    assert_eq!(v["ready_at"], "2026-12-30T05:05:00Z");
+    assert_eq!(v["bumped_by"], "tablet-7");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+}
+
+/// A ticket with no display number or ready stamp still publishes, with
+/// those fields (and an unprovisioned bumper) null rather than invented — peers render what the row
+/// holds.
+#[test]
+fn ready_without_display_number_or_stamp_publishes_nulls() {
+    let mut o = order("ready");
+    o.display_number = None;
+    o.ready_at = None;
+    let json = kds_status_uplink(&o, None, "2026-12-30T05:05:01Z".into()).expect("ready publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["display_number"], serde_json::Value::Null);
+    assert_eq!(v["ready_at"], serde_json::Value::Null);
+    assert_eq!(v["bumped_by"], serde_json::Value::Null);
+}
+
+/// A move back to `preparing` or `pending` publishes
+/// `kds.order_recalled` for the whole ticket (no line, no reason), with
+/// the recall-to status verbatim so peers revert to the same state.
+#[test]
+fn recall_publishes_order_recalled_frame() {
+    for status in ["preparing", "pending"] {
+        let v = frame(status);
+        assert_eq!(v["type"], "kds.order_recalled", "status {status}");
+        assert_eq!(v["kds_order_id"], "kds-1");
+        assert_eq!(v["sale_id"], "sale-1");
+        assert_eq!(v["line_item_id"], serde_json::Value::Null);
+        assert_eq!(v["stations"], serde_json::json!([]));
+        assert_eq!(v["recall_to"], status);
+        assert_eq!(v["reason"], serde_json::Value::Null);
+        assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    }
+}
+
+/// Served and cancelled tickets publish nothing (they leave peer boards
+/// via discovery), and an unrecognised or case-variant status must not
+/// be guessed into a frame either.
+#[test]
+fn other_statuses_publish_nothing() {
+    for status in ["served", "cancelled", "Ready", " ready", ""] {
+        assert!(
+            kds_status_uplink(
+                &order(status),
+                Some("tablet-7".into()),
+                "2026-12-30T05:05:01Z".into()
+            )
+            .is_none(),
+            "status {status:?} must publish no uplink frame"
+        );
+    }
+}
+
+fn table() -> Table {
+    Table {
+        id: "table-1".to_string(),
+        name: "Table 7".to_string(),
+        capacity: 4,
+        pos_x: 10.0,
+        pos_y: 20.0,
+        shape: "circle".to_string(),
+        width: 10.0,
+        height: 10.0,
+        status: "occupied".to_string(),
+        active_sale_id: Some("sale-42".to_string()),
+        section: "Main".to_string(),
+        active: true,
+        sort_order: 3,
+        created_at: "2026-12-30T04:00:00Z".to_string(),
+        updated_at: "2026-12-30T05:00:00Z".to_string(),
+    }
+}
+
+/// A committed status change publishes `table.status_changed` carrying
+/// the whole row peers substitute into their floor plan, stamped with
+/// the transition instant.
+#[test]
+fn table_status_publishes_status_changed_frame() {
+    let json = table_status_uplink(&table(), "2026-12-30T05:05:01Z".to_string())
+        .expect("status change publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["type"], "table.status_changed");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    assert_eq!(v["table"]["id"], "table-1");
+    assert_eq!(v["table"]["name"], "Table 7");
+    assert_eq!(v["table"]["status"], "occupied");
+    assert_eq!(v["table"]["active_sale_id"], "sale-42");
+    assert_eq!(v["table"]["section"], "Main");
+    assert_eq!(v["table"]["capacity"], 4);
+}
+
+/// A claim naming a table publishes `table.lock_acquired` keyed by
+/// that table (the key peers match), with the tab as held cart, this
+/// terminal as holder and label, and the default lease TTL — and the
+/// returned key is the one the release must publish under.
+#[test]
+fn lease_claim_with_table_number_publishes_lock_acquired_frame() {
+    let (key, frame) = table_lease_claim_uplink(
+        "sale-42",
+        Some("Table 7"),
+        "tablet-7",
+        "2026-12-30T05:05:01.000Z".to_string(),
+    );
+    assert_eq!(key, "Table 7");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["type"], "table.lock_acquired");
+    assert_eq!(v["table_id"], "Table 7");
+    assert_eq!(v["terminal_id"], "tablet-7");
+    assert_eq!(v["terminal_label"], "tablet-7");
+    assert_eq!(v["held_cart_id"], "sale-42");
+    assert_eq!(
+        v["lease_ttl_ms"],
+        kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS
+    );
+    assert_eq!(v["acquired_at"], "2026-12-30T05:05:01.000Z");
+}
+
+/// Without a table number the claim keys on the tab itself, so the
+/// release door's tab-only key still matches the peer lease.
+#[test]
+fn lease_claim_without_table_number_keys_on_tab() {
+    let (key, frame) = table_lease_claim_uplink(
+        "sale-42",
+        None,
+        "tablet-7",
+        "2026-12-30T05:05:01.000Z".to_string(),
+    );
+    assert_eq!(key, "sale-42");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["type"], "table.lock_acquired");
+    assert_eq!(v["table_id"], "sale-42");
+    assert_eq!(v["held_cart_id"], "sale-42");
+}
+
+/// A release publishes `table.lock_released` under the claimed key
+/// and holding terminal — the pair a peer tracker matches before
+/// clearing the lease.
+#[test]
+fn lease_release_publishes_lock_released_frame() {
+    let json = table_lease_release_uplink(
+        "Table 7",
+        "tablet-7",
+        "2026-12-30T05:10:01.000Z".to_string(),
+    )
+    .expect("release publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["type"], "table.lock_released");
+    assert_eq!(v["table_id"], "Table 7");
+    assert_eq!(v["terminal_id"], "tablet-7");
+    assert_eq!(v["released_at"], "2026-12-30T05:10:01.000Z");
+}
+
+fn line_item() -> kasirmu_core::KdsLineItem {
+    kasirmu_core::KdsLineItem {
+        id: "line-9".to_string(),
+        kds_order_id: "kds-1".to_string(),
+        sku: "SOUP".to_string(),
+        display_name: "Soup".to_string(),
+        qty: 2,
+        course: None,
+        modifiers: vec![],
+        line_position: 0,
+        item_status: "ready".to_string(),
+        started_at: None,
+        ready_at: Some("2026-12-30T05:05:00Z".to_string()),
+        served_at: None,
+        created_at: "2026-12-30T05:00:00Z".to_string(),
+    }
+}
+
+/// A committed line bump publishes `kds.line_item_bumped` naming the
+/// parent ticket, its sale, and the line itself (three distinct ids, so
+/// a swap is caught), with empty stations (broadcast: tablet tickets
+/// are untargeted), the new per-item status, and the bumping terminal.
+#[test]
+fn line_bump_publishes_line_item_bumped_frame() {
+    let json = kds_line_bumped_uplink(
+        &line_item(),
+        Some("sale-1".to_string()),
+        Some("tablet-7".to_string()),
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .expect("attributable line bump publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["type"], "kds.line_item_bumped");
+    assert_eq!(v["kds_order_id"], "kds-1");
+    assert_eq!(v["sale_id"], "sale-1");
+    assert_eq!(v["line_item_id"], "line-9");
+    assert_eq!(v["stations"], serde_json::json!([]));
+    assert_eq!(v["to_status"], "ready");
+    assert_eq!(v["bumped_by"], "tablet-7");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+}
+
+/// A bump whose parent ticket cannot be resolved (lookup missed or
+/// failed, so no sale id) publishes nothing: peers must never receive
+/// a bump they cannot attribute to a sale. The desktop producer skips
+/// the publish in exactly this case; the tablet used to emit the frame
+/// with an empty `sale_id`.
+#[test]
+fn line_bump_without_parent_sale_publishes_nothing() {
+    assert!(
+        kds_line_bumped_uplink(
+            &line_item(),
+            None,
+            Some("tablet-7".to_string()),
+            "2026-12-30T05:05:01Z".to_string(),
+        )
+        .is_none(),
+        "unresolved parent must publish no uplink frame"
+    );
+}
+
+/// A parent row carrying a blank sale id is the same unattributable
+/// bump (core refuses blank sale ids at ticket creation, so a blank
+/// here is corrupt), not a frame with a blank identity field.
+#[test]
+fn line_bump_with_blank_sale_id_publishes_nothing() {
+    for sale_id in ["", "   ", "\t"] {
+        assert!(
+            kds_line_bumped_uplink(
+                &line_item(),
+                Some(sale_id.to_string()),
+                Some("tablet-7".to_string()),
+                "2026-12-30T05:05:01Z".to_string(),
+            )
+            .is_none(),
+            "sale_id {sale_id:?} must publish no uplink frame"
+        );
+    }
+}
+
+/// A padded parent sale id is normalised before it travels, so the
+/// frame names the sale peers hold rather than a padded spelling no
+/// row exact-matches.
+#[test]
+fn line_bump_padded_sale_id_is_normalised() {
+    let json = kds_line_bumped_uplink(
+        &line_item(),
+        Some("  sale-1  ".to_string()),
+        Some("tablet-7".to_string()),
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .expect("padded sale id still attributes the bump");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["sale_id"], "sale-1");
+}
+
+/// An unprovisioned bumper does not block the bump: `bumped_by` is
+/// audit display only, so the frame publishes with it null.
+#[test]
+fn line_bump_without_terminal_publishes_null_bumper() {
+    let json = kds_line_bumped_uplink(
+        &line_item(),
+        Some("sale-1".to_string()),
+        None,
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .expect("line bump publishes without a bumper");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["bumped_by"], serde_json::Value::Null);
+    assert_eq!(v["sale_id"], "sale-1");
+}
+
+/// The bumper is the cached terminal identity, which can hold a
+/// legacy provisioning row verbatim (padded, blank, or garbled):
+/// peers bind the claimed bumper exactly, so a padded spelling must
+/// travel trimmed and a blank/garbled one as absent — the same
+/// normalisation the desktop producer and the table-lease doors
+/// apply — while the ready frame itself still publishes.
+#[test]
+fn ready_bumper_is_normalised_terminal_identity() {
+    for (cached, expected) in [
+        ("  tablet-7  ", serde_json::json!("tablet-7")),
+        ("", serde_json::Value::Null),
+        ("   ", serde_json::Value::Null),
+        ("tablet-7\u{7}", serde_json::Value::Null),
+    ] {
+        let json = kds_status_uplink(
+            &order("ready"),
+            Some(cached.to_string()),
+            "2026-12-30T05:05:01Z".into(),
+        )
+        .expect("ready publishes regardless of bumper spelling");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["bumped_by"], expected, "cached {cached:?}");
+    }
+}
+
+/// Same cached-identity rule on the line-bump frame: padded bumper
+/// trimmed, blank/garbled absent, bump still publishes (the bumper
+/// is audit attribution, never a gate on the bump).
+#[test]
+fn line_bump_bumper_is_normalised_terminal_identity() {
+    for (cached, expected) in [
+        ("  tablet-7  ", serde_json::json!("tablet-7")),
+        ("", serde_json::Value::Null),
+        ("   ", serde_json::Value::Null),
+        ("tablet-7\u{7}", serde_json::Value::Null),
+    ] {
+        let json = kds_line_bumped_uplink(
+            &line_item(),
+            Some("sale-1".to_string()),
+            Some(cached.to_string()),
+            "2026-12-30T05:05:01Z".into(),
+        )
+        .expect("attributable line bump publishes regardless of bumper spelling");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["bumped_by"], expected, "cached {cached:?}");
+    }
+}

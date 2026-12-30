@@ -34,16 +34,27 @@ object QrisNotificationParser {
     // arriving: such a candidate is flagged signed and poisons the
     // extraction in extractAmount unless it is a labelled balance/fee
     // figure. A spaced dash (`- Rp 50.000`) is punctuation, not a sign.
+    // The gap between token and figure is Unicode whitespace
+    // ([\s\p{Z}\u0085], the Rust twin's \s): bank notifications
+    // separate `Rp` from the figure with NBSP and friends, and the
+    // ASCII-only Java \s missed those candidates entirely, so a
+    // settled payment read as no amount and fell back to manual
+    // confirmation while the Rust twin parsed it. Format characters
+    // are not in the gap set -- `Rp` + ZWSP + figure stays refused,
+    // as in the twin. The signed form widens with the plain form so
+    // a Unicode-separated signed figure still poisons instead of
+    // vanishing beside a second figure.
     private val IDR_PREFIX_REGEX = Regex(
-        """\b(?:rp\.?|idr)\s*([0-9](?:[0-9.,]*[0-9])?)""",
+        """\b(?:rp\.?|idr)[\s\p{Z}\u0085]*([0-9](?:[0-9.,]*[0-9])?)""",
         RegexOption.IGNORE_CASE
     )
     private val IDR_SIGNED_PREFIX_REGEX = Regex(
-        """\b(?:rp\.?|idr)\s*[-\u2212]\s*([0-9](?:[0-9.,]*[0-9])?)""",
+        """\b(?:rp\.?|idr)[\s\p{Z}\u0085]*[-\u2212]""" +
+            """[\s\p{Z}\u0085]*([0-9](?:[0-9.,]*[0-9])?)""",
         RegexOption.IGNORE_CASE
     )
     private val IDR_SUFFIX_REGEX = Regex(
-        """([0-9](?:[0-9.,]*[0-9])?)\s*(?:rp|idr)\b""",
+        """([0-9](?:[0-9.,]*[0-9])?)[\s\p{Z}\u0085]*(?:rp|idr)\b""",
         RegexOption.IGNORE_CASE
     )
     // Multiplier abbreviation directly after a figure (`Rp50rb`,
@@ -470,10 +481,9 @@ object QrisNotificationParser {
      * would invent reject substrings across legitimate word
      * boundaries; exotic whitespace between words can still join
      * two words into a refusal here, which is fail-safe (manual
-     * confirmation). The Rust twin still spaces exotic whitespace
-     * in both readings and keeps this evasion; this side is
-     * deliberately stricter, never relaxed to match (see the
-     * class doc), and the twin owes the same reading.
+     * confirmation). The Rust twin carries the same reading
+     * (exotic_joined_variant); neither side is relaxed to match
+     * a weaker twin (see the class doc).
      */
     private fun exoticJoinedVariant(content: String): String =
         content

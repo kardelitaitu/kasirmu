@@ -266,3 +266,144 @@ fn split_redemptions_conserve_balance_and_sale_ceiling_under_failure_injection()
     let empty = gift_card(drain_remaining, "active", None);
     assert!(attempt_redemption(&empty, 1, Some("IDR"), &drain_sale, drain_redeemed).is_err());
 }
+
+#[test]
+fn missing_dependency_names_exact_dep_and_load_recovers_after_registration() {
+    // Failure injection: `sales` absent at first load. The refusal
+    // must name the exact module/dep pair (not just fail), and the
+    // failed load must not poison the kernel — registering the
+    // missing dependency and retrying loads cleanly.
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(GiftCardsModule::new()))
+        .expect("register giftcards");
+
+    match kernel.load_all() {
+        Err(platform_kernel::KernelError::MissingDependency { module, dep }) => {
+            assert_eq!(module, "giftcards");
+            assert_eq!(dep, "sales");
+        }
+        other => panic!("expected MissingDependency, got {other:?}"),
+    }
+    assert!(!kernel.is_loaded());
+
+    kernel
+        .register(Box::new(StubModule("sales")))
+        .expect("register sales stub late");
+    kernel.load_all().expect("retry load_all after recovery");
+    kernel.start_all().expect("start_all after recovery");
+    kernel.stop_all().expect("stop_all after recovery");
+}
+
+#[test]
+fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
+    // Replay discipline: a second start_all must refuse rather than
+    // re-run on_start, a stray load_all while started must neither
+    // fail nor demote the module, and a stopped module must restart
+    // through a fresh load/start cycle. Registration order is
+    // giftcards-first to pin that dependency order, not registration
+    // order, drives the lifecycle.
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(GiftCardsModule::new()))
+        .expect("register giftcards first");
+    kernel
+        .register(Box::new(StubModule("sales")))
+        .expect("register sales stub");
+
+    kernel.load_all().expect("first load_all");
+    kernel.load_all().expect("replayed load_all is idempotent");
+    kernel.start_all().expect("first start_all");
+    assert!(kernel.is_started());
+
+    kernel
+        .load_all()
+        .expect("load_all while started is a no-op");
+    assert!(kernel.is_started(), "stray load must not demote");
+    assert_eq!(
+        kernel.all_statuses().get("giftcards"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+
+    match kernel.start_all() {
+        Err(platform_kernel::KernelError::Internal(_)) => {}
+        other => panic!("expected Internal refusal on double start, got {other:?}"),
+    }
+
+    kernel.stop_all().expect("first stop_all");
+    assert!(!kernel.is_started());
+    kernel.stop_all().expect("replayed stop_all is tolerated");
+
+    kernel.start_all().expect("restart after stop");
+    assert!(kernel.is_started());
+    kernel.stop_all().expect("stop after restart");
+}
+
+#[test]
+fn error_variants_carry_exact_fields() {
+    // Exact variant/field pins: callers match on these shapes, and a
+    // field/message swap in `validation` would survive a
+    // substring-only assertion.
+    match GiftCardsError::validation("balance_minor", "must not be negative") {
+        GiftCardsError::Validation { field, message } => {
+            assert_eq!(field, "balance_minor");
+            assert_eq!(message, "must not be negative");
+        }
+        other => panic!("expected Validation, got {other:?}"),
+    }
+
+    match (GiftCardsError::NotFound {
+        entity: "gift_card",
+        id: "card-42".into(),
+    }) {
+        GiftCardsError::NotFound { entity, id } => {
+            assert_eq!(entity, "gift_card");
+            assert_eq!(id, "card-42");
+        }
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+
+    // A missing-row database error converts through `#[from]` into
+    // the Db variant, keeping the rusqlite error as its source.
+    let err = GiftCardsError::from(rusqlite::Error::QueryReturnedNoRows);
+    assert!(matches!(err, GiftCardsError::Db(_)));
+    assert!(std::error::Error::source(&err).is_some());
+}
+
+#[test]
+fn redemption_replay_honours_only_the_exact_original_amount() {
+    // Idempotent-replay door at this vertical's public surface (the
+    // GIFT-CARD-REDEEM-AMOUNT-REPLAY-01 class): the replay key is
+    // (card, sale) and the stored ledger delta is negative, so only
+    // a replay of the exact original amount may answer Ok. A
+    // different amount must refuse on `amount_minor` — answering Ok
+    // would book a tender that never left the card — and a corrupt
+    // `i64::MIN` delta must refuse, never panic on negation.
+    models::validate_replay_amount(-5_000, 5_000, "sale-1", "IDR")
+        .expect("exact replay is honoured");
+
+    for replayed in [4_999, 5_001] {
+        match models::validate_replay_amount(-5_000, replayed, "sale-1", "IDR") {
+            Err(GiftCardRefusal::Validation { field, .. }) => {
+                assert_eq!(field, "amount_minor");
+            }
+            other => panic!("expected amount_minor refusal for {replayed}, got {other:?}"),
+        }
+    }
+
+    for replayed in [0, -5_000] {
+        match models::validate_replay_amount(-5_000, replayed, "sale-1", "IDR") {
+            Err(GiftCardRefusal::Validation { field, .. }) => {
+                assert_eq!(field, "amount_minor");
+            }
+            other => panic!("expected amount_minor refusal for {replayed}, got {other:?}"),
+        }
+    }
+
+    match models::validate_replay_amount(i64::MIN, 5_000, "sale-1", "IDR") {
+        Err(GiftCardRefusal::Validation { field, .. }) => {
+            assert_eq!(field, "amount_minor");
+        }
+        other => panic!("expected amount_minor refusal for corrupt delta, got {other:?}"),
+    }
+}

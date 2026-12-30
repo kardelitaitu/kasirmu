@@ -1,5 +1,7 @@
 use super::*;
-use foundation::identity::trimmed_identity;
+use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
+use kasirmu_bridge::ctx::EventSink;
+use std::sync::Arc;
 
 #[test]
 fn external_bind_without_operator_psk_falls_back_to_loopback() {
@@ -700,6 +702,41 @@ fn complete_empty_kds_snapshot_rebuild_clears_existing_tickets() {
 }
 
 #[test]
+fn a_poisoned_kds_cache_serves_its_snapshot_and_heals_on_rebuild() {
+    // The LAN queue provider mapped a poisoned read to an empty
+    // snapshot, indistinguishable from an empty queue, and the
+    // uplink rebuild discarded its swap on the same poison -- so
+    // one panic under the guard wedged reconnecting KDS peers to
+    // no tickets for the session, even though commands/kds.rs
+    // already heals its refresh. The snapshot is replaced whole,
+    // so recovering the guard cannot serve half-written state.
+    let cache = seeded_cache();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = cache.write().unwrap();
+        panic!("poison the cache on purpose");
+    }));
+    assert!(cache.read().is_err(), "the fixture must poison the cache");
+
+    let served = kds_queue_snapshot(&cache);
+    assert_eq!(
+        served.tickets.len(),
+        1,
+        "a poisoned cache must not serve empty"
+    );
+    assert_eq!(served.tickets[0].order.id, "kds-line-recall");
+
+    assert!(
+        apply_kds_snapshot_rebuild(&cache, vec![Ok(Vec::new())]),
+        "a complete rebuild must swap through the poisoned lock"
+    );
+    let guard = cache
+        .read()
+        .expect("the poison must be cleared once the snapshot is swapped in");
+    assert!(guard.tickets.is_empty(), "the rebuilt queue must be served");
+    assert_ne!(guard.generated_at, "before");
+}
+
+#[test]
 fn failed_kds_line_read_refuses_the_store_snapshot() {
     let db = kasirmu_core::migrations::fresh_db();
     seed_served_ticket(&db);
@@ -1382,4 +1419,252 @@ fn implausible_table_claim_is_not_announced_or_rebroadcast() {
             "implausible claim must not keep the immediate re-broadcast: {claim:?}"
         );
     }
+}
+
+#[test]
+fn table_discovery_drops_a_table_id_two_stores_claim_and_skips_an_unreadable_store() {
+    // The discovery payload is the union of every open store's
+    // tables, and the peer applies it into ONE database keyed by
+    // table id. The same id read from two stores names two rows
+    // with one identity: publishing both lets whichever copy the
+    // peer applies last (or, on equal stamps, first) overwrite the
+    // other store's table on its floor plan. Neither copy may
+    // publish; the unambiguous tables still do. A store whose
+    // tables cannot be read contributes nothing rather than
+    // withholding the rest -- the peer's monotonic apply makes a
+    // partial union stale at worst, never a rollback.
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-table-discovery");
+    let manager = platform_core::StoreDatabaseManager::new(
+        dir.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    let seed = |store_id: &str, tables: &[(&str, &str)]| {
+        let conn = manager.open_store(store_id).unwrap();
+        let db = conn.lock().unwrap();
+        let store = kasirmu_core::db::Store::new(&db);
+        for (id, name) in tables {
+            store
+                .create_table(&kasirmu_core::Table {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    capacity: 4,
+                    pos_x: 10.0,
+                    pos_y: 20.0,
+                    shape: "circle".into(),
+                    width: 10.0,
+                    height: 10.0,
+                    status: "available".into(),
+                    active_sale_id: None,
+                    section: "Main".into(),
+                    active: true,
+                    sort_order: 0,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                })
+                .unwrap();
+        }
+    };
+    seed(
+        "store-a",
+        &[("table-shared", "A copy"), ("table-a-only", "A only")],
+    );
+    seed(
+        "store-b",
+        &[("table-shared", "B copy"), ("table-b-only", "B only")],
+    );
+    seed("store-broken", &[("table-broken", "Broken")]);
+    {
+        let conn = manager.open_store("store-broken").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE tables").unwrap();
+    }
+
+    let mut ids: Vec<String> = collect_table_states(&manager)
+        .into_iter()
+        .map(|table| table.id)
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        vec!["table-a-only".to_string(), "table-b-only".to_string()],
+        "a duplicated id publishes neither copy; an unreadable store withholds only itself"
+    );
+}
+
+/// The LAN boot step is the largest unreachable block in the crate: it
+/// takes `&mut tauri::App`, so no unit test could call it. Its body only
+/// touches `App::state`/`App::handle`, which every Tauri runtime
+/// provides, so it is generic now and a mock run can drive the real code.
+///
+/// With no LAN configured the step must still complete and leave the
+/// app usable — that early return is the path every install takes.
+#[test]
+fn configure_over_a_mock_runtime_completes_with_no_lan_configured() {
+    let mut app = tauri::test::mock_builder()
+        .manage(AppState::for_test_with_conn(
+            kasirmu_core::migrations::fresh_db(),
+        ))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build the mock app");
+
+    configure(&mut app);
+    assert!(
+        app.state::<AppState>()
+            .db
+            .try_lock()
+            .expect("state survives the boot step")
+            .is_autocommit(),
+        "the connection is untouched by a disabled LAN"
+    );
+}
+
+#[test]
+fn a_replicated_batch_is_announced_only_when_one_store_applied_it() {
+    // Empty outcomes mean nothing was even attempted (no store open, or
+    // the lock was unavailable); a batch every store skipped must not be
+    // announced as replicated, or the UI claims a change nobody made.
+    assert!(!crdt_delta_should_announce(Vec::<CrdtStoreOutcome>::new()));
+    assert!(!crdt_delta_should_announce([
+        CrdtStoreOutcome::ForeignTenant,
+        CrdtStoreOutcome::ApplyFailed,
+    ]));
+    assert!(crdt_delta_should_announce([
+        CrdtStoreOutcome::ForeignTenant,
+        CrdtStoreOutcome::Applied,
+    ]));
+
+    assert!(!table_status_should_announce(
+        Vec::<TableStatusStoreOutcome>::new()
+    ));
+    assert!(!table_status_should_announce([
+        TableStatusStoreOutcome::NotApplied,
+        TableStatusStoreOutcome::ApplyFailed,
+    ]));
+    assert!(table_status_should_announce([
+        TableStatusStoreOutcome::NotApplied,
+        TableStatusStoreOutcome::Applied,
+    ]));
+
+    assert!(!kds_event_should_announce(Vec::<KdsStoreOutcome>::new()));
+    assert!(!kds_event_should_announce([
+        KdsStoreOutcome::NotApplied,
+        KdsStoreOutcome::ApplyFailed,
+    ]));
+    assert!(kds_event_should_announce([
+        KdsStoreOutcome::NotApplied,
+        KdsStoreOutcome::Applied,
+    ]));
+}
+
+#[test]
+fn a_claim_is_announced_only_in_the_producer_identity_shape() {
+    let good = crate::lan_server::TableClaimRequested {
+        table_id: "tbl-7".into(),
+        requester_terminal_id: "term-b".into(),
+        requested_at: "2026-12-30T03:00:00.000Z".into(),
+    };
+    assert!(table_claim_should_announce(&good));
+
+    for (table, terminal, stamp) in [
+        (
+            "   ".to_string(),
+            "term-b".to_string(),
+            "2026-12-30T03:00:00.000Z",
+        ),
+        (
+            " tbl-7".to_string(),
+            "term-b".to_string(),
+            "2026-12-30T03:00:00.000Z",
+        ),
+        (
+            "tbl-7".to_string(),
+            String::new(),
+            "2026-12-30T03:00:00.000Z",
+        ),
+        ("tbl-7".to_string(), "term-b".to_string(), "not-a-stamp"),
+    ] {
+        let claim = crate::lan_server::TableClaimRequested {
+            table_id: table,
+            requester_terminal_id: terminal,
+            requested_at: stamp.into(),
+        };
+        assert!(
+            !table_claim_should_announce(&claim),
+            "an implausible claim must announce nothing: {claim:?}"
+        );
+    }
+}
+
+#[test]
+fn the_live_queue_and_lease_projections_answer_from_an_unpoisoned_guard() {
+    let cache = std::sync::RwLock::new(crate::lan_server::KdsQueueSnapshot::default());
+    assert!(kds_queue_snapshot(&cache).tickets.is_empty());
+
+    let tracker = std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new());
+    assert!(
+        active_table_leases(&tracker, 1_000).is_empty(),
+        "no lease held means an empty list, readable as genuinely empty"
+    );
+}
+
+/// Recording `EventSink`: the seam the uplink announcements now
+/// ride instead of a raw `AppHandle` (R10 #3).
+#[derive(Default)]
+struct RecordingSink {
+    events: std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>,
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &'static str, payload: serde_json::Value) {
+        self.events
+            .lock()
+            .expect("recording sink lock")
+            .push((event, payload));
+    }
+}
+
+#[test]
+fn uplink_announcements_ride_the_event_sink_seam() {
+    let sink = Arc::new(RecordingSink::default());
+    let emitter: Option<Arc<dyn EventSink>> = Some(sink.clone());
+
+    emit_via(emitter.as_ref(), "tabs:changed", serde_json::Value::Null);
+    emit_serialized_via(
+        emitter.as_ref(),
+        "tables:lock-acquired",
+        &serde_json::json!({ "table_id": "tbl-7" }),
+    );
+
+    let events = sink.events.lock().expect("recording sink lock");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], ("tabs:changed", serde_json::Value::Null));
+    assert_eq!(events[1].0, "tables:lock-acquired");
+    assert_eq!(events[1].1["table_id"], "tbl-7");
+}
+
+#[test]
+fn uplink_announcements_without_a_sink_are_a_silent_no_op() {
+    // The headless/mock shape: `AppState` holds no handle, so the
+    // `BridgeCtx` emitter is `None`. Dispatch must not fail or
+    // panic for want of a UI to announce to.
+    emit_via(None, "tabs:changed", serde_json::Value::Null);
+    emit_serialized_via(None, "tables:lock-acquired", &"tbl-7");
+}
+
+#[test]
+fn an_unserializable_uplink_payload_announces_nothing() {
+    // A payload that cannot serialise must not reach the UI as a
+    // placeholder: a `null` lock/claim names no table and no
+    // holder, so announcing it would force a reload on a lie.
+    let sink = Arc::new(RecordingSink::default());
+    let emitter: Option<Arc<dyn EventSink>> = Some(sink.clone());
+    let unserializable: std::collections::HashMap<(i32, i32), i32> =
+        [((1, 2), 3)].into_iter().collect();
+
+    emit_serialized_via(emitter.as_ref(), "tables:lock-acquired", &unserializable);
+
+    assert!(
+        sink.events.lock().expect("recording sink lock").is_empty(),
+        "nothing may be announced for an unserializable payload"
+    );
 }

@@ -13,6 +13,7 @@
 use rusqlite::params;
 
 use crate::db::Store;
+use crate::db::webhook_capture::capture_product_field_in_tx;
 use crate::error::CoreError;
 
 impl Store<'_> {
@@ -71,6 +72,16 @@ impl Store<'_> {
     /// unknown ids are rejected up front so the junction can never point
     /// at a hidden/immutable rate (defense-in-depth on top of the UI only
     /// listing active rates).
+    ///
+    /// ADR-89 section 9: a real assignment change captures
+    /// `product.updated` with `changed_fields: ["tax_rate_ids"]`
+    /// (names only) inside the same transaction, so a tax-rate-only
+    /// save announces like any other product change and coalesces
+    /// with the save's update/attributes captures. The comparison is
+    /// set equality: reordering or duplicating the same ids is no
+    /// change and captures nothing. The create door rides this same
+    /// seat, so a product created with rates announces its opening
+    /// assignment, as opening stock announces via `stock.changed`.
     pub fn set_product_tax_rates(
         &self,
         sku: &str,
@@ -78,6 +89,14 @@ impl Store<'_> {
     ) -> Result<(), CoreError> {
         self.ensure_active_tax_rate_ids(tax_rate_ids)?;
         let tx = self.conn.unchecked_transaction()?;
+        let mut old_ids: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT tax_rate_id FROM product_taxes WHERE product_sku = ?1")?;
+            stmt.query_map(params![sku], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        old_ids.sort();
+        old_ids.dedup();
         tx.execute(
             "DELETE FROM product_taxes WHERE product_sku = ?1",
             params![sku],
@@ -89,6 +108,12 @@ impl Store<'_> {
             for id in tax_rate_ids {
                 stmt.execute(params![sku, id])?;
             }
+        }
+        let mut new_ids = tax_rate_ids.to_vec();
+        new_ids.sort();
+        new_ids.dedup();
+        if old_ids != new_ids {
+            capture_product_field_in_tx(&tx, sku, "tax_rate_ids")?;
         }
         tx.commit()?;
         Ok(())

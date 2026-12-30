@@ -6,150 +6,198 @@
 //! starts the forwarders once state exists.
 
 use crate::state::AppState;
-use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // ── LAN event forwarder ────────────────────────────────────
-    // Read LAN server config from the settings table (C-4).
-    // Default: loopback-only, no PSK. External bind requires
-    // both lan_server.bind="0.0.0.0" AND a non-empty lan_server.psk.
-    let (lan_bind_addr, lan_psk, lan_psk_v2) = {
-        let state = app.state::<AppState>();
-        let db = state.db.blocking_lock();
-        let bind = kasirmu_core::Settings::get(&db, "lan_server.bind")
-            .unwrap_or(None)
-            .unwrap_or_else(|| "127.0.0.1".to_string());
-        // Read through the TYPED getter, not a raw Settings::get.
-        // `set_lan_server_psk` (platform/core/src/settings/typed.rs)
-        // encrypts at rest, so a raw read would hand the forwarder
-        // base64 ciphertext where it expects the PSK bytes.
-        //
-        // `get_lan_server_psk` is deliberately the *tolerant* form:
-        // decrypt-or-passthrough. That tolerance exists so an install
-        // that saved a plaintext PSK before this line changed keeps
-        // working — it is NOT evidence that the stored value is
-        // encrypted. A plaintext credential stays readable as
-        // plaintext here, indefinitely and silently; do not read this
-        // call as an at-rest guarantee for this key.
-        // A decrypt failure is NOT the same as "no PSK set": the first
-        // means the stored value is corrupt or written by another
-        // install, and `decrypt_or_fail_closed` refuses to hand it back
-        // as a credential. Swallowing that Err into `None` would degrade
-        // an integrity failure into "unconfigured", which is the silent
-        // path the fail-closed getter exists to prevent. Treated the same
-        // way as an absent PSK -- external bind refused -- but LOUDLY,
-        // because the operator must know the value is unreadable rather
-        // than simply unset.
-        // LAN-PSK-BLANK-01: the tablet classifies this same setting through
-        // `Settings::lan_psk_state`, so the server must too — otherwise a
-        // whitespace-only key counts as protection here and as "not configured"
-        // there, and an external bind stays up behind a blank password.
-        let psk = match platform_core::settings::Settings::lan_psk_state(&db) {
-            platform_core::settings::LanPskState::Set(v) => Some(v),
-            platform_core::settings::LanPskState::Unset => None,
-            platform_core::settings::LanPskState::Unreadable => {
-                tracing::error!(
-                    "lan_server.psk exists but could not be decrypted; treating it as unset and \
-                     refusing any external bind"
-                );
-                None
-            }
-        };
-        // noise-psk-v2 (M6): derive the Argon2id key once at startup from the
-        // store's persisted salt and hold this device's own static key. Both
-        // live in one sealed setting (see load_or_create_psk_v2), never as
-        // plaintext, and the Argon2id key is never re-derived per handshake.
-        // PSK required even on loopback (owner ruling 2026-12-26): a
-        // plain loopback session gave any local process full read of
-        // events/snapshots plus uplink under a self-asserted device_id.
-        // No own terminal dials loopback (the tablet is a LAN peer and
-        // already needs the operator PSK for an external bind), so when
-        // no operator PSK is set we auto-provision a random loopback
-        // passphrase sealed in its own setting — no UX step, and it
-        // never enables an external bind (the bind guard above already
-        // fell back to 127.0.0.1 without an operator PSK). If material
-        // cannot be provisioned the forwarder fails closed
-        // (with_require_psk), never plain.
-        let psk_v2 = match psk.as_deref() {
-            Some(passphrase) => load_or_create_psk_v2(&db, passphrase),
-            None => load_or_create_loopback_psk_v2(&db),
-        };
-        (resolve_lan_bind_addr(&bind, psk.is_some()), psk, psk_v2)
-    };
-    // ── kds-sync: discovery payload + live queue provider ──────
-    // The discovery response identifies this POS terminal to
-    // connecting KDS peers. `devices` stays empty for now —
-    // enrolment propagation over LAN is a known residual (see
-    // done-todo-kds-agents-2.md, "App wiring — 13-09-26").
-    // The queue provider answers a reconnecting peer's
-    // `{"op":"discover","want_queue":true}` from the in-memory
-    // snapshot that `commands/kds.rs` keeps fresh after every
-    // transition: it runs synchronously inside the per-peer
-    // accept task, so it only ever takes the cheap `std` read
-    // lock and never touches the async DB mutex.
-    let (kds_discovery_json, kds_queue_provider, table_provider, table_lease_provider) = {
-        let state = app.state::<AppState>();
-        let restaurant_pos_id = state
-            .terminal_id
-            .try_lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .unwrap_or_default();
-        let discover = crate::lan_server::KdsDiscoverResponse {
-            restaurant_pos_id,
-            devices: Vec::new(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            // v2 only: v1 serving was removed 2026-12-26.
-            transports: vec!["noise-psk-v2".into()],
-            active_queue: None,
-            table_states: None,
-            active_leases: None,
-        };
-        let json = serde_json::to_string(&discover).unwrap_or_else(|e| {
-            tracing::warn!(
-                error = %e,
-                "kds-sync discovery payload failed to serialise"
+mod uplink;
+
+use uplink::make_uplink_handler;
+#[cfg(test)]
+use uplink::{
+    CrdtStoreOutcome, KdsStoreOutcome, TableLeaseAnnouncement, TableStatusStoreOutcome,
+    apply_uplink_kds_event, apply_uplink_table_lease, crdt_delta_should_announce,
+    emit_serialized_via, emit_via, kds_event_should_announce, table_claim_should_announce,
+    table_status_should_announce, uplink_rebroadcast_deferred,
+};
+
+/// LAN boot step: read the persisted config, build the discovery
+/// providers and forwarder, spawn it, and subscribe the event-bus
+/// handlers that feed it. Each phase is its own helper below; this
+/// fn only fixes their order. Infallible by construction -- every
+/// failure inside a phase degrades loudly (log + refused external
+/// bind / unregistered handlers) rather than failing the boot, so
+/// it returns `()` instead of a `Result` that is always `Ok`.
+pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
+    let config = read_lan_config(app);
+    let providers = build_discovery_providers(app);
+    let forwarder = build_forwarder(app, config, providers);
+    let handle = forwarder.handle();
+    let uplink_handler = make_uplink_handler(app, handle.clone());
+    let forwarder = forwarder.with_uplink_handler(uplink_handler);
+    platform_startup::spawn_daemon("LAN event forwarder", forwarder.run());
+    register_event_bus_handlers(app, &handle);
+}
+
+/// Persisted LAN server config, resolved once at boot.
+struct LanConfig {
+    bind_addr: String,
+    psk: Option<String>,
+    psk_v2: Option<kasirmu_lan::PskV2Config>,
+}
+
+// ── LAN event forwarder ────────────────────────────────────
+// Read LAN server config from the settings table (C-4).
+// Default: loopback-only, no PSK. External bind requires
+// both lan_server.bind="0.0.0.0" AND a non-empty lan_server.psk.
+fn read_lan_config<R: tauri::Runtime>(app: &tauri::App<R>) -> LanConfig {
+    let state = app.state::<AppState>();
+    let db = state.db.blocking_lock();
+    let bind = kasirmu_core::Settings::get(&db, "lan_server.bind")
+        .unwrap_or(None)
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    // Read through the TYPED getter, not a raw Settings::get.
+    // `set_lan_server_psk` (platform/core/src/settings/typed.rs)
+    // encrypts at rest, so a raw read would hand the forwarder
+    // base64 ciphertext where it expects the PSK bytes.
+    //
+    // `get_lan_server_psk` is deliberately the *tolerant* form:
+    // decrypt-or-passthrough. That tolerance exists so an install
+    // that saved a plaintext PSK before this line changed keeps
+    // working — it is NOT evidence that the stored value is
+    // encrypted. A plaintext credential stays readable as
+    // plaintext here, indefinitely and silently; do not read this
+    // call as an at-rest guarantee for this key.
+    // A decrypt failure is NOT the same as "no PSK set": the first
+    // means the stored value is corrupt or written by another
+    // install, and `decrypt_or_fail_closed` refuses to hand it back
+    // as a credential. Swallowing that Err into `None` would degrade
+    // an integrity failure into "unconfigured", which is the silent
+    // path the fail-closed getter exists to prevent. Treated the same
+    // way as an absent PSK -- external bind refused -- but LOUDLY,
+    // because the operator must know the value is unreadable rather
+    // than simply unset.
+    // LAN-PSK-BLANK-01: the tablet classifies this same setting through
+    // `Settings::lan_psk_state`, so the server must too — otherwise a
+    // whitespace-only key counts as protection here and as "not configured"
+    // there, and an external bind stays up behind a blank password.
+    let psk = match platform_core::settings::Settings::lan_psk_state(&db) {
+        platform_core::settings::LanPskState::Set(v) => Some(v),
+        platform_core::settings::LanPskState::Unset => None,
+        platform_core::settings::LanPskState::Unreadable => {
+            tracing::error!(
+                "lan_server.psk exists but could not be decrypted; treating it as unset and \
+                 refusing any external bind"
             );
-            "{}".to_string()
-        });
-        let cache = state.kds_queue_cache.clone();
-        let provider: crate::lan_server::KdsQueueProvider =
-            std::sync::Arc::new(move || cache.read().ok().as_deref().cloned().unwrap_or_default());
-        let table_db_manager = state.db_manager.clone();
-        let table_provider: crate::lan_server::TableStateProvider =
-            std::sync::Arc::new(move || {
-                let mut all_tables = Vec::new();
-                for store_id in table_db_manager.open_store_ids() {
-                    if let Ok(conn) = table_db_manager.open_store(&store_id)
-                        && let Ok(db) = conn.lock()
-                    {
-                        let store = kasirmu_core::db::Store::new(&db);
-                        if let Ok(tables) = store.list_tables(None) {
-                            all_tables.extend(tables);
-                        }
-                    }
-                }
-                all_tables
-            });
-        let lease_tracker = state.table_lease_tracker.clone();
-        let table_lease_provider: crate::lan_server::TableLeaseProvider =
-            std::sync::Arc::new(move || {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                active_table_leases(&lease_tracker, now_ms)
-            });
-        (json, provider, table_provider, table_lease_provider)
+            None
+        }
     };
-    let mut forwarder = crate::lan_server::LanEventForwarder::new(lan_bind_addr, lan_psk)
+    // noise-psk-v2 (M6): derive the Argon2id key once at startup from the
+    // store's persisted salt and hold this device's own static key. Both
+    // live in one sealed setting (see load_or_create_psk_v2), never as
+    // plaintext, and the Argon2id key is never re-derived per handshake.
+    // PSK required even on loopback (owner ruling 2026-12-26): a
+    // plain loopback session gave any local process full read of
+    // events/snapshots plus uplink under a self-asserted device_id.
+    // No own terminal dials loopback (the tablet is a LAN peer and
+    // already needs the operator PSK for an external bind), so when
+    // no operator PSK is set we auto-provision a random loopback
+    // passphrase sealed in its own setting — no UX step, and it
+    // never enables an external bind (the bind guard above already
+    // fell back to 127.0.0.1 without an operator PSK). If material
+    // cannot be provisioned the forwarder fails closed
+    // (with_require_psk), never plain.
+    let psk_v2 = match psk.as_deref() {
+        Some(passphrase) => load_or_create_psk_v2(&db, passphrase),
+        None => load_or_create_loopback_psk_v2(&db),
+    };
+    LanConfig {
+        bind_addr: resolve_lan_bind_addr(&bind, psk.is_some()),
+        psk,
+        psk_v2,
+    }
+}
+
+/// Discovery payload plus the live providers a reconnecting peer
+/// is answered from.
+struct DiscoveryProviders {
+    discovery_json: String,
+    kds_queue: crate::lan_server::KdsQueueProvider,
+    table: crate::lan_server::TableStateProvider,
+    table_lease: crate::lan_server::TableLeaseProvider,
+}
+
+// ── kds-sync: discovery payload + live queue provider ──────
+// The discovery response identifies this POS terminal to
+// connecting KDS peers. `devices` stays empty for now —
+// enrolment propagation over LAN is a known residual (see
+// done-todo-kds-agents-2.md, "App wiring — 13-09-26").
+// The queue provider answers a reconnecting peer's
+// `{"op":"discover","want_queue":true}` from the in-memory
+// snapshot that `commands/kds.rs` keeps fresh after every
+// transition: it runs synchronously inside the per-peer
+// accept task, so it only ever takes the cheap `std` read
+// lock and never touches the async DB mutex.
+fn build_discovery_providers<R: tauri::Runtime>(app: &tauri::App<R>) -> DiscoveryProviders {
+    let state = app.state::<AppState>();
+    let restaurant_pos_id = state
+        .terminal_id
+        .try_lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .unwrap_or_default();
+    let discover = crate::lan_server::KdsDiscoverResponse {
+        restaurant_pos_id,
+        devices: Vec::new(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        // v2 only: v1 serving was removed 2026-12-26.
+        transports: vec!["noise-psk-v2".into()],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    let json = serde_json::to_string(&discover).unwrap_or_else(|e| {
+        tracing::warn!(
+            error = %e,
+            "kds-sync discovery payload failed to serialise"
+        );
+        "{}".to_string()
+    });
+    let cache = state.kds_queue_cache.clone();
+    let provider: crate::lan_server::KdsQueueProvider =
+        std::sync::Arc::new(move || kds_queue_snapshot(&cache));
+    let table_db_manager = state.db_manager.clone();
+    let table_provider: crate::lan_server::TableStateProvider =
+        std::sync::Arc::new(move || collect_table_states(&table_db_manager));
+    let lease_tracker = state.table_lease_tracker.clone();
+    let table_lease_provider: crate::lan_server::TableLeaseProvider =
+        std::sync::Arc::new(move || {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            active_table_leases(&lease_tracker, now_ms)
+        });
+    DiscoveryProviders {
+        discovery_json: json,
+        kds_queue: provider,
+        table: table_provider,
+        table_lease: table_lease_provider,
+    }
+}
+
+/// Assemble the forwarder from config + providers and attach
+/// the first-seen-peer enrolment callback.
+fn build_forwarder<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    config: LanConfig,
+    providers: DiscoveryProviders,
+) -> crate::lan_server::LanEventForwarder {
+    let mut forwarder = crate::lan_server::LanEventForwarder::new(config.bind_addr, config.psk)
         .with_require_psk(true)
-        .with_discovery(kds_discovery_json)
-        .with_kds_queue(kds_queue_provider)
-        .with_table_provider(table_provider)
-        .with_table_leases(table_lease_provider);
-    if let Some(psk_v2) = lan_psk_v2 {
+        .with_discovery(providers.discovery_json)
+        .with_kds_queue(providers.kds_queue)
+        .with_table_provider(providers.table)
+        .with_table_leases(providers.table_lease);
+    if let Some(psk_v2) = config.psk_v2 {
         forwarder = forwarder.with_psk_v2(psk_v2);
     }
     // Pin enrolment: the accept path reports each first-seen unpinned
@@ -161,7 +209,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // and a refused (unpinned, enrolment closed) key still is: that
     // is how a new terminal enrols without reopening enrolment.
     let enrolment_db = app.state::<AppState>().db.clone();
-    let forwarder = forwarder.with_first_seen_peer_callback(std::sync::Arc::new(
+    forwarder.with_first_seen_peer_callback(std::sync::Arc::new(
         move |key_hex: String, peer_addr: String| {
             let db = enrolment_db.clone();
             tokio::spawn(async move {
@@ -169,418 +217,154 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 record_pending_lan_peer(&conn, &key_hex, &peer_addr, unix_now_secs());
             });
         },
-    ));
-    let handle = forwarder.handle();
+    ))
+}
 
-    let uplink_db_manager = app.state::<AppState>().db_manager.clone();
-    let uplink_app_handle = app.handle().clone();
-    let uplink_kds_cache = app.state::<AppState>().kds_queue_cache.clone();
-    let uplink_table_leases = app.state::<AppState>().table_lease_tracker.clone();
-    let uplink_forwarder_handle = handle.clone();
-
-    let uplink_handler: crate::lan_server::UplinkHandler =
-        std::sync::Arc::new(move |raw_msg: String| {
-            // Re-broadcast uplink event to all other connected peers --
-            // except table-lease and table-claim frames, which wait
-            // for their verdict below: re-broadcasting first announced
-            // refused acquires and foreign releases to every peer, and
-            // a peer whose replica had not seen the holder then
-            // accepted the refused terminal as holder; an implausible
-            // claim likewise propagated as a handover request naming
-            // no table or requester.
-            if !uplink_rebroadcast_deferred(&raw_msg) {
-                uplink_forwarder_handle.broadcast(raw_msg.clone());
-            }
-
-            let trimmed = raw_msg.trim();
-            if trimmed.starts_with(crate::lan_server::KDS_EVENT_TAG_PREFIX) {
-                if let Ok(event) = serde_json::from_str::<crate::lan_server::KdsSyncEvent>(trimmed)
-                {
-                    let mut outcomes = Vec::new();
-                    for store_id in uplink_db_manager.open_store_ids() {
-                        if let Ok(conn) = uplink_db_manager.open_store(&store_id)
-                            && let Ok(db) = conn.lock()
-                        {
-                            outcomes.push(apply_uplink_kds_event(&db, &event));
-                        }
-                    }
-
-                    // Refresh the KDS queue snapshot cache from the open
-                    // store databases. A partial rebuild must never
-                    // replace the cache: one unreadable store would wipe
-                    // its tickets (or publish them line-less / broadcast-
-                    // routed) for every reconnecting KDS peer, so any
-                    // per-store failure preserves the previous snapshot,
-                    // matching commands/kds.rs. A genuinely empty queue
-                    // from fully-read stores still clears it.
-                    let per_store: Vec<_> = uplink_db_manager
-                        .open_store_ids()
-                        .into_iter()
-                        .map(|store_id| {
-                            let conn = uplink_db_manager
-                                .open_store(&store_id)
-                                .map_err(|e| format!("store {store_id}: {e:?}"))?;
-                            let db = conn
-                                .lock()
-                                .map_err(|_| format!("store {store_id}: db lock poisoned"))?;
-                            collect_kds_tickets(&db).map_err(|e| format!("store {store_id}: {e}"))
-                        })
-                        .collect();
-                    apply_kds_snapshot_rebuild(&uplink_kds_cache, per_store);
-
-                    // Announce only what landed, like the CRDT, lease,
-                    // and table-status arms (and the mobile KDS gate):
-                    // the emit used to be unconditional, so a refused
-                    // recall/bump, a ready the forward-only machine
-                    // absorbed, a placed echo this shell does not
-                    // ingest, and a frame received with no store open
-                    // all announced a board change that never landed.
-                    if kds_event_should_announce(outcomes) {
-                        crate::ipc_specta::emit_kds_orders_changed(&uplink_app_handle);
-                    }
-                }
-            } else if trimmed.starts_with(crate::lan_server::CRDT_EVENT_TAG_PREFIX) {
-                if let Ok(event) = serde_json::from_str::<crate::lan_server::CrdtSyncEvent>(trimmed)
-                {
-                    match event {
-                        crate::lan_server::CrdtSyncEvent::DeltaBroadcast(delta) => {
-                            // One batch belongs to one store: applying it to every
-                            // open store let store A's deltas land in store B and
-                            // carried the wire's tenant into B's outbox. Judge
-                            // EVERY item, not just the first:
-                            // apply_crdt_delta_batch inserts the whole batch
-                            // into the store's outbox, so a batch led by this
-                            // store's item (or a blank one) smuggled another
-                            // tenant's mutations in behind it.
-                            let mut outcomes = Vec::new();
-                            for store_id in uplink_db_manager.open_store_ids() {
-                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
-                                    && let Ok(db) = conn.lock()
-                                {
-                                    let store_tenant = trimmed_identity(
-                                        kasirmu_core::Settings::get(&db, "license.tenant_id")
-                                            .ok()
-                                            .flatten(),
-                                    );
-                                    if !crdt_batch_belongs_to_store(
-                                        store_tenant.as_deref(),
-                                        delta.batch.iter().map(|item| item.tenant_id.as_str()),
-                                    ) {
-                                        tracing::debug!(
-                                            store = %store_id,
-                                            "skipping a replicated CRDT delta for another tenant"
-                                        );
-                                        outcomes.push(CrdtStoreOutcome::ForeignTenant);
-                                        continue;
-                                    }
-                                    // One transaction per store, integer priority tier,
-                                    // and a failed write is reported rather than dropped.
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    match store.apply_crdt_delta_batch(&delta.batch) {
-                                        Ok(_) => outcomes.push(CrdtStoreOutcome::Applied),
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                error = %e,
-                                                store = %store_id,
-                                                "failed to apply a replicated CRDT delta batch"
-                                            );
-                                            outcomes.push(CrdtStoreOutcome::ApplyFailed);
-                                        }
-                                    }
-                                }
-                            }
-                            // Announce only what landed. The emit used to be
-                            // unconditional, so a foreign-tenant batch, a batch
-                            // every store failed to apply, and a batch received
-                            // with no store open were all announced to the UI as
-                            // replicated though nothing was written.
-                            if crdt_delta_should_announce(outcomes) {
-                                let _ = uplink_app_handle.emit(
-                                    "sync:crdt-delta-received",
-                                    serde_json::to_value(&delta).unwrap_or_default(),
-                                );
-                            }
-                        }
-                    }
-                }
-            } else if trimmed.starts_with(crate::lan_server::TABLE_EVENT_TAG_PREFIX) {
-                if let Ok(event) =
-                    serde_json::from_str::<crate::lan_server::TableSyncEvent>(trimmed)
-                {
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    match &event {
-                        crate::lan_server::TableSyncEvent::LockAcquired(_) => {
-                            if let Some(TableLeaseAnnouncement::Acquired(lock)) =
-                                apply_uplink_table_lease(&uplink_table_leases, &event, now_ms)
-                            {
-                                uplink_forwarder_handle.broadcast(raw_msg.clone());
-                                let _ = uplink_app_handle.emit("tables:lock-acquired", &lock);
-                            }
-                        }
-                        crate::lan_server::TableSyncEvent::LockReleased(_) => {
-                            if let Some(TableLeaseAnnouncement::Released(rel)) =
-                                apply_uplink_table_lease(&uplink_table_leases, &event, now_ms)
-                            {
-                                uplink_forwarder_handle.broadcast(raw_msg.clone());
-                                let _ = uplink_app_handle.emit("tables:lock-released", &rel);
-                            }
-                        }
-                        crate::lan_server::TableSyncEvent::ClaimRequested(claim) => {
-                            // Announce -- and re-broadcast, deferred
-                            // above -- only a claim that names a
-                            // table, a requester, and a parseable
-                            // request time. The emit used to be
-                            // unconditional, so a claim for no table
-                            // from no terminal was announced here and
-                            // propagated to every peer as a handover
-                            // request nobody could act on.
-                            if table_claim_should_announce(claim) {
-                                uplink_forwarder_handle.broadcast(raw_msg.clone());
-                                let _ = uplink_app_handle.emit("tables:claim-requested", claim);
-                            } else {
-                                tracing::warn!(
-                                    table_id = %claim.table_id,
-                                    requester = %claim.requester_terminal_id,
-                                    "refusing an implausible replicated table claim request"
-                                );
-                            }
-                        }
-                        crate::lan_server::TableSyncEvent::StatusChanged(change) => {
-                            // The floor plan is replicated over the LAN, so a status
-                            // line from another terminal is the only way this terminal
-                            // learns about it: tables never travel through the cloud.
-                            // The event used to be dropped here and announced as a bare
-                            // `null`, so the desktop DB kept the old status — its own
-                            // floor plan stayed stale until reload, and the discovery
-                            // provider served that stale row back to a reconnecting
-                            // tablet, which re-applied it (LAN-01).
-                            //
-                            // Only a table this terminal already has is updated: the
-                            // event carries no store key, so creating an unknown row
-                            // here would guess which store DB it belongs to. Creation
-                            // travels with the discovery handshake instead.
-                            let mut applied = None;
-                            let mut outcomes = Vec::new();
-                            for store_id in uplink_db_manager.open_store_ids() {
-                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
-                                    && let Ok(db) = conn.lock()
-                                {
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    match store.apply_remote_table_status(
-                                        &change.table,
-                                        &change.occurred_at,
-                                    ) {
-                                        Ok(Some(table)) => {
-                                            applied = Some(table);
-                                            outcomes.push(TableStatusStoreOutcome::Applied);
-                                        }
-                                        Ok(None) => {
-                                            outcomes.push(TableStatusStoreOutcome::NotApplied);
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                error = %e,
-                                                table_id = %change.table.id,
-                                                "failed to apply a remote table status transition"
-                                            );
-                                            outcomes.push(TableStatusStoreOutcome::ApplyFailed);
-                                        }
-                                    }
-                                }
-                            }
-                            // Announce only what landed, like the CRDT and
-                            // lease arms: the emits used to be unconditional,
-                            // so an unknown/stale table, a failed apply, and
-                            // a frame received with no store open all emitted
-                            // a null status payload (ignored by the floor-plan
-                            // listener) plus `tabs:changed`, forcing a reload
-                            // of the floor plan and the open bills for a
-                            // transition that never landed.
-                            if table_status_should_announce(outcomes)
-                                && let Some(table) = applied
-                            {
-                                let payload =
-                                    serde_json::to_value(&table).unwrap_or(serde_json::Value::Null);
-                                let _ = uplink_app_handle.emit("tables:status-changed", payload);
-                                let _ =
-                                    uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
-                            }
-                        }
-                    }
-                } else {
-                    // A table frame this build cannot parse applied
-                    // nothing, so it announces nothing: the old null
-                    // emits forced a floor-plan/open-bills reload for a
-                    // frame that was never understood, let alone landed.
-                    tracing::debug!("dropping an unparseable LAN table event frame");
-                }
-            }
-        });
-
-    let forwarder = forwarder.with_uplink_handler(uplink_handler);
-    platform_startup::spawn_daemon("LAN event forwarder", forwarder.run());
-
-    // Subscribe event bus handlers for LAN forwarding.
-    // .setup() is synchronous, so we can't use .await.
-    // A single try_lock() could silently skip LAN handler
-    // registration if the kernel lock is momentarily held
-    // during startup. Use a bounded retry loop to give the
-    // lock holder time to finish without risking a deadlock.
+// Subscribe event bus handlers for LAN forwarding.
+// .setup() is synchronous, so we can't use .await.
+// A single try_lock() could silently skip LAN handler
+// registration if the kernel lock is momentarily held
+// during startup. Use a bounded retry loop to give the
+// lock holder time to finish without risking a deadlock.
+fn register_event_bus_handlers<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    handle: &crate::lan_server::LanForwarderHandle,
+) {
     const LAN_LOCK_RETRIES: usize = 10;
-    {
-        let state = app.state::<AppState>();
-        let mut registered = false;
-        for _ in 0..LAN_LOCK_RETRIES {
-            if let Ok(kernel) = state.kernel.try_lock() {
-                let bus = kernel.event_bus();
-                bus.subscribe("sale.completed", Box::new(handle.sale_completed_handler()));
-                bus.subscribe(
-                    "order.course_fired",
-                    Box::new(handle.course_fired_handler()),
-                );
-                // kds-sync: forwards the four `kds.*` transitions
-                // published by commands/kds.rs to LAN KDS peers,
-                // station-filtered per peer subscription.
-                bus.subscribe("kds.sync", Box::new(handle.kds_sync_handler()));
-                // table-sync: forwards table status changes across LAN peers.
-                bus.subscribe("table.sync", Box::new(handle.table_sync_handler()));
-                // crdt-sync: forwards offline mutation deltas across LAN peers.
-                bus.subscribe("crdt.sync", Box::new(handle.crdt_sync_handler()));
-                tracing::info!(
-                    "LAN event forwarder handlers registered for sale.completed, order.course_fired, kds.sync, table.sync, and crdt.sync"
-                );
-                registered = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        if !registered {
-            tracing::warn!(
-                "kernel lock contended after 100ms, LAN handlers not registered — \
-                         LAN event forwarding disabled for this session"
+    let state = app.state::<AppState>();
+    let mut registered = false;
+    for _ in 0..LAN_LOCK_RETRIES {
+        if let Ok(kernel) = state.kernel.try_lock() {
+            let bus = kernel.event_bus();
+            bus.subscribe("sale.completed", Box::new(handle.sale_completed_handler()));
+            bus.subscribe(
+                "order.course_fired",
+                Box::new(handle.course_fired_handler()),
             );
+            // kds-sync: forwards the four `kds.*` transitions
+            // published by commands/kds.rs to LAN KDS peers,
+            // station-filtered per peer subscription.
+            bus.subscribe("kds.sync", Box::new(handle.kds_sync_handler()));
+            // table-sync: forwards table status changes across LAN peers.
+            bus.subscribe("table.sync", Box::new(handle.table_sync_handler()));
+            // crdt-sync: forwards offline mutation deltas across LAN peers.
+            bus.subscribe("crdt.sync", Box::new(handle.crdt_sync_handler()));
+            tracing::info!(
+                "LAN event forwarder handlers registered for sale.completed, order.course_fired, kds.sync, table.sync, and crdt.sync"
+            );
+            registered = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if !registered {
+        tracing::warn!(
+            "kernel lock contended after 100ms, LAN handlers not registered — \
+                     LAN event forwarding disabled for this session"
+        );
+    }
+}
+
+/// Table states for the discovery payload: the union of every open
+/// store's active tables.
+///
+/// Extracted from the provider closure so the union is drivable
+/// without a Tauri app. A store that cannot be opened, locked or
+/// read contributes nothing and only logs: the peer applies the
+/// snapshot monotonically (unknown rows created, known rows only
+/// when newer), so a partial union can leave a table stale but can
+/// never roll one back or delete it -- refusing the whole snapshot
+/// for one unreadable store would withhold every other store's
+/// tables for no gain. The log line is the point: the closure this
+/// replaces skipped a failed store silently, so a reconnecting peer
+/// served a partial floor plan with nothing anywhere saying why.
+///
+/// A table id read from two stores publishes NEITHER copy: the peer
+/// applies the union into one database keyed by id, so two rows
+/// with one identity would let whichever copy lands last overwrite
+/// the other store's table on its floor plan (the same ambiguity
+/// the KDS snapshot rebuild refuses). The unambiguous tables still
+/// publish.
+fn collect_table_states(
+    db_manager: &platform_core::StoreDatabaseManager,
+) -> Vec<kasirmu_core::Table> {
+    let mut all_tables = Vec::new();
+    for store_id in db_manager.open_store_ids() {
+        all_tables.extend(store_table_states(db_manager, &store_id));
+    }
+    retain_unambiguous_tables(&mut all_tables);
+    all_tables
+}
+
+/// One store's tables for [`collect_table_states`]: a store that cannot
+/// be opened, locked or listed contributes none, with the reason logged
+/// (see the caller's doc for why silence here served a partial floor
+/// plan).
+fn store_table_states(
+    db_manager: &platform_core::StoreDatabaseManager,
+    store_id: &str,
+) -> Vec<kasirmu_core::Table> {
+    let conn = match db_manager.open_store(store_id) {
+        Ok(conn) => conn,
+        Err(e) => {
+            tracing::warn!(store_id, error = ?e, "table discovery: store db unavailable; serving the other stores");
+            return Vec::new();
+        }
+    };
+    let Ok(db) = conn.lock() else {
+        tracing::warn!(
+            store_id,
+            "table discovery: store db lock poisoned; serving the other stores"
+        );
+        return Vec::new();
+    };
+    let store = kasirmu_core::db::Store::new(&db);
+    match store.list_tables(None) {
+        Ok(tables) => tables,
+        Err(e) => {
+            tracing::warn!(store_id, error = %e, "table discovery: listing tables failed; serving the other stores");
+            Vec::new()
         }
     }
-
-    Ok(())
 }
 
-/// Whether an uplink frame's peer re-broadcast must wait for its
-/// verdict: the lease tracker for a table-lease transition, the
-/// plausibility gate for a table-claim request. Only a frame that
-/// parses as one of those is judged here; every other frame --
-/// including a table frame this build cannot parse, which a newer
-/// peer may still understand -- keeps the immediate raw
-/// re-broadcast.
-fn uplink_rebroadcast_deferred(raw_msg: &str) -> bool {
-    let trimmed = raw_msg.trim();
-    trimmed.starts_with(crate::lan_server::TABLE_EVENT_TAG_PREFIX)
-        && matches!(
-            serde_json::from_str::<crate::lan_server::TableSyncEvent>(trimmed),
-            Ok(crate::lan_server::TableSyncEvent::LockAcquired(_)
-                | crate::lan_server::TableSyncEvent::LockReleased(_)
-                | crate::lan_server::TableSyncEvent::ClaimRequested(_))
-        )
+/// Drop every copy of a table id claimed by more than one store (see
+/// [`collect_table_states`]).
+fn retain_unambiguous_tables(all_tables: &mut Vec<kasirmu_core::Table>) {
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut duplicated: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for table in all_tables.iter() {
+        if !seen.insert(table.id.as_str()) {
+            duplicated.insert(table.id.clone());
+        }
+    }
+    if !duplicated.is_empty() {
+        tracing::warn!(
+            duplicated = duplicated.len(),
+            "table discovery: table id claimed by two stores; publishing neither copy"
+        );
+        all_tables.retain(|table| !duplicated.contains(table.id.as_str()));
+    }
 }
 
-/// What one open store did with a replicated CRDT delta batch. A store
-/// that could not be opened or locked contributes no outcome, so an
-/// empty outcome list means nothing was even attempted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CrdtStoreOutcome {
-    Applied,
-    ForeignTenant,
-    ApplyFailed,
-}
-
-/// Whether a replicated CRDT delta batch may be announced to the UI as
-/// received: only when at least one store actually applied it. A batch
-/// every store skipped as another tenant's, failed to apply, or never
-/// saw (no store open / lock unavailable) landed nowhere and must not
-/// be announced as replicated.
-fn crdt_delta_should_announce(outcomes: impl IntoIterator<Item = CrdtStoreOutcome>) -> bool {
-    outcomes
-        .into_iter()
-        .any(|outcome| outcome == CrdtStoreOutcome::Applied)
-}
-
-/// What one open store did with a replicated table-status transition.
-/// A store that could not be opened or locked contributes no outcome,
-/// so an empty outcome list means nothing was even attempted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TableStatusStoreOutcome {
-    /// The transition was newer than the local row and applied.
-    Applied,
-    /// Nothing to apply: the table is unknown in this store (creation
-    /// travels with the discovery handshake) or the transition was
-    /// stale/replayed.
-    NotApplied,
-    /// The apply was attempted and failed.
-    ApplyFailed,
-}
-
-/// Whether a replicated table-status transition may be announced to the
-/// UI (`tables:status-changed` with the applied row, plus
-/// `tabs:changed`): only when at least one store actually applied it.
-/// In a multi-store install the table lives in one store and the rest
-/// report `NotApplied` for the same frame, so one `Applied` suffices.
-fn table_status_should_announce(
-    outcomes: impl IntoIterator<Item = TableStatusStoreOutcome>,
-) -> bool {
-    outcomes
-        .into_iter()
-        .any(|outcome| outcome == TableStatusStoreOutcome::Applied)
-}
-
-/// What one open store did with a replicated KDS event. A store that
-/// could not be opened or locked contributes no outcome, so an empty
-/// outcome list means nothing was even attempted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KdsStoreOutcome {
-    /// The transition landed in this store.
-    Applied,
-    /// Nothing landed: a refused scope/status arm, a transition the
-    /// forward-only machine absorbed, or a placed echo (the desktop
-    /// is the ticket origin and does not ingest it).
-    NotApplied,
-    /// The apply was attempted and failed.
-    ApplyFailed,
-}
-
-/// Whether a replicated KDS event may be announced to the UI
-/// (`kds:orders-changed`): only when at least one store actually
-/// applied it. In a multi-store install the ticket lives in one
-/// store and the rest report `NotApplied` for the same frame, so
-/// one `Applied` suffices.
-fn kds_event_should_announce(outcomes: impl IntoIterator<Item = KdsStoreOutcome>) -> bool {
-    outcomes
-        .into_iter()
-        .any(|outcome| outcome == KdsStoreOutcome::Applied)
-}
-
-/// Whether a replicated table-claim request may be announced to
-/// the UI (`tables:claim-requested`) and re-broadcast to peers:
-/// only when it names a table and a requesting terminal in the
-/// producer identity shape (matched verbatim downstream, so a
-/// blank or padded spelling names nothing a holder can act on)
-/// and carries a parseable request time. A claim is a request,
-/// not a state change, so no tracker or store verdict applies --
-/// plausibility is the whole gate, and an implausible claim
-/// announces and propagates nothing.
-fn table_claim_should_announce(claim: &crate::lan_server::TableClaimRequested) -> bool {
-    foundation::identity::classify_identity(&claim.table_id).is_ok()
-        && foundation::identity::classify_identity(&claim.requester_terminal_id).is_ok()
-        && foundation::timestamp::parse_stamp(&claim.requested_at).is_some()
-}
-
-/// A table-lease transition the tracker accepted, to announce to the UI.
-#[derive(Debug, PartialEq, Eq)]
-enum TableLeaseAnnouncement {
-    Acquired(crate::lan_server::TableLockAcquired),
-    Released(crate::lan_server::TableLockReleased),
+/// The cached KDS queue snapshot for a reconnecting peer, recovering
+/// a poisoned guard for the same reason `active_table_leases` does:
+/// the provider used to map a poisoned read to an empty snapshot,
+/// which a peer cannot tell from a genuinely empty queue. The
+/// snapshot is replaced whole under the write guard, so a panic
+/// there cannot leave a ticket half-written.
+fn kds_queue_snapshot(
+    cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
+) -> crate::lan_server::KdsQueueSnapshot {
+    match cache.read() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => {
+            tracing::warn!(
+                "kds-sync queue cache lock poisoned; recovering guard to serve snapshot"
+            );
+            poisoned.into_inner().clone()
+        }
+    }
 }
 
 /// Active leases for the discovery payload, recovering a poisoned
@@ -602,200 +386,6 @@ fn active_table_leases(
             );
             poisoned.into_inner().active_leases(now_ms)
         }
-    }
-}
-
-/// Apply one replicated table-lease event to the lease tracker.
-///
-/// Extracted from the uplink closure so the receive arms are testable
-/// without a Tauri app. Only a transition the tracker ACCEPTED is
-/// returned for announcement: the arms used to emit the raw frame
-/// regardless, so a refused acquire (another terminal holds the lease)
-/// showed the refused terminal as holder on the floor plan, and a
-/// foreign release could clear the holder's conflict warning on screen,
-/// while the tracker and the discovery payload kept naming the holder.
-fn apply_uplink_table_lease(
-    tracker: &std::sync::RwLock<crate::lan_server::TableLeaseTracker>,
-    event: &crate::lan_server::TableSyncEvent,
-    now_ms: u64,
-) -> Option<TableLeaseAnnouncement> {
-    // Recover a poisoned guard instead of dropping the event: the
-    // tracker is a plain map of whole leases mutated by single
-    // insert/remove/retain steps, so a panic under the guard cannot
-    // leave a lease half-written -- at worst a transition did not land,
-    // which event ordering already allows. Dropping made this terminal
-    // lease-blind for the rest of the session (every later acquire and
-    // release discarded) while peers kept acting on their holders.
-    let mut trk = match tracker.write() {
-        Ok(trk) => trk,
-        Err(poisoned) => {
-            tracing::warn!(
-                "table lease tracker lock poisoned; recovering guard to apply lease event"
-            );
-            poisoned.into_inner()
-        }
-    };
-    match event {
-        crate::lan_server::TableSyncEvent::LockAcquired(lock) => {
-            match trk.try_acquire(lock.clone(), now_ms) {
-                Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock.clone())),
-                Err(holder) => {
-                    tracing::warn!(
-                        table_id = %lock.table_id,
-                        holder = %holder.terminal_id,
-                        requester = %lock.terminal_id,
-                        "refusing a replicated table lock held by another terminal"
-                    );
-                    None
-                }
-            }
-        }
-        crate::lan_server::TableSyncEvent::LockReleased(rel) => {
-            if trk.release(rel) {
-                Some(TableLeaseAnnouncement::Released(rel.clone()))
-            } else {
-                tracing::warn!(
-                    table_id = %rel.table_id,
-                    terminal = %rel.terminal_id,
-                    "refusing a replicated table release from a non-holder"
-                );
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Apply one replicated KDS event to one open store database.
-///
-/// Extracted from the uplink closure so the receive arms are testable
-/// against a real store without a Tauri app. `OrderPlaced` is a no-op
-/// here: the desktop is the ticket origin and its queue snapshot is
-/// rebuilt from its own database after every event.
-fn apply_uplink_kds_event(
-    db: &rusqlite::Connection,
-    event: &crate::lan_server::KdsSyncEvent,
-) -> KdsStoreOutcome {
-    let store = kasirmu_core::db::Store::new(db);
-    match event {
-        crate::lan_server::KdsSyncEvent::LineItemBumped(bump) => {
-            // The wire contract scopes this event by (kds_order_id,
-            // line_item_id): the producer always names the line's parent
-            // ticket. This arm used only line_item_id, so a bump claiming
-            // one ticket moved a line on another — and a blank or unknown
-            // ticket scope moved it too. The caller holds the db lock
-            // across the arm, so the membership check and the write cannot
-            // be split by another LAN event.
-            let belongs = store
-                .get_kds_order_lines(&bump.kds_order_id)
-                .map(|lines| lines.iter().any(|l| l.id == bump.line_item_id))
-                .unwrap_or(false);
-            if !belongs {
-                tracing::warn!(
-                    order = %bump.kds_order_id,
-                    line = %bump.line_item_id,
-                    "refusing a KDS line bump whose line does not belong to the named ticket"
-                );
-                return KdsStoreOutcome::NotApplied;
-            }
-            match store.try_apply_remote_kds_line_bump(&bump.line_item_id, &bump.to_status) {
-                // A refusal is a stale replay the state machine absorbed
-                // (`Ok(false)`); only a real failure deserves a log line.
-                Ok(true) => KdsStoreOutcome::Applied,
-                Ok(false) => KdsStoreOutcome::NotApplied,
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        line = %bump.line_item_id,
-                        "failed to apply a replicated KDS line bump"
-                    );
-                    KdsStoreOutcome::ApplyFailed
-                }
-            }
-        }
-        crate::lan_server::KdsSyncEvent::OrderReady(ready) => {
-            match store.try_apply_remote_kds_status(&ready.kds_order_id, "ready") {
-                // A refusal is the forward-only machine doing its job on a late
-                // or replayed event; only a real failure is worth a log.
-                Ok(true) => KdsStoreOutcome::Applied,
-                Ok(false) => KdsStoreOutcome::NotApplied,
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        order = %ready.kds_order_id,
-                        "failed to apply a replicated KDS ready"
-                    );
-                    KdsStoreOutcome::ApplyFailed
-                }
-            }
-        }
-        crate::lan_server::KdsSyncEvent::Recalled(recalled) => {
-            // The wire contract scopes this event by `line_item_id`:
-            // `Some(..)` recalls ONE line, `None` the whole ticket. This
-            // arm used to ignore the field and always run the
-            // whole-ticket writer, so a peer recalling a single dish
-            // un-served the entire ticket here. There is no core
-            // line-recall writer to route to yet (the line writer is
-            // forward-only), so a line-scoped recall is refused loudly
-            // rather than silently escalated to whole-ticket scope;
-            // `Some(blank)` names no line and is refused the same way.
-            if let Some(line_item_id) = &recalled.line_item_id {
-                tracing::warn!(
-                    order = %recalled.kds_order_id,
-                    line = %line_item_id,
-                    "refusing a line-scoped KDS recall: no line-recall writer, not escalating it to a whole-ticket recall"
-                );
-                return KdsStoreOutcome::NotApplied;
-            }
-            // Both producers publish Recalled only for a resulting
-            // status of preparing or pending (ready has its own
-            // OrderReady event; served/cancelled publish nothing).
-            // The core router sends a non-served ticket through the
-            // forward-only writer, so an implausible recall_to was
-            // not refused there: cancelled cancelled a live ticket,
-            // served served a ready one, and ready un-served a
-            // served ticket under a spelling no producer emits.
-            // Refuse wire drift whole, like the mobile
-            // placed/discovered status-plausibility gate.
-            if !matches!(recalled.recall_to.as_str(), "preparing" | "pending") {
-                tracing::warn!(
-                    order = %recalled.kds_order_id,
-                    recall_to = %recalled.recall_to,
-                    "refusing a KDS recall with an implausible target status"
-                );
-                return KdsStoreOutcome::NotApplied;
-            }
-            // KDS-03: route a served ticket through the recall writer; the
-            // forward-only writer silently rejected the backward move, so a
-            // recall never reached a peer board. The writer also returns
-            // Ok with the unchanged row for a stale recall (served after
-            // the event) and a same-status no-op, so Applied means the
-            // header status actually moved.
-            let before = store
-                .get_kds_order(&recalled.kds_order_id)
-                .ok()
-                .flatten()
-                .map(|order| order.status);
-            match store.apply_remote_kds_recall_at(
-                &recalled.kds_order_id,
-                &recalled.recall_to,
-                Some(recalled.occurred_at.as_str()),
-            ) {
-                Ok(order) if before.as_deref() != Some(order.status.as_str()) => {
-                    KdsStoreOutcome::Applied
-                }
-                Ok(_) => KdsStoreOutcome::NotApplied,
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        order = %recalled.kds_order_id,
-                        "failed to apply a replicated KDS recall"
-                    );
-                    KdsStoreOutcome::ApplyFailed
-                }
-            }
-        }
-        crate::lan_server::KdsSyncEvent::OrderPlaced(_) => KdsStoreOutcome::NotApplied,
     }
 }
 
@@ -1050,50 +640,13 @@ fn unix_now_secs() -> i64 {
 /// catalogue a refused key as a successful first sighting.
 fn record_pending_lan_peer(db: &rusqlite::Connection, key_hex: &str, peer_addr: &str, now: i64) {
     use kasirmu_lan::enrolment::{
-        PENDING_PEERS_SETTING, PendingRecordOutcome, parse_pending_peers, record_pending_peer,
-        serialize_pending_peers,
+        PENDING_PEERS_SETTING, record_pending_peer, serialize_pending_peers,
     };
-    let pinned_raw = match kasirmu_core::Settings::get(
-        db,
-        kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
-    ) {
-        Ok(raw) => raw,
-        Err(e) => {
-            tracing::error!(error = %e, peer = %peer_addr, "could not read LAN peer pin list; first-seen key not recorded");
-            return;
-        }
+    let Some(pinned) = load_pinned_peer_keys(db, key_hex, peer_addr) else {
+        return;
     };
-    let pinned: Vec<String> =
-        match kasirmu_lan::PskV2Config::parse_pinned_peers(pinned_raw.as_deref()) {
-            Ok(keys) => keys.iter().map(hex::encode).collect(),
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    peer = %peer_addr,
-                    peer_key = %key_hex,
-                    "LAN peer pin list is malformed; not recording this key as pending"
-                );
-                return;
-            }
-        };
-    let pending_raw = match kasirmu_core::Settings::get(db, PENDING_PEERS_SETTING) {
-        Ok(raw) => raw,
-        Err(e) => {
-            tracing::error!(error = %e, peer = %peer_addr, "could not read pending LAN peers; first-seen key not recorded");
-            return;
-        }
-    };
-    let mut pending = match parse_pending_peers(pending_raw.as_deref()) {
-        Ok(pending) => pending,
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                peer = %peer_addr,
-                peer_key = %key_hex,
-                "pending LAN peer list is malformed; leaving it untouched and not recording this key"
-            );
-            return;
-        }
+    let Some(mut pending) = load_pending_peers(db, key_hex, peer_addr) else {
+        return;
     };
     match record_pending_peer(&mut pending, &pinned, key_hex, peer_addr, now) {
         Ok(outcome) => {
@@ -1105,57 +658,133 @@ fn record_pending_lan_peer(db: &rusqlite::Connection, key_hex: &str, peer_addr: 
                 tracing::error!(error = %e, peer = %peer_addr, "could not persist pending LAN peer");
                 return;
             }
-            if outcome == PendingRecordOutcome::Added {
-                let (action, outcome_str) = if pinned.is_empty() {
-                    (
-                        kasirmu_core::db::audit_security::SECURITY_ACTION_LAN_PEER_FIRST_SEEN,
-                        "success",
-                    )
-                } else {
-                    (
-                        kasirmu_core::db::audit_security::SECURITY_ACTION_LAN_PEER_PIN_MISMATCH,
-                        "failure",
-                    )
-                };
-                let store = kasirmu_core::db::Store::new(db);
-                // Desktop tier policy matches the bridge doors
-                // (debug_upgrade true; cfg-gated inside core).
-                if let Err(e) = store.record_security_event(
-                    &kasirmu_core::db::audit_security::SecurityEvent::lan_peer(
-                        kasirmu_core::db::audit_security::SYSTEM_ACTOR,
-                        action,
-                        outcome_str,
-                        key_hex.to_lowercase(),
-                        Some(peer_addr),
-                    ),
-                    true,
-                ) {
-                    tracing::warn!(error = %e, peer = %peer_addr, "LAN peer security event write failed");
-                }
-            }
-            match outcome {
-                PendingRecordOutcome::Added => tracing::warn!(
-                    peer = %peer_addr,
-                    peer_key = %key_hex,
-                    "LAN peer pending pin approval: approve or reject it in settings; \
-                     it expires from the pending list in 7 days"
-                ),
-                PendingRecordOutcome::Updated => tracing::info!(
-                    peer = %peer_addr,
-                    peer_key = %key_hex,
-                    "LAN peer pending pin approval seen again"
-                ),
-                PendingRecordOutcome::SkippedPinned => {}
-                PendingRecordOutcome::Full => tracing::warn!(
-                    peer = %peer_addr,
-                    peer_key = %key_hex,
-                    "pending LAN peer list is full; first-seen key not recorded"
-                ),
-            }
+            audit_and_log_pending_outcome(db, outcome, &pinned, key_hex, peer_addr);
         }
         Err(e) => {
             tracing::warn!(error = %e, peer = %peer_addr, "first-seen LAN peer key not recorded");
         }
+    }
+}
+
+/// Pinned peer keys as hex, or `None` (already logged) when the
+/// pin list cannot be read or parsed: recording a pending entry
+/// against an unreadable pin list would catalogue a refused key
+/// as a successful first sighting.
+fn load_pinned_peer_keys(
+    db: &rusqlite::Connection,
+    key_hex: &str,
+    peer_addr: &str,
+) -> Option<Vec<String>> {
+    let pinned_raw = match kasirmu_core::Settings::get(
+        db,
+        kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+    ) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::error!(error = %e, peer = %peer_addr, "could not read LAN peer pin list; first-seen key not recorded");
+            return None;
+        }
+    };
+    match kasirmu_lan::PskV2Config::parse_pinned_peers(pinned_raw.as_deref()) {
+        Ok(keys) => Some(keys.iter().map(hex::encode).collect()),
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                peer = %peer_addr,
+                peer_key = %key_hex,
+                "LAN peer pin list is malformed; not recording this key as pending"
+            );
+            None
+        }
+    }
+}
+
+/// The persisted pending-peer list, or `None` (already logged)
+/// when it cannot be read or parsed: a malformed list is left
+/// untouched rather than overwritten with this one key.
+fn load_pending_peers(
+    db: &rusqlite::Connection,
+    key_hex: &str,
+    peer_addr: &str,
+) -> Option<Vec<kasirmu_lan::enrolment::PendingLanPeer>> {
+    use kasirmu_lan::enrolment::{PENDING_PEERS_SETTING, parse_pending_peers};
+    let pending_raw = match kasirmu_core::Settings::get(db, PENDING_PEERS_SETTING) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::error!(error = %e, peer = %peer_addr, "could not read pending LAN peers; first-seen key not recorded");
+            return None;
+        }
+    };
+    match parse_pending_peers(pending_raw.as_deref()) {
+        Ok(pending) => Some(pending),
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                peer = %peer_addr,
+                peer_key = %key_hex,
+                "pending LAN peer list is malformed; leaving it untouched and not recording this key"
+            );
+            None
+        }
+    }
+}
+
+/// Security-audit a newly added pending peer (first sighting vs
+/// pin mismatch) and log every outcome at its severity.
+fn audit_and_log_pending_outcome(
+    db: &rusqlite::Connection,
+    outcome: kasirmu_lan::enrolment::PendingRecordOutcome,
+    pinned: &[String],
+    key_hex: &str,
+    peer_addr: &str,
+) {
+    use kasirmu_lan::enrolment::PendingRecordOutcome;
+    if outcome == PendingRecordOutcome::Added {
+        let (action, outcome_str) = if pinned.is_empty() {
+            (
+                kasirmu_core::db::audit_security::SECURITY_ACTION_LAN_PEER_FIRST_SEEN,
+                "success",
+            )
+        } else {
+            (
+                kasirmu_core::db::audit_security::SECURITY_ACTION_LAN_PEER_PIN_MISMATCH,
+                "failure",
+            )
+        };
+        let store = kasirmu_core::db::Store::new(db);
+        // Desktop tier policy matches the bridge doors
+        // (debug_upgrade true; cfg-gated inside core).
+        if let Err(e) = store.record_security_event(
+            &kasirmu_core::db::audit_security::SecurityEvent::lan_peer(
+                kasirmu_core::db::audit_security::SYSTEM_ACTOR,
+                action,
+                outcome_str,
+                key_hex.to_lowercase(),
+                Some(peer_addr),
+            ),
+            true,
+        ) {
+            tracing::warn!(error = %e, peer = %peer_addr, "LAN peer security event write failed");
+        }
+    }
+    match outcome {
+        PendingRecordOutcome::Added => tracing::warn!(
+            peer = %peer_addr,
+            peer_key = %key_hex,
+            "LAN peer pending pin approval: approve or reject it in settings; \
+             it expires from the pending list in 7 days"
+        ),
+        PendingRecordOutcome::Updated => tracing::info!(
+            peer = %peer_addr,
+            peer_key = %key_hex,
+            "LAN peer pending pin approval seen again"
+        ),
+        PendingRecordOutcome::SkippedPinned => {}
+        PendingRecordOutcome::Full => tracing::warn!(
+            peer = %peer_addr,
+            peer_key = %key_hex,
+            "pending LAN peer list is full; first-seen key not recorded"
+        ),
     }
 }
 
@@ -1671,19 +1300,21 @@ fn apply_kds_snapshot_rebuild(
             return false;
         }
     }
-    match cache.write() {
-        Ok(mut guard) => {
-            *guard = crate::lan_server::KdsQueueSnapshot {
-                generated_at: chrono::Utc::now().to_rfc3339(),
-                tickets,
-            };
-            true
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "kds-sync cache refresh: write lock failed");
-            false
-        }
-    }
+    // Recover a poisoned guard instead of discarding the rebuild,
+    // mirroring commands/kds.rs: the snapshot is replaced whole, so
+    // no half-written state survives, while discarding wedged the
+    // cache for the session. Clearing the poison under the write
+    // guard heals the provider read with the swap.
+    let mut guard = cache.write().unwrap_or_else(|poisoned| {
+        tracing::warn!("kds-sync cache refresh: snapshot lock poisoned; recovering guard");
+        poisoned.into_inner()
+    });
+    *guard = crate::lan_server::KdsQueueSnapshot {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        tickets,
+    };
+    cache.clear_poison();
+    true
 }
 
 #[cfg(test)]

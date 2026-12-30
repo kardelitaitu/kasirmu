@@ -297,8 +297,8 @@ func TestAdminRenew_SerializesOnTenantLockAndExtendsFreshExpiry(t *testing.T) {
 // without concurrency a paused sub lost its freeze credit and a
 // revoked sub came back active.
 
-func TestAdminTierOverride_RefusesPausedOrRevokedSubscription(t *testing.T) {
-	for _, status := range []string{"paused", "revoked"} {
+func TestAdminTierOverride_RefusesPausedRevokedExpiredOrGracePeriodSubscription(t *testing.T) {
+	for _, status := range []string{"paused", "revoked", "expired", "grace_period"} {
 		t.Run(status, func(t *testing.T) {
 			app, mux := dashboardMux(t)
 			defer app.Cleanup()
@@ -311,6 +311,13 @@ func TestAdminTierOverride_RefusesPausedOrRevokedSubscription(t *testing.T) {
 				t.Fatalf("seed sub lookup: %v", err)
 			}
 			subs[0].Set("status", status)
+			if status == "expired" || status == "grace_period" {
+				// A lapsed period: expiry in the past, inside what
+				// would be the new tier grace window if the override
+				// flipped the row back to active and re-signed it.
+				subs[0].Set("expires_at", "2026-12-20T00:00:00Z")
+				subs[0].Set("grace_until", "2027-01-03T00:00:00Z")
+			}
 			if status == "paused" {
 				subs[0].Set("paused_at", "2026-12-01T00:00:00Z")
 				subs[0].Set("paused_until", "2027-02-01T00:00:00Z")
@@ -318,6 +325,7 @@ func TestAdminTierOverride_RefusesPausedOrRevokedSubscription(t *testing.T) {
 			if err := app.Save(subs[0]); err != nil {
 				t.Fatalf("set sub %s: %v", status, err)
 			}
+			signedBefore := subs[0].GetString("signed_payload")
 
 			rec := doJSON(mux, http.MethodPost,
 				"/api/v1/admin/tenants/"+tenantID+"/tier-override",
@@ -333,6 +341,9 @@ func TestAdminTierOverride_RefusesPausedOrRevokedSubscription(t *testing.T) {
 			}
 			if got.GetString("status") != status {
 				t.Errorf("status = %q, want %q (override must not resurrect)", got.GetString("status"), status)
+			}
+			if got.GetString("signed_payload") != signedBefore {
+				t.Errorf("signed_payload re-signed by refused override")
 			}
 			if got.GetString("tier_key") != "pro" {
 				t.Errorf("tier_key = %q, want unchanged pro", got.GetString("tier_key"))

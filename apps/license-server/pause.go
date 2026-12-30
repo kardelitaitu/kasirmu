@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -87,6 +88,11 @@ func handlePause(app core.App) func(e *core.RequestEvent) error {
 
 		now := time.Now().UTC()
 		pausedUntil, err := pauseSubscription(app, sub, req.PauseMonths, now)
+		if errors.Is(err, errPauseSubscriptionExpired) {
+			return e.JSON(http.StatusConflict, map[string]any{
+				"error": "subscription has expired",
+			})
+		}
 		if err != nil {
 			log.Printf("pause: failed to save subscription %s: %v", sub.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
@@ -106,14 +112,23 @@ func handlePause(app core.App) func(e *core.RequestEvent) error {
 	}
 }
 
+// errPauseSubscriptionExpired refuses pausing a subscription whose
+// paid period already ended. Status alone cannot decide this: nothing
+// flips an active subscription to expired at expires_at (the
+// expired_active state admin stats surfaces), and resume credits the
+// elapsed pause to expires_at — so pausing after expiry and resuming
+// months later would resurrect an unpaid term, once per cycle.
+var errPauseSubscriptionExpired = errors.New("subscription has expired")
+
 // pauseSubscription is the shared pause core (API-key + web-session):
 // status=paused, paused_at=now, paused_until=now+N months, tier and
-// signed payload preserved for resume. No remaining-period check, by
-// design and matching the API-key endpoint since introduction: resume
-// credits the ACTUAL elapsed pause to expires_at (resume.go), so a
-// pause longer than the remaining paid period is moot — the remaining
+// signed payload preserved for resume. A pause LONGER than the
+// remaining paid period is allowed, by design: resume credits the
+// ACTUAL elapsed pause to expires_at (resume.go), so the remaining
 // period is frozen, not consumed, and auto-resume caps credit at the
-// planned pause end.
+// planned pause end. But the remaining period must still exist —
+// expires_at at or before now is refused (errPauseSubscriptionExpired),
+// because there is no paid time left to freeze.
 func pauseSubscription(app core.App, sub *core.Record, months int, now time.Time) (pausedUntil time.Time, err error) {
 	// Stale-snapshot guard, mirroring resumeSubscription: callers
 	// hold the tenant lock, but writers outside it (admin revoke,
@@ -129,6 +144,9 @@ func pauseSubscription(app core.App, sub *core.Record, months int, now time.Time
 	if fresh.GetString("status") != "active" {
 		return time.Time{}, fmt.Errorf(
 			"subscription %s is not active (status %q)", sub.Id, fresh.GetString("status"))
+	}
+	if !fresh.GetDateTime("expires_at").Time().After(now) {
+		return time.Time{}, errPauseSubscriptionExpired
 	}
 	pausedUntil = now.AddDate(0, months, 0)
 	fresh.Set("status", "paused")
@@ -216,6 +234,9 @@ func handleWebPauseSubscription(app core.App) func(e *core.RequestEvent) error {
 		}
 		now := time.Now().UTC()
 		pausedUntil, err := pauseSubscription(app, sub, req.PauseMonths, now)
+		if errors.Is(err, errPauseSubscriptionExpired) {
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription_expired"})
+		}
 		if err != nil {
 			log.Printf("web-pause: failed to pause subscription %s for tenant %q: %v", sub.Id, tenant.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "failed to pause subscription"})

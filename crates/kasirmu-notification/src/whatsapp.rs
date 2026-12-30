@@ -164,7 +164,18 @@ fn parse_http_date_epoch(value: &str) -> Option<i64> {
     .iter()
     .position(|name| *name == month_name)? as i64
         + 1;
-    let year: i64 = parts.next()?.parse().ok()?;
+    // IMF-fixdate year is exactly 4DIGIT. Parsing it as an unbounded
+    // i64 accepted 5+-digit years (a retry date millennia out) and
+    // extreme years overflowed the civil-date conversion below --
+    // a panic under the release profile (overflow-checks = true)
+    // on a provider-controlled header. A non-4-digit year is
+    // malformed, so the caller default applies; the 4-digit bound
+    // also keeps every conversion below far from overflow.
+    let year_token = parts.next()?;
+    if year_token.len() != 4 || !year_token.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: i64 = year_token.parse().ok()?;
     let secs_of_day = parse_hms_secs(parts.next()?)?;
     if parts.next()? != "GMT" || parts.next().is_some() {
         return None;

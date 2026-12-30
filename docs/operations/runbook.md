@@ -937,23 +937,11 @@ than scanning plain-text lines. When diagnosing a specific endpoint, add
 the request path to the filter (e.g. `/api/v1/tokens`).
 
 **Unmapped `product_type` — from one log line to the affected rows:**
-filter the Logs viewer for the prefix `unmapped product_type`, not for a
-whole message, because **two** different warnings carry that prefix —
-`unmapped product_type; falling back to default (retail)`
-(`modules/inventory/src/models.rs`, the `ProductType::parse_stored_or_default`
-helper, whose doc comment in that file is the only place this fallback is
-specified) and `unmapped product_type on sale line; stock was deducted
-anyway because the type could not be mapped`
-(`modules/inventory/src/handlers.rs`, `operation` =
-`InventoryStockHandler::handle_line`). Search the prefix, so that finding
-nothing for one never reads as health for the other — and know which half the
-lane you are reading can even produce: `kasirmu-cloud` links `kasirmu-api` and
-`kasirmu-core` only (`apps/cloud-server/Cargo.toml:19-20`), so container logs can
-carry the fallback line (its `operation` there is
-`pg_row_to_product_with_details`, `crates/kasirmu-api/src/pg/products.rs:134-137`) but **never**
-the sale-line one, which lives in `modules/inventory` — its absence from a
-hosted log is architecture, not health. On a device both can fire and neither
-is recorded anywhere (see the scope note above). Each line carries
+filter the Logs viewer for the prefix `unmapped product_type`. One warning
+carries it — `unmapped product_type; falling back to default (retail)`
+(`foundation/src/inventory.rs`, `parse_stored_or_default`). The former
+sale-line warning from the removed inventory stock handler no longer exists;
+its absence is not a health signal either way. Each line carries
 `sku`, `stored` in `Debug` form — so a NULL (`None`), an empty string
 (`Some("")`) and an uppercase miss (`Some("RETAIL")`) stay three
 distinguishable causes — and `operation`, which names the reader that hit
@@ -1259,7 +1247,7 @@ after anything in this section — it is the only evidence either way.
 
 `smtp_config` is in step 1's list and is **not** written by any of those setters, so
 here is the chain instead of a sentence of prose to trust:
-`setSettingScoped` (`ui/src/features/settings/EmailReportSettings.tsx:207`) → `run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:148` (tablet `run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `merged_smtp_password_json` (`crates/kasirmu-core/src/export.rs:327`, delegating to `merged_smtp_password_json` in `crates/kasirmu-export/src/email_report.rs:393`) → `encrypt_smtp_at_rest` called at `crates/kasirmu-export/src/email_report.rs:275`. Note what that chain does and does not seal: it replaces the `password` **field of a JSON blob**, and only when a password was supplied (the guard at `crates/kasirmu-export/src/email_report.rs:272`) — a value the keep-on-blank merge merely carried over is never re-encrypted, which is the second limit above stated exactly. The merge also drops a stored optional field whose JSON type is not a non-empty string (`carriable_value`, `crates/kasirmu-export/src/email_report.rs:264`): carrying an ill-typed value forward would persist a blob that no longer deserializes, while a valid secret in the same blob is still preserved. And name the shape honestly, because the family names invite the wrong reading: the credential-sealed-inside-its-own-settings-value pattern this section recommends is live through the **portable** family (`encrypt_smtp_at_rest`, `crates/kasirmu-crypto/src/lib.rs:1109`), while the machine-bound sibling it resembles, `encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:1075`), has no caller left in the
+`setSettingScoped` (`ui/src/features/settings/EmailReportSettings.tsx:207`) → `run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:156` (tablet `run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `merged_smtp_password_json` (`crates/kasirmu-core/src/export.rs:327`, delegating to `merged_smtp_password_json` in `crates/kasirmu-export/src/email_report.rs:393`) → `encrypt_smtp_at_rest` called at `crates/kasirmu-export/src/email_report.rs:275`. Note what that chain does and does not seal: it replaces the `password` **field of a JSON blob**, and only when a password was supplied (the guard at `crates/kasirmu-export/src/email_report.rs:272`) — a value the keep-on-blank merge merely carried over is never re-encrypted, which is the second limit above stated exactly. The merge also drops a stored optional field whose JSON type is not a non-empty string (`carriable_value`, `crates/kasirmu-export/src/email_report.rs:323`): carrying an ill-typed value forward would persist a blob that no longer deserializes, while a valid secret in the same blob is still preserved. And name the shape honestly, because the family names invite the wrong reading: the credential-sealed-inside-its-own-settings-value pattern this section recommends is live through the **portable** family (`encrypt_smtp_at_rest`, `crates/kasirmu-crypto/src/lib.rs:1109`), while the machine-bound sibling it resembles, `encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:1075`), has no caller left in the
 tree at all. A reader who looks for that function as the exemplar lane will not find
 one; what they can follow is the seam above, and that seam is a recommendation about
 an envelope shape, not a conversion any of the four surfaces above performs.
@@ -1459,7 +1447,7 @@ what actually shipped.
 
 The desktop and tablet stores are one SQLite file each, and **every app start runs the
 migration runner before anything else** — `migrations::run` runs inside the
-database-open helper `AppState::new` calls, before a UI exists (desktop
+database-open helpers `AppState::new` calls (`open_prepared_db` on desktop, `open_store_db` on tablet), before a UI exists (desktop
 `apps/desktop-tauri/src/state.rs:655`, tablet `apps/mobile-tauri/src/state.rs:502`). "Upgrading" this product therefore means "opening the
 database with a newer build", and the runner is the only component that touches live data
 before the app can refuse anything.
@@ -1543,7 +1531,7 @@ first one.
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
-   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `state.rs:1067-1073`), so an old
+   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `prepare_db_path`, `state.rs:1225-1232`), so an old
    install's data follows the identifier change by copy. A non-absolute app-data resolution is refused outright; the database is never opened relative to the launch working directory. The same refusal applies to the media cache root: product-image/avatar doors refuse instead of reading, writing, or evicting under a launch-CWD-relative directory.
 
 An unregistered terminal's hardware profile is keyed by the literal `unknown` identity. A bound terminal id that is blank, control-carrying, or path-shaped registers no hardware profile at startup (warning logged, id not logged) rather than falling back to the unregistered profile — check the terminal registration row if a printer does not register. If the tablet refuses to boot citing a non-absolute database/app-data directory, do not work around it by launching from another directory: the refusal prevents plugins, store databases, caches, and profiles from being read or written relative to the launch directory. Fix the app-data resolution and restart. Session TTL (`session.ttl_seconds`, both shells) is always bounded: a missing, unparseable, or non-positive value defaults to 86,400 seconds (24 hours) — no value, including 0, disables session expiry — and a value above 366 days is clamped to 366 days. Product-image download runs only with an absolute cache directory, a canonical http(s) sync base URL, and a usable API key; the client follows no redirects and honours no environment proxy, so the sync bearer token cannot be re-aimed after validation. At desktop startup a blank or control-carrying `COMPUTERNAME` does not shadow `HOSTNAME`, and padded values are trimmed before the terminal lookup. The interval daemons wired in each shell's `setup_daemons::configure` skip missed ticks instead of bursting on wake: after sleep or Android doze, one due sweep runs promptly and the cadence resumes at the next boundary, so a long sleep never replays hundreds of redundant sweeps against the database. Startup timing is per daemon — trash purge and audit-chain verification (hourly, both shells) sweep immediately at boot; session cleanup and memo expiry (5 minutes), audit retention (15 minutes), and desktop-only KDS health (1 minute) and topology revision retention (5 minutes) first run after one full period. Daemons delegated to other crates (sync, image push, email reports, ledger prune) keep their own scheduling and are not covered by this rule. On the tablet, a LAN event burst that outruns the client drops the oldest queued events (logged as `tablet LAN client lagged; dropped events, session continues` with the skipped count) and the session continues on the same client — lag is not a disconnect, no second client is started, and dropped events are not replayed; only a closed client channel enters the reconnect ladder.
@@ -1792,9 +1780,7 @@ caller logs, and the app starts on the existing database either way.
 > when that directory cannot be prepared. `apps/cloud-server` stays on
 > `try_init_json()` (stdout) because the container already collects it.
 
-A `Refused` reason always carries the verdict name and the validator's own sentence
-(`apps/desktop-tauri/src/recovery.rs:130-138`), e.g.
-`candidate '<path>' is Corrupt: '<path>' failed integrity_check: ...`.
+A `Refused` reason names the failing check. Only a candidate that no longer validates carries the verdict name and the validator's own sentence (`apps/desktop-tauri/src/recovery.rs:152-161`), e.g. `candidate '<path>' is Corrupt: '<path>' failed integrity_check: ...`; a lock, request-parse, hash-pin, or promotion failure reports that error directly, with no verdict.
 
 ### 11.4 The verdict enum — never a bare bool
 
@@ -1877,8 +1863,8 @@ invariant (the `//!` module header at `platform/core/src/database/recovery.rs:22
    ```bash
    cat "$DB.restore-request.json"
    ```
-2. **Read the reason** from the boot output (§11.3). It names the verdict and the validator's
-   sentence.
+2. **Read the reason** from the boot output (§11.3). It names the failing check; only a
+   validation failure carries a verdict and the validator's sentence.
 3. **Fix the cause, or decide not to restore.** The common cases:
    - `Corrupt` — the candidate is unusable. Choose another generation.
      `list_restore_candidates` lists every generation that exists **including** the unusable
@@ -1892,6 +1878,7 @@ invariant (the `//!` module header at `platform/core/src/database/recovery.rs:22
      input (`read_request` at `apps/desktop-tauri/src/recovery.rs:178-209`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:183`).
    - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
      advisory lock taken (permissions, read-only volume). The request was not attempted.
+   - "candidate and destination are the same file …" — the request names the live database itself as its own candidate. It passes validation (it is a valid database), so the promotion step refuses it rather than snapshotting the live database, deleting its WAL sidecars, and renaming a copy of itself over itself. The request stays in place and is not archived as done; delete it or re-prepare against a real backup generation.
 4. **Abandon the request** if you are not going to retry — delete it. Nothing has happened yet,
    and deleting it is the only way to stop the next boot re-attempting the same candidate:
    ```bash

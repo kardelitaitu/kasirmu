@@ -115,36 +115,50 @@ for _byte in range(256):
 HIGH = {ch: b for ch, b in CP1252_BYTE.items() if b >= 0x80}
 
 #: Files that are legitimately not UTF-8 text, so the gate is blind to them. An entry
-#: whose file starts decoding as UTF-8 fails as STALE-OPAQUE. Measured 2026-12-10: the
-#: whole working set holds exactly one such file.
+#: whose file starts decoding as UTF-8 fails as STALE-OPAQUE. The set below
+#: is the whole allowance: thirteen deliberate binary fuzz seeds plus the
+#: Illustrator source document.
 OPAQUE = {
     "tools/fuzz/corpus/cart_deser/invalid-utf8-sku": (
-        "fuzz corpus seed: deliberate invalid UTF-8 in a cart SKU for the "
-        "cart_deser oracle"
+        "fuzz corpus seed: deliberate invalid-UTF-8 input in a cart SKU for the "
+        "cart deserializer (cart_deser oracle)"
     ),
     "tools/fuzz/corpus/cart_deser/valid-invalid-utf8-unknown-field": (
-        "fuzz corpus seed: deliberate invalid UTF-8 in an unknown cart "
-        "field for the cart_deser oracle"
+        "fuzz corpus seed: deliberate invalid-UTF-8 input in an unknown cart "
+        "field for the cart deserializer (cart_deser oracle)"
+    ),
+    "tools/fuzz/corpus/kasirpkg_import/unknown-arm-invalid-utf8": (
+        "fuzz corpus seed: deliberate invalid-UTF-8 input in an unknown "
+        "kasirpkg arm for the import oracle (kasirpkg_import)"
     ),
     "tools/fuzz/corpus/kasirpkg_parse/zip-magic-junk": (
         "fuzz corpus seed: deliberate binary junk for the kasirpkg parser"
     ),
     "tools/fuzz/corpus/lua_sandbox/load-invalid-utf8-comment": (
-        "fuzz corpus seed: deliberate invalid UTF-8 in a Lua comment for the "
-        "lua_sandbox load oracle"
+        "fuzz corpus seed: deliberate invalid-UTF-8 input in a Lua comment for "
+        "the lua sandbox loader (lua_sandbox load oracle)"
     ),
     "tools/fuzz/corpus/money_parse/short-15": (
         "fuzz corpus seed: deliberate binary input for the money parser"
     ),
+    "tools/fuzz/corpus/percentage_parse/money-exact-max": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
     "tools/fuzz/corpus/percentage_parse/money-max": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
+    "tools/fuzz/corpus/percentage_parse/money-neg-199": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
+    "tools/fuzz/corpus/percentage_parse/money-neg-one": (
         "fuzz corpus seed: deliberate binary input for the percentage parser"
     ),
     "tools/fuzz/corpus/percentage_parse/pct-255": (
         "fuzz corpus seed: deliberate binary input for the percentage parser"
     ),
     "tools/fuzz/corpus/sku_parse/invalid-utf8": (
-        "fuzz corpus seed: deliberate invalid UTF-8 boundary input for the "
-        "SKU parser"
+        "fuzz corpus seed: deliberate invalid-UTF-8 boundary input for the "
+        "SKU parser (sku_parse oracle)"
     ),
     "tools/fuzz/corpus/sync_conflict/stock-float-drift": (
         "fuzz corpus seed: deliberate binary input for the sync conflict parser"
@@ -249,7 +263,7 @@ def collect_files(root):
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "--cached", "--others",
              "--exclude-standard", "-z"],
-            capture_output=True)
+            capture_output=True, check=False)
         if proc.returncode != 0:
             return None
         names = [n for n in proc.stdout.decode("utf-8", "surrogateescape").split(chr(0)) if n]
@@ -437,6 +451,21 @@ def main(argv=None, root=None, min_files=None):
               + str(floor) + "; a scan this small cannot be a verdict (GI-7)")
         return 2
 
+    outcome = scan_files(base, files)
+    if outcome is None:
+        return 2
+    findings, suppressed, scanned, opaque_count, binary_count = outcome
+    return report(findings, suppressed, scanned, opaque_count, binary_count, args.strict)
+
+
+def scan_files(base, files):
+    """Scan every file, aggregating findings and the census counts.
+
+    Returns (findings, suppressed, scanned, opaque, binary), or None
+    when a file cannot be read: an unreadable file is a refusal
+    (printed here, exit 2 in main), never a silent skip that would
+    let the scan claim a verdict over a tree it did not read.
+    """
     findings, suppressed = [], []
     scanned = opaque_count = binary_count = 0
     for path in files:
@@ -445,7 +474,7 @@ def main(argv=None, root=None, min_files=None):
             file_findings, file_suppressed, status = scan_file(path, rel, OPAQUE)
         except OSError as exc:
             print("REFUSED: " + rel + ": " + str(exc))
-            return 2
+            return None
         if status == "binary":
             binary_count += 1
             continue
@@ -457,8 +486,7 @@ def main(argv=None, root=None, min_files=None):
             findings.append((kind + " " + rel, lineno, col, detail))
         for lineno, col, segment, decoded in file_suppressed:
             suppressed.append((rel, lineno, col, segment, decoded))
-
-    return report(findings, suppressed, scanned, opaque_count, binary_count, args.strict)
+    return findings, suppressed, scanned, opaque_count, binary_count
 
 
 if __name__ == "__main__":

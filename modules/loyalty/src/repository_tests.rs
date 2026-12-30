@@ -353,9 +353,23 @@ fn account_projection_maps_every_column_to_its_own_field() {
 #[test]
 fn gift_card_projection_maps_every_column_to_its_own_field() {
     let conn = fresh();
+    // A real creator row: with created_by seeded NULL, a projection that
+    // hardcoded None survived mutation, silently dropping who issued the
+    // card (the audit trail for a bearer balance).
+    conn.execute(
+        "INSERT INTO roles (id, name) VALUES ('role-proj', 'Projection')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id)
+         VALUES ('user-proj', 'proj', 'not-used', 'Projection User', 'role-proj')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, created_by, updated_at)
-         VALUES ('gc-proj', 'GC-PROJ', 9000, 4000, 'IDR', 'frozen', 'Projection Holder', '2025-03-03', '2027-04-04', NULL, '2026-05-05T00:00:00Z')",
+         VALUES ('gc-proj', 'GC-PROJ', 9000, 4000, 'IDR', 'frozen', 'Projection Holder', '2025-03-03', '2027-04-04', 'user-proj', '2026-05-05T00:00:00Z')",
         [],
     )
     .unwrap();
@@ -370,7 +384,7 @@ fn gift_card_projection_maps_every_column_to_its_own_field() {
     assert_eq!(card.issued_to, "Projection Holder");
     assert_eq!(card.issue_date, "2025-03-03");
     assert_eq!(card.expiry_date.as_deref(), Some("2027-04-04"));
-    assert_eq!(card.created_by, None);
+    assert_eq!(card.created_by.as_deref(), Some("user-proj"));
     assert_eq!(card.updated_at, "2026-05-05T00:00:00Z");
 }
 

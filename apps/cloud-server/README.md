@@ -50,6 +50,8 @@ a `CloudServerConfig`.
 
 ## Invariants
 
+- **Outbound webhook fan-out is per-endpoint independent.** One failed enqueue does not starve later endpoints; failures aggregate into one error after the loop. A blank stored URL, signing secret, or event is refused at delivery planning — never signed with an empty key. The OpenAPI document stamps ADR-87 auth extensions on cloud-only operations too, and spec generation panics naming any unclassified cloud route.
+- **QRIS charge amount refusals are 400, gateway failures are 502.** `POST /api/payment/midtrans/qris` with `amount_minor` outside `1..=1_000_000_000_000` (`MAX_MINOR_UNITS`, inclusive) is refused locally as `InvalidAmount` before any gateway call and answers `400` — permanent on retry, like the sibling body validations. Every other processor error answers `502`. The 400 body is plain text, not a structured error code; classify on the status.
 - **Validation is eager.** An invalid port or a missing production variable fails
   at startup with a clear message, not with a panic later.
 - **TLS is required for PostgreSQL when `OZ_PRODUCTION=1`.** A `database_url`

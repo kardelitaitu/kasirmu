@@ -138,3 +138,16 @@ fn generated_ids_are_stable_within_the_process() {
         generate_machine_id()
     );
 }
+
+/// systemd writes the literal string `uninitialized` into
+/// /etc/machine-id on first boot (machine-id(5), "First Boot
+/// Semantics"), and an image that ships that file without systemd
+/// committing a real ID keeps it. Accepting it as an anchor would
+/// give every such machine the same machine ID and hardware
+/// fingerprint, so it must refuse like the other placeholders and
+/// fall through to the next source.
+#[test]
+fn machine_id_file_uninitialized_placeholder_refuses() {
+    assert_eq!(parse_machine_id_file("uninitialized\n"), None);
+    assert_eq!(parse_machine_id_file("uninitialized"), None);
+}

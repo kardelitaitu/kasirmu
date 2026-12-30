@@ -188,3 +188,34 @@ fn missing_dependency_fields() {
         panic!("expected MissingDependency");
     }
 }
+
+/// The boot error must name the dependent module first and the missing
+/// dependency second; swapping them sends the operator to fix the wrong
+/// module. (Mutation survivor: `{module}`/`{dep}` swapped in the format
+/// string — the earlier display test only checked both names appear.)
+#[test]
+fn missing_dependency_display_names_module_then_dep() {
+    let err = KernelError::MissingDependency {
+        module: "sales",
+        dep: "inventory",
+    };
+    assert_eq!(
+        err.to_string(),
+        "module 'sales' depends on 'inventory', but 'inventory' is not registered"
+    );
+}
+
+/// Same swap hazard on the capability boot error: module first, missing
+/// capability second. (Mutation survivor: `{module}`/`{missing}` swapped;
+/// no display test pinned this variant at all.)
+#[test]
+fn missing_capability_display_names_module_then_capability() {
+    let err = KernelError::MissingCapability {
+        module: "sales",
+        missing: "read:inventory".into(),
+    };
+    assert_eq!(
+        err.to_string(),
+        "module 'sales' is missing required capability: read:inventory"
+    );
+}

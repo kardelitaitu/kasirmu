@@ -116,6 +116,8 @@ curl http://localhost:3099/api/v1/products \
 
 ## OpenAPI document (`spec/`)
 
+Every operation — shared, local, and the merged cloud-only paths — carries the ADR-87 auth extensions (`x-auth-class`, `x-required-permissions`, `x-admin-key`, `x-legacy-full-access`); cloud-only classes are `tenant-bearer`, `provider-signature`, `admin-key`, and `public`, and an unclassified cloud operation panics spec generation by name.
+
 This crate owns the machine-readable contract: `spec::base_spec()` builds the OpenAPI 3.1 document for every route above (all operations tagged `x-oz-scope: "both"`), and `spec::local_spec(port)` adds the loopback server info the desktop app serves at `GET /api/openapi.json`. `apps/cloud-server/src/openapi.rs` merges its cloud-only paths (`x-oz-scope: "cloud"`: sync, webhooks, docs UI, host health/metrics) on top. Drift is policed by the cloud-server guard tests in both directions, including `$ref` resolution across the split.
 
 > last audited 09-12-26 by docs-auditor

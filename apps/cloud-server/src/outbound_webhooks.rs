@@ -529,12 +529,14 @@ pub struct AcceptedItem<'a> {
 /// Enqueue one `webhook` outbox entry per (item, matching endpoint)
 /// pair, dispatching on the active data backend.
 ///
-/// Atomicity note (v1): this runs in its own transaction immediately
-/// AFTER the push batch committed — a crash in the window between loses
-/// the fan-out for that batch (the items themselves are durable and
-/// visible via pull). Same-transaction enqueue would require threading
-/// the endpoint lookup into `push_batch`'s fast/fallback paths; not
-/// worth the coupling until delivery proves loss-sensitive.
+/// Atomicity note (v1): this runs immediately AFTER the push batch
+/// committed — a crash in the window between loses the fan-out for
+/// that batch (the items themselves are durable and visible via
+/// pull). Same-transaction enqueue would require threading the
+/// endpoint lookup into the push fast/fallback paths; not worth
+/// the coupling until delivery proves loss-sensitive. Within the
+/// fan-out each (item, endpoint) enqueue is independent: one
+/// failure does not starve the rest (see `fanout_inner`).
 ///
 /// Returns the number of outbox entries enqueued.
 pub async fn fanout(
@@ -590,6 +592,14 @@ where
     Fut: std::future::Future<Output = Result<(), String>>,
 {
     let mut count = 0usize;
+    // Every (item, endpoint) pair is attempted even when an earlier
+    // enqueue fails: the push is already committed and a re-push is
+    // rejected as duplicate, so nothing re-runs fan-out for this batch
+    // — aborting on the first error would silently starve every later
+    // endpoint of its event. Failures are aggregated and returned
+    // after the loop so the loss stays loud.
+    let mut failures = 0usize;
+    let mut first_error: Option<String> = None;
     for item in items {
         if !is_event_action(item.action) {
             continue;
@@ -614,9 +624,21 @@ where
                 "data": data,
             })
             .to_string();
-            enqueue(payload).await?;
-            count += 1;
+            match enqueue(payload).await {
+                Ok(()) => count += 1,
+                Err(e) => {
+                    failures += 1;
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                }
+            }
         }
+    }
+    if let Some(e) = first_error {
+        return Err(format!(
+            "webhook fanout: {failures} enqueue(s) failed ({count} enqueued): {e}"
+        ));
     }
     Ok(count)
 }
@@ -667,14 +689,20 @@ struct DeliveryPlan {
 fn plan_delivery(payload: &str) -> Result<DeliveryPlan, String> {
     let parsed: serde_json::Value =
         serde_json::from_str(payload).map_err(|e| format!("webhook payload parse: {e}"))?;
+    // Blank is missing for the identity/signing fields: a blank
+    // secret would sign with an empty HMAC key anyone can forge, and
+    // a blank url/event is producer corruption, not a delivery.
     let url = parsed["url"]
         .as_str()
+        .filter(|v| !v.trim().is_empty())
         .ok_or("webhook payload missing url")?;
     let secret = parsed["secret"]
         .as_str()
+        .filter(|v| !v.trim().is_empty())
         .ok_or("webhook payload missing secret")?;
     let event = parsed["event"]
         .as_str()
+        .filter(|v| !v.trim().is_empty())
         .ok_or("webhook payload missing event")?;
     // The producer (fanout_inner) always embeds these fields, so a
     // payload without them is corrupt. Refuse by name, like url/secret/

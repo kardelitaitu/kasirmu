@@ -133,7 +133,12 @@ func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadS
 	// late/auto resume (paused_until already past) gets the PLANNED pause
 	// length, not the extra time the record sat unresumed afterwards.
 	extension = time.Duration(0)
-	if !pausedAt.IsZero() {
+	// No credit when the pause began at/after expiry (rows paused
+	// before pauseSubscription refused that state): none of the
+	// elapsed pause was paid time, so crediting it would resurrect
+	// an unpaid term. A pause begun before expiry keeps the full
+	// elapsed credit even when resume lands after expires_at.
+	if !pausedAt.IsZero() && pausedAt.Before(oldExpiresAt) {
 		end := now
 		if !pausedUntil.IsZero() && pausedUntil.Before(now) {
 			end = pausedUntil

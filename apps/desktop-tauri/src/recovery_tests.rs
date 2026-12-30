@@ -660,3 +660,40 @@ fn restores_a_candidate_whose_store_name_has_surrounding_whitespace() {
         "the promoted database keeps its store name exactly as stored"
     );
 }
+
+/// A request naming the live database itself as the candidate passes the
+/// hash pin and validation (it IS a valid database), so only
+/// `restore_from`'s same-file refusal stops the boot path from
+/// snapshotting the live database, deleting its WAL sidecars and renaming
+/// a copy of itself over itself. That refusal must surface as `Refused`
+/// with the request left in place — never archived as consumed, which
+/// would report a restore that never happened and destroy the operator's
+/// record of why.
+#[test]
+fn refuses_a_request_naming_the_live_database_as_its_own_candidate() {
+    let dir = scratch("self_restore");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    write_request(&db, &db);
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("same file"),
+            "the refusal must name the same-file candidate, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some("Live Store"),
+        "the live database is untouched"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "a refused request stays for the operator to read, never archived"
+    );
+    assert!(
+        !with_suffix(&request_path_for(&db), ".done").exists(),
+        "nothing was consumed, so nothing may be archived as done"
+    );
+}

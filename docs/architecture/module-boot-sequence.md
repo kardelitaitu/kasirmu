@@ -36,15 +36,15 @@ and to the tickets in `docs/records/superseded/phase2-implementation-tickets.md`
 ## 1. The sequence at a glance
 
 ```
-init_module_system(kernel, db_path)          platform/startup/src/lib.rs:109
+init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │
-  ├─ register 14 modules                     platform/startup/src/lib.rs:124-145
+  ├─ register 15 modules                     platform/startup/src/lib.rs:151-173
   │    Kernel::register                      platform/kernel/src/kernel/lifecycle.rs:69
   │
-  ├─ declare the wiring owner's capabilities platform/startup/src/lib.rs:162
+  ├─ declare the wiring owner's capabilities platform/startup/src/lib.rs:183
   │    Kernel::declare_capabilities          platform/kernel/src/kernel/lifecycle.rs:127
   │
-  ├─ load_all                               platform/startup/src/lib.rs:165
+  ├─ load_all                               platform/startup/src/lib.rs:185
   │    │  Kernel::load_all                   platform/kernel/src/kernel/lifecycle.rs:268
   │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:534
   │    ├─ verify_capabilities (FAIL FAST)    platform/kernel/src/kernel/lifecycle.rs:279
@@ -53,19 +53,19 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:109
   │    │    on_context(KernelContext)        platform/kernel/src/kernel/lifecycle.rs:319
   │    └─ finish
   │
-  ├─ start_all                              platform/startup/src/lib.rs:166
+  ├─ start_all                              platform/startup/src/lib.rs:186
   │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:337
   │    per module, in order: on_start
   │
-  ├─ subscribe_gated (11 sites)             platform/kernel/src/kernel/lifecycle.rs:760
+  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:760
   │    KernelError::MissingCapability on an ungranted topic
   │
-  └─ init_pending_sale_reaper               platform/startup/src/lib.rs:554
+  └─ init_pending_sale_reaper               platform/startup/src/lib.rs:372
 ```
 
 ## 2. Registration
 
-`init_module_system` (`platform/startup/src/lib.rs:110`) registers the 14 vertical
+`init_module_system` (`platform/startup/src/lib.rs:110`) registers the 15 vertical
 modules with `Kernel::register` (`platform/kernel/src/kernel/lifecycle.rs:69`) in a
 fixed order (`platform/startup/src/lib.rs:151-173`). Registration is deterministic
 by construction: the calls are literal, in source order, and the kernel rejects a

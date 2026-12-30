@@ -1174,9 +1174,8 @@ class QrisNotificationParserTest {
         // arriving and could auto-confirm a pending sale. A
         // refusal-only joined reading removes exotic whitespace
         // outright; the payment keyword is not read from it, so
-        // acceptance never widens. The Rust twin still spaces
-        // exotic whitespace in both readings -- this side is
-        // deliberately stricter until the twin ports the reading.
+        // acceptance never widens. The Rust twin carries the same
+        // reading (exotic_joined_variant).
         for (text in listOf(
             // Split non-settled / negated / promo words.
             "Pembayaran QRIS Rp 50.000 ga\u00A0gal",
@@ -1217,6 +1216,66 @@ class QrisNotificationParserTest {
                 "tidak\u00A0ada\u00A0biaya admin",
             postTime = 1726400000000L
         ))
+    }
+
+    @Test
+    fun unicodeWhitespaceBetweenCurrencyTokenAndFigureParses() {
+        // Bank notifications separate the currency token from the
+        // figure with NBSP and friends (the typographic spelling),
+        // but the amount regexes spelled the gap with the ASCII-only
+        // Java \s, so "Rp" + NBSP + "50.000" matched no candidate
+        // at all: a settled payment read as no amount and fell back
+        // to manual confirmation, while the Rust twin (whose \s is
+        // Unicode whitespace) parsed it. The gap is now the same
+        // Unicode whitespace set in prefix, signed, and suffix form.
+        for ((text, amount) in listOf(
+            "QRIS masuk Rp\u00A050.000 dari BUDI" to 50000L,
+            "QRIS masuk Rp\u202F50.000 dari BUDI" to 50000L,
+            "QRIS masuk Rp\u200350.000 dari BUDI" to 50000L,
+            "QRIS masuk Rp\u008550.000 dari BUDI" to 50000L,
+            "QRIS masuk IDR\u00A050.000 dari BUDI" to 50000L,
+            "QRIS masuk 50.000\u00A0Rp dari BUDI" to 50000L,
+            "QRIS masuk 50.000\u2003IDR dari BUDI" to 50000L
+        )) {
+            assertEquals(text, amount,
+                QrisNotificationParser.extractAmount(text))
+            val parsed = QrisNotificationParser.parse(
+                packageName = "com.bca",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, parsed)
+            assertEquals(text, amount, parsed!!.amountMinor)
+        }
+        // Widening the gap does not widen acceptance past the
+        // guards: a Unicode-separated signed figure still poisons,
+        // and grouped/abbreviated figures still refuse rather than
+        // truncating. A format character in the gap stays refused,
+        // as in the Rust twin.
+        for (text in listOf(
+            "QRIS masuk Rp\u00A0-50.000 berhasil",
+            "QRIS masuk Rp -\u00A050.000 berhasil",
+            "QRIS masuk -Rp\u00A050.000 berhasil",
+            "QRIS masuk -50.000\u00A0Rp berhasil",
+            "QRIS masuk Rp\u00A0-50.000, Rp 50.000 berhasil",
+            "Pembayaran QRIS Rp\u00A050 000 berhasil diterima",
+            "Pembayaran QRIS Rp\u00A050rb berhasil diterima",
+            "Pembayaran QRIS Rp\u00A050-000 berhasil diterima",
+            "QRIS masuk Rp\u200B50.000 dari BUDI"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A labelled balance in the same spelling beside a real
+        // payment stays set aside.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp\u00A01.000.000. QRIS masuk Rp 50.000"))
     }
 
     @Test

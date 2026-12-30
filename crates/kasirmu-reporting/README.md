@@ -13,7 +13,11 @@ Implemented — three report engines live in `src/`:
 - `menu_engineering.rs` — menu engineering analysis; refund-day netting can make a row negative, and only an all-zero (volume/revenue/margin) row is dropped, so negative rows still feed the medians
 - `margin.rs` — margin computation
 - `eod.rs` — end-of-day sheet types and builder (moved from the bridge
-  history module 2026-12-28; the bridge re-exports and delegates)
+  history module 2026-12-28; the bridge re-exports and delegates); the
+  headline currency is the largest slice carrying money — a zero-total
+  sale slice (fully discounted/free) does not headline over receivable
+  collections in another currency, a negative-total slice does, and with
+  no collections the largest slice headlines as before
 - `history.rs` — sales-history list/detail DTOs and sale mapping (same move)
 
 `ReportingError` is defined in `error.rs`.

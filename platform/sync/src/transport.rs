@@ -70,7 +70,7 @@ pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 /// the two coincide today (both 1), and that coincidence is what made the fallback
 /// look correct. Raising the constant would otherwise relabel every legacy payload as
 /// the new version and import it through code paths whose new fields default silently
-/// — the exact failure the newer-peer refusal (`lib.rs:539`) exists to prevent.
+/// — the exact failure the newer-peer refusal (`lib.rs:632`) exists to prevent.
 pub const LEGACY_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
 /// Legacy servers omit the version field — treat them as schema v1.
