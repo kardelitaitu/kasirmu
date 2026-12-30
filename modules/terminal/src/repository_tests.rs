@@ -144,6 +144,7 @@ fn get_terminal_blank_stored_secret_reads_as_absent() {
         ("t-empty", ""),
         ("t-spaces", "   "),
         ("t-tabs", "\t\n"),
+        ("t-nbsp", "\u{a0}\u{a0}"),
         ("t-padded", " s3cret "),
         ("t-single", "x"),
     ] {
@@ -155,7 +156,7 @@ fn get_terminal_blank_stored_secret_reads_as_absent() {
     }
     let repo = TerminalRepository::new(&conn);
 
-    for id in ["t-empty", "t-spaces", "t-tabs"] {
+    for id in ["t-empty", "t-spaces", "t-tabs", "t-nbsp"] {
         assert_eq!(
             repo.get_terminal(id).unwrap().unwrap().terminal_secret,
             None,
@@ -263,6 +264,20 @@ fn get_terminal_refuses_stored_non_boolean_is_active() {
             "{id}: expected Validation on is_active, got {err:?}"
         );
     }
+    // A non-integer stored form is the same tampered material in a
+    // different spelling: it must refuse outright, never be cast to a
+    // boolean (`CAST('true' AS INTEGER)` reads inactive and would
+    // present the secret for a terminal no writer produced).
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES ('t-text', 'POS', 'dev-t-text', 'shared-secret', 'true')",
+        [],
+    )
+    .unwrap();
+    let err = repo.get_terminal("t-text").unwrap_err();
+    assert!(
+        matches!(err, TerminalError::Namespace(_)) && format!("{err}").contains("is_active"),
+        "text is_active must refuse naming the column, got {err:?}"
+    );
     conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
         .unwrap();
 }
@@ -333,7 +348,10 @@ fn get_terminal_surfaces_database_failure() {
 /// accept) must resolve nothing, while a stored id that itself
 /// carries a `%` still exact-matches only itself. The core twin
 /// (`Store::get_terminal`) matches with `=` under the column's
-/// BINARY collation; this door must not be looser.
+/// BINARY collation; this door must not be looser. The id is a bound
+/// parameter, never interpolated into the statement: a quote-bearing
+/// spelling that would widen an interpolated `WHERE` clause to every
+/// row resolves nothing either.
 #[test]
 fn get_terminal_matches_id_exactly_never_as_pattern() {
     let conn = fresh();
@@ -350,7 +368,16 @@ fn get_terminal_matches_id_exactly_never_as_pattern() {
     }
     let repo = TerminalRepository::new(&conn);
 
-    for pattern in ["%", "_", "t_1", "t%", "T-1", "A"] {
+    for pattern in [
+        "%",
+        "_",
+        "t_1",
+        "t%",
+        "T-1",
+        "A",
+        "' OR '1'='1",
+        "t-1' OR '1'='1' --",
+    ] {
         assert!(
             repo.get_terminal(pattern).unwrap().is_none(),
             "pattern/case-variant id {pattern:?} must resolve no terminal"
@@ -517,10 +544,20 @@ fn embedded_manifest_declares_only_the_terminal_namespace() {
     use kasirmu_core::db::namespaced::Grants;
 
     let manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
-    assert_eq!(manifest["id"], "terminal");
+    // The whole declaration is pinned, not just the grant-bearing
+    // fields: permissions and dependencies are governance surface too,
+    // and a silent edit there must be a deliberate, reviewed change.
     assert_eq!(
-        manifest["capabilities"],
-        serde_json::json!(["read:terminal", "write:terminal"])
+        manifest,
+        serde_json::json!({
+            "id": "terminal",
+            "name": "Terminal",
+            "version": "1.0.0",
+            "description": "Terminal management module: POS device registration, heartbeat/ping tracking, device configuration.",
+            "dependencies": [],
+            "permissions": ["terminal:view", "terminal:edit"],
+            "capabilities": ["read:terminal", "write:terminal"],
+        })
     );
     assert!(
         Grants::from_manifest_json(OWNER, MANIFEST)
