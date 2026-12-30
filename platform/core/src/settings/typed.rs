@@ -110,19 +110,51 @@ impl Settings {
     /// Prefers the new global `currency.default` key and falls back to the
     /// old `store.default_currency` key for databases that haven't been
     /// migrated yet.
+    ///
+    /// Canonicalised on read, mirroring the modules-currency repository
+    /// boundary: a row written before write-side canonicalisation (or by
+    /// another writer) can hold `" idr "`, and exact-match money
+    /// consumers would miss the store's own bucket. A stored value that
+    /// is not a three-letter code at all is returned verbatim:
+    /// substituting a fallback would silently re-denominate the store,
+    /// so the malformed value stays visible to caller validation.
     pub fn get_default_currency(conn: &Connection) -> Result<Option<String>, PlatformError> {
-        if let Some(val) = Self::get(conn, keys::DEFAULT_CURRENCY)? {
-            return Ok(Some(val));
-        }
-        Self::get(conn, keys::OLD_DEFAULT_CURRENCY)
+        let stored = match Self::get(conn, keys::DEFAULT_CURRENCY)? {
+            Some(val) => Some(val),
+            None => Self::get(conn, keys::OLD_DEFAULT_CURRENCY)?,
+        };
+        Ok(stored.map(|code| {
+            code.trim()
+                .parse::<foundation::Currency>()
+                .map(|parsed| parsed.to_string())
+                .unwrap_or(code)
+        }))
     }
 
     /// Set the default currency code.
     ///
     /// Writes to the new global `currency.default` key and cleans up the
     /// old `store.default_currency` key.
+    ///
+    /// Stored in canonical form (trimmed, uppercased) through the same
+    /// `foundation::Currency` parser the tracked-settings funnel
+    /// applies: producers that validate a trimmed parse or accept
+    /// lowercase otherwise split one currency into two exact-match
+    /// buckets. A malformed code is refused here, naming the field,
+    /// instead of surfacing at checkout far from the write; the
+    /// previous value (and the old key) are left untouched.
     pub fn set_default_currency(conn: &Connection, code: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::DEFAULT_CURRENCY, code)?;
+        let canonical = code
+            .trim()
+            .parse::<foundation::Currency>()
+            .map(|parsed| parsed.to_string())
+            .map_err(|_| PlatformError::Validation {
+                field: "code",
+                message: format!(
+                    "code must be a three-letter ISO-4217 currency code; got {code:?}"
+                ),
+            })?;
+        Self::set(conn, keys::DEFAULT_CURRENCY, &canonical)?;
         let _ = Self::remove(conn, keys::OLD_DEFAULT_CURRENCY);
         Ok(())
     }

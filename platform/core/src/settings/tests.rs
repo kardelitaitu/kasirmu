@@ -272,6 +272,75 @@ fn set_default_currency_cleans_up_old_key() {
     );
 }
 
+#[test]
+fn set_default_currency_canonicalizes_case_and_whitespace() {
+    // Twin of the modules-currency repository boundary: producers that
+    // validate a trimmed parse (provisioning) or accept lowercase hand
+    // this setter " idr ", and exact-match money consumers then miss
+    // the store's own bucket. The stored row itself must be canonical,
+    // not only the read.
+    let conn = fresh();
+    Settings::set_default_currency(&conn, " idr ").unwrap();
+    assert_eq!(
+        Settings::get(&conn, keys::DEFAULT_CURRENCY).unwrap(),
+        Some("IDR".into())
+    );
+    assert_eq!(
+        Settings::get_default_currency(&conn).unwrap(),
+        Some("IDR".into())
+    );
+}
+
+#[test]
+fn set_default_currency_refuses_malformed_code_and_keeps_previous() {
+    // A malformed stored default surfaces far from the write (checkout
+    // "invalid default currency code", product-create fallback).
+    // Refuse here, naming the field, previous value untouched.
+    let conn = fresh();
+    Settings::set_default_currency(&conn, "IDR").unwrap();
+    for bad in ["", "  ", "ID", "IDRX", "ID1"] {
+        let err = Settings::set_default_currency(&conn, bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::error::PlatformError::Validation { field: "code", .. }
+            ),
+            "expected Validation naming code for {bad:?}, got {err:?}"
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::DEFAULT_CURRENCY).unwrap(),
+            Some("IDR".into()),
+            "refused write {bad:?} must not replace the previous default"
+        );
+    }
+}
+
+#[test]
+fn get_default_currency_canonicalizes_legacy_stored_value() {
+    // Rows written before canonicalisation (either key) can hold
+    // " idr "; readers get the canonical code without a migration.
+    // A value that is not a three-letter code at all stays verbatim:
+    // substituting a fallback would silently re-denominate the store,
+    // so the malformed value remains visible to caller validation.
+    let conn = fresh();
+    Settings::set(&conn, keys::DEFAULT_CURRENCY, " idr ").unwrap();
+    assert_eq!(
+        Settings::get_default_currency(&conn).unwrap(),
+        Some("IDR".into())
+    );
+    Settings::remove(&conn, keys::DEFAULT_CURRENCY).unwrap();
+    Settings::set(&conn, keys::OLD_DEFAULT_CURRENCY, " eur ").unwrap();
+    assert_eq!(
+        Settings::get_default_currency(&conn).unwrap(),
+        Some("EUR".into())
+    );
+    Settings::set(&conn, keys::DEFAULT_CURRENCY, "NOPE").unwrap();
+    assert_eq!(
+        Settings::get_default_currency(&conn).unwrap(),
+        Some("NOPE".into())
+    );
+}
+
 // ── Receipt settings ─────────────────────────────────────────
 
 #[test]
