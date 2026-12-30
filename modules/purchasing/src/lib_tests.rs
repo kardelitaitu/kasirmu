@@ -63,17 +63,155 @@ fn full_lifecycle_through_kernel() {
     assert!(kernel.is_registered("purchasing"));
 }
 
-#[test]
-fn loads_after_its_dependency() {
-    let mut kernel = kernel_with_deps();
+/// Dependency stand-in whose load/start hooks fail while the shared
+/// flags are set, so a test can observe whether purchasing's own hook
+/// had already run when its dependency failed.
+#[derive(Debug)]
+struct FailingDependency {
+    fail_load: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    fail_start: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Module for FailingDependency {
+    fn id(&self) -> ModuleId {
+        "inventory"
+    }
+
+    fn on_load(&mut self) -> ModuleResult {
+        if self.fail_load.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(anyhow::anyhow!("inventory load failed (injected)"));
+        }
+        Ok(())
+    }
+
+    fn on_start(&mut self) -> ModuleResult {
+        if self.fail_start.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(anyhow::anyhow!("inventory start failed (injected)"));
+        }
+        Ok(())
+    }
+}
+
+fn kernel_with_failing_dependency(
+    fail_load: bool,
+    fail_start: bool,
+) -> (
+    Kernel,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let fail_load = Arc::new(AtomicBool::new(fail_load));
+    let fail_start = Arc::new(AtomicBool::new(fail_start));
+    let mut kernel = Kernel::new();
+    // Register purchasing FIRST: registration order must not decide
+    // hook order, the declared dependency edge must.
     kernel
         .register(Box::new(PurchasingModule::new()))
         .expect("register purchasing");
+    kernel
+        .register(Box::new(FailingDependency {
+            fail_load: Arc::clone(&fail_load),
+            fail_start: Arc::clone(&fail_start),
+        }))
+        .expect("register inventory stand-in");
+    (kernel, fail_load, fail_start)
+}
+
+/// Ordering: the stub exists so the purchasing -> inventory edge is
+/// exercised before any receiving logic depends on it, so inventory's
+/// `on_load` must run before purchasing's. A failing dependency load
+/// therefore leaves purchasing untouched (still Registered, its hook
+/// never ran), and the retry after the dependency recovers loads both.
+#[test]
+fn loads_after_its_dependency() {
+    use platform_kernel::{KernelError, ModuleStatus};
+    use std::sync::atomic::Ordering;
+
+    let (mut kernel, fail_load, _fail_start) = kernel_with_failing_dependency(true, false);
+
+    let err = kernel.load_all().expect_err("dependency load failure");
+    assert!(
+        matches!(
+            err,
+            KernelError::LifecycleError {
+                module: "inventory",
+                operation: "load",
+                ..
+            }
+        ),
+        "expected inventory load LifecycleError, got {err:?}"
+    );
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Registered),
+        "purchasing must not load before its dependency"
+    );
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(ModuleStatus::Registered)
+    );
+
+    fail_load.store(false, Ordering::SeqCst);
+    kernel.load_all().expect("load retry after recovery");
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(ModuleStatus::Loaded)
+    );
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Loaded)
+    );
+}
+
+/// Ordering, start phase: inventory's `on_start` runs before
+/// purchasing's, so a dependency start failure leaves purchasing
+/// Loaded (not Started, its hook never ran) and a retry once the
+/// dependency recovers starts both — a partial start at the
+/// dependency must not wedge the dependent.
+#[test]
+fn starts_after_its_dependency_and_recovers() {
+    use platform_kernel::{KernelError, ModuleStatus};
+    use std::sync::atomic::Ordering;
+
+    let (mut kernel, _fail_load, fail_start) = kernel_with_failing_dependency(false, true);
     kernel.load_all().expect("load_all");
 
-    let ids = kernel.module_ids();
-    assert!(ids.contains(&"inventory"));
-    assert!(ids.contains(&"purchasing"));
+    let err = kernel.start_all().expect_err("dependency start failure");
+    assert!(
+        matches!(
+            err,
+            KernelError::LifecycleError {
+                module: "inventory",
+                operation: "start",
+                ..
+            }
+        ),
+        "expected inventory start LifecycleError, got {err:?}"
+    );
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Loaded),
+        "purchasing must not start before its dependency"
+    );
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(ModuleStatus::Loaded)
+    );
+
+    fail_start.store(false, Ordering::SeqCst);
+    kernel.start_all().expect("start retry after recovery");
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(ModuleStatus::Started)
+    );
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started)
+    );
+    kernel.stop_all().expect("stop_all");
 }
 
 #[test]
