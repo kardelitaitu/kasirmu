@@ -1011,7 +1011,7 @@ func paddleCaptureRevenue(app core.App, ev paddleEvent) {
 	}
 	tenant, err := app.FindFirstRecordByData("tenants", "email", email)
 	if err != nil {
-		log.Printf("paddle revenue: tenant not found for email=%s (transaction=%s): %v", email, txn.ID, err)
+		log.Printf("paddle revenue: tenant not found for email=%s (transaction=%s): %v", maskEmail(email), txn.ID, err)
 		return
 	}
 	// LSE-7: Paddle totals already arrive as USD cents (i64) — pass the
@@ -1341,7 +1341,7 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 	if receiptKey != "" {
 		// Non-fatal: a failed receipt must not fail provisioning.
 		if mailErr := sendReceiptEmail(email, receiptKey, tier, expiresAt); mailErr != nil {
-			log.Printf("paddle webhook: receipt email to %q failed (non-fatal): %v", email, mailErr)
+			log.Printf("paddle webhook: receipt email to %q failed (non-fatal): %v", maskEmail(email), mailErr)
 		}
 	}
 	return err
@@ -1536,12 +1536,12 @@ func upsertTenantByEmail(app core.App, email, phone, provider string) (*core.Rec
 		// a tenant that now exists. A Save failure with no winner
 		// row (validation, storage) stays an honest error.
 		if winner, lookupErr := app.FindFirstRecordByData("tenants", "email", email); lookupErr == nil && winner != nil {
-			log.Printf("%s webhook: tenant %q created concurrently (id=%s); adopting winner", provider, email, winner.Id)
+			log.Printf("%s webhook: tenant %q created concurrently (id=%s); adopting winner", provider, maskEmail(email), winner.Id)
 			return reloadTenantBackfillingPhone(app, winner, email, phone, provider)
 		}
-		return nil, fmt.Errorf("failed to save tenant %q: %w", email, saveErr)
+		return nil, fmt.Errorf("failed to save tenant %q: %w", maskEmail(email), saveErr)
 	}
-	log.Printf("%s webhook: created tenant %q (id=%s)", provider, email, tenant.Id)
+	log.Printf("%s webhook: created tenant %q (id=%s)", provider, maskEmail(email), tenant.Id)
 	return tenant, nil
 }
 
@@ -1555,12 +1555,12 @@ func reloadTenantBackfillingPhone(app core.App, tenant *core.Record, email, phon
 	defer unlock()
 	fresh, err := app.FindRecordById("tenants", tenant.Id)
 	if err != nil {
-		return nil, fmt.Errorf("failed to reload tenant %q: %w", email, err)
+		return nil, fmt.Errorf("failed to reload tenant %q: %w", maskEmail(email), err)
 	}
 	if phone != "" && (fresh.GetString("phone") == "" || fresh.GetString("phone") == "-") {
 		fresh.Set("phone", phone)
 		if saveErr := app.Save(fresh); saveErr != nil {
-			log.Printf("%s webhook: failed to backfill phone for tenant %q: %v", provider, email, saveErr)
+			log.Printf("%s webhook: failed to backfill phone for tenant %q: %v", provider, maskEmail(email), saveErr)
 		}
 	}
 	return fresh, nil
