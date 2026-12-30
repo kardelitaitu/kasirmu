@@ -255,3 +255,33 @@ async fn default_sale_does_not_capture_a_declined_authorize_result() {
     );
     assert_eq!(result.transaction_id.as_deref(), Some("txn_declined"));
 }
+
+#[test]
+fn bounded_amount_accepts_the_exact_ceiling() {
+    // Mutation survivor (Agent #3, 2026-12-30): `> MAX` -> `>= MAX`
+    // survived — over-ceiling refusals were pinned, the exact ceiling
+    // being a legitimate amount was not.
+    for minor in [1, foundation::money::MAX_MINOR_UNITS] {
+        let amount = Money {
+            minor_units: minor,
+            currency: usd(),
+        };
+        assert!(
+            super::require_bounded_amount(&amount, "sale").is_ok(),
+            "{minor}"
+        );
+    }
+    for minor in [0, foundation::money::MAX_MINOR_UNITS + 1] {
+        let amount = Money {
+            minor_units: minor,
+            currency: usd(),
+        };
+        assert!(
+            matches!(
+                super::require_bounded_amount(&amount, "sale"),
+                Err(PaymentError::InvalidAmount(_))
+            ),
+            "{minor}"
+        );
+    }
+}

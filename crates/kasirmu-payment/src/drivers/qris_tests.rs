@@ -1566,3 +1566,81 @@ fn qris_charge_response_debug_never_prints_qr_payload() {
     assert!(printed.contains("<redacted>"), "{printed}");
     assert!(printed.contains("tx-1"), "{printed}");
 }
+
+#[tokio::test]
+async fn a_charge_for_less_than_the_sale_is_not_issued() {
+    // Mutation survivor (Agent #3, 2026-12-30): weakening the charge
+    // cross-check to `amount > requested` survived — only an
+    // over-amount QR was pinned. A QR collecting less than the sale
+    // total must not issue as that sale's payment.
+    let addr = spawn_charge_gateway(
+        r#"{"status_code":"201","status_message":"created","transaction_id":"tx-under","order_id":"QRIS-qr-under-xcheck","gross_amount":"49999.00","transaction_status":"pending","qr_string":"qr"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .sale(&sale_request("qr-under-xcheck"))
+        .await
+        .expect_err("a QR for 49999 must not issue against a 50000 sale");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn qris_full_refund_echo_equal_to_original_succeeds() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Mutation survivor (Agent #3, 2026-12-30): `refunded > original`
+    // -> `>=` survived — the over-echo refusal was pinned, a full
+    // refund echoing exactly the original charge was not.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-full-eq/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-full-eq","order_id":"order-full-eq","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-full-eq/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-full-eq","order_id":"order-full-eq","refund_amount":"50000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let result = processor
+        .refund("order-full-eq", None, None)
+        .await
+        .expect("full refund echoing the original charge is legitimate");
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.amount_charged.minor_units, 50_000);
+}
+
+#[tokio::test]
+async fn qris_capture_status_is_a_confirmed_success() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Mutation survivor (Agent #3, 2026-12-30): dropping `capture`
+    // from the capture success predicate survived — poll_status
+    // returns on capture, but only settlement success was pinned.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-capture-status/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-cap","order_id":"order-capture-status","gross_amount":"50000.00","transaction_status":"capture","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let result = processor
+        .capture("order-capture-status")
+        .await
+        .expect("capture status is a landed payment");
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.amount_charged.minor_units, 50_000);
+}

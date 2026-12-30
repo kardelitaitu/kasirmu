@@ -680,6 +680,10 @@ async fn square_authorize_sends_caller_key_and_request_currency() {
     assert_eq!(body["idempotency_key"], "order-42-v1", "body: {body}");
     assert_eq!(body["amount_money"]["currency"], "EUR", "body: {body}");
     assert_eq!(body["amount_money"]["amount"], 2500, "body: {body}");
+    // Two-phase authorize is a hold: autocomplete on the wire would
+    // capture immediately and break the authorize->capture lifecycle
+    // (mutation survivor, Agent #3 2026-12-30).
+    assert_eq!(body["autocomplete"], false, "body: {body}");
 }
 
 #[tokio::test]
@@ -864,4 +868,53 @@ async fn square_over_ceiling_or_non_positive_capture_response_is_not_success() {
         result.amount_charged.minor_units,
         foundation::money::MAX_MINOR_UNITS
     );
+}
+
+#[tokio::test]
+async fn square_authorize_under_echo_is_invalid_response() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Mutation survivor (Agent #3, 2026-12-30): weakening the echo
+    // cross-check to `amount > expected` survived — only an over-echo
+    // was pinned. A hold for less than requested must not book as the
+    // requested authorization.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payments"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"sq_under","status":"APPROVED","amount_money":{"amount":2499,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let err = proc.authorize(&charge_request(None)).await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidResponse(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn square_receipt_for_an_approved_hold_is_refused() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Mutation survivor (Agent #3, 2026-12-30): admitting APPROVED
+    // alongside COMPLETED survived — an authorized hold has moved no
+    // money, so its receipt would fabricate settled funds.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/pay_hold"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"pay_hold","status":"APPROVED","amount_money":{"amount":5000,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let err = proc.receipt("pay_hold").await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidResponse(_)), "{err:?}");
 }
