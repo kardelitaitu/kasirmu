@@ -20453,3 +20453,29 @@ the same shape of change as seam 3, and subject to the same approval.
 create and delete paths. Whether that mismatch is reachable (and therefore whether `:283` is a normal
 audit-failure path rather than an exotic one) needs its own measurement; this round did not have the
 time to prove it either way, so it is recorded as a question rather than an answer.
+
+## Round 445 — 2026-12-30 · broken tables are a skipped tick, not an empty push
+
+The daemons file's memo phase-one had two error arms with no test: an unreadable snapshot and an
+unreadable sync config. Both are the same rule seen twice, and the rule matters — a tick that cannot
+read its inputs must answer `None` (skip) rather than `Some(empty)`, because an empty push tells every
+peer "nothing to sync" and silently hides the fact that this till could not look.
+
+**Three tests** (`setup_daemons_tests.rs` and `setup_cloud_tests.rs`):
+
+- `memo_phase_one_is_idle_when_the_snapshot_cannot_be_read` — `DROP TABLE memos` → `None`;
+- `memo_phase_one_is_idle_when_the_sync_config_cannot_be_read` — `DROP TABLE settings` → `None`;
+- `configure_survives_an_unreadable_settings_table` — the cloud boot's derive step warns and continues
+  when the settings table is gone, so a broken profile cannot stop the app from starting.
+
+**Measured**: `setup_daemons.rs` 285 / 341 → **302 / 341** (+17), `setup_cloud.rs` 41 / 54 → **42 / 54**
+(+1). The daemon delta is large because the two arms sit at the top of a shared helper that the rest of
+the tick's lines are attributed to.
+
+**Also this round, a negative result worth keeping**: `local_api_lan.rs:463` ("previous LAN listener
+restored") is **not reachable** with the ports a test can hold. `validate_lan_save` pre-binds the
+requested config
+(`crates/kasirmu-local-api/src/lan.rs:296-298`), so an occupied port is refused *before* any start and the
+rollback never runs; to fail the new start while the old one still succeeds the fixture needs a second
+assigned interface, which the host does not have. The fixture was written, run, and reverted — the
+assertion failed on the pre-bind refusal, which is the evidence.
