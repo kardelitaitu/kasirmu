@@ -105,3 +105,114 @@ fn validation_error_carries_field_and_message() {
     assert!(err.to_string().contains("station_id"));
     assert!(err.to_string().contains("unknown station"));
 }
+
+#[test]
+fn missing_dependency_names_exact_dep_and_load_recovers_after_registration() {
+    // Failure injection: `terminal` absent at first load. The refusal
+    // must name the exact module/dep pair (not just fail), and the
+    // failed load must not poison the kernel — registering the
+    // missing dependency and retrying loads cleanly, so a boot that
+    // races module registration can recover without a restart.
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(StubModule("sales")))
+        .expect("register sales stub");
+    kernel
+        .register(Box::new(KitchenModule::new()))
+        .expect("register kitchen");
+
+    match kernel.load_all() {
+        Err(platform_kernel::KernelError::MissingDependency { module, dep }) => {
+            assert_eq!(module, "kitchen");
+            assert_eq!(dep, "terminal");
+        }
+        other => panic!("expected MissingDependency, got {other:?}"),
+    }
+    assert!(!kernel.is_loaded());
+
+    kernel
+        .register(Box::new(StubModule("terminal")))
+        .expect("register terminal stub late");
+    kernel.load_all().expect("retry load_all after recovery");
+    kernel.start_all().expect("start_all after recovery");
+    kernel.stop_all().expect("stop_all after recovery");
+}
+
+#[test]
+fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
+    // Replay discipline for the promotion path: a second start_all
+    // must refuse rather than re-run on_start (which will spawn the
+    // SLA timer), a stray load_all while started must neither fail
+    // nor demote the module, and a stopped module must restart
+    // through a fresh load/start cycle. Registration order is
+    // kitchen-first to pin that dependency order, not registration
+    // order, drives the lifecycle.
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(KitchenModule::new()))
+        .expect("register kitchen first");
+    kernel
+        .register(Box::new(StubModule("terminal")))
+        .expect("register terminal stub");
+    kernel
+        .register(Box::new(StubModule("sales")))
+        .expect("register sales stub");
+
+    kernel.load_all().expect("first load_all");
+    kernel.load_all().expect("replayed load_all is idempotent");
+    kernel.start_all().expect("first start_all");
+    assert!(kernel.is_started());
+
+    kernel
+        .load_all()
+        .expect("load_all while started is a no-op");
+    assert!(kernel.is_started(), "stray load must not demote");
+    assert_eq!(
+        kernel.all_statuses().get("kitchen"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+
+    match kernel.start_all() {
+        Err(platform_kernel::KernelError::Internal(_)) => {}
+        other => panic!("expected Internal refusal on double start, got {other:?}"),
+    }
+
+    kernel.stop_all().expect("first stop_all");
+    assert!(!kernel.is_started());
+    kernel.stop_all().expect("replayed stop_all is tolerated");
+
+    kernel.start_all().expect("restart after stop");
+    assert!(kernel.is_started());
+    kernel.stop_all().expect("stop after restart");
+}
+
+#[test]
+fn error_variants_carry_exact_fields() {
+    // Exact variant/field pins: callers match on these shapes, and a
+    // field/message swap in `validation` would survive a
+    // substring-only assertion.
+    match KitchenError::validation("station_id", "unknown station") {
+        KitchenError::Validation { field, message } => {
+            assert_eq!(field, "station_id");
+            assert_eq!(message, "unknown station");
+        }
+        other => panic!("expected Validation, got {other:?}"),
+    }
+
+    match (KitchenError::NotFound {
+        entity: "ticket",
+        id: "ticket-42".into(),
+    }) {
+        KitchenError::NotFound { entity, id } => {
+            assert_eq!(entity, "ticket");
+            assert_eq!(id, "ticket-42");
+        }
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+
+    // A missing-row database error converts through `#[from]` into
+    // the Db variant, keeping the rusqlite error as its source.
+    let err = KitchenError::from(rusqlite::Error::QueryReturnedNoRows);
+    assert!(matches!(err, KitchenError::Db(_)));
+    assert!(std::error::Error::source(&err).is_some());
+}
