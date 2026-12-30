@@ -1446,3 +1446,42 @@ async fn a_registration_that_does_not_echo_the_terminal_id_is_not_persisted() {
         "a non-echoing registration must not persist its device secret"
     );
 }
+
+#[test]
+fn mirror_terminal_row_adopts_a_row_that_landed_after_the_resolve() {
+    // Boot race: the caller's resolve found no row, then the auto-register
+    // path landed one for this device before the mirror ran.
+    // ensure_terminal_addressable is a no-op for a device a row already
+    // covers, so pairing under the mirror's fresh id would name a terminal
+    // no row answers for -- and the next launch would discard that pairing
+    // and re-register, rotating the secret on every boot. The mirror must
+    // hand back the row that actually covers the device.
+    let conn = migrations::fresh_db();
+    let store = kasirmu_core::Store::new(&conn);
+    let landed = kasirmu_core::Terminal::new("Front counter", "boot-race-device");
+    store.create_terminal(&landed).unwrap();
+
+    assert_eq!(
+        mirror_terminal_row(&conn, "boot-race-device").unwrap(),
+        landed.id,
+        "the pairing must name the row that covers the device, not the mirror's fresh id"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "adopting the landed row must not mirror a second one"
+    );
+
+    // The ordinary fresh-device arm still inserts and returns its own row.
+    let mirrored = mirror_terminal_row(&conn, "fresh-device").unwrap();
+    assert_eq!(
+        store
+            .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, "fresh-device")
+            .unwrap()
+            .as_deref(),
+        Some(mirrored.as_str()),
+        "a freshly mirrored device must resolve to the returned row id"
+    );
+}

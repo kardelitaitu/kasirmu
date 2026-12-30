@@ -239,6 +239,19 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
     }
 }
 
+/// Mirror `device_id` into the global terminals table and return the row id
+/// the pairing must name. `ensure_terminal_addressable` is a no-op when a row
+/// already covers the device (a boot-race auto-register landing between the
+/// caller's resolve and this mirror), so re-resolve and return that row.
+fn mirror_terminal_row(conn: &Connection, device_id: &str) -> Result<String, CoreError> {
+    let store = kasirmu_core::Store::new(conn);
+    let mirror = kasirmu_core::Terminal::new(device_id, device_id);
+    store.ensure_terminal_addressable(&mirror, kasirmu_bridge::memo::DEFAULT_TENANT_ID, None)?;
+    store
+        .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, device_id)?
+        .ok_or_else(|| CoreError::Internal("mirrored terminal row did not resolve".into()))
+}
+
 /// Resolve this terminal's client credentials, pairing it with the server
 /// on first run (ADR sync-auth-hardening P3).
 ///
@@ -347,21 +360,8 @@ async fn resolve_terminal_credentials(
             // No row yet: mirror one into the global table so the pairing
             // names a row that can be resolved on every later launch. The
             // mirror key is the hostname, the same identity a session will
-            // carry, so the NEXT resolve finds it. The Store borrow (not
-            // `Send`) dies inside this block, BEFORE the legacy fallback's
-            // await below.
-            let mirror_result = {
-                let conn = db.lock().await;
-                let store = kasirmu_core::Store::new(&conn);
-                let mirror = kasirmu_core::Terminal::new(&device_id, &device_id);
-                store
-                    .ensure_terminal_addressable(
-                        &mirror,
-                        kasirmu_bridge::memo::DEFAULT_TENANT_ID,
-                        None,
-                    )
-                    .map(|_| mirror.id)
-            };
+            // carry, so the NEXT resolve finds it.
+            let mirror_result = mirror_terminal_row(&*db.lock().await, &device_id);
             match mirror_result {
                 Ok(id) => {
                     tracing::info!(
