@@ -2635,7 +2635,7 @@
    "path": "docs/decisions/2026-12-29-adr87-local-api-scoped-integration-surface.md",
    "class": "claims",
    "title": "ADR-87: The local API becomes a scoped integration surface",
-   "lines": 287,
+   "lines": 294,
    "headings": [
     "ADR-87: The local API becomes a scoped integration surface",
     "1. Context",
@@ -2645,7 +2645,7 @@
     "5. Consequences",
     "6. Slice sequence"
    ],
-   "keywords": "admin auth both census cloud daily door grantable image images inventory kasirmu list mint mount never opname permissions post preset push refund refunds retur routes sales scope sinkronisasi src status stock stok store sync terminal tokens toko v1 view"
+   "keywords": "admin auth both census cloud daily door grantable image images inventory kasirmu list mint mount never opname permissions post preset push refund refunds retur routes sales scope sinkronisasi src stock stok store sync tenant terminal tokens toko v1 view"
   },
   {
    "path": "docs/decisions/2026-12-29-adr88-local-api-lan-exposure.md",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answer any app attempt audit auth back below bind body boot both bound cannot capture carries cashier certificate changed check class client closed contract crates created credential cursor data days default delivery document door enable enabled entity envelope error event every exactly exchange expired fails fields fingerprint full gated grantable host http identity images install invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never nothing openapi operations operator opname panel payment pem pembayaran penjualan permissions ping plan poll port pos post produk push put rates receiver reference refund refused register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signed sinkronisasi sku src start state still stok store tenant tls toko topology type unknown updated v1 v7 validation verify view writes",
+   "keywords": "above address against amplop answer any app attempt audit auth back below bind body both bound cannot capture carries cashier certificate changed check class client closed contract crates created credential cursor data days default delivery document door enable enabled entity envelope error event every exactly exchange expired fails fields fingerprint full gated grantable host http identity images install invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name naming needs never nothing openapi operations operator opname panel payment pem pembayaran penjualan permissions ping plan poll port pos post produk push put rates receiver reference refund refused register reports required retry retur returns revision revoked route router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tenant tls toko topology type unknown updated v1 v7 view writes",
    "audited": "2026-12-09"
   },
   {

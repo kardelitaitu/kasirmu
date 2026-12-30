@@ -59,8 +59,15 @@ extensions checked both directions against `READ_KEY_MAP` /
 `e1bafb3b8` — EXTENDING scoped-integration truth and worked curl/Python
 recipes for the four integration presets; wiki Local-API pages updated
 locally, unpublished). Cloud-only operations merged by the cloud server
-(sync, webhooks, docs, payment) do not yet carry the auth extensions;
-`annotate_auth` is exported for that census. Final verification landed 2026-12-29 (bf707be82): a committed end-to-end test drives a real loopback mount with real global/store SQLite files through key creation, sales/refunds/stock/daily reads, scoped writes without the admin key, refusal taxonomy, revocation, rotation, wrong-store and cloud-mount refusals; the EXTENDING accounting recipe ran verbatim against the same mount shape. Phase 1+2 verdict: good with residuals — cloud-only operations still lack auth extensions, D9 Stage B/C and the OZ_TERMINAL_READ_TIER escape hatch remain release-train work, tier gating is undecided, and the wiki pages are unpublished until this branch merges. Not yet landed: Phase 3 (LAN exposure, webhooks).
+(sync, webhooks, docs, payment) did not yet carry the auth extensions at
+that point; `annotate_auth` was exported for that census. That residual
+closed 2026-12-30 (`858c4191c`): the cloud server now runs `annotate_auth`
+with `MountSurface::Cloud` over its cloud-only paths before merging them
+(`apps/cloud-server/src/openapi.rs`), and the census in
+`crates/kasirmu-api/src/spec/auth.rs` classifies all 19 cloud-only
+operations — 8 `tenant-bearer`, 3 `provider-signature`, 4 `admin-key`,
+4 `public` — with an unclassified operation panicking by name instead of
+shipping unannotated. Final verification landed 2026-12-29 (bf707be82): a committed end-to-end test drives a real loopback mount with real global/store SQLite files through key creation, sales/refunds/stock/daily reads, scoped writes without the admin key, refusal taxonomy, revocation, rotation, wrong-store and cloud-mount refusals; the EXTENDING accounting recipe ran verbatim against the same mount shape. Phase 1+2 verdict: good with residuals — cloud-only operations still lacked auth extensions at the verdict (closed 2026-12-30, `858c4191c`, above), D9 Stage B/C and the OZ_TERMINAL_READ_TIER escape hatch remain release-train work, tier gating is undecided, and the wiki pages are unpublished until this branch merges. Not yet landed: Phase 3 (LAN exposure, webhooks).
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api lanes own enforcement
 **Related:** ADR-75 (legacy token full access is loopback-only; this record decides its §5
