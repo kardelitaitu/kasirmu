@@ -67,6 +67,7 @@ For kitchen staff:
 
 - **Quick Seat** opens one tab for the selected party size. Repeated taps while the action is processing do not create another tab.
 - **Seat Guests** opens the reserved party's tab once. If the reservation can no longer be read, seating is refused before any tab, reservation, or table-status change is written.
+- **Reserve** creates one reservation bill even if the form is submitted twice in quick succession (double tap or Enter); repeated submits while the first is processing do not create a second open bill.
 - **Mark Cleaned** returns a cleaning table to available once; repeated taps while processing do not write the status again.
 - If adding a section cannot be saved, the section is removed from the screen and the typed name remains available so the operator can retry.
 - Renaming a section to a name another section already has is refused before anything is written: Save stays disabled for an existing name (compared exactly, after trimming surrounding spaces) and the edit stays open so a different name can be chosen. Sections are never merged by renaming one onto another.
