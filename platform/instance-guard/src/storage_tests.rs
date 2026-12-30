@@ -484,3 +484,73 @@ fn get_disk_space_reports_statvfs_fields_not_neighbouring_ones() {
         space.available_bytes
     );
 }
+
+// A dangling symlink is a destination that does not exist YET, but the
+// volume it will be created on is its TARGET's volume, not the volume
+// holding the link. `metadata` follows the link and reports NotFound, so
+// a plain walk-up measures the link's parent directory: a backup
+// destination symlinked onto an external drive would be preflighted
+// against the internal disk -- green-lit when the external volume is
+// full, refused when the internal one is. That is the same wrong-volume
+// answer the NUL-byte refusal and the symlink-loop stop exist to
+// prevent, reached through a shape an operator can plausibly configure.
+// Resolution must follow the link (leaf or intermediate, absolute or
+// relative, chained) and then walk up from the target.
+#[cfg(unix)]
+#[test]
+fn volume_dir_follows_dangling_symlink_to_target_volume() {
+    let dir = tempfile::Builder::new()
+        .prefix("kasirmu_storage_")
+        .tempdir()
+        .expect("create scratch dir");
+    let root = dir.path();
+    let target_dir = root.join("target-volume");
+    std::fs::create_dir(&target_dir).expect("create target dir");
+
+    // Leaf: the destination itself is a dangling symlink.
+    let leaf_link = root.join("export.db");
+    std::os::unix::fs::symlink(target_dir.join("not-created.db"), &leaf_link)
+        .expect("dangling leaf symlink");
+    assert_eq!(
+        volume_dir(&leaf_link),
+        target_dir.as_path(),
+        "a dangling leaf symlink resolves to its target's directory"
+    );
+    assert_eq!(
+        get_disk_space(&leaf_link)
+            .expect("the target volume measures")
+            .total_bytes,
+        get_disk_space(&target_dir).unwrap().total_bytes
+    );
+
+    // Intermediate: a path component is a symlink to a directory that
+    // does not exist yet on the target volume.
+    let dir_link = root.join("linkdir");
+    std::os::unix::fs::symlink(target_dir.join("missing-dir"), &dir_link)
+        .expect("dangling dir symlink");
+    assert_eq!(
+        volume_dir(&dir_link.join("export.db")),
+        target_dir.as_path(),
+        "a dangling intermediate symlink resolves through to the target"
+    );
+
+    // Relative target: resolved against the directory holding the link,
+    // not against the process working directory.
+    let rel_link = root.join("rel.db");
+    std::os::unix::fs::symlink("target-volume/not-created2.db", &rel_link)
+        .expect("relative dangling symlink");
+    assert_eq!(
+        volume_dir(&rel_link),
+        target_dir.as_path(),
+        "a relative symlink target resolves beside the link"
+    );
+
+    // Chained: a link to a dangling link still lands on the final target.
+    let chain_link = root.join("chain.db");
+    std::os::unix::fs::symlink(&leaf_link, &chain_link).expect("chained symlink");
+    assert_eq!(
+        volume_dir(&chain_link),
+        target_dir.as_path(),
+        "a chain of dangling symlinks resolves to the final target"
+    );
+}

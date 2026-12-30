@@ -101,11 +101,18 @@ fn space_from_statvfs(
 /// ENOENT for a path whose last component is missing, so `get_disk_space`
 /// measured nothing at all. `statvfs` needs an existing directory, so the
 /// nearest existing ancestor is what the caller is actually asking for.
-fn volume_dir(path: &Path) -> &Path {
-    let mut candidate = path;
+fn volume_dir(path: &Path) -> std::path::PathBuf {
+    let mut candidate = path.to_path_buf();
+    // A dangling symlink is followed by rewriting the candidate to its
+    // target, and a chain of them rewrites once per link. The kernel
+    // already refuses a chain past its own limit (the metadata call
+    // in the loop answers ELOOP, which stops resolution below), so this cap
+    // is a belt against a platform whose metadata verdict differs, not
+    // a path a real filesystem reaches.
+    let mut followed = 0;
     loop {
         if candidate.as_os_str().is_empty() {
-            return Path::new(".");
+            return std::path::PathBuf::from(".");
         }
         match candidate.metadata() {
             Ok(_) => return candidate,
@@ -125,14 +132,83 @@ fn volume_dir(path: &Path) -> &Path {
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) =>
             {
+                // A dangling symlink also reads as NotFound -- `metadata`
+                // follows the link to a target that does not exist yet --
+                // but the volume the destination will be created on is
+                // the TARGET's, not the link's parent's. Walking up from
+                // the link measures the wrong volume for exactly the
+                // shape an operator configures on purpose: a backup
+                // destination symlinked onto another drive. Follow the
+                // link first, then walk up from where it points.
+                if followed < 40 {
+                    if let Some(resolved) = resolve_dangling_symlink(&candidate) {
+                        followed += 1;
+                        candidate = resolved;
+                        continue;
+                    }
+                }
                 match candidate.parent() {
-                    Some(parent) => candidate = parent,
-                    None => return Path::new("."),
+                    Some(parent) => candidate = parent.to_path_buf(),
+                    None => return std::path::PathBuf::from("."),
                 }
             }
             Err(_) => return candidate,
         }
     }
+}
+
+/// Rewrite `candidate` through the longest prefix of it that is a DANGLING
+/// symlink, or `None` when no prefix is one.
+///
+/// The symlink may be the leaf (the destination itself) or an intermediate
+/// component (a linked directory whose target does not exist yet); either
+/// way the suffix below the link is carried onto the target, and a
+/// relative target resolves against the directory holding the link, which
+/// is how the kernel resolves it. `symlink_metadata` (lstat) is what
+/// names the link itself: `metadata` has already followed it and
+/// reported the missing target.
+///
+/// Only a dangling link is rewritten. A link whose target exists -- the
+/// `/var` prefix of every macOS temp path, a linked data directory -- is
+/// left spelled as the caller named it: the missing component is below
+/// it, the walk-up reaches the link itself as an existing ancestor, and
+/// rewriting it would only canonicalise a path that was already right.
+fn resolve_dangling_symlink(candidate: &Path) -> Option<std::path::PathBuf> {
+    for prefix in candidate.ancestors() {
+        let is_link = prefix
+            .symlink_metadata()
+            .map(|metadata| metadata.file_type().is_symlink())
+            .unwrap_or(false);
+        if !is_link {
+            continue;
+        }
+        let target_missing = matches!(
+            prefix.metadata().map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+        );
+        if !target_missing {
+            continue;
+        }
+        let target = std::fs::read_link(prefix).ok()?;
+        let mut resolved = if target.is_absolute() {
+            target
+        } else {
+            prefix
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .join(target)
+        };
+        // Only a non-empty suffix is pushed: pushing an empty one appends
+        // a trailing separator, and lstat on "link/" no longer names the
+        // link, which would stop a chain of dangling links resolving.
+        if let Ok(suffix) = candidate.strip_prefix(prefix) {
+            if !suffix.as_os_str().is_empty() {
+                resolved.push(suffix);
+            }
+        }
+        return Some(resolved);
+    }
+    None
 }
 
 #[cfg(windows)]
