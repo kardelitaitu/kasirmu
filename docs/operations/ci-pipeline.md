@@ -256,7 +256,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `android-updater-manifest` — Android updater manifest generator | `release-readiness` (dev-ci.yml) | Required | `check.sh` (android updater manifest generator) |
 | `release-workflow` — Release workflow validation | `static-gates` (dev-ci.yml) | Required | `check.sh` (release workflow validation) |
 | `release-readiness` — Release readiness | `release-readiness` (dev-ci.yml) | Required | — |
-| `doc-uniqueness` — Doc uniqueness | `static-gates` (dev-ci.yml) | Required | `check.sh` (doc uniqueness) |
+| `doc-uniqueness` — Doc uniqueness | `static-gates` (dev-ci.yml) | Required | `check.sh` (doc uniqueness; doc uniqueness self-test). `verify-doc-uniqueness.py` accepts exactly no argument (grade) or `--self-test` alone; any other argument — including a mistyped `--self-tset` or `--self-test` with extras — refuses with exit 2 before grading, so a typo can never report a clean verdict for a self-test that never ran |
 | `eol-guard` — EOL guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (eol guard) |
 | `typecheck-gate` — typecheck gate | `static-gates` (dev-ci.yml) | Required | `check.sh` (typecheck gate) |
 | `typecheck-tripwire` — typecheck tripwire | `static-gates` (dev-ci.yml) | Required | `check.sh` (typecheck tripwire) |
