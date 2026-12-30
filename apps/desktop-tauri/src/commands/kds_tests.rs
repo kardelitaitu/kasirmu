@@ -1015,10 +1015,13 @@ async fn a_failed_queue_read_keeps_the_previous_snapshot() {
     );
 }
 
-/// A poisoned snapshot lock is logged and swallowed, exactly like the publish:
-/// the transition that triggered the refresh has already committed.
+/// A poisoned snapshot lock must heal on the next refresh, not wedge the
+/// cache for the session: the LAN provider maps a poisoned read to an
+/// empty queue, so discarding every rebuild served reconnecting peers
+/// no tickets at all. The snapshot is replaced whole, so recovering
+/// the guard cannot publish half-written state.
 #[tokio::test]
-async fn a_poisoned_snapshot_lock_does_not_fail_the_refresh() {
+async fn a_poisoned_snapshot_lock_heals_on_the_next_refresh() {
     let (state, _temp_dir) = kds_state();
     let app = kds_mock_app(state);
     let state = app.state::<AppState>();
@@ -1034,8 +1037,28 @@ async fn a_poisoned_snapshot_lock_does_not_fail_the_refresh() {
     let ctx = state.inner().bridge_ctx();
     refresh_kds_queue_cache(&ctx, KDS_TOKEN, &state.inner().kds_queue_cache, None).await;
 
+    // The provider's exact read shape: a poisoned lock used to make
+    // this an empty snapshot, indistinguishable from an empty queue.
+    let served = state
+        .inner()
+        .kds_queue_cache
+        .read()
+        .ok()
+        .as_deref()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        served
+            .tickets
+            .iter()
+            .map(|ticket| ticket.order.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["kds-a"],
+        "the refresh must publish the live queue through the poisoned lock"
+    );
+    assert_eq!(served.tickets[0].line_items.len(), 2, "{served:?}");
     assert!(
-        state.inner().kds_queue_cache.read().is_err(),
-        "the refresh must not silently clear the poison it cannot write through"
+        state.inner().kds_queue_cache.read().is_ok(),
+        "the poison must be cleared once the whole snapshot is swapped in"
     );
 }

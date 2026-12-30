@@ -207,10 +207,17 @@ async fn refresh_kds_queue_cache(
         generated_at: chrono::Utc::now().to_rfc3339(),
         tickets,
     };
-    match cache.write() {
-        Ok(mut guard) => *guard = snapshot,
-        Err(e) => tracing::warn!(error = %e, "kds-sync cache refresh: write lock failed"),
-    }
+    // Recover a poisoned guard instead of discarding the rebuild: the
+    // snapshot is replaced whole, so no half-written state survives,
+    // while discarding wedged the cache -- the LAN provider serves a
+    // poisoned read as an empty queue. Clearing the poison under the
+    // write guard heals that read path with the swap.
+    let mut guard = cache.write().unwrap_or_else(|poisoned| {
+        tracing::warn!("kds-sync cache refresh: snapshot lock poisoned; recovering guard");
+        poisoned.into_inner()
+    });
+    *guard = snapshot;
+    cache.clear_poison();
 }
 
 /// List KDS orders for the store resolved from a session token. ADR #7.
