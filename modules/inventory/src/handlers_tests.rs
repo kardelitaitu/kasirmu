@@ -2201,3 +2201,99 @@ fn handler_simple_sale_split_to_exactly_on_hand_settles_at_zero() {
         }
     }
 }
+
+/// Cross-arm contention conservation: an ingredient contended by a
+/// BOM line and a direct line in the SAME sale must be charged once
+/// against one on-hand pool. Each arm alone fits here (4 burgers need
+/// 8 cheese, the direct line needs 3, on-hand is 10), so a handler
+/// that checked either arm against the pre-sale quantity — or
+/// committed the earlier lines before the short one — would settle
+/// 11 cheese against 10 on the shelf. The refusal must roll every
+/// earlier deduction back on BOTH surfaces (inventory and
+/// stock_summary) and receipt nothing, so the same sale_id at a
+/// satisfiable direct quantity settles, landing the contended
+/// ingredient on exactly zero; its exact redelivery is then a replay
+/// no-op, not a second deduction. The generated-sequence test
+/// contends burger/direct lines on inventory only (it seeds no
+/// summary rows) and never retries a refused identity.
+#[test]
+fn handler_refuses_cross_arm_contention_atomically_and_retry_settles_to_zero() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, inventory 10, summary 10
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+                ('p-burger', 'BURGER', 'Burger', 500, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('p-cheese', 'CHEESE', 'Cheese Slice', 50, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('p-bun', 'BUN', 'Burger Bun', 100, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES
+                ('p-cheese', 10, '2025-01-01T00:00:00.000Z'),
+                ('p-bun', 10, '2025-01-01T00:00:00.000Z');
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+                ('p-cheese', '01926b3a-0000-7000-8000-000000000001', 10, '2025-01-01T00:00:00.000Z'),
+                ('p-bun', '01926b3a-0000-7000-8000-000000000001', 10, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required) VALUES
+                ('r-cheese', 'p-burger', 'p-cheese', 2),
+                ('r-bun', 'p-burger', 'p-bun', 1);",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let line = |sku: &str, qty: i64| kasirmu_core::events::SaleCompletedLine {
+        sku: sku.into(),
+        qty,
+        unit_price_minor: 100,
+        tax_minor: 0,
+        tax_rate_id: None,
+    };
+    let mut event = sale_event("COFFEE", 2);
+    event.sale_id = "sale-cross-arm-1".into();
+    // COFFEE and the BOM line deduct before the direct CHEESE line
+    // discovers the combined 8 + 3 exceeds the 10 on hand.
+    event.line_items = vec![line("COFFEE", 2), line("BURGER", 4), line("CHEESE", 3)];
+    let err = handler
+        .handle(&event)
+        .expect_err("combined cross-arm demand beyond on-hand must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("insufficient stock for SKU CHEESE"),
+        "contention must refuse as insufficient stock naming the ingredient, got: {msg}"
+    );
+    for (id, what) in [("p1", "coffee"), ("p-cheese", "cheese"), ("p-bun", "bun")] {
+        assert_eq!(
+            inventory_qty(&db, id),
+            10,
+            "{what}: refused sale must roll inventory back"
+        );
+        assert_eq!(
+            stock_summary_qty(&db, id),
+            10,
+            "{what}: refused sale must roll stock_summary back"
+        );
+    }
+
+    // Same identity, direct quantity now satisfiable: 8 + 2 lands
+    // cheese on exactly zero on both surfaces. Settling at all also
+    // proves the refusal receipted nothing.
+    event.line_items = vec![line("COFFEE", 2), line("BURGER", 4), line("CHEESE", 2)];
+    handler
+        .handle(&event)
+        .expect("retry of a refused sale_id must settle");
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+    assert_eq!(inventory_qty(&db, "p-cheese"), 0);
+    assert_eq!(stock_summary_qty(&db, "p-cheese"), 0);
+    assert_eq!(inventory_qty(&db, "p-bun"), 6);
+    assert_eq!(stock_summary_qty(&db, "p-bun"), 6);
+
+    // Exact redelivery: replay no-op on both surfaces, even though
+    // cheese now sits at zero and a fresh deduction would refuse.
+    handler
+        .handle(&event)
+        .expect("exact redelivery must settle as a replay");
+    assert_eq!(inventory_qty(&db, "p-cheese"), 0);
+    assert_eq!(stock_summary_qty(&db, "p-cheese"), 0);
+    assert_eq!(inventory_qty(&db, "p-bun"), 6);
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+}
