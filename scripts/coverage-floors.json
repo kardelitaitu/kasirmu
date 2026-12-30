@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 88.7,
+    "kasirmu-app": 88.9,
     "kasirmu-mobile": 60.9
   },
   "_measured_kitchen_2026_12_30": {
@@ -1641,6 +1641,13 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_app_2026_12_30n": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.7 -> 88.9 (measured minus 2.0, truncated to one decimal). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full sweeps: A and B BOTH 11001/12102 = 90.90%, 87 files, 1107 passed / 1 skipped, ZERO differing files. Denominators and covered identical - the cleanest pair of the campaign, taken after rounds 425-426 named the uplink handler and covered the table-discovery skip arms.",
+    "gained_by": "rounds 425-426: the uplink handler seam (+28 in setup_lan.rs) and the table discovery refusal arms.",
+    "open_observation": "setup_lan.rs is at 94.1% under its own filter; the remaining dark there is the enabled boot path and one arm believed structurally unreachable (KDS discovery serialisation fallback)."
   },
   "_ratchet_app_2026_12_30m": {
     "date": "2026-12-30",
