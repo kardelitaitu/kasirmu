@@ -19105,3 +19105,12 @@ No new tests this round. After the two generic-runtime seams the crate was measu
 Everything below that band is command shims at 90-95%, whose remaining lines are `#[tauri::command]` decorators and `.await` continuations — measured repeatedly, never executable by a test.
 
 So the honest position is that `kasirmu-app`'s reachable dark is now **spawned async bodies** (they only run after a timer or a real listener exists) and **one handle-typed field**. Neither is a test-writing problem: the first needs fixtures with real listeners and shortened timers, the second needs the seam-3 split that changes boot order. Both are decisions the owner has not answered, which is why this round went to the floor instead of another 1-line case.
+### Round 395 — the own-ports projection, lifted out of a spawn (2026-12-30)
+
+The webhook daemon's loop body cannot be tested where it lives: it runs inside `platform_startup::spawn_daemon` and only after a timer tick, so every line below the spawn is unreachable from a unit test. One piece of it was worth lifting, because it is a **security rule** rather than loop scaffolding: which ports count as *ours* when the webhook sender refuses an SSRF-looking target.
+
+`webhook_running_ports(&AppState) -> Vec<u16>` now projects the two running handles' **bound** ports. They must join the configured own-ports set, because a handle bound to port 0 — or to a port a restart race left unnamed in the settings — is still our server, and a webhook aimed at it must not be refused.
+
+**Two cases** (`11dc33966`): a stopped shell contributes nothing; a running loopback server contributes its bound port (started on port 0, so the number provably differs from the setting).
+
+Measured on a same-filter pair (`-- 'setup_local_api'`): `setup_local_api.rs` **59/165 = 35.8% -> 69/169 = 40.8%** (+10 lines). The remainder of the file is the spawn scaffolding itself — the interval, the match arms that only log, and the two `Err` arms — which the round-386 measurement already showed llvm does not count.
