@@ -17,11 +17,14 @@ bearer, sealed, plus the pairs api_key / private_key / session_key /
 access_key. A bare `key` field of string/byte type also flags: the
 sealed LAN identity row and the legacy CRL cleartext licence key both
 hid behind that exact name (fixed 6a5518239 and the CRL twin), while
-qualified names (type_key, idempotency_key, public_key) do not. Bare
-`url` is not flagged yet: a tokenised webhook URL is the same leak
-class, but one live candidate (the cloud webhook endpoint DTO) sits
-in apps/ awaiting its owning lane, and flagging it here would either
-redden the gate or force a dishonest allowlist entry. Names that merely
+qualified names (type_key, idempotency_key, public_key) do not. A bare
+`url` field of string type flags too: webhook/gateway URLs carry
+tokenised paths and queries (the local-API webhook twins redact
+theirs; the cloud twin lagged), while qualified names (base_url,
+download_url) do not. Tuple structs have no field names, so the type
+name is judged instead: a derived Debug on a secret-named tuple
+struct (`MetricsAdminKey(Option<String>)`, `MasterKeyBytes([u8; 32])`)
+with a string/byte inner type flags. Names that merely
 *describe* a secret are exempt: has_/is_/needs_ prefixes and
 _count/_present/_verified/_valid/_expired/_len/_length suffixes, and
 bool-typed fields (a flag cannot hold the secret). A numeric pin still
@@ -84,7 +87,29 @@ ALLOWLIST: dict[tuple[str, str, str], str] = {
         "media storage path key",
     ("crates/kasirmu-media/src/storage.rs", "StoredMedia", "key"):
         "media storage path key",
+    # Bare-`url` entries read at their definitions: a canonicalised
+    # licence origin (normalize_origin refuses userinfo/query/fragment)
+    # and a public APK download URL from the update manifest.
+    ("crates/kasirmu-license/src/server_origin.rs",
+     "ResolvedServerOrigin", "url"):
+        "canonical origin, userinfo/query/fragment refused upstream",
+    ("apps/mobile-tauri/src/commands/updater.rs",
+     "AndroidPlatformAsset", "url"):
+        "public APK download URL, sha256-pinned in same manifest",
 }
+
+
+def string_like(type_text: str) -> bool:
+    """True when a type can hold runtime secret material as text/bytes.
+
+    A handle type or a &'static str literal (already in the source
+    tree) cannot leak a runtime secret.
+    """
+    t = type_text.strip()
+    if "'static str" in t:
+        return False
+    return ("String" in t or "Vec<u8>" in t or "[u8" in t
+            or re.search(r"(?<![A-Za-z])str(?![A-Za-z])", t) is not None)
 
 
 def secret_field(name: str, type_text: str) -> bool:
@@ -92,16 +117,10 @@ def secret_field(name: str, type_text: str) -> bool:
         return False
     if type_text.strip() == "bool":
         return False
-    if name == "key":
+    if name in ("key", "url"):
         # Bare `key` hid a sealed private-key row and a cleartext
-        # licence key. Only string/byte types can hold key material:
-        # a RegistryKey handle or a &'static str literal (already in
-        # the source tree) cannot leak a runtime secret.
-        t = type_text.strip()
-        if "'static str" in t:
-            return False
-        return ("String" in t or "Vec<u8>" in t or "[u8" in t
-                or re.search(r"(?<![A-Za-z])str(?![A-Za-z])", t) is not None)
+        # licence key; bare `url` hid tokenised webhook URLs.
+        return string_like(type_text)
     tokens = name.split("_")
     if any(t in SECRET_TOKENS for t in tokens):
         return True
@@ -238,6 +257,45 @@ def variant_fields(body: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def camel_tokens(name: str) -> list[str]:
+    """`MetricsAdminKey` -> [metrics, admin, key]; `Hash16` -> [hash16]."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
+    spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", spaced)
+    return [t.lower() for t in spaced.split()]
+
+
+def secret_type_name(name: str) -> bool:
+    """True when a tuple struct's own name says it wraps a secret."""
+    tokens = camel_tokens(name)
+    if any(t in SECRET_TOKENS for t in tokens):
+        return True
+    if tokens and tokens[-1] == "key":
+        return True
+    return any(tuple(tokens[i:i + 2]) in SECRET_PAIRS
+               for i in range(len(tokens) - 1))
+
+
+def tuple_inner_types(body: str) -> list[str]:
+    """Top-level inner types of a tuple struct `(A, pub B)` body."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(body):
+        if ch in "{[(<":
+            depth += 1
+        elif ch in "}])>":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[start:i])
+            start = i + 1
+    parts.append(body[start:])
+    out = []
+    for part in parts:
+        part = re.sub(r"#\[[^\]]*\]", " ", part).strip()
+        part = re.sub(r"^pub(?:\([^)]*\))?\s+", "", part)
+        if part:
+            out.append(part)
+    return out
+
+
 def scan_source(src: str, rel: str) -> list[str]:
     clean = strip_comments_and_strings(src)
     findings = []
@@ -254,9 +312,36 @@ def scan_source(src: str, rel: str) -> list[str]:
         if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b",
                      between):
             continue
-        if sm.group(3) != "{":
-            continue  # tuple/unit items: no field names to judge
         kind, item = sm.group(1), sm.group(2)
+        if sm.group(3) == "(":
+            # Tuple struct: no field names, judge the type name and
+            # inner types. Unit items and enums fall through clean.
+            if kind != "struct" or not secret_type_name(item):
+                continue
+            open_idx = m.end() + sm.end() - 1
+            depth = 0
+            close_idx = len(clean)
+            for i in range(open_idx, len(clean)):
+                if clean[i] == "(":
+                    depth += 1
+                elif clean[i] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = i
+                        break
+            inners = tuple_inner_types(clean[open_idx + 1:close_idx])
+            if not any(string_like(t) for t in inners):
+                continue
+            if (rel, item, "(tuple)") in ALLOWLIST:
+                continue
+            line = clean.count("\n", 0, open_idx) + 1
+            findings.append(
+                f"{rel}:{line}: struct {item} derives Debug as a "
+                f"secret-named tuple struct -- write a redacted Debug "
+                f"impl instead (see 068d9674f)")
+            continue
+        if sm.group(3) != "{":
+            continue  # unit items: nothing to print
         brace = m.end() + sm.end() - 1
         body = clean[brace + 1:matching_brace(clean, brace)]
         if kind == "enum":
@@ -355,6 +440,23 @@ SELF_TEST_CASES = [
     ("#[derive(Debug)]\nstruct Literal { key: &'static str }", 0),
     ("#[derive(Debug)]\nstruct Hdr { authorization: String,"
      " sealed: String }", 2),
+    # Bare `url` flags (tokenised webhook URL); qualified names and
+    # non-string handles do not.
+    ("#[derive(Debug)]\nstruct Endpoint { url: String }", 1),
+    ("#[derive(Debug)]\nstruct Hook { url: Option<String> }", 1),
+    ("#[derive(Debug)]\nstruct Qualified { base_url: String,"
+     " download_url: String }", 0),
+    ("#[derive(Debug)]\nstruct Handle { url: Url }", 0),
+    ("#[derive(Debug)]\nenum Act { Go { url: String } }", 1),
+    # Secret-named tuple structs flag on type name + string/byte inner;
+    # plain id/handle tuples and manual Debug do not.
+    ("#[derive(Clone, Debug)]\nstruct MetricsAdminKey(Option<String>);", 1),
+    ("#[derive(Debug)]\nstruct MasterKeyBytes([u8; 32]);", 1),
+    ("#[derive(Debug)]\nstruct ApiToken(String);", 1),
+    ("#[derive(Debug)]\nstruct UserId(String);", 0),
+    ("#[derive(Debug)]\nstruct Capability(String);", 0),
+    ("#[derive(Debug)]\nstruct SigningKeyHandle(u64);", 0),
+    ("#[derive(Clone)]\nstruct AdminKey(Option<String>);", 0),
     # The enum scan must not swallow a following struct's own derive.
     ("#[derive(Debug)]\nenum E { A { name: String } }\n"
      "#[derive(Debug)]\nstruct S { password: String }", 1),
