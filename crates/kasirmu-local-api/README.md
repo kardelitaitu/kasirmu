@@ -66,7 +66,7 @@ It has no Tauri dependency, so a headless binary can drive it.
   contract; operations are tagged `x-oz-scope: "both"` plus local-only `"local"`.
 - **Named keys never travel.** Backup/restore/pre-migration copies are stripped
   of key rows, and rotating the install secret revokes every live key in the
-  same transaction as the secret write (ADR-87 D5).
+  same transaction as the secret write (ADR-87 D5). Stripping folds case-variant table names and refuses — rather than reporting zero — when a credential name is a view or delete triggers keep rows, so a copy that cannot be proven clean does not travel.
 - `#![deny(unsafe_code)]` at the crate root.
 
 ## How to test
