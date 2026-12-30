@@ -137,6 +137,7 @@ a `CloudServerConfig`.
   unchanged, a same-second grant loses to a downgrade, and an unreadable
   watermark fails closed with a 500 so Stripe retries.
 - **A stale outbox outcome never overwrites a newer claim.** Both drainers (`record_delivery_outcome_sqlite` and `drain_pg` in `apps/cloud-server/src/outbox.rs`, `8bbf6ddd6`) record a delivery outcome only while the row is still `delivering` at the `attempts` count that claim read. If the 600 s lease expired mid-delivery and a newer claim has reclaimed the row (counting the interrupted attempt), the late outcome is discarded whether or not that claim has recorded its own outcome yet with a `stale outbox delivery outcome discarded` warning: a stale failure cannot resurrect a delivered row for another send, and a stale success cannot erase a dead-letter. This guards the recorded outcome only — the duplicate delivery itself can still have happened, so receivers must stay idempotent (dedupe on event `id`).
+- **Unattempted outbox claims are released on outcome failure.** When recording a delivery outcome fails in either drainer, claimed-but-unattempted rows return to `pending` due immediately, guarded on `delivering` plus the claim `attempts` count and consuming no attempt; the attempted row stays under its lease. Release is best-effort (warn-only, the lease is the fallback) and the original outcome error is still returned.
 
 ## How to test
 
