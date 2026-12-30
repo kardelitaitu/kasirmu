@@ -297,8 +297,27 @@ async fn qris_charge_handler(
         .map(str::trim)
         .filter(|k| !k.is_empty())
         .map(str::to_owned);
-    let gateway_idempotency_key =
-        supplied_key.unwrap_or_else(|| format!("qris-{}-{}", tenant_id, body.sale_id));
+    // BOTH arms are tenant-scoped with a length-prefixed tenant segment.
+    // A supplied key used to pass through verbatim, so two tenants
+    // supplying the same device-local key string derived ONE gateway
+    // order_id: the second charge reused the first tenant transaction
+    // and then failed the ledger replay check as a collision (live QR,
+    // caller told 500, settlement attributed to the first tenant). The
+    // derived arm hyphen-joined tenant and sale, so tenant "a-b" + sale
+    // "c" collided with tenant "a" + sale "b-c". The length prefix makes
+    // the tenant boundary unambiguous, and the distinct key/sale
+    // namespaces keep a supplied key from spelling a derived one. The
+    // driver hashes any key that sanitisation or its 44-char cap would
+    // make lossy, so distinct raw keys stay distinct on the wire.
+    let gateway_idempotency_key = match supplied_key {
+        Some(key) => format!("qris-key-{}-{}-{}", tenant_id.len(), tenant_id, key),
+        None => format!(
+            "qris-sale-{}-{}-{}",
+            tenant_id.len(),
+            tenant_id,
+            body.sale_id
+        ),
+    };
 
     let request = PaymentRequest {
         amount: Money {

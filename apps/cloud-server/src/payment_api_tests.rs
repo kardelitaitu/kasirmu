@@ -935,3 +935,96 @@ async fn tenant_a_gateway_failure_does_not_trip_tenant_b_breaker() {
         "tenant-B must succeed; tenant-A's outage must not impact tenant-B"
     );
 }
+
+/// A caller-supplied idempotency key is scoped to the caller's tenant:
+/// two tenants that happen to supply the same key string (a device-local
+/// counter such as "sale-1" is the obvious shape) must not derive the
+/// same gateway `order_id`. Unscoped, the second charge reuses the first
+/// tenant's Midtrans transaction and then fails the ledger replay check
+/// as a collision — a live QR the caller is told failed, whose settlement
+/// attributes to the first tenant.
+#[tokio::test]
+async fn supplied_idempotency_key_is_scoped_to_the_tenant() {
+    let mock = midtrans_mock().await;
+    let app = payment_router(state_for(&mock.uri()));
+    for (tenant, sale) in [("tenant-A", "sale-a"), ("tenant-B", "sale-b")] {
+        let resp = app
+            .clone()
+            .oneshot(authed_post(
+                "/api/payment/midtrans/qris",
+                &format!(
+                    r#"{{"sale_id":"{sale}","amount_minor":15000,"idempotency_key":"shared-key"}}"#
+                ),
+                Some(tenant),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "tenant {tenant} charge with a tenant-local key must succeed"
+        );
+    }
+    let received = mock.received_requests().await.unwrap();
+    let order_ids: Vec<String> = received
+        .iter()
+        .map(|r| {
+            let body: serde_json::Value =
+                serde_json::from_slice(&r.body).expect("charge body is JSON");
+            body["transaction_details"]["order_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(order_ids.len(), 2);
+    assert_ne!(
+        order_ids[0], order_ids[1],
+        "the same supplied key under two tenants must derive distinct \
+         gateway order_ids, got {order_ids:?}"
+    );
+}
+
+/// The derived (no supplied key) gateway key must encode the
+/// tenant/sale boundary unambiguously: tenant "tenant-a-b" + sale "c"
+/// and tenant "tenant-a" + sale "b-c" are different charges and must
+/// not collapse onto one gateway `order_id` through a bare hyphen join.
+#[tokio::test]
+async fn derived_gateway_key_encodes_the_tenant_sale_boundary() {
+    let mock = midtrans_mock().await;
+    let app = payment_router(state_for(&mock.uri()));
+    for (tenant, sale) in [("tenant-a-b", "c"), ("tenant-a", "b-c")] {
+        let resp = app
+            .clone()
+            .oneshot(authed_post(
+                "/api/payment/midtrans/qris",
+                &format!(r#"{{"sale_id":"{sale}","amount_minor":15000}}"#),
+                Some(tenant),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "tenant {tenant} sale {sale} charge must succeed"
+        );
+    }
+    let received = mock.received_requests().await.unwrap();
+    let order_ids: Vec<String> = received
+        .iter()
+        .map(|r| {
+            let body: serde_json::Value =
+                serde_json::from_slice(&r.body).expect("charge body is JSON");
+            body["transaction_details"]["order_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(order_ids.len(), 2);
+    assert_ne!(
+        order_ids[0], order_ids[1],
+        "hyphen-shifted tenant/sale pairs must derive distinct gateway \
+         order_ids, got {order_ids:?}"
+    );
+}
