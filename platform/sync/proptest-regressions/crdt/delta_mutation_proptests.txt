@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 104045039cb5cb6e15b508be5b25396c6fc81fa5c4ec76ec8e7b808025026b05 # shrinks to local = [DeltaMutation { movement_id: "m0", sku: "SKU-A", quantity: 0, terminal_id: "t1", clock: LamportClock { counter: 0, terminal_id: "t1" } }], remote = [DeltaMutation { movement_id: "m0", sku: "SKU-A", quantity: 0, terminal_id: "t2", clock: LamportClock { counter: 0, terminal_id: "t2" } }]

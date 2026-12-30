@@ -4,6 +4,11 @@
 //! a cycle-counting workflow: create a count, add lines with expected vs.
 //! counted quantities, complete the count to generate adjustments, and
 //! reconcile inventory.
+//!
+//! Moved here from `kasirmu-core` on 2026-12-30 (core-ceiling extraction,
+//! no behaviour change): pure domain types with no database access, so
+//! they belong in this tier; `kasirmu_core::stock_count` paths are unchanged
+//! via re-export.
 
 use serde::{Deserialize, Serialize};
 

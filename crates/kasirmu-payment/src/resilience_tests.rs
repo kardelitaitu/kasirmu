@@ -856,8 +856,8 @@ async fn a_stale_success_does_not_close_an_open_breaker_early() {
 /// **Why the current behaviour is not a retry.** A `Transient` error is by
 /// definition the class where the request *may have reached the gateway* — a
 /// timeout, a dropped connection, a 502 after the gateway committed. With no key
-/// the driver mints a fresh one per call (`drivers/qris.rs:338-352`,
-/// `drivers/square.rs:341`), so the second attempt is a **second charge**, not a
+/// the driver mints a fresh one per call (`drivers/qris.rs:336-343`,
+/// `drivers/square.rs:437-445`), so the second attempt is a **second charge**, not a
 /// repeat of the first. `processor.rs:78-80` names this in its own words.
 ///
 /// The count is the assertion, not just the failure: a test that only checked the

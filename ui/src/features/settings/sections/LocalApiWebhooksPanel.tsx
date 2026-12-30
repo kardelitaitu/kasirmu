@@ -21,18 +21,22 @@ import { isTabletShell } from '@/utils/shellKind';
 import { ShownOnceSecret } from './LocalApiKeysPanel';
 import { datePart, operatorErrorMessage } from './localApiShared';
 
-/** The v1 subscribable events (ADR-89 D2); ping is a test action, not a subscription. */
+/** The subscribable events (ADR-89 D2 + section 9 v1.1); ping is a test action, not a subscription. */
 const WEBHOOK_EVENTS = [
   { type: 'sale.completed', labelId: 'settings-local-api-webhooks-event-sale-completed' },
   { type: 'sale.voided', labelId: 'settings-local-api-webhooks-event-sale-voided' },
   { type: 'refund.created', labelId: 'settings-local-api-webhooks-event-refund-created' },
+  { type: 'stock.changed', labelId: 'settings-local-api-webhooks-event-stock-changed' },
+  { type: 'stock.low', labelId: 'settings-local-api-webhooks-event-stock-low' },
+  { type: 'product.updated', labelId: 'settings-local-api-webhooks-event-product-updated' },
+  { type: 'product.deleted', labelId: 'settings-local-api-webhooks-event-product-deleted' },
 ] as const;
 
 const DELIVERY_LOG_LIMIT = 50;
 
 /**
  * Settings → Local API → Webhooks (ADR-89 D8/D9, slice 5): outbound
- * sale/refund events to operator-registered endpoints. Rendered
+ * sale/refund/stock/product events to operator-registered endpoints. Rendered
  * whenever the status has loaded — including while the loopback
  * server is stopped, because webhooks are a separate outbound path
  * and pausing/deleting a compromised endpoint must not require

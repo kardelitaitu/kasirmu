@@ -322,3 +322,120 @@ async fn export_without_session_is_local_only_and_typed() {
         "{exported:?}"
     );
 }
+
+/// Holder liveness on the restore surface: the wrapper gate must read the
+/// live roster, not the session's role snapshot. `restore_prepare` queues
+/// the file that replaces the database on the next boot, so a holder (or
+/// role) trashed or deactivated after login must lose the door on the
+/// still-live session — and regain it when restored, proving the refusal
+/// was roster state rather than a broken fixture.
+#[tokio::test]
+async fn restore_doors_refuse_a_trashed_or_deactivated_holder_and_role() {
+    let (state, owner, _auditor) = state_with_users();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let token = session_for(app.state::<AppState>().inner(), &owner, "role-owner");
+    let bogus = || RestorePrepareArgs {
+        candidate_path: "/data/kasirmu/does-not-exist.db".into(),
+        confirm_store_name: "whatever".into(),
+    };
+
+    // Live control: the gate admits and the bridge refuses the bogus
+    // candidate on its own merits.
+    let live = restore_prepare(token.clone(), bogus(), app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        !matches!(live, AppError::PermissionDenied(_)),
+        "a live owner must clear the wrapper gate, got {live:?}"
+    );
+
+    // Trashed after login (deleted_at set, is_active still 1): both the
+    // write door and a read door refuse on the same live session.
+    app.state::<AppState>()
+        .db
+        .lock()
+        .await
+        .execute(
+            "UPDATE users SET deleted_at = '2026-12-30T00:00:00.000Z' WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    let trashed = restore_prepare(token.clone(), bogus(), app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(trashed, AppError::PermissionDenied(_)),
+        "a trashed-but-active holder must not queue a restore, got {trashed:?}"
+    );
+    let trashed_read = restore_status(token.clone(), app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(trashed_read, AppError::PermissionDenied(_)),
+        "a trashed-but-active holder must not read restore status, got {trashed_read:?}"
+    );
+
+    // Deactivated (restored from trash, is_active = 0) also refuses.
+    app.state::<AppState>()
+        .db
+        .lock()
+        .await
+        .execute(
+            "UPDATE users SET deleted_at = NULL, is_active = 0 WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    let deactivated = restore_prepare(token.clone(), bogus(), app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(deactivated, AppError::PermissionDenied(_)),
+        "a deactivated holder must not queue a restore, got {deactivated:?}"
+    );
+
+    // Holder restored but its role trashed: a trashed role grants nothing,
+    // even though the session snapshot still names `role-owner`.
+    app.state::<AppState>()
+        .db
+        .lock()
+        .await
+        .execute("UPDATE users SET is_active = 1 WHERE id = 'user-owner'", [])
+        .unwrap();
+    app.state::<AppState>()
+        .db
+        .lock()
+        .await
+        .execute(
+            "UPDATE roles SET deleted_at = '2026-12-30T00:00:00.000Z' WHERE id = 'role-owner'",
+            [],
+        )
+        .unwrap();
+    let role_trashed = restore_prepare(token.clone(), bogus(), app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(role_trashed, AppError::PermissionDenied(_)),
+        "a trashed role must not queue a restore, got {role_trashed:?}"
+    );
+
+    // Role restored: the same session clears the gate again.
+    app.state::<AppState>()
+        .db
+        .lock()
+        .await
+        .execute(
+            "UPDATE roles SET deleted_at = NULL WHERE id = 'role-owner'",
+            [],
+        )
+        .unwrap();
+    let restored = restore_prepare(token, bogus(), app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        !matches!(restored, AppError::PermissionDenied(_)),
+        "a restored holder and role must clear the wrapper gate, got {restored:?}"
+    );
+}

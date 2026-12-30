@@ -833,6 +833,18 @@ pub(crate) async fn handle_peer_with_auth(
         if !should_deliver(subscription.as_ref(), &event) {
             continue;
         }
+        if !conn.can_carry(&event) {
+            // Undeliverable forever (see PeerTx::can_carry):
+            // re-buffering it would wedge every reconnect behind
+            // this line, so it is dropped and the queue behind it
+            // still flushes.
+            tracing::warn!(
+                peer = %peer_addr,
+                bytes = event.len(),
+                "dropping buffered LAN event past the transport cap — it can never be delivered to this peer"
+            );
+            continue;
+        }
         if let Err(e) = send_line_timed(&mut conn, &event).await {
             tracing::debug!(
                 peer = %peer_addr,
@@ -869,6 +881,14 @@ pub(crate) async fn handle_peer_with_auth(
                     match msg {
                         Ok(msg) => {
                             if !should_deliver(subscription.as_ref(), &msg) {
+                                continue;
+                            }
+                            if !conn.can_carry(&msg) {
+                                tracing::warn!(
+                                    peer = %peer_addr,
+                                    bytes = msg.len(),
+                                    "dropping LAN event past the transport cap — it can never be delivered to this peer"
+                                );
                                 continue;
                             }
                             // A peer that stops reading must not pin this task (and
@@ -992,6 +1012,14 @@ pub(crate) async fn handle_peer_with_auth(
                     match msg {
                         Ok(msg) => {
                             if !should_deliver(subscription.as_ref(), &msg) {
+                                continue;
+                            }
+                            if !conn.can_carry(&msg) {
+                                tracing::warn!(
+                                    peer = %peer_addr,
+                                    bytes = msg.len(),
+                                    "dropping LAN event past the transport cap — it can never be delivered to this peer"
+                                );
                                 continue;
                             }
                             if let Err(e) = send_line_timed(&mut conn, &msg).await {

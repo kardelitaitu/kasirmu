@@ -131,7 +131,7 @@ fn seed_lru_ranks_a_file_by_its_real_mtime_and_keeps_it() {
     // A budget that FITS both (160 bytes), so `seed_lru`'s own internal `evict()`
     // has nothing to discard and the LRU ends up holding exactly the two files.
     mgr.lru = LruTracker::new(1000);
-    mgr.seed_lru(&tmp);
+    mgr.seed_lru(&tmp, &std::collections::HashSet::new());
     assert_eq!(mgr.lru.len(), 2, "both readable files must be seeded");
 
     // `seed_lru` ranks ASCENDING by mtime and touches in that order, and
@@ -147,7 +147,7 @@ fn seed_lru_ranks_a_file_by_its_real_mtime_and_keeps_it() {
     // Re-seed into a budget that cannot hold both.
     let mut tight = ImageDownloadManager::new();
     tight.lru = LruTracker::new(100);
-    tight.seed_lru(&tmp);
+    tight.seed_lru(&tmp, &std::collections::HashSet::new());
     assert_eq!(
         tight.lru.len(),
         1,
@@ -166,6 +166,48 @@ fn seed_lru_ranks_a_file_by_its_real_mtime_and_keeps_it() {
         !img_dir.join("aaaaaaaaaaaaaaaa.webp").exists(),
         "the older file is the one seed_lru discards"
     );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A crash between the temp write and the rename (or a failed temp
+/// write) leaves `.{hash}.dl-tmp` behind. Nothing ever retired it: the
+/// seed scan skips non-`.webp` names, the present scan skips it too,
+/// and the LRU never counts it, so each abandoned hash leaked up to
+/// 48 KiB outside the cache budget for the life of the install.
+/// Seeding runs before the first download of the process, so no live
+/// writer owns these files; retire exactly the module's own temp
+/// grammar and nothing else.
+#[test]
+fn seed_lru_retires_crash_leftover_download_temps_and_nothing_else() {
+    let tmp = crate::state::test_scratch_root().join(format!("oz-imgtmp-{}", uuid::Uuid::new_v4()));
+    let img_dir = tmp.join("images");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    let leftover = img_dir.join(".aaaaaaaaaaaaaaaa.dl-tmp");
+    let uppercase = img_dir.join(".BBBBBBBBBBBBBBBB.dl-tmp");
+    let foreign_tmp = img_dir.join(".not-a-hash.dl-tmp");
+    let notes = img_dir.join("notes.txt");
+    let cached = img_dir.join("bbbbbbbbbbbbbbbb.webp");
+    for path in [&leftover, &uppercase, &foreign_tmp, &notes, &cached] {
+        std::fs::write(path, vec![0u8; 16]).unwrap();
+    }
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(1000);
+    mgr.seed_lru(&tmp, &std::collections::HashSet::new());
+
+    assert!(
+        !leftover.exists(),
+        "a crash-leftover download temp must be retired at seed time"
+    );
+    assert!(
+        uppercase.exists() && foreign_tmp.exists() && notes.exists(),
+        "only the module's own lowercase hash16 temp grammar may be deleted"
+    );
+    assert!(cached.exists(), "a cached image must survive seeding");
+    assert_eq!(mgr.lru.len(), 1, "only the cached image enters the LRU");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1155,4 +1197,68 @@ fn image_download_cache_dir_absolute_path_runs_cycle() {
         resolve_image_download_cache_dir::<&str>(Some(Ok(dir.clone()))),
         Some(dir)
     );
+}
+
+#[tokio::test]
+async fn run_cycle_seed_eviction_never_deletes_a_referenced_image() {
+    // Seed-time eviction runs before the present scan and knew nothing
+    // about the referenced set: on the first cycle of a process whose
+    // cache was already over budget, it evicted by mtime alone, so a
+    // still-referenced primary with an old mtime was deleted while a
+    // newer file nothing references survived. The present scan then
+    // found the primary missing and, with the server unreachable,
+    // the tablet lost an image it already held. Referenced hashes
+    // are protected at seed time; the unreferenced entry is the
+    // victim, and the cycle-end eviction still enforces the budget.
+    let hit_body = valid_webp_body();
+    let hit_hash = hash16_of(&hit_body);
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let hit_path = tmp.join("images").join(format!("{hit_hash}.webp"));
+    std::fs::write(&hit_path, &hit_body).unwrap();
+    let untouched_hash = "aaaaaaaaaaaaaaaa";
+    let untouched_path = tmp.join("images").join(format!("{untouched_hash}.webp"));
+    std::fs::write(&untouched_path, vec![0u8; hit_body.len()]).unwrap();
+    // The referenced image is the older file, so mtime-only seed
+    // eviction would pick it; the unreferenced file is newer.
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    set_mtime(&hit_path, base);
+    set_mtime(&untouched_path, base + std::time::Duration::from_secs(60));
+    assert!(
+        mtime_ms(&untouched_path) > mtime_ms(&hit_path),
+        "fixture: the unreferenced file must be newer"
+    );
+    // Dead server: if the seed deletes the referenced image, nothing
+    // can bring it back this cycle.
+    configure_sync_and_image(&db, "http://127.0.0.1:1", &hit_hash).await;
+
+    // Budget fits exactly one image; first cycle, so seeding runs.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(hit_body.len() as u64);
+    assert!(!mgr.seeded, "fixture: seeding must run this cycle");
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert_eq!(
+        std::fs::read(&hit_path).unwrap(),
+        hit_body,
+        "a referenced image must survive seed-time eviction"
+    );
+    assert!(
+        !untouched_path.exists(),
+        "the unreferenced entry is the seed-time eviction victim"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        1,
+        "only the referenced image remains tracked"
+    );
+    assert!(
+        mgr.lru.total_bytes() <= mgr.lru.budget_bytes(),
+        "tracked bytes {} must be within the {}-byte budget after the cycle",
+        mgr.lru.total_bytes(),
+        mgr.lru.budget_bytes()
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
 }

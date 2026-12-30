@@ -21,7 +21,9 @@
 //! binary name comes from the file stem, so the stem must avoid those words.
 
 use kasirmu_crypto::{
-    decrypt_sync_api_key, encrypt_sync_api_key, install_key_derivation_active, set_install_key,
+    AtRestFamily, EnvelopeSurvey, current_key_id, decrypt_sync_api_key, encrypt_sync_api_key,
+    install_key_derivation_active, is_current_envelope, opens_under_current_key_only,
+    set_install_key, survey_envelope,
 };
 
 /// The whole S2b-1 contract, end to end on the production public API:
@@ -76,4 +78,35 @@ fn the_installed_key_governs_writes_and_the_previous_rows_still_read() {
         decrypt_sync_api_key(&post_upgrade).expect("H1: install-key row must read"),
         "post-upgrade-secret"
     );
+
+    // 7. Mutation survivors (`opens_under_current_key_only` widened to
+    //    every read candidate; `current_key_id` reporting the legacy
+    //    derivation): the pre-upgrade row above still READS through the
+    //    candidate list, but it must not answer as current. This is the
+    //    rotation retirement gate — a `true` here would let a sweep
+    //    retire the outgoing derivation while rows still sit under it.
+    let kid_of = |value: &str| match survey_envelope(value) {
+        EnvelopeSurvey::V2 { key_id } => key_id,
+        other => panic!("writer output must survey as v2, got {other:?}"),
+    };
+    assert_eq!(
+        kid_of(&post_upgrade),
+        current_key_id(AtRestFamily::SyncApiKey),
+        "the current key-id must name the installed derivation"
+    );
+    assert_ne!(
+        kid_of(&pre_upgrade),
+        current_key_id(AtRestFamily::SyncApiKey),
+        "the pre-upgrade row must not survey as the current derivation"
+    );
+    assert!(
+        opens_under_current_key_only(AtRestFamily::SyncApiKey, &post_upgrade),
+        "a row sealed after the install opens under the current key alone"
+    );
+    assert!(
+        !opens_under_current_key_only(AtRestFamily::SyncApiKey, &pre_upgrade),
+        "a readable pre-upgrade row is not under the current key alone"
+    );
+    assert!(is_current_envelope(AtRestFamily::SyncApiKey, &post_upgrade));
+    assert!(!is_current_envelope(AtRestFamily::SyncApiKey, &pre_upgrade));
 }

@@ -1234,3 +1234,152 @@ fn poisoned_lease_tracker_still_serves_its_active_leases() {
         "an expired lease still reads as genuinely empty after recovery"
     );
 }
+
+#[test]
+fn kds_event_is_announced_only_after_a_store_applies_it() {
+    // The uplink closure emitted `kds:orders-changed` for every parsed
+    // KDS frame: a refused line-scoped recall, a ready the forward-only
+    // machine absorbed, a foreign-scope bump, a placed echo this shell
+    // deliberately does not ingest, and a frame received with no store
+    // open all announced a board change that never landed -- the
+    // desktop twin of the mobile announce gate, and of the CRDT and
+    // table-status arms beside it. Only an event a store applied may
+    // announce; in a multi-store install one Applied suffices.
+    use KdsStoreOutcome::{Applied, ApplyFailed, NotApplied};
+    assert!(!kds_event_should_announce([]));
+    assert!(!kds_event_should_announce([NotApplied, ApplyFailed]));
+    assert!(kds_event_should_announce([NotApplied, Applied]));
+
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    assert_eq!(
+        apply_uplink_kds_event(&db, &recalled_event(Some("kds-line-recall-line"))),
+        NotApplied,
+        "a refused line-scoped recall applied nothing"
+    );
+    assert_eq!(
+        apply_uplink_kds_event(&db, &ready_event("kds-line-recall")),
+        NotApplied,
+        "a ready absorbed by a served ticket applied nothing"
+    );
+    assert_eq!(
+        apply_uplink_kds_event(&db, &placed_event("kds-line-recall")),
+        NotApplied,
+        "a placed echo is not ingested on the desktop"
+    );
+    let crate::lan_server::KdsSyncEvent::Recalled(mut stale) = recalled_event(None) else {
+        unreachable!("recalled_event builds a Recalled event")
+    };
+    stale.occurred_at = "2026-12-28T09:00:00Z".to_string();
+    assert_eq!(
+        apply_uplink_kds_event(&db, &crate::lan_server::KdsSyncEvent::Recalled(stale)),
+        NotApplied,
+        "a stale recall the writer discards applied nothing"
+    );
+    assert_eq!(ticket_status(&db), "served");
+    assert_eq!(
+        apply_uplink_kds_event(&db, &recalled_event(None)),
+        Applied,
+        "a whole-ticket recall that lands announces"
+    );
+    assert_eq!(ticket_status(&db), "preparing");
+
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    assert_eq!(
+        apply_uplink_kds_event(&db, &bumped_event("kds-other", "kds-line-recall-line")),
+        NotApplied,
+        "a foreign-scope bump applied nothing"
+    );
+    assert_eq!(
+        apply_uplink_kds_event(
+            &db,
+            &bumped_event("kds-line-recall", "kds-line-recall-line")
+        ),
+        Applied,
+        "an own-ticket bump that lands announces"
+    );
+    assert_eq!(
+        apply_uplink_kds_event(&db, &ready_event("kds-ghost")),
+        ApplyFailed,
+        "a ready for an unknown ticket is a failed apply, not a change"
+    );
+}
+
+fn table_claim_event(
+    table_id: &str,
+    requester_terminal_id: &str,
+    requested_at: &str,
+) -> crate::lan_server::TableSyncEvent {
+    crate::lan_server::TableSyncEvent::ClaimRequested(crate::lan_server::TableClaimRequested {
+        table_id: table_id.to_string(),
+        requester_terminal_id: requester_terminal_id.to_string(),
+        requested_at: requested_at.to_string(),
+    })
+}
+
+#[test]
+fn claim_frames_are_not_rebroadcast_before_the_plausibility_verdict() {
+    // ClaimRequested was the last uplink arm judged nowhere: the raw
+    // frame was re-broadcast to every peer first and then announced
+    // to the UI unconditionally, so a claim naming no table, no
+    // requester, or no parseable request time still propagated
+    // mesh-wide as a handover request nobody could act on -- the
+    // lease arms defer for exactly this reason. A parseable claim
+    // frame must wait for its plausibility verdict; an unparseable
+    // one keeps the immediate re-broadcast (a newer peer may still
+    // understand it), like every other non-lease frame.
+    let claim = serde_json::to_string(&table_claim_event(
+        "table-lease-1",
+        "terminal-b",
+        "2026-12-29T07:02:00Z",
+    ))
+    .unwrap();
+    assert!(
+        uplink_rebroadcast_deferred(&claim),
+        "a claim-requested frame must wait for the plausibility verdict: {claim}"
+    );
+    assert!(
+        uplink_rebroadcast_deferred(&format!("  {claim}  ")),
+        "surrounding whitespace must not smuggle a claim frame past the gate"
+    );
+    assert!(
+        !uplink_rebroadcast_deferred(r#"{"type":"table.claim_requested"}"#),
+        "an unparseable claim frame keeps the immediate re-broadcast"
+    );
+}
+
+#[test]
+fn implausible_table_claim_is_not_announced_or_rebroadcast() {
+    // Composition pin for the uplink wiring: a claim frame is
+    // deferred (above) and the arm re-broadcasts + emits only on a
+    // plausible verdict, so a claim naming no table, no requester,
+    // or no parseable request time produces neither. Each field is
+    // refused on its own; a producer-shaped claim still announces.
+    let plausible = table_claim_event("table-lease-1", "terminal-b", "2026-12-29T07:02:00Z");
+    let crate::lan_server::TableSyncEvent::ClaimRequested(claim) = &plausible else {
+        unreachable!("table_claim_event builds a ClaimRequested event")
+    };
+    assert!(
+        table_claim_should_announce(claim),
+        "a producer-shaped claim announces"
+    );
+    for (table_id, requester, requested_at) in [
+        ("", "terminal-b", "2026-12-29T07:02:00Z"),
+        ("table-lease-1", " terminal-b ", "2026-12-29T07:02:00Z"),
+        ("table-lease-1", "terminal-b", "not-a-timestamp"),
+    ] {
+        let event = table_claim_event(table_id, requester, requested_at);
+        let crate::lan_server::TableSyncEvent::ClaimRequested(claim) = &event else {
+            unreachable!("table_claim_event builds a ClaimRequested event")
+        };
+        assert!(
+            !table_claim_should_announce(claim),
+            "implausible claim must not announce: {claim:?}"
+        );
+        assert!(
+            uplink_rebroadcast_deferred(&serde_json::to_string(&event).unwrap()),
+            "implausible claim must not keep the immediate re-broadcast: {claim:?}"
+        );
+    }
+}

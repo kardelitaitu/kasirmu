@@ -164,3 +164,37 @@ fn get_user_and_role_project_identity_columns_verbatim() {
     assert_eq!(role.created_at, "2026-07-31T00:00:00.000Z");
     assert_eq!(role.updated_at, "2026-08-01T00:00:00.000Z");
 }
+
+/// Identity selection among many rows: every earlier roundtrip
+/// seeded a single user/role, so a lookup that dropped its WHERE
+/// clause and returned the first row survived (mutation round 3,
+/// 2026-12-30). Presenting one account (pin_hash included) for
+/// another's id is the failure this pins.
+#[test]
+fn get_user_and_role_select_by_id_among_many() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions) VALUES
+            ('role-1', 'First', '', '[\"sales:view\"]'),
+            ('role-2', 'Second', '', '[\"sales:void\"]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active) VALUES
+            ('u-1', 'alice', 'hash-1', 'Alice', 'role-1', 1),
+            ('u-2', 'bob', 'hash-2', 'Bob', 'role-2', 0);",
+    )
+    .unwrap();
+    let repo = StaffRepository::new(&conn);
+
+    let second = repo.get_user("u-2").unwrap().unwrap();
+    assert_eq!(second.username, "bob");
+    assert_eq!(second.pin_hash, "hash-2");
+    assert_eq!(second.role_id, "role-2");
+    assert!(!second.is_active);
+    let first = repo.get_user("u-1").unwrap().unwrap();
+    assert_eq!(first.username, "alice");
+    assert!(first.is_active);
+
+    let role = repo.get_role("role-2").unwrap().unwrap();
+    assert_eq!(role.name, "Second");
+    assert_eq!(role.permissions, r#"["sales:void"]"#);
+    assert_eq!(repo.get_role("role-1").unwrap().unwrap().name, "First");
+}

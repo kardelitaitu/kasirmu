@@ -65,9 +65,9 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:109
 
 ## 2. Registration
 
-`init_module_system` (`platform/startup/src/lib.rs:109`) registers the 14 vertical
+`init_module_system` (`platform/startup/src/lib.rs:110`) registers the 14 vertical
 modules with `Kernel::register` (`platform/kernel/src/kernel/lifecycle.rs:69`) in a
-fixed order (`platform/startup/src/lib.rs:124-145`). Registration is deterministic
+fixed order (`platform/startup/src/lib.rs:151-173`). Registration is deterministic
 by construction: the calls are literal, in source order, and the kernel rejects a
 duplicate id with `KernelError::DuplicateModule`. Which modules exist is pinned
 against `modules/*/manifest.json` by `every_module_manifest_is_registered`
@@ -76,7 +76,7 @@ against `modules/*/manifest.json` by `every_module_manifest_is_registered`
 ## 3. Capability declaration
 
 Before loading, `init_module_system` declares the *wiring owner's* capabilities
-(`platform/startup/src/lib.rs:162`): the event-handler subscriptions in this crate
+(`platform/startup/src/lib.rs:183`): the event-handler subscriptions in this crate
 are owned by the `startup` identity (`STARTUP_WIRING_OWNER`,
 `platform/startup/src/lib.rs:83`) rather than by a vertical module. The four topics
 it may listen on are named once in `STARTUP_WIRING_CAPABILITIES`

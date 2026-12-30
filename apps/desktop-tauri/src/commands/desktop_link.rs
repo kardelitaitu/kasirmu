@@ -196,22 +196,14 @@ pub async fn start_device_pairing(
         && c.iter()
             .enumerate()
             .all(|(i, b)| i == 4 || b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(b));
-    let host = s.qr_url.split('/').nth(2).unwrap_or_default();
+    let qr_ok = crate::browser_url::pairing_qr_url_ok(&s.qr_url, &s.code);
     let ok = code_ok
-        && s.qr_url.starts_with("https://")
+        && qr_ok
         && s.poll_token.len() == 64
         && s.poll_token.bytes().all(|b| b.is_ascii_hexdigit())
-        && chrono::DateTime::parse_from_rfc3339(&s.expires_at).is_ok()
-        && (["kasir.mu", "ozpos.my.id"].contains(&host)
-            || host.ends_with(".kasir.mu")
-            || host.ends_with(".ozpos.my.id"))
-        && s.qr_url.ends_with(&format!("/pair?code={}", s.code));
-    match ok {
-        true => Ok(s),
-        false => Err(AppError::Internal(
-            "pairing start returned a malformed session".into(),
-        )),
-    }
+        && chrono::DateTime::parse_from_rfc3339(&s.expires_at).is_ok();
+    ok.then_some(s)
+        .ok_or_else(|| AppError::Internal("pairing start returned a malformed session".into()))
 }
 
 /// Polls an active device-code pairing session (ADR #56 §2.5 / §5 Q1).

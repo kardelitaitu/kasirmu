@@ -44,6 +44,12 @@
       "reason": "ordering rank (lower = higher priority), not a boolean"
     },
     {
+      "table": "ledger_accounts",
+      "column": "active",
+      "class": "check",
+      "reason": "CHECK (active IN (0, 1)) in final SQLite DDL (20261230_general_ledger.sql) and PG twin; classified 2026-12-30 banking the ledger lane drift so the ADR-89 slice C commit grades its own slice"
+    },
+    {
       "table": "local_payment_methods",
       "column": "is_enabled",
       "class": "check",

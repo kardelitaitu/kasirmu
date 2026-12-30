@@ -22,9 +22,11 @@ use crate::error::CoreError;
 
 use super::Store;
 
-/// The pure scope domain lives in `foundation::assignments` (core-size
-/// db-bucket extraction); re-exported so `db::assignments::<Name>` paths
-/// are unchanged for every caller.
+/// Assignment scope types and pure scope evaluation live in
+/// `foundation::assignments` (2026-12-30 core-ceiling / db-bucket
+/// extraction); re-exported here so `kasirmu_core::db::assignments`
+/// call sites are unchanged. The `Store` persistence below is the
+/// part that needs the database.
 pub use foundation::assignments::{Assignment, AssignmentSpec, ScopeMode, ScopeType};
 
 /// Parse a scope column strictly: only `all` and `list` are meaningful, and everything
@@ -583,9 +585,9 @@ impl Store<'_> {
         spec: &AssignmentSpec,
     ) -> Result<(), CoreError> {
         spec.validate_resource_pair()
-            .map_err(|e| CoreError::Validation {
-                field: e.field,
-                message: e.message,
+            .map_err(|err| CoreError::Validation {
+                field: err.field,
+                message: err.message,
             })?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let branch_scope = if spec.branches_all { "all" } else { "list" };

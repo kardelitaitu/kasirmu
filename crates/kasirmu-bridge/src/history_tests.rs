@@ -738,3 +738,77 @@ fn eod_bridge_wrapper_maps_store_fault_to_core() {
         "a broken breakdown query stays a Core fault on the wire"
     );
 }
+
+#[test]
+fn eod_bridge_wrapper_folds_duplicate_method_rows() {
+    // Duplicate-row fold: the core breakdown queries COALESCE a NULL
+    // method for display ('other' for sales, 'cash' for collections)
+    // but GROUP BY the raw column, so a NULL-method row and a literal
+    // 'other'/'cash' row reach the sheet as two rows with the same
+    // method; blank and case/trim variants split further (collections
+    // cannot be NULL -- the column is NOT NULL -- but blank/case rows
+    // split the same way). The twin
+    // payment-method breakdown normalizes lower(trim(...)) and files
+    // blank under 'other'. The sheet must show one row per method,
+    // with counts/totals conserved.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("UPDATE locations SET timezone = 'UTC';")
+        .unwrap();
+    let now = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S.000Z")
+        .to_string();
+    for (id, method, total) in [
+        ("fold-null", None, 100_i64),
+        ("fold-other", Some("other"), 200),
+        ("fold-blank", Some(""), 50),
+        ("fold-cash-pad", Some(" Cash "), 30),
+        ("fold-cash", Some("cash"), 20),
+    ] {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, 'USD', 1, 'completed', ?3, ?4, ?4)",
+            rusqlite::params![id, total, method, now],
+        )
+        .expect("seed sale");
+    }
+    conn.execute_batch(&format!(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES ('fold-c1', 'A', '{now}', '{now}');
+         INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('fold-r1', 'default', 'fold-c1', 'pos', 'INV', 1050, 1050, 'USD', 'paid', '', '{now}', '{now}');"
+    ))
+    .unwrap();
+    for (id, method, amount) in [
+        ("fold-p1", Some("cash"), 700_i64),
+        ("fold-p2", Some(" Cash "), 300),
+        ("fold-p3", Some(""), 50),
+    ] {
+        conn.execute(
+            "INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+             VALUES (?1, 'default', 'fold-r1', ?2, 'USD', ?3, ?4, 'settled')",
+            rusqlite::params![id, amount, method, now],
+        )
+        .expect("seed collection");
+    }
+
+    let report = build_eod_report(&conn).expect("EOD report");
+    assert_eq!(report.total_sales, 5);
+    assert_eq!(report.total_revenue, 400, "fold conserves revenue");
+    let rows: Vec<(&str, i64, i64)> = report
+        .payment_breakdown
+        .iter()
+        .map(|r| (r.method.as_str(), r.count, r.total))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![("other", 3, 350), ("cash", 2, 50)],
+        "one row per method, largest first"
+    );
+    assert_eq!(report.receivable_collections_count, 3);
+    assert_eq!(report.receivable_collections_total, 1050);
+    let collections: Vec<(&str, i64, i64)> = report
+        .receivable_breakdown
+        .iter()
+        .map(|r| (r.method.as_str(), r.count, r.total))
+        .collect();
+    assert_eq!(collections, vec![("cash", 3, 1050)]);
+}

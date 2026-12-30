@@ -155,3 +155,46 @@ fn resolve_receipt_date_normalises_offset_bearing_input() {
     let (yymmdd, year) = resolve_receipt_date("2027-01-01T00:30:00+07:00", "UTC").unwrap();
     assert_eq!((yymmdd.as_str(), year.as_str()), ("261231", "2026"));
 }
+
+#[test]
+fn base62_alphabet_order_is_pinned_digit_by_digit() {
+    // Receipt codes are frozen at checkout and reprinted verbatim, so the
+    // digit order is a wire format: an interior alphabet swap (b/c, B/C)
+    // must not silently re-spell every index id that uses those digits.
+    assert_eq!(
+        BASE62_ALPHABET,
+        b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    );
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for (value, digit) in digits.chars().enumerate() {
+        let value = i64::try_from(value).unwrap();
+        assert_eq!(format_base62_index(value), format!("0{digit}"), "{value}");
+        assert_eq!(parse_base62_index(&format!("0{digit}")), Some(value));
+    }
+    // Every two-digit code round-trips, so no interior permutation in
+    // either position can hide behind the boundary samples.
+    for value in 0..3844 {
+        assert_eq!(
+            parse_base62_index(&format_base62_index(value)),
+            Some(value),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn resolve_receipt_date_offset_bounds_and_exact_midnight() {
+    // +23 and :59 are inside the accepted prefixed-offset range; refusing
+    // either drops the receipt to UTC and misdates it by a day.
+    let (yymmdd, year) = resolve_receipt_date("2026-12-31T01:00:00Z", "UTC+23").unwrap();
+    assert_eq!((yymmdd.as_str(), year.as_str()), ("270101", "2027"));
+    let (yymmdd, year) = resolve_receipt_date("2026-12-31T16:01:00Z", "UTC+7:59").unwrap();
+    assert_eq!((yymmdd.as_str(), year.as_str()), ("270101", "2027"));
+    // Exact-midnight landings pin the seconds arithmetic: an offset one
+    // second short (hour) or thirty seconds long (minute) flips the day,
+    // and with it the fiscal-year sequence the receipt draws from.
+    let (yymmdd, year) = resolve_receipt_date("2026-12-31T17:00:00Z", "UTC+7").unwrap();
+    assert_eq!((yymmdd.as_str(), year.as_str()), ("270101", "2027"));
+    let (yymmdd, year) = resolve_receipt_date("2027-01-01T05:30:00Z", "GMT-5:30").unwrap();
+    assert_eq!((yymmdd.as_str(), year.as_str()), ("270101", "2027"));
+}

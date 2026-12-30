@@ -55,7 +55,7 @@ vi.mock('@/components/Button', () => ({
 // vars substituted into {var} holes (the LocalApiSection precedent).
 const STRINGS: Record<string, string> = {
   'settings-local-api-webhooks-title': 'Webhooks',
-  'settings-local-api-webhooks-intro': 'Send sale and refund events to your own server.',
+  'settings-local-api-webhooks-intro': 'Send sale, refund, stock and product events to your own server.',
   'settings-local-api-webhooks-store': 'Webhooks for {store}',
   'settings-local-api-webhooks-empty': 'No webhook endpoints for this store yet.',
   'settings-local-api-webhooks-load-failed': 'Could not load webhook endpoints.',
@@ -69,11 +69,15 @@ const STRINGS: Record<string, string> = {
   'settings-local-api-webhooks-class-public': 'Public HTTPS',
   'settings-local-api-webhooks-class-private': 'Private network (LAN)',
   'settings-local-api-webhooks-class-private-warning': 'Private destinations may use plain HTTP on your local network: event summaries and signatures travel unencrypted and anyone on that network can read or replay them. Prefer HTTPS where the receiver supports it.',
-  'settings-local-api-webhooks-consent': 'Creating this endpoint sends the selected events to the destination above ({class}). Each event carries only a minimised summary — ids, status, totals, currency and timestamps. No customer identity, sale lines or payment references are sent.',
+  'settings-local-api-webhooks-consent': 'Creating this endpoint sends the selected events to the destination above ({class}). Each event carries only a minimised summary — ids, status, totals, stock quantities, changed field names, currency and timestamps. No customer identity, sale lines or payment references are sent.',
   'settings-local-api-webhooks-events': 'Events',
   'settings-local-api-webhooks-event-sale-completed': 'Sale completed (sale.completed)',
   'settings-local-api-webhooks-event-sale-voided': 'Sale voided (sale.voided)',
   'settings-local-api-webhooks-event-refund-created': 'Refund created (refund.created)',
+  'settings-local-api-webhooks-event-stock-changed': 'Stock changed (stock.changed)',
+  'settings-local-api-webhooks-event-stock-low': 'Stock low (stock.low)',
+  'settings-local-api-webhooks-event-product-updated': 'Product updated (product.updated)',
+  'settings-local-api-webhooks-event-product-deleted': 'Product deleted (product.deleted)',
   'settings-local-api-webhooks-create': 'Create webhook',
   'settings-local-api-webhooks-create-failed': 'Could not create the webhook endpoint.',
   'settings-local-api-webhooks-edit': 'Edit',
@@ -289,6 +293,11 @@ describe('LocalApiWebhooksPanel', () => {
       target: { value: 'http://192.168.1.20:8080/hook' },
     });
     fireEvent.click(screen.getByLabelText(/Sale completed/));
+    // ADR-89 section 9 v1.1 events are subscribable from the panel.
+    fireEvent.click(screen.getByLabelText(/Stock changed/));
+    fireEvent.click(screen.getByLabelText(/Stock low/));
+    fireEvent.click(screen.getByLabelText(/Product updated/));
+    fireEvent.click(screen.getByLabelText(/Product deleted/));
     fireEvent.click(screen.getByText('Create webhook'));
 
     await waitFor(() =>
@@ -297,7 +306,7 @@ describe('LocalApiWebhooksPanel', () => {
         name: 'lan-hook',
         url: 'http://192.168.1.20:8080/hook',
         destinationClass: 'private',
-        eventTypes: ['sale.completed'],
+        eventTypes: ['sale.completed', 'stock.changed', 'stock.low', 'product.updated', 'product.deleted'],
       }),
     );
     const secretInput = await screen.findByDisplayValue(CREATED.secret);

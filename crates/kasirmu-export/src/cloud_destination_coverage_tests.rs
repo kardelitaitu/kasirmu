@@ -883,6 +883,77 @@ fn an_empty_bundle_is_a_no_op_for_both_destinations() {
     }
 }
 
+#[tokio::test]
+async fn unselected_reports_are_never_sent_to_the_warehouse() {
+    // include_all_reports=false with only daily_revenue selected: a
+    // bundle carrying every OTHER report (top products, low-stock cost
+    // rows, category margins) has nothing the operator agreed to send,
+    // so the export is a no-op and must not even attempt the login
+    // that carries the Snowflake password.
+    let mut bundle = full_bundle();
+    bundle.daily_revenue.clear();
+    let mut cfg = sf_config("hunter2");
+    cfg.include_all_reports = false;
+    cfg.report_types = vec!["daily_revenue".to_string()];
+    let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+        panic!("expected Snowflake")
+    };
+    inner.account_url = closed_loopback_url().replacen("http://", "https://", 1);
+    let result = CloudExporter::export(&bundle, &cfg).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.rows_exported, 0);
+}
+
+#[tokio::test]
+async fn an_empty_or_unknown_report_selection_refuses_before_login() {
+    // A selection that names nothing, or a report that does not exist,
+    // is a misconfiguration: refusing names the field instead of
+    // silently exporting everything or nothing.
+    for report_types in [
+        Vec::new(),
+        vec!["daily_revenue".to_string(), "bogus_report".to_string()],
+        vec!["Daily_Revenue".to_string()],
+    ] {
+        let mut cfg = sf_config("hunter2");
+        cfg.include_all_reports = false;
+        cfg.report_types = report_types;
+        let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+            panic!("expected Snowflake")
+        };
+        inner.account_url = closed_loopback_url().replacen("http://", "https://", 1);
+        let err = CloudExporter::export(&full_bundle(), &cfg)
+            .await
+            .unwrap_err();
+        assert_eq!(validation_field(&err), "report_types", "got: {err}");
+    }
+}
+
+#[test]
+fn selected_report_rows_carry_only_the_selected_reports() {
+    let mut cfg = sf_config("hunter2");
+    cfg.include_all_reports = false;
+    // Out of bundle order, with a duplicate: rows come back in bundle
+    // order, once each, and nothing unselected rides along.
+    cfg.report_types = vec![
+        "low_stock_alerts".to_string(),
+        "daily_revenue".to_string(),
+        "daily_revenue".to_string(),
+    ];
+    let rows = selected_report_rows(&full_bundle(), &cfg).unwrap();
+    let types: Vec<&str> = rows
+        .iter()
+        .map(|row| row["report_type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["daily_revenue", "low_stock_alerts"]);
+
+    // include_all_reports carries every report and report_types is
+    // inert, even when it names nothing recognisable.
+    cfg.include_all_reports = true;
+    cfg.report_types = vec!["bogus_report".to_string()];
+    let rows = selected_report_rows(&full_bundle(), &cfg).unwrap();
+    assert_eq!(rows.len(), CLOUD_REPORT_TYPES.len());
+}
+
 #[test]
 fn blank_bigquery_credential_refuses_before_decoding() {
     for key in ["", "   "] {

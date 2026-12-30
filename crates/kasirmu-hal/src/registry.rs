@@ -64,6 +64,36 @@ impl DriverRegistry {
         self.drawers.write().await.insert(id.to_owned(), driver);
     }
 
+    /// Unregister the printer under `id`, together with its companion
+    /// cash drawer (`drawer:kick:<id>`).
+    ///
+    /// The companion drawer kicks through this printer's RJ11 port, so it
+    /// must not outlive the printer binding: a stale kick entry would keep
+    /// opening the drawer of a printer the operator disabled. A standalone
+    /// drawer registered under its own id is untouched. Removing an id
+    /// that was never registered is a no-op, mirroring
+    /// [`Self::unregister_terminal`], so config reloads can unregister
+    /// defensively.
+    pub async fn unregister_printer(&self, id: &str) {
+        self.printers.write().await.remove(id);
+        self.drawers.write().await.remove(&companion_drawer_id(id));
+    }
+
+    /// Unregister the cash drawer under `id`. No-op when absent.
+    pub async fn unregister_cash_drawer(&self, id: &str) {
+        self.drawers.write().await.remove(id);
+    }
+
+    /// Unregister the customer display under `id`. No-op when absent.
+    pub async fn unregister_display(&self, id: &str) {
+        self.displays.write().await.remove(id);
+    }
+
+    /// Unregister the barcode scanner under `id`. No-op when absent.
+    pub async fn unregister_scanner(&self, id: &str) {
+        self.scanners.write().await.remove(id);
+    }
+
     /// Look up a scanner by id. Returns `None` if no scanner is registered.
     pub async fn scanner(&self, id: &str) -> Option<Arc<dyn BarcodeScanner>> {
         self.scanners.read().await.get(id).cloned()
@@ -327,6 +357,14 @@ impl DriverRegistry {
             })
             .collect();
 
+        // A port claimed since the last enumeration (e.g. the operator
+        // just bound it to a printer in settings) must also evict the
+        // scanner an earlier autodetect bound there: exclusion only
+        // stops new registrations, and a stale scanner entry would keep
+        // offering — and opening — the printer's port.
+        for id in claimed_scanner_ids(&self.scanner_ids().await, claimed) {
+            self.unregister_scanner(&id).await;
+        }
         let mut found = Vec::new();
         for (id, driver) in scanner_registration_plan(usb, serial, bluetooth, claimed) {
             self.register_scanner(&id, driver).await;
@@ -603,6 +641,24 @@ fn scanner_registration_plan<T>(
 /// enumeration and `com7` from a saved profile. Blank entries are not
 /// claims: an unconfigured device records an empty port, which must not
 /// veto every scanner on the machine.
+/// Registered scanner ids whose port is now claimed by another device.
+///
+/// Only the port-derived families (`scanner:serial:<port>`,
+/// `scanner:bt:<port>`) can collide with a configured device; a USB HID
+/// scanner id carries a serial, not a port, and is never evicted here.
+fn claimed_scanner_ids(existing: &[String], claimed: &[String]) -> Vec<String> {
+    existing
+        .iter()
+        .filter(|id| {
+            ["scanner:serial:", "scanner:bt:"]
+                .iter()
+                .find_map(|prefix| id.strip_prefix(prefix))
+                .is_some_and(|port| port_is_claimed(port, claimed))
+        })
+        .cloned()
+        .collect()
+}
+
 fn port_is_claimed(port: &str, claimed: &[String]) -> bool {
     claimed
         .iter()

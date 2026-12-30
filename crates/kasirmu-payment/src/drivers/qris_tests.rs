@@ -1431,3 +1431,77 @@ async fn qris_void_must_name_the_requested_transaction() {
     assert_eq!(result.phase, PaymentPhase::Confirmed);
     assert_eq!(result.transaction_id.as_deref(), Some("tx-void-x"));
 }
+
+#[tokio::test]
+async fn qris_over_ceiling_amounts_are_refused_before_any_request() {
+    // Twin of the Stripe ceiling guard: require_positive_amount alone
+    // let i64::MAX through to Midtrans — an amount no ledger row may
+    // carry (house ingest ceiling, MAX_MINOR_UNITS) must be refused
+    // locally. Unreachable endpoint: a Network error would prove the
+    // guard did not run.
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", "http://127.0.0.1:1/", true);
+    for minor in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX] {
+        let mut request = sale_request("qr-ceiling-guard");
+        request.amount.minor_units = minor;
+        let err = processor.sale(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "sale minor={minor}: got {err:?}"
+        );
+        let err = processor.authorize(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "authorize minor={minor}: got {err:?}"
+        );
+        let err = processor
+            .refund("order-1", Some(request.amount), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "refund minor={minor}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn qris_over_ceiling_or_non_positive_settlement_is_not_success() {
+    // Capture carries no expected amount, so a settlement body echoing
+    // an over-ceiling (or negative/zero) gross_amount booked that
+    // figure as Confirmed money. The ceiling itself stays legitimate.
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for amount in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX, -5, 0] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/order-big/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"status_code":"200","status_message":"Success","transaction_id":"tx-big","order_id":"order-big","transaction_status":"settlement","gross_amount":"{amount}.00","currency":"IDR","payment_type":"qris"}}"#
+            )))
+            .mount(&server)
+            .await;
+        let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+        let err = processor.capture("order-big").await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "amount={amount}: got {err:?}"
+        );
+    }
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-max/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+            r#"{{"status_code":"200","status_message":"Success","transaction_id":"tx-max","order_id":"order-max","transaction_status":"settlement","gross_amount":"{}.00","currency":"IDR","payment_type":"qris"}}"#,
+            foundation::money::MAX_MINOR_UNITS
+        )))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let result = processor.capture("order-max").await.unwrap();
+    assert!(result.success);
+    assert_eq!(
+        result.amount_charged.minor_units,
+        foundation::money::MAX_MINOR_UNITS
+    );
+}

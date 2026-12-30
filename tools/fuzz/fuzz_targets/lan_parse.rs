@@ -55,6 +55,13 @@
 //!   re-serialising the re-parse is byte-identical (nested
 //!   `table`/`items`/`batch` payloads are covered by the byte
 //!   idempotence, not field-by-field);
+//! - duplicate and escaped key spellings are adjudicated, not
+//!   skipped: a repeated known top-level key (plain or `\uXXXX`
+//!   escaped) must refuse a discover line, demote a typed line to
+//!   `RawJson`, and fail the station scope open, while an escaped
+//!   spelling of a known key must be read as that key and duplicate
+//!   unknown keys stay accepted (the struct deserializers ignore
+//!   unknown fields, duplicates included);
 //! - an accepted discover line's `want_queue` / `want_tables` and
 //!   normalised subscription equal an independent `Value`-based
 //!   reading of the wire fields run through the documented
@@ -113,33 +120,193 @@ fn expected_delivery(subscription: Option<&PeerSubscription>, scope: Option<&Vec
     }
 }
 
-/// Whether a discover line must be accepted, by an independent
-/// reading of the wire shape. `None` when this reading cannot
-/// adjudicate: escaped spellings (a duplicate known key could hide
-/// behind `\uXXXX`), a repeated known key (the struct deserializer
-/// refuses duplicates, `Value` keeps the last), or JSON `Value`
-/// itself refuses (an unknown field may carry a number `Value`
-/// rejects but the struct's ignored-any path accepts).
+/// Decoded top-level keys of a JSON object line, in wire order,
+/// duplicates included. This is the one reading a `serde_json::Value`
+/// probe cannot give: `Value` collapses duplicate keys (last wins)
+/// and forgets escaped spellings, while the struct deserializers
+/// refuse a repeated known field however it is spelled and read an
+/// escaped known key as that field. Nested objects' keys are not
+/// top-level and never counted. `None` when the line is not a
+/// scannable object (callers only consult this after a `Value`
+/// parse succeeded, so `None` there means abstain, never guess).
 #[cfg(feature = "kasirmu-lan-fuzz")]
-fn discover_expected_accept(line: &str) -> Option<bool> {
-    if line.contains('\\') {
-        return None;
-    }
-    for key in [
-        "op",
-        "want_queue",
-        "want_tables",
-        "station_ids",
-        "device_id",
-    ] {
-        if line.matches(&format!("\"{key}\"")).count() > 1 {
+fn top_level_keys(line: &str) -> Option<Vec<String>> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let skip_ws = |i: &mut usize| {
+        while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\n' | b'\r') {
+            *i += 1;
+        }
+    };
+    // Decode one JSON string token starting at the opening quote.
+    fn scan_string(bytes: &[u8], i: &mut usize) -> Option<String> {
+        if bytes.get(*i) != Some(&b'"') {
             return None;
         }
+        *i += 1;
+        let mut out = String::new();
+        loop {
+            let byte = *bytes.get(*i)?;
+            *i += 1;
+            match byte {
+                b'"' => return Some(out),
+                b'\\' => {
+                    let esc = *bytes.get(*i)?;
+                    *i += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = |bytes: &[u8], i: &mut usize| -> Option<u32> {
+                                let mut value = 0u32;
+                                for _ in 0..4 {
+                                    let digit = (*bytes.get(*i)? as char).to_digit(16)?;
+                                    value = value * 16 + digit;
+                                    *i += 1;
+                                }
+                                Some(value)
+                            };
+                            let unit = hex(bytes, i)?;
+                            if (0xD800..0xDC00).contains(&unit) {
+                                // High surrogate: a low one must follow.
+                                if bytes.get(*i) != Some(&b'\\') || bytes.get(*i + 1) != Some(&b'u')
+                                {
+                                    return None;
+                                }
+                                *i += 2;
+                                let low = hex(bytes, i)?;
+                                if !(0xDC00..0xE000).contains(&low) {
+                                    return None;
+                                }
+                                let code = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                                out.push(char::from_u32(code)?);
+                            } else {
+                                out.push(char::from_u32(unit)?);
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                0x00..=0x1F => return None,
+                _ => {
+                    // Copy the whole UTF-8 scalar, not one byte.
+                    let start = *i - 1;
+                    let width = if byte < 0x80 {
+                        1
+                    } else if byte >= 0xF0 {
+                        4
+                    } else if byte >= 0xE0 {
+                        3
+                    } else {
+                        2
+                    };
+                    let end = start + width;
+                    out.push_str(std::str::from_utf8(bytes.get(start..end)?).ok()?);
+                    *i = end;
+                }
+            }
+        }
     }
+    // Skip one JSON value (structure only; validity is the Value
+    // parse's job, already done by the caller).
+    fn skip_value(bytes: &[u8], i: &mut usize) -> Option<()> {
+        let mut depth = 0usize;
+        loop {
+            let byte = *bytes.get(*i)?;
+            match byte {
+                b'"' => {
+                    scan_string(bytes, i)?;
+                }
+                b'{' | b'[' => {
+                    depth += 1;
+                    *i += 1;
+                }
+                b'}' | b']' => {
+                    if depth == 0 {
+                        return Some(());
+                    }
+                    depth -= 1;
+                    *i += 1;
+                    if depth == 0 {
+                        return Some(());
+                    }
+                }
+                b',' if depth == 0 => return Some(()),
+                _ => *i += 1,
+            }
+        }
+    }
+
+    skip_ws(&mut i);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    let mut keys = Vec::new();
+    skip_ws(&mut i);
+    if bytes.get(i) == Some(&b'}') {
+        return Some(keys);
+    }
+    loop {
+        skip_ws(&mut i);
+        keys.push(scan_string(bytes, &mut i)?);
+        skip_ws(&mut i);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i += 1;
+        skip_ws(&mut i);
+        skip_value(bytes, &mut i)?;
+        skip_ws(&mut i);
+        match bytes.get(i) {
+            Some(b',') => i += 1,
+            Some(b'}') => return Some(keys),
+            _ => return None,
+        }
+    }
+}
+
+/// Whether `keys` repeats any of `known` (decoded spellings, so an
+/// escaped repeat counts exactly like a plain one).
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn repeats_known(keys: &[String], known: &[&str]) -> bool {
+    known
+        .iter()
+        .any(|name| keys.iter().filter(|key| key.as_str() == *name).count() > 1)
+}
+
+/// Whether a discover line must be accepted, by an independent
+/// reading of the wire shape. A repeated known key — plain or
+/// escaped spelling — must be refused (the struct deserializer
+/// refuses duplicates even though `Value` keeps the last); an
+/// escaped known key reads as that key. `None` only when JSON
+/// `Value` itself refuses (an unknown field may carry a number
+/// `Value` rejects but the struct's ignored-any path accepts).
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn discover_expected_accept(line: &str) -> Option<bool> {
     let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
     let Some(object) = value.as_object() else {
         return Some(false);
     };
+    let keys = top_level_keys(line)?;
+    if repeats_known(
+        &keys,
+        &[
+            "op",
+            "want_queue",
+            "want_tables",
+            "station_ids",
+            "device_id",
+        ],
+    ) {
+        return Some(false);
+    }
     if object.get("op").and_then(|op| op.as_str()) != Some("discover") {
         return Some(false);
     }
@@ -302,16 +469,14 @@ fn nested_ok(tag: &str, object: &serde_json::Map<String, serde_json::Value>) -> 
 
 /// Whether a line must parse as a typed event (`Some(true)`), must
 /// fall back to `RawJson` (`Some(false)`), or cannot be adjudicated
-/// here (`None`: not an exact-prefix known-tag line, escaped or
-/// duplicated keys, or a non-empty nested payload). Only exact
+/// here (`None`: not an exact-prefix known-tag line or a non-empty
+/// nested payload). Escaped known keys read as that key and a
+/// repeated known key must demote to `RawJson`. Only exact
 /// `{"type":"<tag>"` lines are judged — that is the spelling the
 /// producer emits and the fast-path prefix recognises; reordered or
 /// respaced lines are not pinned either way.
 #[cfg(feature = "kasirmu-lan-fuzz")]
 fn typed_expected(trimmed: &str) -> Option<bool> {
-    if trimmed.contains('\\') {
-        return None;
-    }
     let value = serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
     let object = value.as_object()?;
     let tag = object.get("type")?.as_str()?;
@@ -319,13 +484,13 @@ fn typed_expected(trimmed: &str) -> Option<bool> {
     if !trimmed.starts_with(&format!("{{\"type\":\"{tag}\"")) {
         return None;
     }
-    for key in std::iter::once("type")
+    let keys = top_level_keys(trimmed)?;
+    let known: Vec<&str> = std::iter::once("type")
         .chain(spec.iter().map(|(name, _)| *name))
         .chain(["table", "items", "batch"])
-    {
-        if trimmed.matches(&format!("\"{key}\"")).count() > 1 {
-            return None;
-        }
+        .collect();
+    if repeats_known(&keys, &known) {
+        return Some(false);
     }
     if !spec
         .iter()
@@ -606,29 +771,35 @@ fn check_line(line: &str) {
     // it must keep its station scope instead of failing open.
     if !trimmed.starts_with("{\"type\":\"kds.") {
         assert!(scope.is_none(), "non-kds line must have no station scope");
-    } else if !trimmed.contains('\\') && trimmed.matches("\"stations\"").count() <= 1 {
+    } else {
         // Exact scope reading for any kds.-prefixed JSON line,
         // including unknown variants the typed parser refuses: the
-        // probe must read the `stations` field itself. The guards
-        // exclude spellings a Value probe cannot adjudicate:
-        // duplicate `stations` keys (struct probe refuses, Value
-        // keeps the last) and escaped keys (`stat\u0069ons`).
+        // probe must read the `stations` field itself, escaped
+        // spelling included (`stat\u0069ons` is that field). A
+        // repeated `stations` key makes the struct probe refuse,
+        // so the scope fails open (`None`) even though `Value`
+        // would keep the last spelling.
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
             && let Some(object) = value.as_object()
+            && let Some(keys) = top_level_keys(trimmed)
         {
-            let expected: Option<Vec<String>> = match object.get("stations") {
-                None => Some(Vec::new()),
-                Some(serde_json::Value::Array(items))
-                    if items.iter().all(|item| item.is_string()) =>
-                {
-                    Some(
-                        items
-                            .iter()
-                            .filter_map(|item| item.as_str().map(str::to_owned))
-                            .collect(),
-                    )
+            let expected: Option<Vec<String>> = if repeats_known(&keys, &["stations"]) {
+                None
+            } else {
+                match object.get("stations") {
+                    None => Some(Vec::new()),
+                    Some(serde_json::Value::Array(items))
+                        if items.iter().all(|item| item.is_string()) =>
+                    {
+                        Some(
+                            items
+                                .iter()
+                                .filter_map(|item| item.as_str().map(str::to_owned))
+                                .collect(),
+                        )
+                    }
+                    Some(_) => None,
                 }
-                Some(_) => None,
             };
             assert_eq!(
                 scope, expected,

@@ -107,7 +107,10 @@ pub fn runtime_stock_target_instances(plan: &Value, source_instance_id: &str) ->
             else {
                 continue;
             };
-            if !targets.iter().any(|existing| existing == target) {
+            // A blank target names no warehouse, like an absent or
+            // non-string one: pushing it would route stock deduction
+            // to an empty instance id and shadow later real routes.
+            if !target.trim().is_empty() && !targets.iter().any(|existing| existing == target) {
                 targets.push(target.to_owned());
             }
         }

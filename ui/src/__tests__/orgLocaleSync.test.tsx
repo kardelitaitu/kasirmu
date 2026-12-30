@@ -164,4 +164,34 @@ describe('OrgLocaleSync', () => {
     const probe = document.querySelector('[data-testid="locale-probe"]') as HTMLElement;
     expect(probe.dataset['org']).toBe('');
   });
+
+  it('clears the previous org default when the new session chain read fails', async () => {
+    // Session A's org configured Indonesian. The cashier switches to
+    // session B and B's regional-chain read fails outright: the catch
+    // arm must hand negotiation back to the browser heuristic, not
+    // leave session A's org language governing session B's UI just
+    // because B's answer never arrived.
+    mockGetPrimaryLocationScoped.mockImplementation((token: string) =>
+      token === 'tok-a'
+        ? Promise.resolve({ id: 'loc-a', is_primary: true })
+        : Promise.reject(new Error('chain unavailable')),
+    );
+    mockGetRegionalConfigScoped.mockResolvedValue({
+      location_id: 'loc-a',
+      locale: { value: 'id-ID', scope: 'organization' },
+    });
+    wsState.current = 'tok-a';
+    const { rerender } = render(<Tree />);
+    await waitFor(() => expect(probeLocale()).resolves.toBe('id'));
+
+    wsState.current = 'tok-b';
+    rerender(<Tree />);
+    await waitFor(() =>
+      expect(mockGetPrimaryLocationScoped).toHaveBeenCalledWith('tok-b'),
+    );
+    await waitFor(() => expect(probeLocale()).resolves.toBe('en'));
+    const probe = document.querySelector('[data-testid="locale-probe"]') as HTMLElement;
+    expect(probe.dataset['org']).toBe('');
+    expect(mockGetRegionalConfigScoped).not.toHaveBeenCalledWith('tok-b', expect.anything());
+  });
 });

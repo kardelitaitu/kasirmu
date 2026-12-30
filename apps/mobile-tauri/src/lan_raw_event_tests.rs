@@ -273,3 +273,38 @@ fn shape_with_padded_identity_fields_is_other() {
     assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":1,"currency":" IDR"}"#);
     assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR "}"#);
 }
+
+/// The producer's optional `CourseFired` fields ride verbatim into
+/// the tablet UI alongside the required ones: `store_id` is `None`
+/// or a clean store identity and `display_number` is `None` or a
+/// daily-counter number (>= 1). A present-but-malformed optional --
+/// a blank/padded/control-char/non-string store id, or a
+/// zero/negative/fractional/string display number -- is a shape no
+/// producer emits, so it must not fire the KDS emit. Absent and
+/// explicit-null optionals stay valid (legacy/single-store).
+#[test]
+fn course_shape_with_malformed_optional_fields_is_other() {
+    for extra in [
+        r#","store_id":7"#,
+        r#","store_id":"""#,
+        r#","store_id":" store-1""#,
+        r#","store_id":"store\u0001-1""#,
+        r#","store_id":{}"#,
+        r#","display_number":0"#,
+        r#","display_number":-1"#,
+        r#","display_number":1.5"#,
+        r#","display_number":"42""#,
+        r#","display_number":{}"#,
+        r#","display_number":9223372036854775808"#,
+    ] {
+        assert_other(&format!(
+            r#"{{"sale_id":"s-1","course_id":"main","items":[] {extra}}}"#
+        ));
+    }
+    assert_course_fired(
+        r#"{"sale_id":"s-1","store_id":null,"course_id":"main","display_number":null,"items":[]}"#,
+    );
+    assert_course_fired(
+        r#"{"sale_id":"s-1","store_id":"store-1","course_id":"main","display_number":42,"items":[]}"#,
+    );
+}

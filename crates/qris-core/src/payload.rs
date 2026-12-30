@@ -605,7 +605,12 @@ impl QrisPayload {
                 ));
             }
             (Some("02"), Some(amount), None) => {
-                if !crate::amount::is_valid_wire_amount(&amount) {
+                // Same overflow rule as tag 54: a wire-digit fee past
+                // u64::MAX re-parses to an error downstream (or a
+                // truncated payer fee), so refuse it here.
+                if !crate::amount::is_valid_wire_amount(&amount)
+                    || crate::amount::parse_amount(&amount).is_err()
+                {
                     return Err(QrisError::InvalidAmount(amount));
                 }
                 Some(Tip::Fixed { amount })

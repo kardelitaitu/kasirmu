@@ -1618,6 +1618,13 @@ async fn s20a_register_second_distinct_device_hits_the_free_quota() {
 /// grace on the wall clock (2 registers), but the store ledger 40
 /// days ahead proves grace lapsed, so the Free cap (1) applies and
 /// the second distinct device refuses.
+///
+/// The Plus stamp rides the seeded `BOOTSTRAP_FREE` sentinel, which
+/// only a debug build accepts on a paid row
+/// (`seeded_row_reaches_a_paid_tier`); no fixture can mint a
+/// verifying paid signature. Release therefore never reaches the
+/// quota gate: the signature gate ahead of it refuses the FIRST
+/// device, and that precedence is what the release arm pins.
 #[tokio::test]
 async fn register_judges_terminal_quota_at_store_ledger_time() {
     let tb = TestBridge::new();
@@ -1650,13 +1657,22 @@ async fn register_judges_terminal_quota_at_store_ledger_time() {
         )
         .unwrap();
     }
-    register_terminal_scoped(
+    let first = register_terminal_scoped(
         &ctx,
         &register,
         slice5_register_args("POS-A", "dev-ledger-a"),
     )
-    .await
-    .unwrap();
+    .await;
+    if !crate::testing::seeded_row_reaches_a_paid_tier() {
+        crate::testing::assert_refused_by_the_seeded_row(&tb, first, "plus").await;
+        assert_eq!(
+            list_terminals_scoped(&ctx, &read).await.unwrap().len(),
+            0,
+            "the signature refusal wrote nothing"
+        );
+        return;
+    }
+    first.unwrap();
     s20a_assert_core_kind(
         register_terminal_scoped(
             &ctx,

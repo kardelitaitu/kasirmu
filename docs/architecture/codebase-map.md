@@ -18,7 +18,7 @@ strict layering rule — the dependency edges below show the real order:
 
 | Tier | What belongs there |
 |---|---|
-| `foundation/` | The types everything else shares: `Money`, `Currency`, `Sku`, `Cart`, contracts, errors, identity normalisation/classification, topology validation + workspace types (moved from kasirmu-core 2026-12-25). No I/O. |
+| `foundation/` | The types everything else shares: `Money`, `Currency`, `Sku`, `Cart`, contracts, errors, identity normalisation/classification, the sync timestamp seam, topology validation + workspace types (moved from kasirmu-core 2026-12-25). No I/O. |
 | `platform/` | The application machinery: migrations and pool (`core`), module lifecycle (`kernel`), startup wiring (`startup`), offline sync (`sync`), the single-instance guard. |
 | `modules/` | The business verticals. Each is a self-contained shell that registers with the kernel. |
 | `crates/` | Everything else that is a library: hardware, security, payments, Lua, reporting, the API surface, the command bridge. This tier spans the whole range — `kasirmu-crypto` is a leaf, `kasirmu-bridge` sits near the shells. |
@@ -66,7 +66,7 @@ the shape of the workspace rather than its third-party surface.
 | `modules/currency` | `modules-currency` | kasir.mu Currency/Exchange Module: ISO-4217 currencies, exchange rates, multi-currency support. | `foundation`, `platform-core` | yes |
 | `modules/giftcards` | `modules-giftcards` | kasir.mu Gift Cards Module (stub): issuance, balance tracking, redemption, and transaction history. | `foundation` | yes |
 | `modules/inventory` | `modules-inventory` | kasir.mu Inventory Module: product catalog, stock management, variants, categories. | `foundation`, `kasirmu-core` | yes |
-| `modules/kitchen` | `modules-kitchen` | kasir.mu Kitchen Module (stub): order firing, KDS ticket queue, course/table routing, prep SLA tracking. | `foundation` | yes |
+| `modules/kitchen` | `modules-kitchen` | kasir.mu Kitchen Module: KDS runtime-plan routing, chit printing, order/device/routing service layer. | `foundation`, `kasirmu-core`, `kasirmu-hal` | yes |
 | `modules/loyalty` | `modules-loyalty` | kasir.mu Loyalty Module: customer loyalty program, tier-based earning multipliers, point redemption. | `foundation`, `kasirmu-core` | yes |
 | `modules/promotions` | `modules-promotions` | kasir.mu Promotions Module (stub): buy-X-get-Y, percentage and fixed discounts, time-limited campaigns. | `foundation` | yes |
 | `modules/purchasing` | `modules-purchasing` | kasir.mu Purchasing Module (stub): supplier records, purchase orders, goods receipt, and cost updates. | `foundation` | yes |
@@ -83,7 +83,7 @@ the shape of the workspace rather than its third-party surface.
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
 | `crates/kasirmu-api` | `kasirmu-api` | kasir.mu OpenAPI REST server — axum-based HTTP API with JWT auth. | `foundation`, `kasirmu-core`, `kasirmu-test-support`, `modules-currency` | yes |
-| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-lua`, `kasirmu-media`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `modules-inventory`, `modules-sales`, `modules-staff`, `modules-tax`, `modules-topology`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
+| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-license`, `kasirmu-lua`, `kasirmu-media`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `modules-inventory`, `modules-kitchen`, `modules-sales`, `modules-staff`, `modules-tax`, `modules-topology`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
 | `crates/kasirmu-cli` | `kasirmu-cli` | Command-line tools for kasir.mu — migrations, backup, export, maintenance. | `foundation`, `kasirmu-core`, `kasirmu-security` | yes |
 | `crates/kasirmu-core` | `kasirmu-core` | Domain types for kasir.mu: money, currency, cart, sale, inventory. | `foundation`, `kasirmu-crypto`, `kasirmu-export`, `kasirmu-license`, `platform-core` | yes |
 | `crates/kasirmu-crypto` | `kasirmu-crypto` | AES-256-GCM encryption helpers for encrypting sensitive data at rest. | - | yes |
@@ -108,9 +108,9 @@ the shape of the workspace rather than its third-party surface.
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
 | `apps/cloud-server` | `kasirmu-cloud` | Headless kasir.mu cloud sync server — no Tauri, no WebView, no GUI. | `foundation`, `kasirmu-api`, `kasirmu-core`, `kasirmu-logging`, `kasirmu-payment`, `platform-sync` | yes |
-| `apps/desktop-tauri` | `kasirmu-app` | kasir.mu desktop and mobile shell (Tauri v2). Bridges kasirmu-core + kasirmu-hal to the React/TypeScript front-end. | `foundation`, `kasirmu-api`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-local-api`, `kasirmu-logging`, `kasirmu-lua`, `kasirmu-notification`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `platform-sync` | yes |
+| `apps/desktop-tauri` | `kasirmu-app` | kasir.mu desktop and mobile shell (Tauri v2). Bridges kasirmu-core + kasirmu-hal to the React/TypeScript front-end. | `foundation`, `kasirmu-api`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-license`, `kasirmu-local-api`, `kasirmu-logging`, `kasirmu-lua`, `kasirmu-notification`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `platform-sync` | yes |
 | `apps/license-server` | `apps/license-server` | (no manifest description) | - | yes |
-| `apps/mobile-tauri` | `kasirmu-mobile` | kasir.mu tablet-optimised shell (Tauri v2 mobile). Touch-optimised UI for Android/iOS. | `foundation`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-logging`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `platform-sync`, `qris-core` | yes |
+| `apps/mobile-tauri` | `kasirmu-mobile` | kasir.mu tablet-optimised shell (Tauri v2 mobile). Touch-optimised UI for Android/iOS. | `foundation`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-license`, `kasirmu-logging`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `platform-sync`, `qris-core` | yes |
 | `apps/unified` | `apps/unified` | (no manifest description) | - | yes |
 
 _46 component(s), derived by this generator._

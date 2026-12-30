@@ -70,6 +70,8 @@ the merchant needs that password to import the package later.
 
 **Amendment 2026-12-30:** a legacy CRL entry may omit `key_hash` entirely; the digest is derived from the cleartext `key` instead of refusing the payload, and `merge_crl_payloads` dedupes by that derived digest so distinct legacy revocations all survive the union.
 
+**Amendment 2026-12-30 (cached floor):** the cached side is judged too — a cached list that is itself future-dated beyond the 300 s skew tolerance or unparseable neither starves a genuine incoming list nor drops its own revocations: the union is enforced and stored under the incoming list's instant, so the next genuine list replaces it normally. A cached floor within tolerance still defeats an older incoming list, as above.
+
 **Amendment 2026-12-28 — the cached CRL is monotonic.** A signed CRL stays
 signature-valid forever, so `apply_crl_to_cache` refuses an incoming list
 whose `issued_at` instant is older than the cached one (compared as

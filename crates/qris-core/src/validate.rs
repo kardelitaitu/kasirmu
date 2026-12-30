@@ -472,7 +472,11 @@ fn validate_amount_and_tip(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
         match tip {
             crate::payload::Tip::Prompted => {}
             crate::payload::Tip::Fixed { amount } => {
-                if !crate::amount::is_valid_wire_amount(amount) {
+                // Overflow past u64::MAX refuses too, mirroring the
+                // tag-54 amount rule above and the parser.
+                if !crate::amount::is_valid_wire_amount(amount)
+                    || crate::amount::parse_amount(amount).is_err()
+                {
                     errors.push(QrisError::InvalidAmount(amount.clone()));
                 }
                 if let Some(e) = unemittable_error(TAG_FEE_FIXED, amount) {

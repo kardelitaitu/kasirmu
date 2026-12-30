@@ -1,0 +1,11 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+
+[capabilities]
+scripts = []
+drivers = []
+hooks = []
+
+[permissions]
+required_permissions = []

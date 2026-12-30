@@ -10,7 +10,7 @@
      NAMES SettingsRepository, so it defines no symbol to grade against); `SettingsService` has
      none at all. Both counts are
      now stated, so the published command either reproduces them or shows a real change.
-     · Same anchoring defect as the sales page: `platform/startup/src/lib.rs:127` is correct
+     · Same anchoring defect as the sales page: `platform/startup/src/lib.rs:154` is correct
      (`k.register(Box::new(modules_settings::SettingsModule::new()))?`) but the line's backticked
      anchors were `SettingsRepository`/`SettingsService`, which are not in that file at all — so
      the checker reported SYMBOL-GONE for a coordinate that is exactly right.
@@ -23,7 +23,7 @@
      §Currently Owns path resolves; manifest.json matches the table.
      · NOT re-measured: whether any caller reaches the mirror's setters at runtime. -->
 
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Full re-audit; the 2026-10-08 + 2026-07-22 (with 31-08 and 12-09 extensions) stamps are retained as original evidence below. · Every claim re-verified against the tree: all §Currently Owns paths resolve; `modules/settings/manifest.json` matches; the kernel registration is at `platform/startup/src/lib.rs:127` as the README states; the three hooks are stubs with matching log strings; there is genuinely no `modules/settings/tests/boundary_contract.rs`; and the MSL-5 hazard note is exact — a tree-wide untruncated grep for `SettingsService`/`SettingsRepository` returns, outside the crate, only doc comments (`crates/kasirmu-core/src/db/mod.rs:207`), the hazard is pinned by `known_hazard_set_writes_a_deny_listed_credential_in_cleartext` (`modules/settings/src/repository_tests.rs:87`), the guard funnel `platform_core::settings::Settings::set_tracked` + `cleartext_credential_refusal` exists, and the deny list lives in `platform/core/src/settings/keys.rs`. · NOT re-measured: the runtime behaviour of the (unwired) settings mirror.  dead-ref: ok: superseded stamp quotes this coordinate without its symbol; the anchored form is in the body below. -->
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Full re-audit; the 2026-10-08 + 2026-07-22 (with 31-08 and 12-09 extensions) stamps are retained as original evidence below. · Every claim re-verified against the tree: all §Currently Owns paths resolve; `modules/settings/manifest.json` matches; the kernel registration is at `platform/startup/src/lib.rs:154` as the README states; the three hooks are stubs with matching log strings; there is genuinely no `modules/settings/tests/boundary_contract.rs`; and the MSL-5 hazard note is exact — a tree-wide untruncated grep for `SettingsService`/`SettingsRepository` returns, outside the crate, only doc comments (`crates/kasirmu-core/src/db/mod.rs:207`), the hazard is pinned by `known_hazard_set_writes_a_deny_listed_credential_in_cleartext` (`modules/settings/src/repository_tests.rs:87`), the guard funnel `platform_core::settings::Settings::set_tracked` + `cleartext_credential_refusal` exists, and the deny list lives in `platform/core/src/settings/keys.rs`. · NOT re-measured: the runtime behaviour of the (unwired) settings mirror.  dead-ref: ok: superseded stamp quotes this coordinate without its symbol; the anchored form is in the body below. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
 
@@ -57,7 +57,7 @@ The Settings module owns the store configuration vertical. It handles store name
 - **API** — TypeScript API client (`ui/src/api/settings.ts`)
 - **Locale** — Fluent translation strings (`shared-ui/locales/settings.ftl`)
 
-In the current phase the runtime settings path still runs through the files above (notably `crates/kasirmu-core/src/settings.rs` and `db/settings.rs`). The crate now also carries a mirror — `repository.rs` (`SettingsRepository`) and `service.rs` (`SettingsService`). Precision, because the two halves are in different states: the **module** is wired (`k.register(Box::new(modules_settings::SettingsModule::new()))?` at `platform/startup/src/lib.rs:127`), while the **mirror's setters are called by nobody** — every reference to `SettingsRepository` / `SettingsService` outside this crate is a doc comment. Measured untruncated 2026-12-09: `SettingsRepository` has exactly one hit outside the crate and it is a doc comment (`crates/kasirmu-core/src/db/mod.rs:210`); `SettingsService` has none at all. Unlike tax/inventory there is also no `tests/boundary_contract.rs` pinning them. A subsequent phase will move the implementation fully into `modules/settings/`.
+In the current phase the runtime settings path still runs through the files above (notably `crates/kasirmu-core/src/settings.rs` and `db/settings.rs`). The crate now also carries a mirror — `repository.rs` (`SettingsRepository`) and `service.rs` (`SettingsService`). Precision, because the two halves are in different states: the **module** is wired (`k.register(Box::new(modules_settings::SettingsModule::new()))?` at `platform/startup/src/lib.rs:154`), while the **mirror's setters are called by nobody** — every reference to `SettingsRepository` / `SettingsService` outside this crate is a doc comment. Measured untruncated 2026-12-09: `SettingsRepository` has exactly one hit outside the crate and it is a doc comment (`crates/kasirmu-core/src/db/mod.rs:210`); `SettingsService` has none at all. Unlike tax/inventory there is also no `tests/boundary_contract.rs` pinning them. A subsequent phase will move the implementation fully into `modules/settings/`.
 
 ### The mirror's write door is partly guarded (MSL-5)
 
@@ -67,6 +67,14 @@ credential keys before touching the table, asking platform-core's
 (`platform/core/src/settings/keys.rs`) is never copied here, and near-miss
 spellings fold onto it. The funnel's exact-spelling `smtp_config` cleartext
 exception is deliberately not replicated, so this door is stricter there.
+The write door also asks the canonical typed-value and bounds gate
+(`Settings::validated_value` through kasirmu-core, the same question the
+tracked funnel and the sync receiving door ask) and stores the
+canonicalised value it returns, so a planted `currency.default`, negative
+`credit.max_limit`, unknown `tax.rounding_mode`, or out-of-bounds
+key/value refuses here exactly as there; the synthetic terminal id names
+this door for the validation question only and stamps no delta. Pinned by
+`set_asks_the_canonical_typed_and_bounds_gate`.
 Pinned by `set_refuses_every_deny_listed_credential_key` and
 `get_refuses_deny_listed_credential_key_even_if_row_exists` in
 `src/repository_tests.rs`.

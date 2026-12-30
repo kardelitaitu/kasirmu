@@ -1163,6 +1163,63 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun exoticWhitespaceInsideWordsDoesNotHideRejectPhrases() {
+        // Exotic whitespace (NBSP and friends) is ambiguous like a
+        // zero-width format character: between words it separates
+        // ("tidak\u00A0diterima", pinned above), inside a word it
+        // splits. Both scan readings spaced it, so an NBSP split
+        // inside a reject word ("ga\u00A0gal") matched no refusal
+        // while the plain payment keywords still matched, and a
+        // failed / negated / outgoing / promo text read as money
+        // arriving and could auto-confirm a pending sale. A
+        // refusal-only joined reading removes exotic whitespace
+        // outright; the payment keyword is not read from it, so
+        // acceptance never widens. The Rust twin still spaces
+        // exotic whitespace in both readings -- this side is
+        // deliberately stricter until the twin ports the reading.
+        for (text in listOf(
+            // Split non-settled / negated / promo words.
+            "Pembayaran QRIS Rp 50.000 ga\u00A0gal",
+            "Pembayaran QRIS Rp 50.000 tidak diter\u00A0ima",
+            "Pembayaran QRIS Rp 50.000 belum diteri\u202Fma",
+            "Pembayaran QRIS Rp 50.000 pro\u2003mo",
+            "QRIS Rp 50.000 pen\u3000ding",
+            // Split outgoing subject form, no ke destination.
+            "Anda memba\u00A0yar Rp 50.000. Transaksi berhasil.",
+            // Split top-up and outgoing-spend words.
+            "Isi sal\u00A0do OVO Rp 50.000 berhasil diterima",
+            "Belan\u00A0ja QRIS Rp 50.000 berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Settled incoming text carrying the same characters
+        // between words still parses: joining exotic whitespace
+        // must not invent a refusal out of a payer name or a
+        // "tidak ada biaya" aside.
+        val settled = QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "Transfer masuk Rp 50.000 dari BUDI\u00A0SANTOSO " +
+                "berhasil diterima",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+        assertNotNull(QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "QRIS masuk Rp 50.000 diterima, " +
+                "tidak\u00A0ada\u00A0biaya admin",
+            postTime = 1726400000000L
+        ))
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",

@@ -105,9 +105,12 @@ cargo test -p platform-startup --lib every_module_manifest_is_registered
 
 ## Stubs and the promotion path
 
-Five modules — `purchasing`, `promotions`, `giftcards`, `kitchen`, `reporting` — are
+Four modules — `purchasing`, `promotions`, `giftcards`, `reporting` — are
 **stubs**: they own their id, manifest, dependency edges, and error type, but no
-domain logic. Their hooks only log. (`reporting` joined them on 2026-10-03 under
+domain logic. Their hooks only log. (`kitchen` left this list on 2026-12-30 when the
+KDS service layer moved there from `kasirmu-bridge`; its hooks still only log — no
+event subscription or SLA timer yet — but the crate now owns domain logic below the
+bridge's session/permission doors.) (`reporting` joined them on 2026-10-03 under
 Phase 3 P3.1, when its read-only domain surface was retired with zero non-test
 callers and `HAS_DOMAIN_SURFACE` was pinned to `false` —
 `modules/reporting/src/lib.rs`.)
@@ -146,7 +149,8 @@ Promoting a stub, in order:
 - **Money is `i64` minor units** via the `Money` struct. Never `f32`/`f64` for
   currency, at any layer, including intermediate calculations.
 - **Errors** use `thiserror` with `Db` / `NotFound` / `Validation` variants and a
-  `validation(field, message)` constructor. Application-level propagation uses
+  `validation(field, message)` constructor. `kitchen` additionally surfaces typed
+  `Core`, `Internal` and `OrderNotFound` arms since its 2026-12-30 promotion. Application-level propagation uses
   `anyhow`.
 - **Docs** — every public item gets a `///`; every production file opens with a
   5–15 line `//!` module doc. `missing_docs = "warn"` is inherited from
@@ -173,7 +177,7 @@ Promoting a stub, in order:
 | `purchasing` | Stub | `inventory` |
 | `promotions` | Stub | `sales` |
 | `giftcards` | Stub | `sales` |
-| `kitchen` | Stub | `sales`, `terminal` |
+| `kitchen` | Active (KDS service layer; hooks log-only) | `sales`, `terminal` |
 | `topology` | Active | `settings` |
 
 > last audited 19-10-26 by docs-auditor

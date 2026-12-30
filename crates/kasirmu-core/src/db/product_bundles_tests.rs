@@ -341,7 +341,8 @@ fn get_bundle_by_nonexistent_sku_returns_none() {
 // ```
 //
 // No field, no SKU, and no statement that the product is the missing thing —
-// while the bridge forwards `i.sku` unvalidated (`bundles.rs:170`) and the
+// while the bridge forwards `i.sku` unvalidated
+// (`crates/kasirmu-bridge/src/bundles.rs:220-230`) and the
 // editor renders it as an `<input>` (the bundle-management screen) whose
 // save failure shows the generic `bundles-error-save` message, because a DB
 // error is not the client-side `BundleValidationError` the catch distinguishes.

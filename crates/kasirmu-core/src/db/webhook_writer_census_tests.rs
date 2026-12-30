@@ -12,6 +12,14 @@
 //! Capturing files must also still contain their capture calls, and
 //! suppressed files must contain none, so deleting a seat call while
 //! keeping the writer fails too.
+//!
+//! The stock census (ADR-89 section 9) applies the same discipline
+//! to the stock writers: every production call site of a capturing
+//! or suppressed `adjust_stock*` door is classified by file and
+//! kind, and `capture_stock_in_tx` may only be called from the
+//! classified capture seats. A new stock door, a sync applier
+//! drifting back to a capturing signature, or a capture call
+//! appearing at a new seat fails here until a human classifies it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -259,4 +267,186 @@ fn every_sale_refund_writer_is_classified() {
             );
         }
     }
+}
+
+/// ADR-89 section 9 stock classification: repo-relative path ->
+/// `(door kind, call count)` in kind order. Capturing kinds are the
+/// originator doors (the existing `adjust_stock*` signatures capture
+/// `stock.changed`/`stock.low` inside the canonical writer and its
+/// legacy arms); suppressed kinds are the explicit sync-applier
+/// variants and may appear ONLY in the platform sync appliers.
+/// Direct derived writers that bypass these doors (rebuild, seed,
+/// PG materialize) capture nothing by construction and are not
+/// doors; a new one that should announce must route through a
+/// capturing door or be classified here deliberately.
+fn classified_stock_doors() -> BTreeMap<&'static str, Vec<(&'static str, usize)>> {
+    BTreeMap::from([
+        (
+            "apps/mobile-tauri/src/commands/products.rs",
+            vec![("capturing-canonical", 1), ("capturing-legacy-wrapper", 1)],
+        ),
+        (
+            "crates/kasirmu-api/src/routes/products.rs",
+            vec![("capturing-legacy-wrapper", 1)],
+        ),
+        (
+            "crates/kasirmu-bridge/src/products/stock.rs",
+            vec![("capturing-canonical", 1)],
+        ),
+        (
+            "crates/kasirmu-cli/src/commands/catalog.rs",
+            vec![("capturing-legacy", 1)],
+        ),
+        (
+            "crates/kasirmu-core/src/db/inventory.rs",
+            vec![("capturing-canonical", 1)],
+        ),
+        // Batch Phase 2 and the legacy multi-location dispatch, both
+        // through the capturing canonical writer.
+        (
+            "crates/kasirmu-core/src/db/products_stock_adjust/batch.rs",
+            vec![("capturing-canonical", 2)],
+        ),
+        // The in-tx legacy door's dispatch (capturing and suppressed
+        // arms) and the `adjust_stock` wrapper's legacy call.
+        (
+            "crates/kasirmu-core/src/db/products_stock_query.rs",
+            vec![
+                ("capturing-canonical", 1),
+                ("capturing-legacy", 1),
+                ("suppressed-canonical", 1),
+            ],
+        ),
+        (
+            "crates/kasirmu-core/src/db/purchase_orders.rs",
+            vec![("capturing-canonical", 2)],
+        ),
+        (
+            "crates/kasirmu-core/src/db/refunds/credit.rs",
+            vec![("capturing-canonical", 5)],
+        ),
+        (
+            "crates/kasirmu-core/src/db/sales_checkout.rs",
+            vec![("capturing-batch", 1)],
+        ),
+        // Shortfall-retry batch plus the two void-pending credits.
+        (
+            "crates/kasirmu-core/src/db/sales_lifecycle.rs",
+            vec![("capturing-batch", 1), ("capturing-canonical", 2)],
+        ),
+        (
+            "crates/kasirmu-core/src/db/stock_counts.rs",
+            vec![("capturing-canonical", 2)],
+        ),
+        (
+            "crates/kasirmu-core/src/db/stock_transfers.rs",
+            vec![("capturing-canonical", 3)],
+        ),
+        // Sync appliers: suppressed doors only, never capturing.
+        (
+            "platform/sync/src/queue/appliers_refund.rs",
+            vec![("suppressed-canonical", 1)],
+        ),
+        (
+            "platform/sync/src/queue/appliers_stock.rs",
+            vec![("suppressed-canonical", 1), ("suppressed-legacy-in-tx", 1)],
+        ),
+    ])
+}
+
+#[test]
+fn every_stock_writer_is_classified() {
+    // Method-call needles: definitions (`pub fn adjust_stock...`)
+    // and the private `*_origin` inners do not match, so only real
+    // door call sites are counted.
+    const DOORS: [(&str, &str); 7] = [
+        (
+            ".adjust_stock_at_location_with_reason_suppressed(",
+            "suppressed-canonical",
+        ),
+        (".adjust_stock_in_tx_suppressed(", "suppressed-legacy-in-tx"),
+        (
+            ".adjust_stock_at_location_with_reason(",
+            "capturing-canonical",
+        ),
+        (".adjust_stock_batch(", "capturing-batch"),
+        (".adjust_stock_with_reason(", "capturing-legacy"),
+        (".adjust_stock_in_tx(", "capturing-legacy-in-tx"),
+        (".adjust_stock(", "capturing-legacy-wrapper"),
+    ];
+
+    let root = repo_root();
+    let mut files = Vec::new();
+    for area in ["crates", "modules", "platform", "foundation", "apps"] {
+        collect_rs(&root.join(area), &root, &mut files);
+    }
+    files.sort();
+
+    let mut found: BTreeMap<String, Vec<(&'static str, usize)>> = BTreeMap::new();
+    let mut capture_seats: BTreeMap<String, usize> = BTreeMap::new();
+    for rel in &files {
+        let source = std::fs::read_to_string(root.join(rel)).expect("read production source");
+        let path = rel.to_string_lossy().replace('\\', "/");
+        let mut doors: Vec<(&'static str, usize)> = DOORS
+            .iter()
+            .filter_map(|(needle, kind)| {
+                let count = source.matches(needle).count();
+                (count > 0).then_some((*kind, count))
+            })
+            .collect();
+        doors.sort_unstable();
+        if !doors.is_empty() {
+            found.insert(path.clone(), doors);
+        }
+        // The capture core's own definition file is not a seat.
+        if path != "crates/kasirmu-core/src/db/webhook_capture.rs" {
+            let count = source.matches("capture_stock_in_tx(").count();
+            if count > 0 {
+                capture_seats.insert(path, count);
+            }
+        }
+    }
+
+    let table: BTreeMap<String, Vec<(&'static str, usize)>> = classified_stock_doors()
+        .into_iter()
+        .map(|(path, mut doors)| {
+            doors.sort_unstable();
+            (path.to_owned(), doors)
+        })
+        .collect();
+    assert_eq!(
+        found, table,
+        "unclassified or vanished stock door call site: classify it in \
+         webhook_writer_census_tests.rs (capturing originator door vs \
+         suppressed sync door) before landing it"
+    );
+
+    // `capture_stock_in_tx` is called from exactly four seats:
+    // the canonical stock writer, its two legacy arms, and the
+    // product-create opening-stock seat (ADR-89 v1.1 slice C,
+    // origin-gated: suppressed sync creates capture nothing). A
+    // fifth seat must be classified here deliberately when it
+    // lands.
+    let expected_seats: BTreeMap<String, usize> = BTreeMap::from([
+        (
+            "crates/kasirmu-core/src/db/products_capture.rs".to_owned(),
+            1,
+        ),
+        (
+            "crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs".to_owned(),
+            1,
+        ),
+        (
+            "crates/kasirmu-core/src/db/products_stock_adjust/batch.rs".to_owned(),
+            1,
+        ),
+        (
+            "crates/kasirmu-core/src/db/products_stock_query.rs".to_owned(),
+            1,
+        ),
+    ]);
+    assert_eq!(
+        capture_seats, expected_seats,
+        "stock capture seat set drifted from the census"
+    );
 }

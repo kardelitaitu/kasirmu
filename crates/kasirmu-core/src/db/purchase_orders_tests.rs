@@ -183,7 +183,8 @@ fn receive_po_records_the_quantities_on_the_lines() {
     // PO-RECEIVE-SKIPS-LINE-COLUMNS-01. `receive_purchase_order` adjusted stock
     // and flipped the header, but never wrote the line columns — so a fully
     // received order still reported `short_qty() == qty` on every line
-    // (`purchase_order.rs:83-86`), and the screen that reads the lines showed the
+    // (`foundation/src/purchase_order.rs:90-93`), and the screen that reads the
+    // lines showed the
     // whole order as outstanding long after it had been received.
     let conn = fresh();
     seed_supplier(&conn);

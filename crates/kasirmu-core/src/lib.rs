@@ -108,7 +108,9 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 /// Immutable audit log — cash management and data-modification events.
 pub use kasirmu_license::attestation;
 /// Desktop device-link client (ADR #54 §2.5): PKCE plus the two link calls.
-pub mod desktop_link;
+/// Lives in kasirmu-license (the licence-server HTTP client crate);
+/// re-exported so `kasirmu_core::desktop_link` paths are unchanged.
+pub use kasirmu_license::desktop_link;
 
 pub use foundation::audit;
 /// Authentication and session management.
@@ -153,7 +155,7 @@ pub mod gift_card;
 /// Stock-on-hand queries and reservation.
 pub mod inventory;
 /// Inventory audit transactions (ADR-18 §9a + §9b; ADR-19 §3.2).
-pub mod inventory_transaction;
+pub use foundation::inventory_transaction;
 /// kasir.mu package metadata reader (`.kasirpkg` bundles).
 pub mod kasirpkg;
 /// Kitchen Display System order pipeline.
@@ -288,11 +290,15 @@ pub mod location_profile;
 pub mod location_resolver;
 /// Loyalty program — points, tiers, and redemption.
 pub mod loyalty;
+/// General ledger posting contracts and double-entry invariants.
+pub use foundation::ledger;
 /// Memo lifecycle — status/delivery state machines, duration, and stop rule.
 ///
 /// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
 /// re-exported so `kasirmu_core::memo::…` call sites are unchanged.
 pub use foundation::memo;
+/// Atomic persistence for validated general-ledger journals.
+pub mod ledger_store;
 /// SQL migration definitions embedded at compile time.
 pub mod migrations;
 /// Money and currency primitives (re-exported from `foundation`).
@@ -300,7 +306,7 @@ pub mod money;
 /// Offline queue — queued mutations for sync when connectivity returns.
 pub use foundation::offline;
 /// Accounts Payable (Hutang) domain model — status machine and row shapes.
-pub mod payable;
+pub use foundation::payable;
 /// Payment processing and split-tender allocation.
 pub mod payment;
 /// Product popularity scoring (ADR #37) — pure decayed/smoothed blend,
@@ -326,7 +332,7 @@ pub use foundation::purchase_order;
 /// re-exported so `kasirmu_core::rate_limiter::…` call sites are unchanged.
 pub use foundation::rate_limiter;
 /// Accounts Receivable (Piutang / Jual Tempo / Kasbon) domain model — status machine and row shapes.
-pub mod receivable;
+pub use foundation::receivable;
 /// Product recipes — bill-of-materials for make-from-scratch items.
 pub mod recipe;
 /// Refund and return processing.
@@ -355,7 +361,7 @@ pub mod shift;
 /// Stock-keeping unit identifier.
 pub mod sku;
 /// Stock-count and inventory adjustment.
-pub mod stock_count;
+pub use foundation::stock_count;
 /// Inter-store stock transfers.
 pub mod stock_transfer;
 /// Read-only `stock_summary` vs `stock_movements` reconciliation report (C12).

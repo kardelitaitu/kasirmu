@@ -30,6 +30,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
+use crate::processor::require_bounded_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Env var names as consts: DeepSource RS-W1015 flags string literals
@@ -216,24 +217,6 @@ impl StripePaymentProcessor {
     /// Convert a `Money` value to Stripe's amount-in-cents format.
     fn to_stripe_amount(amount: &Money) -> i64 {
         amount.minor_units
-    }
-
-    /// Refuse a charge/refund amount outside `1..=MAX_MINOR_UNITS`
-    /// before any gateway request. Positivity alone let `i64::MAX`
-    /// through: an amount no ledger row may carry (the house ingest
-    /// ceiling, `foundation::money::MAX_MINOR_UNITS`) must become a
-    /// local refusal, not a gateway round-trip whose echo then books
-    /// an overflow-adjacent figure.
-    fn require_stripe_amount(amount: &Money, operation: &str) -> Result<(), PaymentError> {
-        if amount.minor_units <= 0 || amount.minor_units > foundation::money::MAX_MINOR_UNITS {
-            return Err(PaymentError::InvalidAmount(format!(
-                "{operation} amount must be between 1 and {} {} minor units, got {}",
-                foundation::money::MAX_MINOR_UNITS,
-                amount.currency,
-                amount.minor_units
-            )));
-        }
-        Ok(())
     }
 
     /// Convert a Stripe currency code (lowercase) to a [`foundation::Currency`].
@@ -554,7 +537,7 @@ impl StripePaymentProcessor {
 #[async_trait]
 impl PaymentProcessor for StripePaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
-        Self::require_stripe_amount(&request.amount, "charge")?;
+        require_bounded_amount(&request.amount, "charge")?;
         let amount_str = Self::to_stripe_amount(&request.amount).to_string();
         let currency_str = String::from_utf8_lossy(&request.amount.currency.0).into_owned();
         let mut form = vec![
@@ -624,7 +607,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
         if let Some(ref a) = amount {
-            Self::require_stripe_amount(a, "refund")?;
+            require_bounded_amount(a, "refund")?;
             // The refund form carries bare minor units, which Stripe
             // interprets in the CHARGE currency — a refund stated in
             // another currency would move the wrong value. The original

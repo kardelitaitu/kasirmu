@@ -2,13 +2,18 @@
 //!
 //! An [`InventoryTransaction`] is a single audit session that groups one or
 //! more [`InventoryTransactionLine`] per-SKU detail rows. Every call to
-//! [`Store::adjust_stock_at_location_with_reason`](crate::db::Store::adjust_stock_at_location_with_reason)
+//! `Store::adjust_stock_at_location_with_reason` (kasirmu-core db)
 //! writes a `stock_movements` row that links back (migration 085) to the
 //! session header via `inventory_transaction_id`.
 //!
 //! Schemas map 1:1 to migration `084_inventory_transaction_audit.sql`:
 //! - `inventory_transactions`: session header (id, type, location_id, staff_id, transfer_id?, purchase_order_id?, notes, created_at)
 //! - `inventory_transaction_lines`: per-SKU detail (id, transaction_id, sku, product_name, qty, barcode_scanned?, sort_order)
+//!
+//! Moved here from `kasirmu-core` on 2026-12-30 (core-ceiling extraction,
+//! no behaviour change): pure domain types with no database access, so
+//! they belong in this tier; `kasirmu_core::inventory_transaction` paths are unchanged
+//! via re-export.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +30,7 @@ impl InventoryTransactionId {
     /// Generate a new UUID v7 identifier for a freshly-opened session.
     #[must_use]
     pub fn new() -> Self {
-        Self(crate::new_id())
+        Self(uuid::Uuid::now_v7().to_string())
     }
 
     /// Borrow the underlying UUID string slice.

@@ -1706,7 +1706,7 @@ async fn drain_with_corrupt_registry_row_fails_closed() {
     insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
     f.global
         .execute(
-            "UPDATE webhook_endpoints_local SET event_types='[\"stock.adjusted\"]' WHERE id=?1",
+            "UPDATE webhook_endpoints_local SET event_types='[\"order.created\"]' WHERE id=?1",
             [&f.endpoint_id],
         )
         .unwrap();

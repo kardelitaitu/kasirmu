@@ -9,10 +9,20 @@ fn raw_port_is_9100() {
 }
 
 #[test]
-fn connect_timeout_is_reasonable() {
-    const {
-        assert!(CONNECT_TIMEOUT_SECS > 0 && CONNECT_TIMEOUT_SECS <= 30);
-    }
+fn connect_timeout_is_exactly_five_seconds() {
+    // Exact, not a range: a range pin lets a deadline-scaling mutant
+    // (5s -> 30s) pass while a cashier waits half a minute on a dead
+    // printer at checkout.
+    assert_eq!(CONNECT_TIMEOUT_SECS, 5);
+}
+
+#[test]
+fn write_and_flush_timeouts_are_exactly_ten_and_five_seconds() {
+    // These were bare literals in `write_chunks` with no test at all:
+    // scaling either deadline (or the Timeout error value it reports,
+    // which is derived from the same constant) passed every test.
+    assert_eq!(WRITE_TIMEOUT_SECS, 10);
+    assert_eq!(FLUSH_TIMEOUT_SECS, 5);
 }
 
 /// Bind a loopback listener and return it with its port. Loopback only:

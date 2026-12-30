@@ -24,6 +24,13 @@ pub const RAW_PORT: u16 = 9100;
 /// Default connection timeout in seconds.
 pub const CONNECT_TIMEOUT_SECS: u64 = 5;
 
+/// Per-chunk write timeout in seconds: a printer that stops accepting
+/// bytes mid-receipt must error, not hang the checkout.
+pub const WRITE_TIMEOUT_SECS: u64 = 10;
+
+/// Flush timeout in seconds, after the last chunk is handed over.
+pub const FLUSH_TIMEOUT_SECS: u64 = 5;
+
 /// Normalise an operator-supplied printer address to `host:port` form.
 ///
 /// The address comes from a settings field, so the shapes a person
@@ -175,15 +182,23 @@ pub async fn write_chunks(
     }
 
     for (index, chunk) in data.chunks(chunk_size).enumerate().skip(start) {
-        timeout(Duration::from_secs(10), stream.write_all(chunk))
-            .await
-            .map_err(|_| (HalError::Timeout(10_000), index))?
-            .map_err(|e| (write_error(e), index))?;
+        timeout(
+            Duration::from_secs(WRITE_TIMEOUT_SECS),
+            stream.write_all(chunk),
+        )
+        .await
+        .map_err(|_| (HalError::Timeout(WRITE_TIMEOUT_SECS as u32 * 1000), index))?
+        .map_err(|e| (write_error(e), index))?;
     }
 
-    timeout(Duration::from_secs(5), stream.flush())
+    timeout(Duration::from_secs(FLUSH_TIMEOUT_SECS), stream.flush())
         .await
-        .map_err(|_| (HalError::Timeout(5_000), flush_failure_index(chunk_count)))?
+        .map_err(|_| {
+            (
+                HalError::Timeout(FLUSH_TIMEOUT_SECS as u32 * 1000),
+                flush_failure_index(chunk_count),
+            )
+        })?
         .map_err(|e| (HalError::Io(e), flush_failure_index(chunk_count)))?;
 
     Ok(())

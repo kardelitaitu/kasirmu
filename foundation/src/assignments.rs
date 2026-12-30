@@ -1,15 +1,28 @@
 //! Role-assignment scope domain (ADR #35 D5 / spec 0048, ADR #47 ruling 1A):
 //! the pure types and scope-evaluation rules behind `db::assignments`.
 //!
-//! Moved here from `kasirmu-core`'s `db/assignments.rs` (core-size db-bucket
-//! extraction): scope parsing, the fail-closed grant/subset rules and the
-//! resource-pair validation are pure computation over plain data — no SQL,
-//! no `Store` — so they belong in this tier, and the db module keeps only
-//! row loading/writing plus the re-exports that preserve every
-//! `kasirmu_core::db::assignments::<Name>` path. The one seam that changed
-//! shape: [`AssignmentSpec::validate_resource_pair`] returns
+//! Moved here from `kasirmu-core`'s `db/assignments.rs` on 2026-12-30
+//! (core-ceiling / db-bucket extraction, no behaviour change): scope
+//! parsing, the fail-closed grant/subset rules and the resource-pair
+//! validation are pure computation over plain data — no SQL, no `Store`
+//! — so they belong in this tier, and the db module keeps only row
+//! loading/writing plus the re-exports that preserve every
+//! `kasirmu_core::db::assignments::<Name>` path. The one seam that
+//! changed shape: [`AssignmentSpec::validate_resource_pair`] returns
 //! [`ValidationError`] instead of kasirmu-core's `CoreError::Validation`
 //! (same `field`/`message` pair); its single caller in core maps it back.
+//!
+//! A user's single effective assignment pairs a role with a `scope_mode`:
+//! `global` (org-level roles -- Owner, Admin, Auditor; branch/workspace
+//! scope is ignored) or `scoped` (each of the branch and workspace
+//! dimensions is an explicit `all` or a `list` -- empty lists never mean
+//! "all", per the ADR).
+//!
+//! The evaluation rule is fail-closed: a scoped assignment grants only
+//! when every requested dimension is either explicit `all` or contains
+//! the requested id; a missing request context on a `list` dimension
+//! denies; an unparsable `scope_mode` row is treated as no assignment
+//! at all.
 
 use crate::errors::ValidationError;
 
@@ -253,7 +266,7 @@ impl Assignment {
     /// A `Global` `other` grants everything, so it is covered only by a
     /// `Global` (or all/all `Scoped`) `self`, while a caller holding `all`
     /// covers any list. The ADR #47 resource axis is NOT judged here (it needs
-    /// the `locations` walk) — `Store::assignment_covers_assignment` adds it.
+    /// the `locations` walk) — `Store::assignment_covers_assignment` in kasirmu-core adds it.
     #[must_use]
     pub fn covers_dimensions(&self, other: &Assignment) -> bool {
         let (my_branches_all, my_workspaces_all) = self.dimension_flags();
@@ -278,7 +291,7 @@ impl Assignment {
     /// assignment (`global`, all branches, all workspaces) is grantable only by
     /// a caller who already holds that reach: no restricted caller can hand out
     /// `*_all` or a global row. The resource axis is judged by the caller
-    /// through `Store::assignment_covers_resource`.
+    /// through `Store::assignment_covers_resource` in kasirmu-core.
     #[must_use]
     pub fn grants(&self, spec: &AssignmentSpec) -> bool {
         let (my_branches_all, my_workspaces_all) = self.dimension_flags();

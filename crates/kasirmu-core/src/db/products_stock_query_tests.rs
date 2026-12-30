@@ -813,3 +813,94 @@ fn wave2_adjust_stock_wrapper_adjusts_and_refuses_unknown_sku() {
     );
     assert_eq!(s.get_stock("p1").unwrap(), 6, "refusal changed nothing");
 }
+
+/// ADR-89 section 9 slice B: the legacy `adjust_stock_in_tx` arm
+/// captures `stock.changed` at the canonical default location when
+/// called through its existing (originator) signature; sync appliers
+/// use the suppressed variant instead.
+#[test]
+#[allow(deprecated)]
+fn webhook_stock_legacy_in_tx_arm_captures() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('p1', 'SKU-1', 'Thing', 100, 'USD', '2025-01-01', '2025-01-01');
+         INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p1', 10, '2025-01-01');",
+    )
+    .unwrap();
+    let s = Store::new(&conn);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    assert_eq!(s.adjust_stock_in_tx(&tx, "SKU-1", -4).unwrap(), 6);
+    tx.commit().unwrap();
+
+    let (event_type, entity_id, body): (String, String, String) = conn
+        .query_row(
+            "SELECT type, entity_id, body FROM webhook_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(event_type, "stock.changed");
+    assert_eq!(
+        entity_id,
+        format!("p1:{}", crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID)
+    );
+    let data = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].clone();
+    assert_eq!(data["sku"], "SKU-1");
+    assert_eq!(data["qty"], 6, "absolute qty");
+    assert_eq!(data["delta"], -4);
+    assert_eq!(data["reason"], "remote-sync");
+}
+
+/// The suppressed `adjust_stock_in_tx` variant (the sync-applier
+/// door) captures nothing on either arm: the legacy stamp arm and
+/// the multi-location canonical dispatch.
+#[test]
+#[allow(deprecated)]
+fn webhook_stock_suppressed_in_tx_variant_captures_nothing() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('p1', 'SKU-1', 'Thing', 100, 'USD', '2025-01-01', '2025-01-01'),
+                ('p2', 'SKU-2', 'Other', 100, 'USD', '2025-01-01', '2025-01-01');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('p1', 10, '2025-01-01'), ('p2', 10, '2025-01-01');",
+    )
+    .unwrap();
+    // p2 tracks per-location rows, so its adjustment dispatches
+    // through the canonical writer at the canonical default location.
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+         VALUES ('p2', ?1, 10, '2025-01-01')",
+        params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    let s = Store::new(&conn);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    assert_eq!(
+        s.adjust_stock_in_tx_suppressed(&tx, "SKU-1", -4).unwrap(),
+        6
+    );
+    assert_eq!(
+        s.adjust_stock_in_tx_suppressed(&tx, "SKU-2", -4).unwrap(),
+        6
+    );
+    tx.commit().unwrap();
+
+    let events: i64 = conn
+        .query_row("SELECT COUNT(*) FROM webhook_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(events, 0, "sync-applied stock captures no webhook event");
+    assert_eq!(
+        s.get_stock("p1").unwrap(),
+        6,
+        "legacy arm still moves stock"
+    );
+    assert_eq!(
+        s.get_stock("p2").unwrap(),
+        6,
+        "dispatch arm still moves stock"
+    );
+}

@@ -29,6 +29,20 @@ The background sync daemon stays in each shell because it depends on that shell'
 
 - **The module set is pinned by a parity test** against the `modules/` manifest set.
   Adding a module means updating this crate too, and the test fails until you do.
+- **`init_module_system` fails before it mutates.** The handler DB connection is
+  opened and the wiring capabilities are parsed before any module is registered,
+  loaded, or started, so a boot DB failure (corrupt, unwritable, locked) or a
+  malformed capability leaves the kernel untouched and the call retryable on the
+  same kernel — never a started kernel with zero handlers wired. Failures during
+  load/start themselves are not covered by this guarantee.
+- **`register_hardware` reconciles the two profile-owned printer ids.** After
+  applying the profile, a main (`default`) or kitchen (`kitchen`) printer the
+  profile no longer registers — switched to `disabled`/`none`/`auto`, an
+  unparseable connection, or USB with nothing on the bus to bind — is
+  unregistered live, companion drawer kick included, instead of staying bound
+  until restart. `apply_config` itself stays additive (it is also called per
+  EDC row), and ids the profile does not own (discovered scanners, EDC
+  terminals, KDS routing printers) are never touched.
 - **A daemon that panics is logged, not fatal.** `spawn_daemon` isolates panics.
 - **The pending-sale reaper runs on its own connection**, every 60 seconds, and a
   failure there is non-fatal.

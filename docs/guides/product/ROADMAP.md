@@ -633,10 +633,10 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 
 ## Phase 8 — Financial ERP & General Ledger
 > **Goal:** Transform sales reports into a compliant double-entry general ledger.
-> **Status:** **Expected Q4 2026**
+> **Status:** **In progress — core foundation landed 2026-12-30** (chart of accounts, atomic balanced journal posting with immutable journal identities and idempotent source keys, reversals, account activation/listing and parent hierarchy, journal listing, account activity and statements (incl. opening balances), trial balance, signed account balances, and income statement / balance sheet / cash flow queries in `kasirmu-core`; SQLite migration `20261230_general_ledger.sql` with Postgres mirror, RLS deferred until a cloud write path exists). No automated posting, UI, or API surface yet.
 
 ### Deliverables
-- [ ] Standardized Chart of Accounts (Assets, Liabilities, Equity, Revenue, COGS, Expenses)
+- [ ] Standardized Chart of Accounts (Assets, Liabilities, Equity, Revenue, COGS, Expenses) — foundation landed (tenant-scoped accounts, six classes with normal balances, activation, parent hierarchy); standardized/seeded chart and merchant management UI remain
 - [ ] Automated double-entry journal creation triggered by sales, refunds, voids, and cash drawer drops
 - [ ] Accounts Payable (AP) & vendor invoice tracking with Net 30/60 payment terms
 - [ ] Operational expense recording (rent, utilities, operational overhead)

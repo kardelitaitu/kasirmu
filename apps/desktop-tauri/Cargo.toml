@@ -42,6 +42,7 @@ tempfile = { workspace = true }
 foundation = { workspace = true }
 kasirmu-api = { workspace = true }
 kasirmu-core = { workspace = true }
+kasirmu-license = { workspace = true }
 kasirmu-bridge = { workspace = true }
 reqwest = { workspace = true }
 kasirmu-hal = { workspace = true }

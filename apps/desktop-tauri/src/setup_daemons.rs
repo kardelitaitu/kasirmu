@@ -67,11 +67,13 @@ pub(crate) async fn daemon_interval(
     interval
 }
 
-/// One session-cleanup cycle: prune every expired session from
-/// the in-memory store and return how many were removed. A
-/// poisoned store lock is a skipped cycle (0), never a panic:
-/// the daemon must outlive one bad holder.
-fn sweep_expired_sessions(
+/// One session-cleanup sweep over the in-memory session store: prune
+/// every session whose TTL has passed and report how many were removed.
+/// A poisoned store lock is logged and treated as a skipped cycle
+/// (0 pruned), never a panic: the daemon must outlive one bad holder.
+/// Extracted from the daemon loop so the sweep is drivable without a
+/// Tauri app.
+pub(crate) fn sweep_expired_sessions(
     session_store: &std::sync::RwLock<
         std::collections::HashMap<String, kasirmu_core::session::SessionContext>,
     >,
@@ -103,12 +105,14 @@ fn sweep_expired_sessions(
     pruned
 }
 
-/// One KDS health cycle over every open store database: mark
-/// silent devices stale, deactivate long-stale ones, and prune
-/// terminal orders past retention. A store that is unavailable,
-/// lock-poisoned, or missing its KDS tables is logged and
-/// skipped; the sweep always reaches the next store.
-fn sweep_kds_health(db_manager: &platform_core::StoreDatabaseManager) {
+/// One KDS health sweep across every open store database: mark silent
+/// devices stale (30 s), deactivate long-offline ones (24 h), prune
+/// terminal-state orders (30 days). Each store fails independently: a
+/// store that is unavailable, lock-poisoned, or missing its KDS tables
+/// is logged and skipped, and the sweep always reaches the next store.
+/// Extracted from the daemon loop so the per-store body is drivable
+/// without a Tauri app.
+pub(crate) fn sweep_kds_health(db_manager: &platform_core::StoreDatabaseManager) {
     for store_id in db_manager.open_store_ids() {
         let Ok(conn) = db_manager.open_store(&store_id) else {
             tracing::warn!(store_id, "kds health: store db unavailable");

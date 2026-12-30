@@ -147,14 +147,47 @@ async fn tcp_printer_reuses_the_cached_connection_for_the_next_print() {
         let mut buf = [0u8; 11];
         peer.read_exact(&mut buf).await.expect("read both prints");
         // No second connection may arrive: the cached stream is reused.
-        let second = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+        // A zero timeout is exact here, not a sleep-and-hope: any erroneous
+        // reconnect happens inside `print_raw`, whose connect completes
+        // before it returns, so the connection would already be queued in
+        // the backlog by the time this polls.
+        let second = tokio::time::timeout(Duration::ZERO, listener.accept()).await;
         (buf, second.is_err())
     });
     printer.print_raw(b"first").await.expect("first print");
     printer.print_raw(b"second").await.expect("second print");
-    let (received, no_second_connection) = server.await.expect("server task");
+    let (received, no_second_connection) = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("server task must finish, not hang on a split connection")
+        .expect("server task");
     assert_eq!(&received, b"firstsecond");
     assert!(no_second_connection, "cached stream must be reused");
+}
+
+/// Wait until the printer's cached stream is observably closed by the
+/// peer (EOF or reset), polling the condition instead of sleeping a
+/// fixed duration and hoping the FIN/RST arrived under load. Peeking
+/// does not consume anything, so the production path still sees the
+/// same closed state.
+async fn wait_until_cached_stream_is_closed(printer: &TcpReceiptPrinter) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        {
+            let guard = printer.stream.lock().await;
+            let stream = guard.as_ref().expect("cached stream present");
+            let mut byte = [0u8; 1];
+            match tokio::time::timeout(Duration::ZERO, stream.peek(&mut byte)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => return,
+                Ok(Ok(_)) => panic!("printer sent unexpected bytes on the cached stream"),
+                Err(_) => {}
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "cached stream was never observed closed"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 #[tokio::test]
@@ -169,33 +202,71 @@ async fn tcp_printer_print_to_a_refused_port_is_not_found() {
 }
 
 #[tokio::test]
-async fn tcp_printer_failed_reconnect_reports_the_first_error_not_the_connect_error() {
-    // Printer accepts, then dies with the first payload unread (which
-    // resets the connection) and stops listening. The next print fails
-    // on the dead cached socket, and the reconnect is refused. The
-    // error that matters is the dead socket — the cause — not the
-    // refused reconnect, which is only its consequence. The old code
-    // propagated the connect error with `?` and discarded the cause.
+async fn tcp_printer_reconnects_when_the_cached_stream_was_closed_gracefully() {
+    // A printer that idle-closes (or reboots) between receipts sends a
+    // FIN. Writing to that cached socket still succeeds locally — the
+    // bytes go into the kernel buffer and are then discarded — so
+    // without a liveness check the receipt is silently lost while the
+    // print reports success. The driver must notice the closed stream,
+    // reconnect, and deliver the receipt on the fresh connection.
     let (listener, port) = loopback_listener().await;
     let printer = loopback_printer(port);
     let server = tokio::spawn(async move {
-        let (peer, _) = listener.accept().await.expect("accept");
-        // Hold the socket without reading until told to die.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (mut peer, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 5];
+        peer.read_exact(&mut buf).await.expect("read first print");
+        assert_eq!(&buf, b"first");
+        // Graceful close after reading everything: FIN, not RST.
+        drop(peer);
+        listener
+    });
+    printer.print_raw(b"first").await.expect("first print");
+    let listener = server.await.expect("server task");
+    wait_until_cached_stream_is_closed(&printer).await;
+
+    printer.print_raw(b"second").await.expect("second print");
+
+    // The reconnect completes inside `print_raw`, so the fresh
+    // connection is already queued: a zero timeout is exact.
+    let (mut peer, _) = tokio::time::timeout(Duration::ZERO, listener.accept())
+        .await
+        .expect("a reconnect must have happened before print_raw returned")
+        .expect("accept reconnect");
+    let mut buf = [0u8; 6];
+    peer.read_exact(&mut buf).await.expect("read second print");
+    assert_eq!(
+        &buf, b"second",
+        "the receipt must reach the fresh connection"
+    );
+}
+
+#[tokio::test]
+async fn tcp_printer_failed_reconnect_reports_the_first_error_not_the_connect_error() {
+    // Printer accepts, reads the first payload, then dies and stops
+    // listening. The next print finds the cached socket closed, and
+    // the reconnect is refused. The error that matters is the dead
+    // socket — the cause — not the refused reconnect, which is only
+    // its consequence. The old code propagated the connect error with
+    // `?` and discarded the cause.
+    let (listener, port) = loopback_listener().await;
+    let printer = loopback_printer(port);
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 5];
+        peer.read_exact(&mut buf).await.expect("read first print");
         drop(peer);
         drop(listener);
     });
     printer.print_raw(b"first").await.expect("first print");
     server.await.expect("server task");
-    // Let the reset reach the cached socket.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    wait_until_cached_stream_is_closed(&printer).await;
 
     let err = printer
         .print_raw(b"second")
         .await
         .expect_err("dead printer must error");
     assert!(
-        matches!(err, HalError::Disconnected | HalError::Io(_)),
+        matches!(err, HalError::Disconnected),
         "the first failure is the cause; a refused reconnect must not mask it, got {err:?}"
     );
 }

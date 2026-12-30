@@ -102,6 +102,8 @@ python3 scripts/release/sign-plugin.py --key plugin-signing-key.pem --print-publ
 python3 scripts/release/sign-plugin.py --key plugin-signing-key.pem --check path/to/plugin
 ```
 
+The algorithm is RSA-2048 PKCS1v15/SHA-256; verification refuses any configured public key below 2048 bits.
+
 **What the signature covers:** the plugin id and version, the **canonicalised**
 declared permission set, and every resolved script's relative path and exact
 bytes. The scripts are included deliberately — a signature over `plugin.toml`
@@ -115,7 +117,8 @@ a valid manifest signature in place.
 | No key configured, no signature | **Refused** — signing is required |
 | No key configured, signature present | **Refused** — an install that never checked must not report "fine" |
 | Key configured, no signature | **Refused** |
-| Key configured, signature valid | Loads |
+| Key configured (RSA, at least 2048 bits), signature valid | Loads |
+| Key configured below 2048 bits | **Refused** — even if the signature verifies; a factorable key proves nothing. Generate a 2048-bit keypair (the signing helper does), re-sign, and configure the new public key |
 | Key configured, contents changed after signing | **Refused** |
 | Dev mode (`KASIRMU_PLUGIN_DEV_MODE=1`), no signature | Loads, with a warning in the log |
 | Dev mode, signature present but invalid/unverifiable | **Refused** — dev mode waives absence, never a bad signature |
@@ -199,7 +202,7 @@ Lua scripts run in a hardened sandbox:
   the outermost invocation unwinds and each subsequent instruction
   errors again. Nested invocations share the outermost counter and the
   tightest deadline.
-- **C-call work budgets**: stdlib calls that execute no Lua instructions are budgeted before they start, because neither the instruction hook nor the deadline can interrupt them mid-call. Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) refuses estimated matcher work over 4,000,000 steps; `table.sort` refuses estimated comparison work over 512,000,000 (and refuses an array metatable or a non-Lua comparator/element `__lt` outright); `table.move` refuses ranges over 1,000,000 elements. These refusals are ordinary catchable Lua errors — a plugin may `pcall` and fall back. `string.format`, `string.rep`, and `table.concat` carry no work budget (their output is memory-bounded) but check the invocation deadline before running, as do all the guarded doors; a deadline breach remains uncatchable in effect, poisoning the invocation until it unwinds.
+- **C-call work budgets**: stdlib calls that execute no Lua instructions are budgeted before they start, because neither the instruction hook nor the deadline can interrupt them mid-call. Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) refuses estimated matcher work over 4,000,000 steps; `table.sort` refuses estimated comparison work over 512,000,000 (and refuses an array metatable or a non-Lua comparator/element `__lt` outright); `table.move` refuses ranges over 1,000,000 elements. The table-loop doors — `table.insert`/`remove`/`concat`/`unpack`/`move` (both sides) and the `string.gsub` replacement table — refuse any table carrying a metatable, as `table.sort` already did: a `__len` can lie about the length insert/remove shift over, and an `__index`/`__newindex` chain multiplies every element access in uncounted C, so no budget estimate is honest for such tables. Copy metatable-bearing data into a plain array first. These refusals are ordinary catchable Lua errors — a plugin may `pcall` and fall back. `string.format`, `string.rep`, and `table.concat` carry no work budget (their output is memory-bounded) but check the invocation deadline before running, as do all the guarded doors; a deadline breach remains uncatchable in effect, poisoning the invocation until it unwinds.
 - **Memory limit**: the Lua VM is capped at 10 MiB (prevents memory exhaustion)
 - **Hook caps**: one plugin may register at most 128 hooks via
   `oz.register_hook` (across all events) and 128 callbacks via `oz.on`;

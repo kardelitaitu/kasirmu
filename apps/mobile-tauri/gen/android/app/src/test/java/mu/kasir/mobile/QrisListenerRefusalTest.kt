@@ -50,6 +50,47 @@ class QrisListenerRefusalTest {
         assertEquals("", QrisNotificationContent.assemble(null, null, null))
     }
 
+    // enabled_notification_listeners is a colon-separated list of
+    // flattened components (package/class). A substring check reports
+    // our listener enabled when only a lookalike package
+    // (mu.kasir.mobile.evil) or another app whose class name carries
+    // our package string is enabled, so the UI arms QRIS auto-confirm
+    // that can never fire. Only an exact package component counts.
+    @Test
+    fun listenerEnabledRequiresExactPackageComponent() {
+        val ours = "mu.kasir.mobile"
+        assertTrue(
+            QrisNotificationContent.isListenerEnabled(
+                "com.bca/com.bca.Listener:mu.kasir.mobile/.QrisNotificationListenerService",
+                ours
+            )
+        )
+        assertTrue(
+            QrisNotificationContent.isListenerEnabled(
+                "mu.kasir.mobile/mu.kasir.mobile.QrisNotificationListenerService",
+                ours
+            )
+        )
+        for (bad in listOf(
+            null,
+            "",
+            "com.bca/com.bca.Listener",
+            "mu.kasir.mobile.evil/com.evil.Listener",
+            "com.mu.kasir.mobile/com.evil.Listener",
+            "com.evil/mu.kasir.mobile.QrisNotificationListenerService",
+            "mu.kasir.mobile",
+            "mu.kasir.mobile/",
+            "/.QrisNotificationListenerService",
+            "MU.KASIR.MOBILE/.QrisNotificationListenerService"
+        )) {
+            assertFalse(
+                "must not read as enabled: $bad",
+                QrisNotificationContent.isListenerEnabled(bad, ours)
+            )
+        }
+        assertFalse(QrisNotificationContent.isListenerEnabled("mu.kasir.mobile/.QrisNotificationListenerService", ""))
+    }
+
     // A corrupt wrapped entry must refuse loudly, never read as
     // absent: absent is the signal to generate a fresh install key.
     @Test

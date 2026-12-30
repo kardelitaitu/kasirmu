@@ -543,7 +543,11 @@ function selfTest() {
 // Lowered 100 -> 99 on 2026-12-29: qualifying the bare license.rs
 // citations in subscription.rs to the bridge path resolved two rows
 // while one new row arrived with the branch, netting 99 measured.
-const UNRESOLVED_BASELINE = 99;
+// Lowered 99 -> 97 on 2026-12-30: the PR #185 reconcile tree had grown
+// to 104 unresolvable; qualifying seven shorthand citations to their
+// full in-tree paths (bundles, purchase_order, usePosState, sales_tests,
+// migrations, memo, legal_entities) measured 97, so the ratchet banks it.
+const UNRESOLVED_BASELINE = 97;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

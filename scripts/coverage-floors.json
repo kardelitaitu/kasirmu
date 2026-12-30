@@ -36,7 +36,7 @@
     "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency", "kasirmu-license", "kasirmu-cloud"],
     "foundation_97": ["foundation"],
     "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
-    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "modules-topology", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
+    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "modules-topology", "modules-kitchen", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
   },
   "_measured_2026_12_25": {
     "date": "2026-12-25",
@@ -66,11 +66,10 @@
   "_exemptions": {
     "kasirmu-test-support": "EXEMPT by tier ruling 2026-12-26: test-support code exists to serve other crates tests, so flooring it would grade the harness rather than shipped behaviour and incentivise covering fixtures instead of product paths. Measured 98.95 line pct at ruling time; recorded for visibility, deliberately no floor and no tier target.",
     "modules-giftcards": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the gift-cards module and documents its promotion path (GiftCard types are still owned by modules/loyalty until the module is built); no shipped surface yet, so a floor is added when the module is promoted.",
-    "modules-kitchen": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the kitchen module and documents its promotion path (KDS ticket state, order.fired subscriptions, SLA timer lifecycle); no shipped surface yet, so a floor is added when the module is promoted.",
     "modules-promotions": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the promotions module and documents its promotion path (rule engine, campaign evaluation); no shipped surface yet, so a floor is added when the module is promoted.",
     "modules-purchasing": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the purchasing module and documents its promotion path (suppliers, purchase orders, goods receipt); no shipped surface yet, so a floor is added when the module is promoted."
   },
-  "_not_floored": "Superseded by _exemptions (2026-12-26): verify-coverage-floors.py now enumerates the Cargo workspace and fails any package that has neither a floor nor an explicit _exemptions entry. The five packages without a floor are exactly the keys of _exemptions.",
+  "_not_floored": "Superseded by _exemptions (2026-12-26): verify-coverage-floors.py now enumerates the Cargo workspace and fails any package that has neither a floor nor an explicit _exemptions entry. The packages without a floor are exactly the keys of _exemptions (four since modules-kitchen was promoted 2026-12-30).",
   "_rebaseline_2026_12_25_checkpoint": {
     "date": "2026-12-25",
     "decision": "Team-leader Option A recorded act per _moving_a_floor: re-baseline floors to canonical checkpoint measured minus 2. Targets unchanged (Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97).",
@@ -411,6 +410,7 @@
     "modules-terminal": 92.1,
     "modules-settings": 93.3,
     "modules-topology": 98.0,
+    "modules-kitchen": 81.6,
     "kasirmu-license": 93.3,
     "kasirmu-media": 96.4,
     "kasirmu-logging": 93.8,
@@ -420,8 +420,15 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 81.0,
+    "kasirmu-app": 84.3,
     "kasirmu-mobile": 60.9
+  },
+  "_measured_kitchen_2026_12_30": {
+    "date": "2026-12-30",
+    "method": "Per-crate diagnostic at promotion (KDS service layer moved from kasirmu-bridge): cargo llvm-cov -p modules-kitchen --json --summary-only, isolated CARGO_TARGET_DIR on external drive, clean --profraw-only before each, twice identical denominators. Bridge KDS suites exercise the same bodies through the doors, so the canonical workspace figure is higher; floor = per-crate measured minus 2, rounded down, Modules/support target 80.",
+    "covered_total": "312/373",
+    "line_pct": 83.65,
+    "floor": "none (exempt stub) -> 81.6"
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -1634,6 +1641,27 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_app_2026_12_30e": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 79.6 -> 84.3 (measured minus 2.0). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full lib sweeps on the current tree: 10253/11839 = 86.60% (1022 tests) and 10257/11878 = 86.35% (1022 tests). The denominators differ by 39 lines in files a foreign lane was editing between the runs, so this is a near-pair, not an identical pair; the lower reading gives the floor (86.35 - 2.0 = 84.35, rounded down).",
+    "why_now": "Between this pair and the 79.6 re-derivation (round 379) another foreign relocation moved instrumented lines OUT of the shell: setup_lan.rs fell from 1532 to 903 instrumented lines (622 covered) with the LAN server body landing back in the bridge crate, and setup_local_api.rs from 221 to 165. Covered lines rose only 38-42, so the crate grades higher because the denominator shrank again, not because this campaign's tests did the work.",
+    "denominator_note": "Third move in one day across this crate: 12207 -> 11767 (round 375, out), 11767 -> 12506 (round 379, in), 12506 -> 11839 (here, out again). The 2.0 gap below measurement is what keeps the gate honest while the crate's boundary keeps moving under it."
+  },
+  "_rederive_app_2026_12_30d": {
+    "date": "2026-12-30",
+    "decision": "RE-DERIVE kasirmu-app 84.5 -> 79.6 (measured 81.68 minus 2.0). This is a recorded act under _moving_a_floor, and it is a LOWERING: the floor follows the crate's denominator, which a foreign relocation moved, not a test regression.",
+    "measured": "two consecutive full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --no-report sweeps: 10215/12506 = 81.68% and 10215/12506 = 81.68% (87 files, 1013 passed / 1 skipped both runs; the second run retried one flaky test, commands::tables::tests::both_lease_doors_recover_a_poisoned_tracker_lock).",
+    "why_lowered": "Between the 84.5 ratchet (round 375, 10181/11767 = 86.52%) and this pair the denominator grew by 739 instrumented lines IN the shell: apps/desktop-tauri/src/setup_lan.rs went 869 -> 1532 instrumented lines (file 1350 -> 1695 source lines) as the LAN lane landed mDNS discovery and the KDS announce/refusal work (7dbee6bf4, d8964fc92, 724ef81b9, e70cbd624), and setup_local_api.rs grew 148 -> 221. Covered lines rose only 34 (10181 -> 10215), so the same code grades 5 points lower. The prior floor was above the measurement; leaving it would have made the gate red for every lane.",
+    "denominator_note": "Same rule as the 84.5 ratchet: a floor is only comparable across pairs with the same denominator, and a move INTO the graded crate lowers the percentage without any test being lost."
+  },
+  "_ratchet_app_2026_12_30c": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 81.0 -> 84.5 (measured minus 2.0). Recorded act per _moving_a_floor; the value is a ratchet below the measurement, not a target.",
+    "measured": "two consecutive full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --no-report sweeps, reports rendered from their profraws: 10181/11767 = 86.52% and 10181/11767 = 86.52%, 86 files both times, denominators identical, both runs 1004 passed / 1 skipped.",
+    "why_now": "ADR-88 Slice 7 (88490f002, opt-in mDNS discovery) moved the LAN server body out of apps/desktop-tauri/src/commands/local_api_lan.rs into the bridge crate: that file fell from 906 to 466 instrumented lines (128 of its dark lines left the crate denominator without a test being written) while the crate denominator fell 12207 -> 11767. The crate percentage therefore rose mechanically from 83.28% to 86.52% on top of the 15 lines this campaign's own tests added since the last ratchet (10166 -> 10181).",
+    "denominator_note": "A floor is only comparable across pairs with the same denominator; the shrink was verified as a real code MOVE (the LAN body still exists in crates/kasirmu-local-api and is graded there), not a deletion."
   },
   "_ratchet_app_2026_12_30b": {
     "date": "2026-12-30",

@@ -477,14 +477,14 @@ fn discount_result_serde_roundtrip() {
 /// `parse_tax_override` read the key with `tbl.get("is_inclusive")
 /// .unwrap_or(false)`, so an absent key became `false` — and `false` is a money
 /// VALUE here, not an absence: `compute_line_tax` divides by `10_000` when
-/// exclusive but by `10_000 + rate_bps` when inclusive (`db/sales.rs:599-608`),
+/// exclusive but by `10_000 + rate_bps` when inclusive (`db/sales.rs:953-972`),
 /// so the same hook priced every line DIFFERENTLY depending on a key it never
 /// set. The exclusive branch also accumulates into `exclusive_tax`, which is
-/// added to the sale total (`db/sales_tax.rs:194-202`).
+/// added to the sale total (`db/sales_tax.rs:228-237`).
 ///
 /// `None` (no override at all) is the fail-SAFE answer, and the contract-
 /// conformant one: the documented shape is `{rate_bps, is_inclusive}` or `nil`
-/// (`lib.rs:34`, `docs/guides/developer/plugin-guide.md:190`, `crates/kasirmu-lua/README.md:16`),
+/// (`lib.rs:118`, `docs/guides/developer/plugin-guide.md:248`, `crates/kasirmu-lua/README.md:16`),
 /// with `nil` as the way to return nothing. It also matches the sibling read
 /// two lines above, where an absent `rate_bps` already yields `None`.
 ///
@@ -2775,7 +2775,7 @@ fn sandbox_keeps_legitimate_pattern_use_working() {
 }
 
 /// Repeated individually-admitted pattern calls must not outrun
-/// the hook deadline: the counting hook only fires every 1 000
+/// the hook deadline: the counting hook only fires every 10
 /// instructions, so a loop of C calls could otherwise run far
 /// past the budget before any check. The pattern door itself
 /// checks the deadline before delegating. A zero hook budget
@@ -3126,7 +3126,7 @@ fn expensive_stdlib_calls_check_the_hook_deadline_before_running() {
 /// The deadline doors must cover every stdlib C call whose cost
 /// scales with a plugin-controlled input size, not only the
 /// constructors guarded first (`string.format`/`rep`,
-/// `table.concat`). The counting hook fires every 1 000
+/// `table.concat`). The counting hook fires every 10
 /// instructions, so a loop of unguarded C calls runs far past the
 /// hook deadline before any check: measured with a zero hook
 /// budget, a loop of `os.date` over a 100 KB format string ran
@@ -3677,6 +3677,285 @@ fn failed_load_rollback_is_prompt_with_many_existing_keys() {
     );
 }
 
+/// The deadline door bounds a loop of `os.date` calls, but one
+/// call in flight cannot be interrupted: measured, a single
+/// `os.date` over 1.25M `%Y` directives ran about 320 ms before
+/// the memory cap stopped it — past the 250 ms hook budget in
+/// one uninterruptible C call, where every other size-scaled
+/// door measured well under budget at the memory cap. The
+/// format's directive count is therefore budgeted before
+/// delegating, like the pattern/sort/move work budgets: over
+/// budget refuses as a catchable Lua error, while a long
+/// literal format (cheap to copy, no directives) and ordinary
+/// date formats keep working.
+#[test]
+fn sandbox_refuses_os_date_with_huge_directive_count() {
+    let lua = runtime();
+    let started = std::time::Instant::now();
+    let result = lua.load_str("local s = os.date(string.rep('%Y', 100000), 0)");
+    let err = result.expect_err("huge-directive os.date must refuse");
+    assert!(
+        err.to_string().contains("os.date refused"),
+        "refusal must name itself, got: {err}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "refusal must be prompt, took {:?}",
+        started.elapsed()
+    );
+    // Catchable, not poisoning: the same script can fall back.
+    let fallback = lua.load_str(
+        "local ok, err = pcall(os.date, string.rep('%Y', 100000), 0) \
+         assert(not ok) \
+         assert(os.date('!%Y-%m-%d', 0) == '1970-01-01')",
+    );
+    assert!(fallback.is_ok(), "refusal must be catchable: {fallback:?}");
+    // Exactly at the budget is admitted; one directive over refuses.
+    let at_cap = lua.load_str(&format!(
+        "local s = os.date(string.rep('%Y', {MAX_OS_DATE_DIRECTIVES}), 0) \
+         assert(#s == {})",
+        MAX_OS_DATE_DIRECTIVES * 4
+    ));
+    assert!(at_cap.is_ok(), "at-cap os.date must work: {at_cap:?}");
+    let over_cap = lua.load_str(&format!(
+        "local s = os.date(string.rep('%Y', {}), 0)",
+        MAX_OS_DATE_DIRECTIVES + 1
+    ));
+    assert!(over_cap.is_err(), "one directive over cap must refuse");
+    // Ordinary use is unaffected: table form, default format,
+    // literal-heavy formats, and escaped percents.
+    let legit = lua.load_str(
+        "assert(os.date('!%Y', 0) == '1970') \
+         local t = os.date('!*t', 0) assert(t.year == 1970 and t.month == 1) \
+         assert(type(os.date()) == 'string') \
+         local lit = os.date(string.rep('x', 100000), 0) assert(#lit == 100000) \
+         assert(os.date('100%%', 0) == '100%')",
+    );
+    assert!(legit.is_ok(), "legitimate os.date use must work: {legit:?}");
+}
+
+/// The table-library C loops must refuse metatable-bearing
+/// tables, the same honesty rule `table.sort` already follows.
+/// `table.insert`/`remove` shift element by element in C over a
+/// length taken from `__len`: a lying `__len` of 20M made one
+/// insert (and one remove) run about 0.6 s in a single
+/// uninterruptible call, scaling linearly to tens of seconds at
+/// the `INT_MAX` length cap, past both the 250 ms hook budget
+/// and the 2 s load budget — the `table.move` unbounded-range
+/// shape through a door the move guard does not cover, since
+/// insert/remove only carried the deadline check. The other
+/// doors multiply instead of inventing length: a 90-deep
+/// `__index`/`__newindex` table chain (Lua allows 100) makes
+/// every element access in `table.move`/`unpack`/`concat` and
+/// every replacement lookup in `string.gsub` traverse the whole
+/// chain in C, executing no Lua instructions — measured about
+/// 1.55 s for an admitted 1M-element move into a chained
+/// destination, 178 ms unpacking 100k chained nils, and 263 ms
+/// for a `gsub` over a 200k subject with a chained replacement
+/// table (the pattern budget admits subjects near 2M, so about
+/// 2.6 s). A stateful `__len` can also answer the guard and the
+/// real call differently, so no measured length is honest for a
+/// metatable table; refusing is the only bounded shape. Plain
+/// arrays are bounded by the memory cap (insert/remove/concat),
+/// the stack cap (unpack), the range cap (move), and the
+/// pattern budget (gsub), and stay unaffected. Sizes here are
+/// far over any defensible budget yet finish in well under a
+/// second each pre-fix (bounded Red).
+#[test]
+fn sandbox_refuses_metatable_tables_at_table_loop_doors() {
+    for (name, code) in [
+        (
+            "table.insert __len lie",
+            "local t = setmetatable({}, {__len = function() return 5000000 end}) \
+             table.insert(t, 1, 0)",
+        ),
+        (
+            "table.remove __len lie",
+            "local t = setmetatable({}, {__len = function() return 5000000 end}) \
+             table.remove(t, 1)",
+        ),
+        (
+            "table.move chained destination",
+            "local dest = {} \
+             for i = 1, 90 do dest = setmetatable({}, {__newindex = dest}) end \
+             table.move({}, 1, 100000, 1, dest)",
+        ),
+        (
+            "table.move chained source",
+            "local src = {} \
+             for i = 1, 90 do src = setmetatable({}, {__index = src}) end \
+             table.move(src, 1, 100000, 1, {})",
+        ),
+        (
+            "table.unpack chained source",
+            "local t = {} \
+             for i = 1, 90 do t = setmetatable({}, {__index = t}) end \
+             local a = {table.unpack(t, 1, 100000)}",
+        ),
+        (
+            "table.concat metatable array",
+            "local t = setmetatable({'a', 'b'}, {__index = {}}) \
+             local s = table.concat(t)",
+        ),
+        (
+            "string.gsub chained replacement table",
+            "local repl = {a = 'b'} \
+             for i = 1, 90 do repl = setmetatable({}, {__index = repl}) end \
+             local s = string.rep('a', 200000) \
+             local out = string.gsub(s, 'a', repl)",
+        ),
+    ] {
+        let lua = runtime();
+        let started = std::time::Instant::now();
+        let result = lua.load_str(code);
+        let err = result.expect_err(&format!("{name} must refuse"));
+        assert!(
+            err.to_string().contains("metatable"),
+            "{name} refusal must name the metatable, got: {err}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{name} refusal must be prompt, took {:?}",
+            started.elapsed()
+        );
+    }
+    // The refusal is an ordinary catchable Lua error, and plain
+    // arrays (including a plain gsub replacement table) keep
+    // working at every door.
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {2, 3} table.insert(t, 1, 1) \
+         assert(table.remove(t, 1) == 1) \
+         assert(table.concat(t, '-') == '2-3') \
+         local u1, u2 = table.unpack(t) assert(u1 == 2 and u2 == 3) \
+         local v = {} table.move(t, 1, 2, 1, v) assert(v[2] == 3) \
+         assert(string.gsub('aaa', 'a', {a = 'b'}) == 'bbb') \
+         local ok = pcall(table.insert, setmetatable({}, {}), 1) \
+         assert(ok == false)",
+    );
+    assert!(
+        result.is_ok(),
+        "plain-array table doors must keep working: {result:?}"
+    );
+}
+
+/// Numeric-string coercion is a size-scaled C cost the deadline
+/// doors missed: `tonumber`, `select`, the `math.*` functions,
+/// and `string.char`/`utf8.char` parse a plugin-controlled string
+/// argument in C, executing no Lua instructions for the counting
+/// hook to count. Measured past a zero hook budget, a 200-call
+/// loop over a 1 MB digit string ran about 650 ms for `tonumber`
+/// (about 1.3 s with an explicit base), about 570-730 ms for
+/// `math.floor`/`abs`/`sqrt`/`tointeger`, and about 225-280 ms
+/// for the leading-zero forms that succeed at
+/// `string.char`/`utf8.char`/`select`/`math.ult`/`math.random` --
+/// the same overshoot class the size-scaled doors already close.
+/// Each door below checks the invocation deadline before
+/// delegating, so the overshoot is the single call in flight. A
+/// zero hook budget makes the first call already past deadline,
+/// while the few instructions before it never trip the counting
+/// hook.
+#[test]
+fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
+    for (name, call) in [
+        ("tonumber", "local n = tonumber(\"42\")"),
+        ("tonumber base", "local n = tonumber(\"ff\", 16)"),
+        ("select", "local v = select(1, 10, 20)"),
+        ("math.floor", "local n = math.floor(1.9)"),
+        ("math.abs", "local n = math.abs(-1)"),
+        ("math.sqrt", "local n = math.sqrt(4)"),
+        ("math.tointeger", "local n = math.tointeger(3.0)"),
+        ("math.max", "local n = math.max(1, 2)"),
+        ("math.ult", "local b = math.ult(1, 2)"),
+        ("math.random", "local n = math.random(1, 6)"),
+        ("string.char", "local s = string.char(65)"),
+        ("utf8.char", "local s = utf8.char(65)"),
+    ] {
+        let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+        lua.load_str(&format!(
+            "function validate_order(lines, total_minor, currency) \
+               {call} return {{}} \
+             end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            result.is_err(),
+            "a {name} call past the hook deadline must abort, got {result:?}"
+        );
+    }
+    // Ordinary use is unaffected inside budget, including the
+    // string-coercion forms plugins legitimately use and the
+    // multi-return `math.modf` door.
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(tonumber(\"42\") == 42) \
+         assert(tonumber(\"ff\", 16) == 255) \
+         assert(select(2, 10, 20) == 20) \
+         assert(select(\"#\", 10, 20) == 2) \
+         assert(math.floor(\"1.9\") == 1) \
+         assert(math.abs(-1) == 1) \
+         assert(math.sqrt(4) == 2) \
+         assert(math.tointeger(\"3\") == 3) \
+         assert(math.max(1, 2) == 2 and math.min(1, 2) == 1) \
+         assert(math.ult(1, 2) == true) \
+         local r = math.random(1, 6) assert(r >= 1 and r <= 6) \
+         assert(string.char(65) == \"A\") \
+         assert(utf8.char(65) == \"A\") \
+         local ip, fp = math.modf(2.5) assert(ip == 2 and fp == 0.5)",
+    );
+    assert!(
+        result.is_ok(),
+        "legitimate numeric-coercion door use must work: {result:?}"
+    );
+}
+
+/// Arithmetic operators coerce numeric strings inside the VM, with
+/// no wrappable door to deadline-check like `tonumber`/`math.*`:
+/// parsing a 1 MB digit string costs about 5 ms in C per operator
+/// (about 17 ms at 3 MB), executing almost no Lua instructions.
+/// At a 1 000-instruction hook interval a 200-iteration `-big`
+/// loop stayed under the interval, so the counting hook never
+/// fired and the loop ran about 3.3 s past a zero hook budget to
+/// completion -- far past the 250 ms hook budget (even a
+/// 100-instruction interval lets about 25 coercions through,
+/// over 400 ms). The hook interval must be small enough that
+/// the deadline check lands within a few coercions: a
+/// zero-budget hook aborts this loop within the budget instead
+/// of completing it. The elapsed bound is deliberately generous
+/// (the fixed loop aborts in about 33 ms); the error assertion
+/// is the deterministic half.
+#[test]
+fn operator_coercion_loop_aborts_at_the_hook_deadline() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "big = string.rep(\"9\", 3000000) \
+         function validate_order(_, _, _) \
+           for i = 1, 200 do local x = -big end \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = lua.validate_order(&[], 0, "USD");
+    let elapsed = started.elapsed();
+    assert!(
+        result.is_err(),
+        "operator-coercion loop past the hook deadline must abort, got {result:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "operator-coercion loop must abort within the hook budget, took {elapsed:?}"
+    );
+    // Ordinary operator coercion inside budget is unaffected.
+    let lua = runtime();
+    let result = lua.load_str("assert(-\"42\" == -42) assert(\"1.5\" + 1 == 2.5)");
+    assert!(
+        result.is_ok(),
+        "legitimate operator coercion must work: {result:?}"
+    );
+}
+
 // ── Non-string rollback keys, poisoned-guard retry, frontier ──────
 
 /// Rollback identity for the key types a plugin env can hold beyond
@@ -3811,11 +4090,13 @@ fn snapshot_key_distinguishes_key_types_by_identity() {
 
 /// A deadline breach detected by a stdlib guard (not the counting
 /// hook) poisons the invocation: catching that error with `pcall`
-/// must not buy a fresh budget — the next guarded call refuses as
-/// budget-exceeded, even though too few instructions ran for the
-/// counting hook to fire. Without the poison check, a `pcall` retry
-/// loop of guarded calls would run past the deadline indefinitely
-/// in sub-hook-interval slices.
+/// must not buy a fresh budget. Without the poison check, a `pcall`
+/// retry loop of guarded calls would run past the deadline
+/// indefinitely in sub-hook-interval slices. With the counting
+/// hook firing every 10 instructions, the poisoned flag aborts the
+/// whole invocation as budget-exceeded before a caught retry can
+/// report a second refusal — the retry never gets fresh budget
+/// either way.
 #[test]
 fn guarded_call_after_caught_deadline_breach_stays_poisoned() {
     let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
@@ -3827,21 +4108,12 @@ fn guarded_call_after_caught_deadline_breach_stays_poisoned() {
          end",
     )
     .unwrap();
-    let errors = lua.validate_order(&[], 0, "USD").unwrap();
-    assert_eq!(
-        errors.len(),
-        2,
-        "both guarded calls must refuse: {errors:?}"
-    );
+    let err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("a caught guard breach must not buy a fresh budget");
     assert!(
-        errors[0].contains("deadline exceeded"),
-        "the first guarded call names the deadline: {}",
-        errors[0]
-    );
-    assert!(
-        errors[1].contains("invocation budget exceeded"),
-        "a retry after the caught breach must stay poisoned: {}",
-        errors[1]
+        err.to_string().contains("invocation budget exceeded"),
+        "the poisoned invocation must abort as budget-exceeded, got: {err}"
     );
     // The runtime stays usable once the guard drops.
     lua.load_str("function validate_order() return {} end")

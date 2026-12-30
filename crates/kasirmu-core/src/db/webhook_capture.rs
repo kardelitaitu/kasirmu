@@ -16,6 +16,16 @@
 //! failing the mutation — an event that cannot be recorded must
 //! not become a sale that silently never announces.
 //!
+//! The v1.1 writers (`capture_stock_in_tx`,
+//! `capture_product_in_tx`, ADR-89 section 9) capture the
+//! repeatable stock/product types: absolute latest-state payloads
+//! that repeat per entity, so capture coalesces into an existing
+//! same-`(type, entity_id)` event that has no delivery rows yet
+//! (latest body and `occurred_at`, same event id — never fanned
+//! out, so invisible to receivers) and inserts a fresh event once
+//! every prior row has fanned out. Post-fan-out bodies are never
+//! rewritten.
+//!
 //! The stored `body` is the canonical envelope
 //! `{id, type, occurred_at, store_id, entity_id, data}` with the
 //! ADR-89 D2 minimised `data` summary: no customer identity, no
@@ -86,6 +96,144 @@ pub fn capture_refund_created_in_tx(
     capture_in_tx(tx, "refund.created", &refund.id, &store_id, data)
 }
 
+/// Capture `stock.changed` for a stock mutation in this
+/// transaction, plus `stock.low` when the mutation crosses a
+/// configured threshold downward (ADR-89 section 9).
+///
+/// `qty` in the payload is the absolute `new_qty` per
+/// product+location (entity `product_id:location_id`), with the
+/// signed `delta` and the writer's `reason` beside it. The
+/// threshold resolves in-transaction exactly as the synchronous
+/// alert writer resolves it: an enabled location-specific
+/// `stock_thresholds` row wins, else an enabled global row
+/// (`location_id IS NULL`), else no `stock.low` — no invented
+/// default. Crossing is `prev_qty > threshold && new_qty <=
+/// threshold`, so staying below never re-fires and rising above
+/// re-arms. The store stamp is the primary location, else the
+/// single-store `'default'` the money fallback chain ends at.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn capture_stock_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    product_id: &str,
+    sku: &str,
+    location_id: &str,
+    prev_qty: i64,
+    new_qty: i64,
+    delta: i64,
+    reason: &str,
+) -> Result<(), CoreError> {
+    let store_id = primary_store_id(tx)?;
+    let entity_id = format!("{product_id}:{location_id}");
+    capture_repeatable_in_tx(
+        tx,
+        "stock.changed",
+        &entity_id,
+        &store_id,
+        serde_json::json!({
+            "sku": sku,
+            "product_id": product_id,
+            "location_id": location_id,
+            "qty": new_qty,
+            "delta": delta,
+            "reason": reason,
+        }),
+    )?;
+    if let Some(threshold) = stock_threshold_in_tx(tx, product_id, location_id)?
+        && prev_qty > threshold
+        && new_qty <= threshold
+    {
+        capture_repeatable_in_tx(
+            tx,
+            "stock.low",
+            &entity_id,
+            &store_id,
+            serde_json::json!({
+                "sku": sku,
+                "product_id": product_id,
+                "location_id": location_id,
+                "qty": new_qty,
+                "threshold": threshold,
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+/// The enabled threshold for a product at a location: the
+/// location-specific row first, then the global row, mirroring
+/// `check_stock_threshold_and_alert_in_tx` so the webhook and the
+/// synchronous alert never disagree about which row governs.
+fn stock_threshold_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    product_id: &str,
+    location_id: &str,
+) -> Result<Option<i64>, CoreError> {
+    let specific: Option<i64> = tx
+        .query_row(
+            "SELECT threshold FROM stock_thresholds \
+             WHERE product_id = ?1 AND location_id = ?2 AND enabled = 1 \
+             LIMIT 1",
+            params![product_id, location_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if specific.is_some() {
+        return Ok(specific);
+    }
+    Ok(tx
+        .query_row(
+            "SELECT threshold FROM stock_thresholds \
+             WHERE product_id = ?1 AND location_id IS NULL AND enabled = 1 \
+             LIMIT 1",
+            params![product_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Capture `product.updated` (or `product.deleted` when `deleted`)
+/// for a product mutation in this transaction (ADR-89 section 9).
+///
+/// The entity is the `sku`; the payload carries field *names*
+/// only, never values, so a receiver reads detail back through
+/// the scoped API. An empty diff on a live product captures
+/// nothing. A delete is its own type with `changed_fields` empty:
+/// read-back returns 404 after delete, so the payload stands
+/// alone and updated-subscribers never see a terminal event.
+// Capture seats land in the next ADR-89 v1.1 slice; until then
+// only the tests below call this.
+#[allow(dead_code)]
+pub(crate) fn capture_product_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sku: &str,
+    product_id: &str,
+    version: i64,
+    changed_fields: &[&str],
+    deleted: bool,
+) -> Result<(), CoreError> {
+    if changed_fields.is_empty() && !deleted {
+        return Ok(());
+    }
+    let store_id = primary_store_id(tx)?;
+    let (event_type, fields): (&str, &[&str]) = if deleted {
+        ("product.deleted", &[])
+    } else {
+        ("product.updated", changed_fields)
+    };
+    capture_repeatable_in_tx(
+        tx,
+        event_type,
+        sku,
+        &store_id,
+        serde_json::json!({
+            "sku": sku,
+            "id": product_id,
+            "version": version,
+            "changed_fields": fields,
+        }),
+    )
+}
+
 /// The store an event belongs to, derived in-transaction with the
 /// enqueue precedent (`db/offline/enqueue.rs`): the sale row's own
 /// `store_id`, else this database's primary location, else the
@@ -102,6 +250,14 @@ fn store_id_for_sale(tx: &rusqlite::Transaction<'_>, sale_id: &str) -> Result<St
     if let Some(store_id) = sale_store.filter(|value| !value.trim().is_empty()) {
         return Ok(store_id);
     }
+    primary_store_id(tx)
+}
+
+/// This database's primary location, else the single-store
+/// `'default'` — the tail of the money fallback chain, and the
+/// whole chain for stock/product capture, whose seats name no
+/// sale row to derive a store from.
+fn primary_store_id(tx: &rusqlite::Transaction<'_>) -> Result<String, CoreError> {
     let primary: Option<String> = tx
         .query_row(
             "SELECT id FROM locations WHERE is_primary = 1 LIMIT 1",
@@ -125,8 +281,102 @@ fn capture_in_tx(
     data: serde_json::Value,
 ) -> Result<(), CoreError> {
     let event_id = format!("evt_{}", crate::new_id());
-    let occurred_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let body = serde_json::json!({
+    let occurred_at = now_rfc3339_millis();
+    let body = envelope_body(
+        &event_id,
+        event_type,
+        &occurred_at,
+        store_id,
+        entity_id,
+        data,
+    );
+    tx.execute(
+        "INSERT INTO webhook_events \
+         (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6) \
+         ON CONFLICT(type, entity_id) \
+         WHERE type IN ('sale.completed', 'sale.voided', 'refund.created') \
+         DO NOTHING",
+        params![event_id, event_type, entity_id, store_id, occurred_at, body],
+    )?;
+    Ok(())
+}
+
+/// Capture a repeatable v1.1 event, coalescing into the existing
+/// same-`(type, entity_id)` row that has no delivery rows yet:
+/// latest body and `occurred_at` under the same event id, so a
+/// burst inside one poll window is one delivery of the latest
+/// state. Once every prior row has fanned out (a delivery row
+/// exists), capture inserts a fresh event — a fanned-out body is
+/// byte-identical on every attempt and is never rewritten.
+fn capture_repeatable_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    event_type: &str,
+    entity_id: &str,
+    store_id: &str,
+    data: serde_json::Value,
+) -> Result<(), CoreError> {
+    let occurred_at = now_rfc3339_millis();
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT e.id FROM webhook_events e \
+             WHERE e.type = ?1 AND e.entity_id = ?2 \
+             AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d \
+                             WHERE d.event_id = e.id) \
+             ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1",
+            params![event_type, entity_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(event_id) = existing {
+        let body = envelope_body(
+            &event_id,
+            event_type,
+            &occurred_at,
+            store_id,
+            entity_id,
+            data,
+        );
+        tx.execute(
+            "UPDATE webhook_events \
+             SET body = ?1, occurred_at = ?2, store_id = ?3 \
+             WHERE id = ?4",
+            params![body, occurred_at, store_id, event_id],
+        )?;
+        return Ok(());
+    }
+    let event_id = format!("evt_{}", crate::new_id());
+    let body = envelope_body(
+        &event_id,
+        event_type,
+        &occurred_at,
+        store_id,
+        entity_id,
+        data,
+    );
+    tx.execute(
+        "INSERT INTO webhook_events \
+         (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
+        params![event_id, event_type, entity_id, store_id, occurred_at, body],
+    )?;
+    Ok(())
+}
+
+fn now_rfc3339_millis() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The canonical envelope bytes stored with the event row.
+fn envelope_body(
+    event_id: &str,
+    event_type: &str,
+    occurred_at: &str,
+    store_id: &str,
+    entity_id: &str,
+    data: serde_json::Value,
+) -> String {
+    serde_json::json!({
         "id": event_id,
         "type": event_type,
         "occurred_at": occurred_at,
@@ -134,15 +384,7 @@ fn capture_in_tx(
         "entity_id": entity_id,
         "data": data,
     })
-    .to_string();
-    tx.execute(
-        "INSERT INTO webhook_events \
-         (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
-         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6) \
-         ON CONFLICT(type, entity_id) WHERE type <> 'ping' DO NOTHING",
-        params![event_id, event_type, entity_id, store_id, occurred_at, body],
-    )?;
-    Ok(())
+    .to_string()
 }
 
 #[cfg(test)]

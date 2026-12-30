@@ -1533,3 +1533,179 @@ fn directory_resolvers_refuse_relative_and_failed_resolutions() {
         None
     );
 }
+
+// ── open_prepared_db (seam, 2026-12-30) ────────────────────────────────
+//
+// The boot database sequence used to live inside AppState::new, behind a
+// tauri::AppHandle no unit test can build. These cases drive it through a
+// plain path, which is the whole point of the extraction: the migrations,
+// the two boot reconciles, the tenant gate, the primary-store seed and the
+// popularity pass are ordinary database work once the handle is out of the
+// picture.
+
+#[test]
+fn a_fresh_path_is_prepared_into_a_bootable_database() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("data").join("kasir.db");
+    assert!(!path.exists(), "the fixture must start empty");
+
+    let conn = open_prepared_db(&path).expect("a fresh path prepares");
+
+    assert!(path.exists(), "the database file must be created: {path:?}");
+    let versions: i64 = conn
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+        .expect("migrations ran");
+    assert!(versions > 0, "migrations must have been applied");
+
+    let primaries: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM locations WHERE is_primary = 1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("locations readable");
+    assert_eq!(primaries, 1, "exactly one primary store is seeded");
+}
+
+#[test]
+fn preparing_the_same_file_twice_changes_nothing() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("kasir.db");
+
+    let (primary, versions) = {
+        let conn = open_prepared_db(&path).expect("first prepare");
+        (
+            conn.query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .expect("primary id"),
+            conn.query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .expect("version count"),
+        )
+    };
+
+    let conn = open_prepared_db(&path).expect("second prepare is a no-op");
+    let again: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("primary id");
+    let versions_again: i64 = conn
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+        .expect("version count");
+    assert_eq!(again, primary, "the seeded primary must not churn");
+    assert_eq!(versions_again, versions, "migrations must not re-run");
+}
+
+#[test]
+fn a_foreign_tenant_row_refuses_the_boot_with_its_reason() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("kasir.db");
+    {
+        let conn = open_prepared_db(&path).expect("first prepare");
+        // check_tenant_integrity scans products and users, not locations:
+        // those are the two tables a sync/restore mishap has actually
+        // planted foreign rows in. A user row is enough to trip it.
+        conn.execute(
+            "INSERT INTO roles (id, name, description, permissions) \
+             VALUES ('role-foreign', 'foreign', '', '[]')",
+            [],
+        )
+        .expect("a user row needs a role to reference");
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, tenant_id) \
+             VALUES ('foreign-user', 'foreign', '', 'Foreign', 'role-foreign', 'other-tenant')",
+            [],
+        )
+        .expect("plant a foreign tenant row");
+    }
+
+    let err = open_prepared_db(&path).expect_err("a foreign tenant row must refuse the boot");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("tenant integrity"),
+        "the refusal must name the integrity check: {message}"
+    );
+}
+
+#[test]
+fn an_unpreparable_path_reports_the_failure_instead_of_panicking() {
+    let dir = kasirmu_test_support::tempdir();
+    // A DIRECTORY where the file must go: SQLite cannot open it, and the
+    // sequence has to answer Err rather than unwrap.
+    let path = dir.path().join("kasir.db");
+    std::fs::create_dir_all(&path).expect("build the obstruction");
+
+    let err = open_prepared_db(&path).expect_err("a directory cannot be opened as a database");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("kasir.db") || message.contains("Internal"),
+        "the failure must name what it could not open: {message}"
+    );
+}
+
+// ── runtime settings seam (round 385) ─────────────────────────────────
+//
+// These three settings are read once at boot, before the connection is
+// moved into the mutex. They used to be inline in AppState::new, which
+// needs a live AppHandle; the seam makes the read a function of the
+// connection, so the fallbacks and the TTL clamp can be pinned.
+
+#[test]
+fn a_fresh_database_seeds_the_documented_runtime_defaults() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let runtime = resolve_runtime_settings(&conn);
+    assert_eq!(
+        runtime.redis_url, "redis://localhost:6379",
+        "a fresh install carries the platform's seeded redis URL"
+    );
+    assert_eq!(runtime.cache_ttl, 300);
+    assert_eq!(runtime.session_ttl_seconds, DEFAULT_SESSION_TTL_SECONDS);
+}
+
+#[test]
+fn written_runtime_settings_are_read_back_verbatim() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set_redis_url(&conn, "redis://10.0.0.9:6380/2").expect("set url");
+    kasirmu_core::Settings::set_redis_cache_ttl(&conn, 45).expect("set ttl");
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "120").expect("set session ttl");
+
+    let runtime = resolve_runtime_settings(&conn);
+    assert_eq!(runtime.redis_url, "redis://10.0.0.9:6380/2");
+    assert_eq!(runtime.cache_ttl, 45);
+    assert_eq!(runtime.session_ttl_seconds, 120);
+}
+
+#[test]
+fn a_bad_session_ttl_falls_back_and_an_absurd_one_is_clamped() {
+    for (raw, expected) in [
+        ("0", DEFAULT_SESSION_TTL_SECONDS),
+        ("-5", DEFAULT_SESSION_TTL_SECONDS),
+        ("not-a-number", DEFAULT_SESSION_TTL_SECONDS),
+        ("999999999", MAX_SESSION_TTL_SECONDS),
+    ] {
+        let conn = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(&conn, "session.ttl_seconds", raw).expect("set session ttl");
+        assert_eq!(
+            resolve_runtime_settings(&conn).session_ttl_seconds,
+            expected,
+            "session.ttl_seconds = {raw:?} must resolve to {expected}"
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_settings_table_falls_back_to_local_defaults() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    let runtime = resolve_runtime_settings(&conn);
+    assert_eq!(
+        runtime.redis_url, "redis://127.0.0.1/",
+        "an unreadable table must degrade to the localhost fallback, not fail the boot"
+    );
+    assert_eq!(runtime.cache_ttl, 300);
+    assert_eq!(runtime.session_ttl_seconds, DEFAULT_SESSION_TTL_SECONDS);
+}

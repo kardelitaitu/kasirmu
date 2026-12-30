@@ -64,6 +64,8 @@ negatives outright and write nothing; the margin/reminder readers fold a
 stored negative to their default, while a planted negative
 `credit.max_limit` still reads back and only the write doors refuse it.
 
+**Amendment 2026-12-30 — the stamped funnel enforces the canonical origin stamp (`1033bf028`).** `Settings::set_with_policy_and_stamp` refuses a `created_at` that is not exactly the canonical UTC millisecond shape (`%Y-%m-%dT%H:%M:%S%.3fZ`, a real calendar instant) with the same warn-and-skip `Ok(false)` as a policy refusal, checked after `admits` so hazard keys keep their ordering. A stored non-canonical stamp is treated as unstamped, so the next canonical write heals a poisoned row instead of losing to it forever; a shape-canonical but calendrically impossible stored stamp still defends its row, as only the incoming check can judge that.
+
 ## Context
 
 Settings rows reach the `settings` table from four lanes: the app itself, the `.ozpkg` package lane (CLI

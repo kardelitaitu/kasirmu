@@ -81,8 +81,8 @@
       dependencies had been pointing at a directory that does not exist, which
       killed `cargo fuzz build` at manifest load and left every target
       uncompiled with nothing to report it),
-      `coverage-floors` (six shards run the instrumented suite and upload
-      profraw; floors in `scripts/coverage-floors.json`; added 2026-09-27 by P1-2. Coverage
+      `coverage-floors` (six shards running the instrumented suite and uploading profraw; grading moved to `coverage-floors-gate` below, against
+      `scripts/coverage-floors.json`; added 2026-09-27 by P1-2. Coverage
       instrumentation had existed for a long time while enforcement did not —
       `scripts/coverage.sh` printed a percentage and exited 0 whatever it was.
       The floors are a ratchet two points below the 2026-09-27 measurement, and

@@ -30,7 +30,15 @@
 //! Invariants: a database without a table (a backup from before
 //! its migration, a store DB without the registry rows) wipes that
 //! table to zero and is not an error — old backups must keep
-//! restoring; the deletes run in one transaction with
+//! restoring; table names fold case like the settings keys do,
+//! because SQLite resolves identifiers case-insensitively while
+//! `sqlite_master` preserves the created spelling, so a copy
+//! carrying `API_KEYS` would otherwise read as table-less here
+//! and credential-bearing to every reader; a credential name held
+//! by a view, or rows a delete trigger keeps, refuse the wipe
+//! instead of reporting zero — emptiness is verified inside the
+//! transaction, never trusted from the delete counts; the deletes
+//! run in one transaction with
 //! `secure_delete` on, so the credential bytes are overwritten
 //! rather than left recoverable in freelist pages; and a WAL
 //! checkpoint truncates the sidecar the deletes wrote, so no copy
@@ -83,6 +91,30 @@ const CREDENTIAL_TABLES: [&str; 4] = [
     "api_keys",
 ];
 
+/// Whether `name` is held by a table the wipe can delete from,
+/// absent, or held by a view. Identifiers resolve
+/// case-insensitively in SQLite but `sqlite_master.name` keeps the
+/// created spelling, so the probe folds case: `API_KEYS` is the
+/// `api_keys` table to every reader and must be to the wipe too.
+/// A view under a credential name resolves for readers exactly
+/// like the table yet holds no deletable rows, so it is reported
+/// separately and the caller refuses rather than wiping zero.
+fn credential_object(conn: &Connection, name: &str) -> Result<Option<bool>, PlatformError> {
+    let kind: Option<String> = conn
+        .query_row(
+            "SELECT type FROM sqlite_master \
+             WHERE lower(name) = ?1 AND type IN ('table', 'view')",
+            [name],
+            |row| row.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(other),
+        })?;
+    Ok(kind.map(|kind| kind == "table"))
+}
+
 /// Delete every credential row from `conn` — `api_keys`, the local
 /// webhook registry, the webhook event/delivery tables, and the LAN
 /// TLS identity settings rows —
@@ -94,26 +126,33 @@ const CREDENTIAL_TABLES: [&str; 4] = [
 pub fn wipe_credentials(conn: &mut Connection) -> Result<CredentialWipe, PlatformError> {
     let mut present: Vec<&str> = Vec::new();
     for table in CREDENTIAL_TABLES {
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
-             WHERE type = 'table' AND name = ?1)",
-            [table],
-            |row| row.get(0),
-        )?;
-        if exists {
-            present.push(table);
+        match credential_object(conn, table)? {
+            Some(true) => present.push(table),
+            Some(false) => {
+                return Err(PlatformError::Internal(format!(
+                    "refusing to strip database copy: {table} is a view, \
+                     so its credential rows cannot be wiped"
+                )));
+            }
+            None => {}
         }
     }
     // The LAN TLS identity lives in `settings` rows, so that table's
     // presence counts too: a copy with no credential table but with
     // the identity rows must still strip them. An absent `settings`
-    // table (a backup from before it) is zero, not an error.
-    let settings_present: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master \
-         WHERE type = 'table' AND name = 'settings')",
-        [],
-        |row| row.get(0),
-    )?;
+    // table (a backup from before it) is zero, not an error; a view
+    // under the name refuses for the same reason as above.
+    let settings_present = match credential_object(conn, "settings")? {
+        Some(true) => true,
+        Some(false) => {
+            return Err(PlatformError::Internal(
+                "refusing to strip database copy: settings is a view, \
+                 so its LAN TLS identity rows cannot be wiped"
+                    .to_string(),
+            ));
+        }
+        None => false,
+    };
     if present.is_empty() && !settings_present {
         return Ok(CredentialWipe::default());
     }
@@ -124,11 +163,11 @@ pub fn wipe_credentials(conn: &mut Connection) -> Result<CredentialWipe, Platfor
     let wiped = {
         let tx = conn.transaction()?;
         let mut wiped = CredentialWipe::default();
-        for table in present {
+        for table in &present {
             // Table names are the fixed CREDENTIAL_TABLES literals,
             // never caller input.
             let removed = tx.execute(&format!("DELETE FROM {table}"), [])?;
-            match table {
+            match *table {
                 "api_keys" => wiped.api_keys = removed,
                 "webhook_endpoints_local" => wiped.webhook_endpoints = removed,
                 "webhook_events" => wiped.webhook_events = removed,
@@ -147,6 +186,38 @@ pub fn wipe_credentials(conn: &mut Connection) -> Result<CredentialWipe, Platfor
                  WHERE lower(trim(key)) IN (?1, ?2)",
                 [LOCAL_API_LAN_TLS_KEY, LOCAL_API_LAN_TLS_CERT],
             )?;
+        }
+        // Verify, never trust the delete counts: a BEFORE DELETE
+        // RAISE(IGNORE) trigger skips rows silently (zero removed,
+        // no error), and a trigger on a later table can resurrect
+        // rows in one already stripped. Any credential row left
+        // refuses the wipe; dropping the transaction rolls every
+        // delete back, so the copy is never half-stripped behind a
+        // success-shaped result.
+        for table in &present {
+            let left: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })?;
+            if left != 0 {
+                return Err(PlatformError::Internal(format!(
+                    "refusing to strip database copy: {left} credential \
+                     row(s) remain in {table} after the wipe"
+                )));
+            }
+        }
+        if settings_present {
+            let left: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM settings \
+                 WHERE lower(trim(key)) IN (?1, ?2)",
+                [LOCAL_API_LAN_TLS_KEY, LOCAL_API_LAN_TLS_CERT],
+                |row| row.get(0),
+            )?;
+            if left != 0 {
+                return Err(PlatformError::Internal(format!(
+                    "refusing to strip database copy: {left} LAN TLS \
+                     identity row(s) remain in settings after the wipe"
+                )));
+            }
         }
         tx.commit()?;
         wiped

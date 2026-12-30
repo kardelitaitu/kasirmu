@@ -312,6 +312,52 @@ async fn register_hardware_makes_the_default_printer_resolvable() {
 }
 
 #[tokio::test]
+async fn disabling_a_printer_unbinds_it_and_its_companion_drawer_live() {
+    let registry = DriverRegistry::default();
+    let both = profile(
+        r#"{"printer_connection":"network","printer_device_path":"10.0.0.5:9100","kitchen_printer_connection":"network","kitchen_printer_device_path":"10.0.0.6:9100"}"#,
+    );
+    register_hardware(&registry, &both).await;
+    assert!(registry.printer(MAIN_PRINTER_ID).await.is_some());
+    assert!(registry.cash_drawer(MAIN_PRINTER_ID).await.is_some());
+    assert!(registry.printer(KITCHEN_PRINTER_ID).await.is_some());
+
+    // Disable only the main printer: it and its drawer kick must unbind
+    // without a restart, and the kitchen binding must survive untouched.
+    let kitchen_only = profile(
+        r#"{"printer_connection":"disabled","kitchen_printer_connection":"network","kitchen_printer_device_path":"10.0.0.6:9100"}"#,
+    );
+    register_hardware(&registry, &kitchen_only).await;
+    assert!(
+        registry.printer(MAIN_PRINTER_ID).await.is_none(),
+        "a disabled printer must not stay bound until restart"
+    );
+    assert!(
+        registry.cash_drawer(MAIN_PRINTER_ID).await.is_none(),
+        "the companion drawer kick rides the printer and must unbind with it"
+    );
+    assert!(
+        registry.printer(KITCHEN_PRINTER_ID).await.is_some(),
+        "disabling one printer must not unbind its sibling"
+    );
+    assert!(registry.cash_drawer("drawer:kick:kitchen").await.is_some());
+
+    // Re-enabling rebinds; disabling the kitchen printer then unbinds it too.
+    register_hardware(&registry, &both).await;
+    assert!(registry.printer(MAIN_PRINTER_ID).await.is_some());
+    let main_only = profile(
+        r#"{"printer_connection":"network","printer_device_path":"10.0.0.5:9100","kitchen_printer_connection":"disabled"}"#,
+    );
+    register_hardware(&registry, &main_only).await;
+    assert!(registry.printer(MAIN_PRINTER_ID).await.is_some());
+    assert!(
+        registry.printer(KITCHEN_PRINTER_ID).await.is_none(),
+        "a disabled kitchen printer must not stay bound until restart"
+    );
+    assert!(registry.cash_drawer("drawer:kick:kitchen").await.is_none());
+}
+
+#[tokio::test]
 async fn an_unconfigured_profile_registers_nothing_and_reports_no_failure() {
     let registry = DriverRegistry::default();
     let report = register_hardware(&registry, &profile("{}")).await;

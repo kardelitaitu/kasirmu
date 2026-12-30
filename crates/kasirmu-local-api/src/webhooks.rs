@@ -60,9 +60,20 @@ pub const MAX_NAME_CHARS: usize = 64;
 /// Longest accepted pause reason, in chars.
 pub const MAX_PAUSE_REASON_CHARS: usize = 128;
 
-/// The v1 event vocabulary (ADR-89 D2): three money events plus
-/// `ping`. Stock/product events are v1.1 and are refused here.
-pub const EVENT_TYPES: [&str; 4] = ["sale.completed", "sale.voided", "refund.created", "ping"];
+/// The event vocabulary (ADR-89 D2 + section 9): three money
+/// events, the four v1.1 stock/product events, plus `ping`. An
+/// older binary reading an endpoint subscribed to v1.1 types
+/// fails closed (`CorruptRow`) through the same validation.
+pub const EVENT_TYPES: [&str; 8] = [
+    "sale.completed",
+    "sale.voided",
+    "refund.created",
+    "stock.changed",
+    "stock.low",
+    "product.updated",
+    "product.deleted",
+    "ping",
+];
 
 /// Format a timestamp the way the schema's `strftime` defaults do
 /// (`2026-12-29T12:00:00.000Z`), so stored strings compare
@@ -93,7 +104,7 @@ pub enum WebhookError {
     /// An empty event-type list: an endpoint subscribed to nothing
     /// is a footgun, refused rather than stored.
     EmptyEventTypes,
-    /// Event types outside the v1 vocabulary, in request order.
+    /// Event types outside the webhook vocabulary, in request order.
     RejectedEventTypes(Vec<String>),
     /// Destination shape/class refusal (ADR-89 D5); the code
     /// carries no URL, host, or resolved address.
@@ -132,7 +143,7 @@ impl fmt::Display for WebhookError {
             Self::RejectedEventTypes(types) => {
                 write!(
                     f,
-                    "event types outside the v1 vocabulary: {}",
+                    "event types outside the webhook vocabulary: {}",
                     types.join(", ")
                 )
             }
@@ -234,7 +245,7 @@ pub struct WebhookEndpoint {
     pub url: String,
     /// Stored destination-class spelling.
     pub destination_class: String,
-    /// Subscribed v1 event types.
+    /// Subscribed event types (the ADR-89 vocabulary).
     pub event_types: Vec<String>,
     /// First [`SECRET_PREFIX_LEN`] characters of the secret.
     pub secret_prefix: String,
@@ -869,7 +880,7 @@ fn validate_identity_field(raw: &str, err: WebhookError) -> Result<String, Webho
     foundation::identity::trimmed_identity_strict_control(Some(raw.to_string())).ok_or(err)
 }
 
-/// Dedupe (request order) and validate against the v1 vocabulary.
+/// Dedupe (request order) and validate against the vocabulary.
 /// Empty is refused outright; unknown types are named.
 fn validate_event_types(raw: &[String]) -> Result<Vec<String>, WebhookError> {
     let mut types: Vec<String> = Vec::new();
@@ -893,7 +904,7 @@ fn validate_event_types(raw: &[String]) -> Result<Vec<String>, WebhookError> {
 }
 
 /// Parse the stored JSON event-type list, re-validating against
-/// the v1 vocabulary: a tampered row fails closed.
+/// the vocabulary: a tampered row fails closed.
 fn parse_event_types(stored: &str) -> Result<Vec<String>, WebhookError> {
     let types: Vec<String> =
         serde_json::from_str(stored).map_err(|_| WebhookError::CorruptRow("event_types"))?;

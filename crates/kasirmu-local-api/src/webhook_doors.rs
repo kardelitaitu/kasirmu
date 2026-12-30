@@ -124,7 +124,7 @@ pub struct WebhookEndpointDto {
     pub host: String,
     /// Stored destination-class spelling (`public_https`/`private`).
     pub destination_class: String,
-    /// Subscribed v1 event types.
+    /// Subscribed event types (the ADR-89 vocabulary).
     pub event_types: Vec<String>,
     /// First characters of the secret, for telling endpoints apart.
     pub secret_prefix: String,

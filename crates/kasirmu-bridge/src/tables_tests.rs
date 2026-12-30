@@ -1058,3 +1058,166 @@ async fn table_reads_gate_on_sales_process_or_sales_view() {
         );
     }
 }
+
+// ── Cross-terminal edit leases (extracted from the desktop shell) ───
+
+fn lease_tracker() -> std::sync::RwLock<kasirmu_lan::TableLeaseTracker> {
+    std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new())
+}
+
+#[tokio::test]
+async fn lease_claim_records_and_release_clears_by_cart_id() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let tracker = lease_tracker();
+    let ctx = bridge.ctx();
+
+    claim_table_lease_scoped(
+        &ctx,
+        &tracker,
+        "tok",
+        "sale-42".into(),
+        Some("Table 7".into()),
+    )
+    .await
+    .expect("owner claim must record the lease");
+    {
+        let guard = tracker.read().unwrap();
+        let held = guard
+            .get_lease("Table 7", now_epoch_ms())
+            .expect("lease recorded under the table key");
+        // No terminal id is registered on the test bridge, so the door
+        // falls back to the same spellings the desktop shell used.
+        assert_eq!(held.terminal_id, "local-terminal");
+        assert_eq!(held.terminal_label.as_deref(), Some("terminal"));
+        assert_eq!(held.held_cart_id.as_deref(), Some("sale-42"));
+    }
+
+    // Release carries only the cart id; it must still clear the lease
+    // keyed by the table name.
+    release_table_lease_scoped(&ctx, &tracker, "tok", "sale-42".into())
+        .await
+        .expect("owner release must clear the lease");
+    assert!(
+        tracker
+            .read()
+            .unwrap()
+            .active_leases(now_epoch_ms())
+            .is_empty(),
+        "release must clear the tracker"
+    );
+}
+
+#[tokio::test]
+async fn lease_claim_conflicts_with_foreign_holder_and_validates_ids() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let tracker = lease_tracker();
+    tracker
+        .write()
+        .unwrap()
+        .try_acquire(
+            kasirmu_lan::TableLockAcquired {
+                table_id: "Table 9".into(),
+                terminal_id: "terminal-ipad-waiter".into(),
+                terminal_label: None,
+                held_cart_id: Some("sale-99".into()),
+                lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+                acquired_at: chrono::Utc::now().to_rfc3339(),
+            },
+            now_epoch_ms(),
+        )
+        .unwrap();
+    let ctx = bridge.ctx();
+
+    let err = claim_table_lease_scoped(
+        &ctx,
+        &tracker,
+        "tok",
+        "sale-9".into(),
+        Some("Table 9".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("terminal-ipad-waiter")),
+        "a foreign hold must conflict by holder name, got {err:?}"
+    );
+
+    for (tab_id, table_number) in [
+        ("", Some("Table 7".to_string())),
+        (" sale-42 ", Some("Table 7".to_string())),
+        ("sale-42", Some(String::new())),
+        ("sale-42", Some(" Table 7 ".to_string())),
+    ] {
+        let err = claim_table_lease_scoped(&ctx, &tracker, "tok", tab_id.into(), table_number)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    }
+    let err = release_table_lease_scoped(&ctx, &tracker, "tok", " sale-42 ".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    // A foreign lease survives this terminal's release attempt, and an
+    // unknown session is refused at both doors before anything moves.
+    release_table_lease_scoped(&ctx, &tracker, "tok", "sale-99".into())
+        .await
+        .expect("foreign release attempt must not error");
+    assert_eq!(
+        tracker
+            .read()
+            .unwrap()
+            .get_lease("Table 9", now_epoch_ms())
+            .map(|l| l.terminal_id.clone()),
+        Some("terminal-ipad-waiter".to_string())
+    );
+    assert!(matches!(
+        claim_table_lease_scoped(&ctx, &tracker, "bad-token", "sale-1".into(), None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        release_table_lease_scoped(&ctx, &tracker, "bad-token", "sale-1".into()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn lease_doors_gate_on_tables_edit() {
+    // The empty Custom preset holds no tables grant: both lease doors
+    // must refuse it and record nothing (DESKTOP-TABLE-LEASE-UNGATED-01).
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    seed_gate_user(&conn, "user-zero", "role-custom");
+    let bridge = scoped_bridge(conn, "owner-tok", "user-owner", "role-owner", "s1");
+    insert_gate_session(&bridge, "zero-tok", "user-zero", "role-custom");
+    let tracker = lease_tracker();
+    let ctx = bridge.ctx();
+
+    assert!(matches!(
+        claim_table_lease_scoped(
+            &ctx,
+            &tracker,
+            "zero-tok",
+            "sale-42".into(),
+            Some("Table 7".into()),
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        release_table_lease_scoped(&ctx, &tracker, "zero-tok", "sale-42".into()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(
+        tracker
+            .read()
+            .unwrap()
+            .active_leases(now_epoch_ms())
+            .is_empty(),
+        "a refused claim must not record a lease"
+    );
+}

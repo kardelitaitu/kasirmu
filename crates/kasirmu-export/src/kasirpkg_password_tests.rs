@@ -17,7 +17,7 @@ fn payload() -> KasirpkgPayload {
     }
 }
 
-fn export(password: &str) -> Result<Vec<u8>, CoreError> {
+fn export(password: &str) -> Result<Vec<u8>, ExportError> {
     export_kasirpkg(
         password,
         "Kopi Senja",

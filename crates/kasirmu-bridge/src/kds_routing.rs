@@ -1,5 +1,8 @@
-//! KDS order-routing command bodies (Wave D / D2b) — the tauri-free half of
-//! `apps/desktop-tauri/src/commands/kds_routing.rs`.
+//! KDS order-routing command doors — the tauri-free half of
+//! `apps/desktop-tauri/src/commands/kds_routing.rs`. The routing
+//! service bodies moved to `modules_kitchen::routing` (2026-12-30);
+//! the doors keep session resolution, the permission gate, restaurant
+//! scope resolution and store-DB opening.
 
 //! Resolution is read-only over the store DB and emits nothing: the caller (the
 //! Restaurant POS) pushes to the returned device ids itself, so this module has
@@ -7,10 +10,7 @@
 //! Routing rules (`kds_routing_rules`, todo-kds-agents-1) compose ON TOP of the
 //! zone router per line; `get`/`save` manage the per-restaurant rule sets.
 
-use std::collections::HashMap;
-
-use kasirmu_core::db::Store;
-use kasirmu_core::kds::{KdsDevice, KdsRoutingRule, KdsRoutingRuleInput, KdsRuleMatcher};
+use kasirmu_core::kds::{KdsRoutingRule, KdsRoutingRuleInput};
 use kasirmu_core::permissions;
 use kasirmu_core::session::SessionContext;
 
@@ -64,65 +64,11 @@ pub async fn resolve_kds_targets(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-
-    // Validate the order exists and get its line items.
-    store
-        .get_kds_order(order_id)?
-        .ok_or_else(|| BridgeError::Invalid(format!("KDS order not found: {order_id}")))?;
-    let line_items = store.get_kds_order_lines(order_id)?;
-
-    // Get active devices for this restaurant.
-    // Use session.restaurant_pos_id (set by KDS device sessions) or
-    // fall back to the terminal_id (Restaurant POS sessions).
-    let resto_id = session_restaurant_pos_id(&session);
-    let devices = store.list_kds_devices_for_restaurant(resto_id)?;
-
-    // Filter to active only.
-    let active_devices: Vec<KdsDevice> = devices.into_iter().filter(|d| d.is_active).collect();
-
-    // Explicit per-line station assignment composed over the zone default.
-    // Empty rule set (the common case, and every deployment before the
-    // rules table had data) keeps the outcome identical to the frozen
-    // zone-only routing — pinned by resolve_without_rules_is_zone_only.
-    let rules = store.list_kds_routing_rules(resto_id)?;
-
-    // Build a SKU -> kitchen_zone map from the product catalog.
-    // The product `kitchen_zone` field serves as the "station" for routing.
-    // Devices declare which zones they handle via `station_ids`.
-    let mut sku_to_station: HashMap<String, Option<String>> = HashMap::new();
-    for item in &line_items {
-        if !sku_to_station.contains_key(&item.sku) {
-            let zone = store.product_kitchen_zone_by_sku(&item.sku)?;
-            sku_to_station.insert(item.sku.clone(), zone);
-        }
-    }
-
-    // The category-matcher's fact source, built only when a live category
-    // rule exists — `Tag` rules never match while tags are unmodeled, and
-    // `Sku` rules need no catalog lookup at all.
-    let needs_categories = rules
-        .iter()
-        .any(|r| r.is_active && matches!(r.matcher, KdsRuleMatcher::Category));
-    let mut sku_to_category: HashMap<String, Option<String>> = HashMap::new();
-    if needs_categories {
-        for item in &line_items {
-            if !sku_to_category.contains_key(&item.sku) {
-                let category = store.product_category_id_by_sku(&item.sku)?;
-                sku_to_category.insert(item.sku.clone(), category);
-            }
-        }
-    }
-
-    // Use the pure routing function with the real lookups.
-    let targets = kasirmu_core::kds::resolve_kds_targets_with_rules(
-        &line_items,
-        &active_devices,
-        &rules,
-        |sku| sku_to_station.get(sku).cloned().flatten(),
-        |sku| sku_to_category.get(sku).cloned().flatten(),
-    );
-
+    let targets = modules_kitchen::routing::resolve_targets(
+        &db,
+        session_restaurant_pos_id(&session),
+        order_id,
+    )?;
     Ok(targets)
 }
 
@@ -148,10 +94,8 @@ pub async fn get_kds_routing_rules(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
     let resto_id = session_restaurant_pos_id(&session);
-
-    let rules = store.list_kds_routing_rules(resto_id)?;
+    let rules = modules_kitchen::routing::list_rules(&db, resto_id)?;
     Ok(rules)
 }
 
@@ -183,12 +127,13 @@ pub async fn save_kds_routing_rules(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
     let resto_id = session_restaurant_pos_id(&session);
-
-    let saved = store.save_kds_routing_rules(resto_id, &rules)?;
+    let saved = modules_kitchen::routing::save_rules(&db, resto_id, &rules)?;
     Ok(saved)
 }
+
+#[cfg(test)]
+use kasirmu_core::db::Store;
 
 #[cfg(test)]
 #[path = "kds_routing_tests.rs"]

@@ -118,6 +118,14 @@ HIGH = {ch: b for ch, b in CP1252_BYTE.items() if b >= 0x80}
 #: whose file starts decoding as UTF-8 fails as STALE-OPAQUE. Measured 2026-12-10: the
 #: whole working set holds exactly one such file.
 OPAQUE = {
+    "tools/fuzz/corpus/cart_deser/invalid-utf8-sku": (
+        "fuzz corpus seed: deliberate invalid UTF-8 in a cart SKU for the "
+        "cart_deser oracle"
+    ),
+    "tools/fuzz/corpus/cart_deser/valid-invalid-utf8-unknown-field": (
+        "fuzz corpus seed: deliberate invalid UTF-8 in an unknown cart "
+        "field for the cart_deser oracle"
+    ),
     "tools/fuzz/corpus/kasirpkg_parse/zip-magic-junk": (
         "fuzz corpus seed: deliberate binary junk for the kasirpkg parser"
     ),

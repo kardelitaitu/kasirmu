@@ -209,3 +209,94 @@ fn pinned_code_and_key_lists_are_unique() {
             .all(|k| k.starts_with("receipt."))
     );
 }
+
+#[test]
+fn legacy_receipt_keys_are_the_exact_pinned_spellings() {
+    // The legacy read looks these keys up verbatim in `settings`; a renamed
+    // key silently stops falling back, so pin every spelling literally
+    // rather than only length/uniqueness/prefix.
+    assert_eq!(
+        LEGACY_RECEIPT_KEYS,
+        [
+            "receipt.footer",
+            "receipt.paper_width",
+            "receipt.show_tax",
+            "receipt.show_currency",
+            "receipt.decimal_separator",
+            "receipt.show_table_number",
+            "receipt.margin_top",
+            "receipt.margin_bottom",
+            "receipt.margin_left",
+            "receipt.margin_right",
+        ]
+        .as_slice()
+    );
+    assert_eq!(
+        RECEIPT_ELEMENT_CODES,
+        [
+            "store_name",
+            "store_address",
+            "tax_id",
+            "date",
+            "receipt_number",
+            "items",
+            "subtotal",
+            "tax",
+            "total",
+            "payments",
+        ]
+        .as_slice()
+    );
+}
+
+#[test]
+fn receipt_format_wire_shape_is_camel_case_with_absent_optionals_skipped() {
+    // These structs cross the IPC wire; a rename_all slip changes every
+    // key the UI reads, and a dropped skip turns absent statutory labels
+    // into explicit nulls. Pin the literal serialized shape.
+    let wire = serde_json::to_value(content()).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({
+            "requiredFields": ["store_name", "total"],
+            "footerText": "thank you",
+            "showTax": true,
+            "showCurrency": false,
+            "decimalSeparator": "dot",
+        })
+    );
+    let mut labelled = content();
+    labelled.tax_id_label = Some("NPWP".into());
+    labelled.tax_regime = Some("PPN".into());
+    let wire = serde_json::to_value(labelled).unwrap();
+    assert_eq!(wire["taxIdLabel"], "NPWP");
+    assert_eq!(wire["taxRegime"], "PPN");
+
+    let wire = serde_json::to_value(layout()).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({
+            "paperWidthMm": 80,
+            "marginTopMm": 0,
+            "marginBottomMm": null,
+            "marginLeftMm": null,
+            "marginRightMm": null,
+            "showLogo": null,
+            "printCopies": 1,
+            "showTableNumber": null,
+            "footerNote": null,
+        })
+    );
+
+    let effective = EffectiveReceiptFormat {
+        content: None,
+        content_source: ReceiptSource::Unset,
+        layout: layout(),
+        layout_source: ReceiptSource::Terminal,
+    };
+    let wire = serde_json::to_value(effective).unwrap();
+    assert_eq!(wire["content"], serde_json::Value::Null);
+    assert_eq!(wire["contentSource"], "unset");
+    assert_eq!(wire["layoutSource"], "terminal");
+    assert_eq!(wire["layout"]["paperWidthMm"], 80);
+}

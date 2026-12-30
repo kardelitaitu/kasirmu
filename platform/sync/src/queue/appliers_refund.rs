@@ -767,7 +767,9 @@ pub(super) fn credit_refund_effect_without_sale(
             .location_id
             .as_deref()
             .unwrap_or(kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID);
-        store.adjust_stock_at_location_with_reason(
+        // Suppressed (ADR-89 section 9): a replicated refund must
+        // never re-announce the originator's stock change.
+        store.adjust_stock_at_location_with_reason_suppressed(
             tx,
             &line.sku,
             line.qty,

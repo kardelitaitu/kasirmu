@@ -27,6 +27,21 @@
 //! deserializer regression that drops, maps, or normalises a declared
 //! value is caught even when the typed result looks plausible.
 //!
+//! Both verdicts are exact, not just the Ok side. An independent
+//! reference (`reference_accepts`) re-derives the accept/refuse
+//! decision from the raw TOML value alone — schema keys, field
+//! types, name/version shape, capability flags, declaration caps,
+//! hook shape, permission allowlist — and the target asserts
+//! parse+validate agrees with it on every input. The Ok-side
+//! invariants above cannot see the two regression classes this
+//! closes: over-rejection (a valid manifest refused — e.g. the
+//! single-string permission form breaking — returned early and
+//! passed forever, corpus seeds included) and silent type-drop
+//! (a non-string `description`, a string `allow_network`, a
+//! non-table `[capabilities]` coerced or defaulted away leaves
+//! every typed field plausible and raw-vs-typed fidelity comparing
+//! `None` to `None`).
+//!
 //! Deliberately NOT asserted: script/driver path shape. `validate()`
 //! does not check declared script paths — the loader's
 //! `resolve_plugin_scripts` rejects absolute/traversal paths when it
@@ -156,6 +171,154 @@ fn raw_str_vec(table: &toml::Table, key: &str) -> Vec<String> {
     }
 }
 
+/// Boolean form of the key census for the reference verdict.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn keys_subset(table: &toml::Table, allowed: &[&str]) -> bool {
+    table.keys().all(|key| allowed.contains(&key.as_str()))
+}
+
+/// Reference string-array field: absent is the empty list (the
+/// `#[serde(default)]` capability lists); present-but-not-an-array
+/// or a non-string element is a refusal (`None`).
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_str_vec<'a>(table: &'a toml::Table, key: &str) -> Option<Vec<&'a str>> {
+    match table.get(key) {
+        None => Some(Vec::new()),
+        Some(value) => value
+            .as_array()?
+            .iter()
+            .map(|element| element.as_str())
+            .collect(),
+    }
+}
+
+/// Independent reference verdict, re-derived from the raw TOML value
+/// alone (see module docs): `true` iff the loader contract —
+/// `toml::from_str::<PluginManifest>` plus `validate()` — must
+/// accept this text. Every rule mirrors a documented schema or
+/// `validate()` rule; nothing here calls the code under test, so a
+/// regression on either side (over- or under-rejection) diverges.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_accepts(text: &str) -> bool {
+    let Ok(raw) = toml::from_str::<toml::Value>(text) else {
+        return false;
+    };
+    let Some(root) = raw.as_table() else {
+        return false;
+    };
+    if !keys_subset(root, &["plugin", "capabilities", "permissions"]) {
+        return false;
+    }
+    // [plugin]: required table; name/version required strings;
+    // optional metadata absent or a string (a present non-string is
+    // a refusal, never a silent drop to `None`).
+    let Some(plugin) = root.get("plugin").and_then(|value| value.as_table()) else {
+        return false;
+    };
+    if !keys_subset(
+        plugin,
+        &["name", "version", "description", "author", "license"],
+    ) {
+        return false;
+    }
+    let (Some(name), Some(version)) = (raw_str(plugin, "name"), raw_str(plugin, "version")) else {
+        return false;
+    };
+    for key in ["description", "author", "license"] {
+        if let Some(value) = plugin.get(key) {
+            if value.as_str().is_none() {
+                return false;
+            }
+        }
+    }
+    let valid_id = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !valid_id || !is_strict_semver(version) {
+        return false;
+    }
+    // [capabilities]: absent, or a table of string arrays within the
+    // declaration caps, hook names in shape. A present non-table
+    // (string, array, integer) refuses; it must not default away.
+    let empty = toml::Table::new();
+    let capabilities = match root.get("capabilities") {
+        None => &empty,
+        Some(value) => match value.as_table() {
+            Some(table) => table,
+            None => return false,
+        },
+    };
+    if !keys_subset(capabilities, &["scripts", "drivers", "hooks"]) {
+        return false;
+    }
+    let (Some(scripts), Some(drivers), Some(hooks)) = (
+        reference_str_vec(capabilities, "scripts"),
+        reference_str_vec(capabilities, "drivers"),
+        reference_str_vec(capabilities, "hooks"),
+    ) else {
+        return false;
+    };
+    if scripts.len() > 64 || drivers.len() > 64 || hooks.len() > 128 {
+        return false;
+    }
+    if hooks.iter().any(|hook| {
+        hook.is_empty()
+            || hook.len() > 128
+            || !hook.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+            })
+    }) {
+        return false;
+    }
+    // [permissions]: absent, or a table; allow flags absent or the
+    // boolean `false` (a string/integer spelling refuses, `true`
+    // fails closed); required_permissions a single known spelling or
+    // an array of known spellings within the cap.
+    let permissions = match root.get("permissions") {
+        None => &empty,
+        Some(value) => match value.as_table() {
+            Some(table) => table,
+            None => return false,
+        },
+    };
+    if !keys_subset(
+        permissions,
+        &[
+            "allow_network",
+            "allow_filesystem",
+            "allow_http",
+            "required_permissions",
+        ],
+    ) {
+        return false;
+    }
+    for key in ["allow_network", "allow_filesystem", "allow_http"] {
+        if let Some(value) = permissions.get(key) {
+            if value.as_bool() != Some(false) {
+                return false;
+            }
+        }
+    }
+    let declared: Vec<&str> = match permissions.get("required_permissions") {
+        None => Vec::new(),
+        Some(toml::Value::String(single)) => vec![single.as_str()],
+        Some(_) => match reference_str_vec(permissions, "required_permissions") {
+            Some(list) => list,
+            None => return false,
+        },
+    };
+    declared.len() <= 64
+        && declared
+            .iter()
+            .all(|spelling| ALL_PERMISSION_NAMES.contains(spelling))
+}
+
 #[cfg(feature = "kasirmu-plugin-fuzz")]
 fuzz_target!(|data: &[u8]| {
     if data.len() > 256 * 1024 {
@@ -165,17 +328,25 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
-    let Ok(manifest) = toml::from_str::<PluginManifest>(text) else {
-        // Malformed TOML, duplicate keys/tables, unknown fields,
-        // unknown permissions, bad shapes: expected rejections.
-        return;
+    // Exact verdict, both ways (see module docs): the reference
+    // re-derives accept/refuse from the raw value, so an
+    // over-rejection of a valid manifest and a silent type-drop
+    // acceptance both crash here instead of returning early.
+    let expected = reference_accepts(text);
+    let manifest = match toml::from_str::<PluginManifest>(text) {
+        Ok(manifest) if manifest.validate().is_ok() => manifest,
+        _ => {
+            assert!(
+                !expected,
+                "reference accepts but parse+validate refused: {text:?}"
+            );
+            return;
+        }
     };
-    if manifest.validate().is_err() {
-        // Parseable but schema-invalid (bad ID/version, unsupported
-        // capability flag, over-cap declarations, bad hook name):
-        // also an expected rejection.
-        return;
-    }
+    assert!(
+        expected,
+        "parse+validate accepted but reference refuses: {text:?}"
+    );
 
     // Accepted manifest: every documented invariant must hold. A
     // violation here means parse+validate accepted a manifest the

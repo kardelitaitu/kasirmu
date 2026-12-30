@@ -71,3 +71,40 @@ fn debug_build_never_persists_the_attested_production_origin() {
     assert!(!written, "a debug build must not derive a sync URL");
     assert_eq!(stored_sync_url(&conn), None);
 }
+
+#[test]
+fn attested_origin_derivation_surfaces_a_database_error() {
+    // `configure` only warns (and leaves sync settings untouched) when
+    // this helper returns `Err`. Swallowing a settings-table failure as
+    // `Ok(false)` would make a broken database indistinguishable from
+    // "nothing to derive", so the failure must surface to the caller.
+    // A bare in-memory connection has no settings table at all.
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+
+    let result =
+        derive_sync_url_from_attested_origin(&conn, Some("https://fallback.kasir.mu"), false);
+
+    assert!(
+        result.is_err(),
+        "a database failure during derivation must not read as no-op"
+    );
+}
+
+#[test]
+fn gated_off_derivation_never_touches_the_database() {
+    // The debug-build and no-attestation gates are decided before any
+    // settings access: neither may consult (or fail on) the database.
+    // A bare in-memory connection has no settings table, so any access
+    // would error instead of returning the gated-off `Ok(false)`.
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+
+    assert!(
+        !derive_sync_url_from_attested_origin(&conn, Some("https://license.kasir.mu"), true)
+            .unwrap(),
+        "a debug build must short-circuit before the database"
+    );
+    assert!(
+        !derive_sync_url_from_attested_origin(&conn, None, false).unwrap(),
+        "no attested origin must short-circuit before the database"
+    );
+}

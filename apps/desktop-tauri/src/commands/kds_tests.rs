@@ -427,6 +427,31 @@ async fn a_line_bump_and_a_replaced_item_list_answer_on_the_ticket() {
         "the count is the total QUANTITY (2 + 1), not the row count"
     );
 
+    // The replacement is a transition like the bump above: the shared
+    // reconnect snapshot must carry the NEW summary/count and the NEW
+    // line rows, not the pre-replacement ticket a reconnecting peer
+    // would otherwise be served until some later transition.
+    {
+        let st = app.state::<AppState>();
+        let snapshot = st.kds_queue_cache.read().unwrap();
+        let ticket = snapshot
+            .tickets
+            .iter()
+            .find(|ticket| ticket.order.id == "kds-a")
+            .expect("the item replacement refreshed its own ticket");
+        assert_eq!(ticket.order.items_summary, "Nasi Goreng x2, Es Teh");
+        assert_eq!(ticket.order.item_count, 3);
+        assert_eq!(ticket.line_items.len(), 2);
+        assert!(
+            ticket
+                .line_items
+                .iter()
+                .all(|item| item.id != "kds-l1" && item.id != "kds-l2"),
+            "the snapshot carries the replacement rows, not the bumped pre-replacement lines: {:?}",
+            ticket.line_items
+        );
+    }
+
     // The legacy shape (summary only) still works, and its two refusals hold.
     let summary_only = kds_ok(
         "update_kds_order_items_scoped",

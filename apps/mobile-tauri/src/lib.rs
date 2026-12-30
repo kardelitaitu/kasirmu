@@ -28,7 +28,10 @@ pub mod ipc_specta;
 #[cfg_attr(test, allow(dead_code))]
 mod setup_daemons;
 /// LAN phases (image download cache, LAN peer client).
-#[cfg(not(test))]
+/// Compiled in test builds too (like `setup_daemons`) so the LAN
+/// receive loop's lag handling pinned in `setup_lan_tests` runs;
+/// nothing calls `configure` under test.
+#[cfg_attr(test, allow(dead_code))]
 mod setup_lan;
 
 /// The audit retention sweep's tier gate, kept out of
@@ -73,6 +76,11 @@ mod lan_discovery;
 /// (same reason as `lan_backoff`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_identity;
+/// KDS event announcement decisions (announce only events this store
+/// attempted/applied), kept out of `setup_lan` so they are testable
+/// (same reason as `lan_discovery`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_kds;
 /// Raw LAN event classification (tag/shape, never substring), kept out of
 /// `setup_lan` so it is testable (same reason as `lan_dial`:
 /// `setup_lan` is `cfg(not(test))`).

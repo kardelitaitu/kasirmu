@@ -60,7 +60,7 @@ Do **not** use this skill to debug a build that failed — that is `northflank-d
 - Dispatch entry: dispatch it **from `main`**. A dispatch off a `0.0.*` branch is refused on
   purpose — a release branch must never ship this container.
 - The job `needs` **thirteen** jobs — `changes, website, rust-fmt, cargo-check, cargo-clippy,
-  fuzz-typecheck, coverage-floors, cargo-nextest, ui-test, i18n, static-gates, go-gate, ipc-parity`
+  fuzz-typecheck, coverage-floors-gate, cargo-nextest, ui-test, i18n, static-gates, go-gate, ipc-parity`
   — and is skipped loudly without `NORTHFLANK_API_TOKEN`. ⚠️ This said "seven" until 2026-10-11;
   the 2026-09-24 CI split moved three CI checks out of the `cargo-check`/`static-gates` jobs into jobs of their
   own, and the workflow's own comment records that leaving them out of `needs` would have

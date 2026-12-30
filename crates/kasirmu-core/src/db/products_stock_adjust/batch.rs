@@ -279,6 +279,23 @@ impl Store<'_> {
             &now,
         )?;
 
+        // ADR-89 section 9 stock capture for this legacy arm (the
+        // multi-location dispatch above captures through the canonical
+        // writer instead): absolute qty at the canonical default
+        // location, inside this transaction, zero delta excluded.
+        if delta != 0 {
+            crate::db::webhook_capture::capture_stock_in_tx(
+                &tx,
+                &product_id,
+                sku,
+                crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                previous_qty,
+                new_qty,
+                delta,
+                reason.unwrap_or("adjustment"),
+            )?;
+        }
+
         // 4. Audit log entry (P1.1).
         let audit = crate::AuditEntry::new(
             source_user_id.unwrap_or("system"),

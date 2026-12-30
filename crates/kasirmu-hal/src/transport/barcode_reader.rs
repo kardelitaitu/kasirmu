@@ -124,8 +124,23 @@ impl BarcodeReader {
         timeout_ms: u32,
         max_len: usize,
     ) -> Result<Option<Barcode>, HalError> {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
+        self.next_barcode_with_clock(port, timeout_ms, max_len, &std::time::Instant::now)
+    }
+
+    /// [`Self::next_barcode_capped`] with the clock injected.
+    ///
+    /// Production passes `Instant::now`; the deadline test passes a fake
+    /// clock that its scripted port advances by a fixed step per
+    /// would-block read, so the deadline is pinned exactly instead of
+    /// being inferred from how long real sleeps happened to take.
+    fn next_barcode_with_clock(
+        &mut self,
+        port: &mut dyn serialport::SerialPort,
+        timeout_ms: u32,
+        max_len: usize,
+        now: &dyn Fn() -> std::time::Instant,
+    ) -> Result<Option<Barcode>, HalError> {
+        let deadline = now() + std::time::Duration::from_millis(timeout_ms as u64);
 
         // A retained remainder may already hold a complete barcode: serve it
         // before touching the port, so the second half of a split burst comes
@@ -135,9 +150,7 @@ impl BarcodeReader {
         }
 
         loop {
-            if deadline_verdict(std::time::Instant::now(), deadline, Boundary::Exclusive)
-                .is_expired()
-            {
+            if deadline_verdict(now(), deadline, Boundary::Exclusive).is_expired() {
                 return Ok(self.flush_if_any(max_len));
             }
 

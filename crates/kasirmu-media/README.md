@@ -30,6 +30,7 @@ extraction of the pure WebP pipeline the honest move.
 
 ## Invariants
 
+- **Caller-supplied dimensions are validated before decoding.** A degenerate crop target (centre/smart modes) or a degenerate/over-cap thumbnail box (positive, at most 8192 px per side) refuses as `InvalidDimensions` without touching the untrusted bytes, so that refusal takes precedence over a decode failure.
 - **Decompression bombs are capped before decode.** `max_pixels`, `max_side` and
   `max_input_bytes` are enforced with a header-only probe. Zero-size sources are
   rejected.

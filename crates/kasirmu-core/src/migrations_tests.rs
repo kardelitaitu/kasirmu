@@ -888,12 +888,15 @@ fn init_sql_creates_complete_schema_surface() {
     // disable-window ledger (authoritative only in the global DB,
     // empty where unused, no tenant_id), with its one endpoint
     // index moving the index pin below by exactly one.
+    // 20261230_webhook_stock_product_events.sql rebuilds
+    // webhook_events in place (ADR-89 section 9 v1.1 types): same
+    // table, same index names, so this pin moves by zero.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
         ),
-        135,
+        138,
         "table surface drifted"
     );
     assert_eq!(
@@ -1018,7 +1021,11 @@ fn init_sql_creates_complete_schema_surface() {
         // 20261230_webhook_disabled_intervals.sql adds 1
         // (2026-12-30): idx_webhook_disabled_intervals_endpoint,
         // the ADR-89 D4 fan-out interval lookup (+1).
-        211,
+        // 20261230_webhook_stock_product_events.sql recreates
+        // idx_webhook_events_type_entity narrowed to the money
+        // types and idx_webhook_events_occurred_id verbatim: this
+        // pin moves by zero.
+        215,
         "index surface drifted"
     );
     assert_eq!(
@@ -1621,7 +1628,7 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        135,
+        138,
         "table surface must be unchanged after upgrade"
     );
 }
@@ -5688,6 +5695,51 @@ fn boolean_check_migration_repairs_planted_corrupt_rows_fail_closed() {
 /// CHECKs that refuse a bogus destination class, a non-boolean
 /// `active`, and an empty store binding at the schema layer.
 #[test]
+fn general_ledger_schema_pins() {
+    let mut conn = fresh();
+    run(&mut conn).unwrap();
+    for table in ["ledger_accounts", "ledger_journals", "ledger_lines"] {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1, "expected {table} table after migration");
+    }
+    conn.execute(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+         VALUES ('cash', 'tenant-1', '1000', 'Cash', 'asset', 'IDR')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+             VALUES ('cash-duplicate', 'tenant-1', '1000', 'Cash duplicate', 'asset', 'IDR')",
+            [],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, currency)
+             VALUES ('journal-1', 'tenant-1', 'sale', 'sale-1', 'IDR')",
+            [],
+        )
+        .is_ok()
+    );
+    assert!(conn
+        .execute(
+            "INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency)
+             VALUES ('line-1', 'journal-1', 'cash', 'debit', 0, 'IDR')",
+            [],
+        )
+        .is_err());
+}
+
+#[test]
 fn webhook_endpoints_local_schema_pins() {
     let mut conn = fresh();
     run(&mut conn).unwrap();
@@ -5763,4 +5815,99 @@ fn webhook_endpoints_local_schema_pins() {
         2,
         "exactly the two store indexes"
     );
+}
+
+/// ADR-89 section 9 (v1.1): the `webhook_events` rebuild widens the
+/// type CHECK to the four repeatable stock/product types and narrows
+/// the partial unique index to the three money types, preserving
+/// existing event and delivery rows across the rebuild.
+#[test]
+fn webhook_events_v11_rebuild_widens_types_and_narrows_unique() {
+    // Final schema: the four v1.1 types are accepted, repeat per
+    // entity, and a bogus type is still refused at the schema.
+    let mut conn = fresh();
+    run(&mut conn).unwrap();
+    let insert_event = |conn: &rusqlite::Connection, id: &str, event_type: &str, entity: &str| {
+        conn.execute(
+            "INSERT INTO webhook_events \
+             (id, type, entity_id, store_id, occurred_at, body) \
+             VALUES (?1, ?2, ?3, 'store-a', '2026-12-30T00:00:00.000Z', '{}')",
+            rusqlite::params![id, event_type, entity],
+        )
+    };
+    for (index, event_type) in [
+        "stock.changed",
+        "stock.low",
+        "product.updated",
+        "product.deleted",
+    ]
+    .iter()
+    .enumerate()
+    {
+        insert_event(&conn, &format!("evt_v11_{index}"), event_type, "entity-1")
+            .unwrap_or_else(|err| panic!("{event_type} must be accepted: {err}"));
+        // Repeatable: a second row for the same (type, entity_id)
+        // is legitimate once the first has fanned out.
+        insert_event(
+            &conn,
+            &format!("evt_v11_{index}_again"),
+            event_type,
+            "entity-1",
+        )
+        .unwrap_or_else(|err| panic!("{event_type} must repeat per entity: {err}"));
+    }
+    assert!(
+        insert_event(&conn, "evt_bogus", "stock.adjusted", "entity-1").is_err(),
+        "the renamed-away stock.adjusted stays refused"
+    );
+    assert!(insert_event(&conn, "evt_bogus2", "product.created", "entity-1").is_err());
+    // Money types keep exactly-once (type, entity_id); ping repeats.
+    insert_event(&conn, "evt_money", "sale.completed", "sale-1").unwrap();
+    assert!(insert_event(&conn, "evt_money2", "sale.completed", "sale-1").is_err());
+    insert_event(&conn, "evt_ping1", "ping", "ep-1").unwrap();
+    insert_event(&conn, "evt_ping2", "ping", "ep-1").unwrap();
+
+    // Upgrade path: rows captured under the v1 schema (and a delivery
+    // referencing one) survive the rebuild byte-for-byte, with the
+    // delivery foreign key still resolving.
+    let position = ALL
+        .iter()
+        .position(|mig| mig.id == "20261230_webhook_stock_product_events.sql")
+        .expect("v1.1 webhook migration registered");
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, &ALL[..position]).unwrap();
+    insert_event(&conn, "evt_before", "sale.completed", "sale-9").unwrap();
+    conn.execute(
+        "INSERT INTO webhook_deliveries \
+         (id, endpoint_id, event_id, status, next_attempt_at, window_started_at) \
+         VALUES ('del_before', 'ep-1', 'evt_before', 'pending', \
+         '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    // The upgrade run carries the whole registry, as a new build
+    // does: the runner skips the applied prefix and applies the
+    // rebuild (a tail-only slice would trip the downgrade guard on
+    // the same-date migrations already recorded).
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    let body: String = conn
+        .query_row(
+            "SELECT body FROM webhook_events WHERE id = 'evt_before'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(body, "{}");
+    assert_eq!(
+        row_count(
+            &conn,
+            "SELECT COUNT(*) FROM webhook_deliveries WHERE event_id = 'evt_before'"
+        ),
+        1
+    );
+    assert_eq!(
+        row_count(&conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
+        0
+    );
+    insert_event(&conn, "evt_after", "stock.changed", "prod-1:loc-1").unwrap();
 }

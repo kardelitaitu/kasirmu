@@ -111,6 +111,32 @@ pub fn init_module_system(
     kernel: &AsyncMutex<Kernel>,
     db_path: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // ── Fallible setup before any module state exists ─────────────────
+    //
+    // Open the handler connection FIRST. It is the one step here that
+    // fails for environmental reasons (DB corrupt, unwritable, or
+    // locked at boot), and it used to run after registration,
+    // `load_all`, and `start_all`: a DB-open failure then left a
+    // started kernel with zero handlers wired, and a retry on the
+    // same kernel failed with `DuplicateModule` — the process could
+    // never recover in-process, and a caller that continued would
+    // run sales with no sync enqueue, audit, or loyalty handlers.
+    // Failing here, before anything is registered, keeps the kernel
+    // untouched and the call retryable.
+    let handler_conn = open_handler_connection(db_path)?;
+
+    // Parse the wiring capabilities up front for the same reason: a
+    // malformed entry must fail boot before modules are registered,
+    // not strand a half-initialised kernel.
+    let wiring_capabilities = {
+        let mut declared = platform_kernel::ModuleCapabilities::none();
+        for raw in STARTUP_WIRING_CAPABILITIES {
+            let cap = platform_kernel::Capability::parse(raw)?;
+            declared = declared.require(cap.clone()).grant(cap);
+        }
+        declared
+    };
+
     // ── Module system lifecycle ───────────────────────────────────────
     //
     // Registration order is not load order: each module declares its own
@@ -154,22 +180,11 @@ pub fn init_module_system(
         // subscription to a topic not in the list is refused by
         // `Kernel::subscribe_gated` before the handler is registered, and a
         // malformed entry fails boot at parse time.
-        {
-            use platform_kernel::ModuleCapabilities;
-            let mut declared = ModuleCapabilities::none();
-            for raw in STARTUP_WIRING_CAPABILITIES {
-                let cap = platform_kernel::Capability::parse(raw)?;
-                declared = declared.require(cap.clone()).grant(cap);
-            }
-            k.declare_capabilities(STARTUP_WIRING_OWNER, declared);
-        }
+        k.declare_capabilities(STARTUP_WIRING_OWNER, wiring_capabilities);
 
         k.load_all()?;
         k.start_all()?;
         drop(k);
-
-        // Open a second connection for event handlers (WAL allows concurrent readers).
-        let handler_conn = open_handler_connection(db_path)?;
 
         // Wire event handlers on the bus, gated on the wiring owner's
         // declared capabilities (Phase 2 P3).

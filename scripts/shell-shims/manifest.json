@@ -496,6 +496,11 @@
         ]
       },
       "epilogue": {
+        "desktop": [
+          "#[cfg(test)]",
+          "#[path = \"analytics_tests.rs\"]",
+          "mod tests;"
+        ],
         "mobile": [
           "#[cfg(test)]",
           "#[path = \"analytics_tests.rs\"]",

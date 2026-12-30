@@ -741,6 +741,25 @@ pub const ALL: &[Migration] = &[
         id: "20261230_webhook_disabled_intervals.sql",
         sql: include_str!("../migrations/20261230_webhook_disabled_intervals.sql"),
     },
+    // General ledger foundation: chart-of-accounts rows and immutable journal
+    // storage. Posting APIs validate balance before inserting journal lines.
+    Migration {
+        id: "20261230_general_ledger.sql",
+        sql: include_str!("../migrations/20261230_general_ledger.sql"),
+    },
+    // ADR-89 section 9 (2026-12-30): the v1.1 stock/product event
+    // vocabulary. Rebuilds `webhook_events` widening the type CHECK
+    // to stock.changed / stock.low / product.updated /
+    // product.deleted and narrowing the partial unique index to the
+    // three money types, so v1.1 types repeat per entity while
+    // money capture stays exactly-once. Same table, same two index
+    // names: the schema surface pins move by zero. No tenant_id, so
+    // the PG twin regenerates empty with no RLS. Appended at the
+    // registry tail.
+    Migration {
+        id: "20261230_webhook_stock_product_events.sql",
+        sql: include_str!("../migrations/20261230_webhook_stock_product_events.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

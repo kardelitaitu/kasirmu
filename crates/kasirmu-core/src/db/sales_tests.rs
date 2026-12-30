@@ -1502,7 +1502,8 @@ fn compute_tax_exclusive_adds_tax_to_sale_total() {
 // the stated purpose that "the recorded sale.total understated collected
 // revenue" -- but the term was never added, so the defect the migration names
 // is still live: `sale.total` excludes tip + service while the UI total
-// (usePosState.ts:234-244) and therefore the payment splits include them.
+// (ui/src/features/sales/usePosState.ts:298-302) and therefore the payment
+// splits include them.
 //
 // The customer pays 700 + 100 tip + 50 service = 850. `total` must say 850, or
 // revenue, loyalty and the drawer keep disagreeing with the payments table.

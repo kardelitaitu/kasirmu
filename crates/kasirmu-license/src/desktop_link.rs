@@ -20,7 +20,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::error::CoreError;
+use crate::error::LicenseError;
 
 /// Path a device link is started on.
 pub const LINK_START_PATH: &str = "/api/v1/desktop/link/google/start";
@@ -207,7 +207,7 @@ pub async fn start_desktop_link(
     state: &str,
     verifier: &str,
     redirect_uri: &str,
-) -> Result<String, CoreError> {
+) -> Result<String, LicenseError> {
     let mut payload = serde_json::json!({
         "machine_id": machine_id,
         "code_verifier": verifier,
@@ -229,9 +229,9 @@ pub async fn start_desktop_link(
     let body: StartResponse = response
         .json()
         .await
-        .map_err(|e| CoreError::Internal(format!("link start response: {e}")))?;
+        .map_err(|e| LicenseError::Internal(format!("link start response: {e}")))?;
     if body.authorize_url.is_empty() {
-        return Err(CoreError::Internal(
+        return Err(LicenseError::Internal(
             "link start answered without a consent URL".to_string(),
         ));
     }
@@ -241,7 +241,7 @@ pub async fn start_desktop_link(
 /// Exchanges the loopback code for the linked account.
 ///
 /// A code that is unknown, expired, already spent, or bound to another machine answers
-/// `400`, which maps to [`CoreError::Validation`] on `link_code` so the wizard can say
+/// `400`, which maps to [`LicenseError::Validation`] on `link_code` so the wizard can say
 /// "that link expired, try again" instead of showing a transport error.
 #[cfg(feature = "sync-http")]
 pub async fn consume_desktop_link(
@@ -249,7 +249,7 @@ pub async fn consume_desktop_link(
     api_key: &str,
     machine_id: &str,
     link_code: &str,
-) -> Result<LinkedAccount, CoreError> {
+) -> Result<LinkedAccount, LicenseError> {
     let mut payload = serde_json::json!({ "link_code": link_code, "machine_id": machine_id });
     if api_key.is_empty() {
         payload["pre_activation"] = serde_json::Value::Bool(true);
@@ -266,7 +266,7 @@ pub async fn consume_desktop_link(
     response
         .json()
         .await
-        .map_err(|e| CoreError::Internal(format!("link consume response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("link consume response: {e}")))
 }
 
 /// Asks the licence server to email a link code to this device's account address.
@@ -280,7 +280,7 @@ pub async fn request_desktop_link_code(
     api_key: &str,
     machine_id: &str,
     email: &str,
-) -> Result<(), CoreError> {
+) -> Result<(), LicenseError> {
     post_json(
         base_url,
         LINK_EMAIL_REQUEST_PATH,
@@ -300,7 +300,7 @@ pub async fn consume_desktop_link_code(
     api_key: &str,
     machine_id: &str,
     code: &str,
-) -> Result<VerifiedAccount, CoreError> {
+) -> Result<VerifiedAccount, LicenseError> {
     let response = post_json(
         base_url,
         LINK_EMAIL_CONSUME_PATH,
@@ -313,7 +313,7 @@ pub async fn consume_desktop_link_code(
     response
         .json()
         .await
-        .map_err(|e| CoreError::Internal(format!("link email consume response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("link email consume response: {e}")))
 }
 
 /// Starts a tablet device-code pairing session (ADR #56 §2.5 / §5 Q1).
@@ -322,11 +322,12 @@ pub async fn start_device_pairing(
     base_url: &str,
     machine_id: &str,
     device_name: &str,
-) -> Result<PairingSessionStart, CoreError> {
+) -> Result<PairingSessionStart, LicenseError> {
     let url = format!("{}{PAIRING_START_PATH}", base_url.trim_end_matches('/'));
-    let client = crate::sync_client::hardened_http_client_builder(LINK_TIMEOUT)
+    let client = crate::hardened_http_client_builder()
+        .timeout(LINK_TIMEOUT)
         .build()
-        .map_err(|e| CoreError::Internal(format!("pairing start client: {e}")))?;
+        .map_err(|e| LicenseError::Internal(format!("pairing start client: {e}")))?;
     let response = client
         .post(&url)
         .json(&serde_json::json!({
@@ -336,12 +337,12 @@ pub async fn start_device_pairing(
         .send()
         .await
         .map_err(|e| {
-            CoreError::Internal(format!("pairing start request to {base_url} failed: {e}"))
+            LicenseError::Internal(format!("pairing start request to {base_url} failed: {e}"))
         })?;
     if !response.status().is_success() {
         let status = response.status();
         let detail = response.text().await.unwrap_or_default();
-        return Err(CoreError::Validation {
+        return Err(LicenseError::Validation {
             field: "pairing",
             message: format!("pairing start failed ({status}): {detail}"),
         });
@@ -349,7 +350,7 @@ pub async fn start_device_pairing(
     response
         .json()
         .await
-        .map_err(|e| CoreError::Internal(format!("pairing start response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("pairing start response: {e}")))
 }
 
 /// Polls an active tablet device-code pairing session (ADR #56 §2.5 / §5 Q1).
@@ -357,11 +358,12 @@ pub async fn start_device_pairing(
 pub async fn poll_device_pairing(
     base_url: &str,
     poll_token: &str,
-) -> Result<PairingPollResponse, CoreError> {
+) -> Result<PairingPollResponse, LicenseError> {
     let url = format!("{}{PAIRING_POLL_PATH}", base_url.trim_end_matches('/'));
-    let client = crate::sync_client::hardened_http_client_builder(LINK_TIMEOUT)
+    let client = crate::hardened_http_client_builder()
+        .timeout(LINK_TIMEOUT)
         .build()
-        .map_err(|e| CoreError::Internal(format!("pairing poll client: {e}")))?;
+        .map_err(|e| LicenseError::Internal(format!("pairing poll client: {e}")))?;
     let response = client
         .post(&url)
         .json(&serde_json::json!({
@@ -370,12 +372,12 @@ pub async fn poll_device_pairing(
         .send()
         .await
         .map_err(|e| {
-            CoreError::Internal(format!("pairing poll request to {base_url} failed: {e}"))
+            LicenseError::Internal(format!("pairing poll request to {base_url} failed: {e}"))
         })?;
     if !response.status().is_success() {
         let status = response.status();
         let detail = response.text().await.unwrap_or_default();
-        return Err(CoreError::Validation {
+        return Err(LicenseError::Validation {
             field: "pairing",
             message: format!("pairing poll failed ({status}): {detail}"),
         });
@@ -383,7 +385,7 @@ pub async fn poll_device_pairing(
     response
         .json()
         .await
-        .map_err(|e| CoreError::Internal(format!("pairing poll response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("pairing poll response: {e}")))
 }
 
 /// POSTs a JSON body with the device's bearer key, mapping failures to typed errors.
@@ -395,11 +397,12 @@ async fn post_json(
     body: &serde_json::Value,
     what: &str,
     field: &'static str,
-) -> Result<reqwest::Response, CoreError> {
+) -> Result<reqwest::Response, LicenseError> {
     let url = format!("{}{path}", base_url.trim_end_matches('/'));
-    let client = crate::sync_client::hardened_http_client_builder(LINK_TIMEOUT)
+    let client = crate::hardened_http_client_builder()
+        .timeout(LINK_TIMEOUT)
         .build()
-        .map_err(|e| CoreError::Internal(format!("{what} client: {e}")))?;
+        .map_err(|e| LicenseError::Internal(format!("{what} client: {e}")))?;
 
     let mut req = client.post(&url);
     if !api_key.is_empty() {
@@ -412,7 +415,7 @@ async fn post_json(
             chain.push_str(&format!(" -> {src}"));
             curr = src.source();
         }
-        CoreError::Internal(format!("{what} request to {base_url} failed: {chain}"))
+        LicenseError::Internal(format!("{what} request to {base_url} failed: {chain}"))
     })?;
     let status = response.status();
     if status.is_success() {
@@ -428,12 +431,12 @@ async fn post_json(
             | reqwest::StatusCode::TOO_MANY_REQUESTS
     ) {
         let detail = response.text().await.unwrap_or_default();
-        return Err(CoreError::Validation {
+        return Err(LicenseError::Validation {
             field,
             message: format!("the licence server refused {what}: {detail}"),
         });
     }
-    Err(CoreError::Internal(format!(
+    Err(LicenseError::Internal(format!(
         "{what} at {base_url} answered {status}"
     )))
 }
@@ -480,7 +483,7 @@ impl std::fmt::Debug for WebSession {
 /// existed. A refusal is a field validation — 429 (too many attempts), 503
 /// (no SMTP configured) — so the wizard can explain it rather than say "retry".
 #[cfg(feature = "sync-http")]
-pub async fn request_web_login_code(base_url: &str, email: &str) -> Result<(), CoreError> {
+pub async fn request_web_login_code(base_url: &str, email: &str) -> Result<(), LicenseError> {
     let body = serde_json::json!({ "email": email });
     post_web_json(
         base_url,
@@ -499,7 +502,7 @@ pub async fn verify_web_login_code(
     base_url: &str,
     email: &str,
     code: &str,
-) -> Result<WebSession, CoreError> {
+) -> Result<WebSession, LicenseError> {
     let body = serde_json::json!({ "email": email, "code": code });
     let response = post_web_json(
         base_url,
@@ -512,7 +515,7 @@ pub async fn verify_web_login_code(
     response
         .json()
         .await
-        .map_err(|e| CoreError::Internal(format!("sign-in code response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("sign-in code response: {e}")))
 }
 
 /// Signs in with an email address and the account's password.
@@ -525,7 +528,7 @@ pub async fn login_web_password(
     base_url: &str,
     email: &str,
     password: &str,
-) -> Result<WebSession, CoreError> {
+) -> Result<WebSession, LicenseError> {
     let body = serde_json::json!({ "email": email, "password": password });
     let response = post_web_json(
         base_url,
@@ -538,7 +541,7 @@ pub async fn login_web_password(
     response
         .json()
         .await
-        .map_err(|e| CoreError::Internal(format!("password sign-in response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("password sign-in response: {e}")))
 }
 
 /// POSTs a JSON body to a `/web/*` endpoint, mapping refusals to typed errors.
@@ -553,14 +556,15 @@ async fn post_web_json(
     body: &serde_json::Value,
     what: &str,
     field: &'static str,
-) -> Result<reqwest::Response, CoreError> {
+) -> Result<reqwest::Response, LicenseError> {
     let url = format!("{}{path}", base_url.trim_end_matches('/'));
-    let client = crate::sync_client::hardened_http_client_builder(LINK_TIMEOUT)
+    let client = crate::hardened_http_client_builder()
+        .timeout(LINK_TIMEOUT)
         .build()
-        .map_err(|e| CoreError::Internal(format!("{what} client: {e}")))?;
+        .map_err(|e| LicenseError::Internal(format!("{what} client: {e}")))?;
     let response =
         client.post(&url).json(body).send().await.map_err(|e| {
-            CoreError::Internal(format!("{what} request to {base_url} failed: {e}"))
+            LicenseError::Internal(format!("{what} request to {base_url} failed: {e}"))
         })?;
     let status = response.status();
     if status.is_success() {
@@ -579,12 +583,12 @@ async fn post_web_json(
             | reqwest::StatusCode::SERVICE_UNAVAILABLE
     ) {
         let detail = response.text().await.unwrap_or_default();
-        return Err(CoreError::Validation {
+        return Err(LicenseError::Validation {
             field,
             message: format!("the licence server refused {what}: {detail}"),
         });
     }
-    Err(CoreError::Internal(format!(
+    Err(LicenseError::Internal(format!(
         "{what} at {base_url} answered {status}"
     )))
 }

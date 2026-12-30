@@ -657,6 +657,21 @@ async fn noise_peer_tx_send_at_plaintext_cap_and_one_past() {
 }
 
 #[tokio::test]
+async fn peer_tx_can_carry_boundaries_match_each_transport_cap() {
+    // Noise: plaintext cap is frame cap minus the 16-byte tag, and
+    // a line exactly at it is deliverable. Plain: the appended
+    // newline counts against the bounded reader's cap, so the
+    // largest deliverable line is one byte under it.
+    let (peer, _client, _state) = noise_peer_pair().await;
+    assert!(peer.can_carry(&"x".repeat(NOISE_MAX_FRAME - 16)));
+    assert!(!peer.can_carry(&"x".repeat(NOISE_MAX_FRAME - 15)));
+    let (server, _client) = tcp_pair().await;
+    let plain = PeerTx::Plain(BufReader::new(server));
+    assert!(plain.can_carry(&"x".repeat(PLAIN_MAX_LINE - 1)));
+    assert!(!plain.can_carry(&"x".repeat(PLAIN_MAX_LINE)));
+}
+
+#[tokio::test]
 async fn noise_peer_tx_tampered_ciphertext_is_refused() {
     let (mut peer, mut client, mut client_state) = noise_peer_pair().await;
     let mut out = vec![0u8; 128];

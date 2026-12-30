@@ -1527,9 +1527,33 @@ fn list_paging_round_trips_and_notes_truncation() {
         .collect();
     assert_eq!(names, ["Alpha", "Bravo"]);
     assert!(
-        stderr(&page_one).contains("truncated to 2 row(s)"),
-        "a cut page must say so on stderr: {}",
+        stderr(&page_one).contains("truncated to 2 row(s); pass --offset 2 to continue"),
+        "a cut page must say so and name the continuation offset: {}",
         stderr(&page_one)
+    );
+
+    let unpaged = store.run(&["product", "list", "--format", "json"]);
+    assert_eq!(code(&unpaged), 0, "stderr: {}", stderr(&unpaged));
+    let rows: serde_json::Value = serde_json::from_slice(&unpaged.stdout).unwrap();
+    assert_eq!(
+        rows.as_array().unwrap().len(),
+        3,
+        "an unpaged list returns every row"
+    );
+    assert!(
+        !stderr(&unpaged).contains("truncated"),
+        "an unpaged list is not cut: {}",
+        stderr(&unpaged)
+    );
+
+    let exact = store.run(&["product", "list", "--limit", "3", "--format", "json"]);
+    assert_eq!(code(&exact), 0, "stderr: {}", stderr(&exact));
+    let rows: serde_json::Value = serde_json::from_slice(&exact.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert!(
+        !stderr(&exact).contains("truncated"),
+        "an exact-fit page is not cut: {}",
+        stderr(&exact)
     );
 
     let page_two = store.run(&[

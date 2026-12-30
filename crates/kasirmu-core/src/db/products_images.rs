@@ -15,9 +15,10 @@
 //!   transaction
 //! - every image-set/clear bumps `products.version` for sync
 
+use super::super::webhook_capture::capture_product_in_tx;
 use super::Store;
 use crate::error::CoreError;
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 impl Store<'_> {
     /// Assign image `hash` to `product_id` at `slot` (1..=5) in one transaction.
@@ -50,17 +51,17 @@ impl Store<'_> {
         let hash = crate::db::Hash16::parse(hash)?;
         let hash = hash.as_str();
 
-        let tx = self
-            .conn
-            .unchecked_transaction()
+        // Immediate so the pre-read diff, the write and the
+        // ADR-89 capture are one unit.
+        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)
             .map_err(|e| CoreError::Internal(format!("starting tx: {e}")))?;
 
         // Check product type — menu items can only have slot 1.
-        let product_type: String = tx
+        let (sku, version, product_type): (String, i64, String) = tx
             .query_row(
-                "SELECT product_type FROM products WHERE id = ?1",
+                "SELECT sku, version, product_type FROM products WHERE id = ?1",
                 rusqlite::params![product_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound {
@@ -76,6 +77,17 @@ impl Store<'_> {
                 message: "menu items (restaurant type) can only have slot 1 (primary image)".into(),
             });
         }
+
+        // ADR-89 section 9: capture only on a real hash change at
+        // this slot; re-setting the identical hash announces
+        // nothing even though the version still bumps.
+        let existing_hash: Option<String> = tx
+            .query_row(
+                "SELECT hash FROM product_images WHERE product_id = ?1 AND slot = ?2",
+                rusqlite::params![product_id, slot],
+                |row| row.get(0),
+            )
+            .optional()?;
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
@@ -99,6 +111,17 @@ impl Store<'_> {
             tx.execute(
                 "UPDATE products SET version = version + 1, updated_at = ?1 WHERE id = ?2",
                 rusqlite::params![now, product_id],
+            )?;
+        }
+
+        if existing_hash.as_deref() != Some(hash) {
+            capture_product_in_tx(
+                &tx,
+                &sku,
+                product_id,
+                version.saturating_add(1),
+                &["image_hash"],
+                false,
             )?;
         }
 
@@ -127,17 +150,17 @@ impl Store<'_> {
             });
         }
 
-        let tx = self
-            .conn
-            .unchecked_transaction()
+        // Immediate so the pre-read diff, the write and the
+        // ADR-89 capture are one unit.
+        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)
             .map_err(|e| CoreError::Internal(format!("starting tx: {e}")))?;
 
         // Check product exists and get product_type
-        let (product_type, _version): (String, i64) = tx
+        let (sku, product_type, version): (String, String, i64) = tx
             .query_row(
-                "SELECT product_type, version FROM products WHERE id = ?1",
+                "SELECT sku, product_type, version FROM products WHERE id = ?1",
                 rusqlite::params![product_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound {
@@ -157,6 +180,18 @@ impl Store<'_> {
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
+        // ADR-89 section 9: capture only on a real hash change.
+        // Clearing an absent slot announces nothing; promoting an
+        // alternative into slot 1 always changes the assignment.
+        let existing_hash: Option<String> = tx
+            .query_row(
+                "SELECT hash FROM product_images WHERE product_id = ?1 AND slot = ?2",
+                rusqlite::params![product_id, slot],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut changed = existing_hash.is_some();
+
         if slot == 1 {
             // Primary image: check for alternatives to promote
             let promoted: Option<(i32, String)> = tx
@@ -171,6 +206,7 @@ impl Store<'_> {
                 .optional()?;
 
             if let Some((alt_slot, alt_hash)) = promoted {
+                changed = true;
                 // Delete the current slot-1 row
                 tx.execute(
                     "DELETE FROM product_images WHERE product_id = ?1 AND slot = 1",
@@ -209,6 +245,17 @@ impl Store<'_> {
             )?;
             // If nothing was deleted, it's still a success (idempotent)
             let _ = deleted;
+        }
+
+        if changed {
+            capture_product_in_tx(
+                &tx,
+                &sku,
+                product_id,
+                version.saturating_add(1),
+                &["image_hash"],
+                false,
+            )?;
         }
 
         tx.commit()

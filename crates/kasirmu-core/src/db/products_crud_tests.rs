@@ -1258,3 +1258,224 @@ fn non_boolean_track_serial_refuses_on_projection_doors() {
         );
     }
 }
+
+// ── ADR-89 v1.1 slice C: product capture seats ───────────────────────
+
+/// (type, entity_id, parsed body) for every captured webhook event.
+fn adr89_events(conn: &Connection) -> Vec<(String, String, serde_json::Value)> {
+    let mut stmt = conn
+        .prepare("SELECT type, entity_id, body FROM webhook_events ORDER BY type, entity_id")
+        .unwrap();
+    stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })
+    .unwrap()
+    .map(|row| {
+        let (kind, entity, body) = row.unwrap();
+        (kind, entity, serde_json::from_str(&body).unwrap())
+    })
+    .collect()
+}
+
+#[test]
+fn adr89_update_product_captures_every_changed_field_at_the_bumped_version() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute_batch("INSERT INTO categories (id, name) VALUES ('cat-1', 'Drinks');")
+        .unwrap();
+    let s = Store::new(&conn);
+    let eur = Money {
+        minor_units: 400,
+        currency: "EUR".parse().unwrap(),
+    };
+    let updated = s
+        .update_product(
+            "DRINK-001",
+            "Espresso Doppio",
+            eur,
+            Some("cat-1"),
+            Some("8991234"),
+            Some("service"),
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(updated.version, 2);
+    let events = adr89_events(&conn);
+    assert_eq!(events.len(), 1, "one product.updated, got {events:?}");
+    let (kind, entity, body) = &events[0];
+    assert_eq!(kind, "product.updated");
+    assert_eq!(entity, "DRINK-001");
+    assert_eq!(body["data"]["sku"], "DRINK-001");
+    assert_eq!(body["data"]["id"], "prod-1");
+    assert_eq!(body["data"]["version"], 2, "version after the bump");
+    assert_eq!(
+        body["data"]["changed_fields"],
+        serde_json::json!([
+            "name",
+            "price_minor",
+            "currency",
+            "category_id",
+            "barcode",
+            "product_type"
+        ])
+    );
+}
+
+#[test]
+fn adr89_update_product_empty_diff_captures_nothing() {
+    let conn = fresh();
+    seed(&conn);
+    let s = Store::new(&conn);
+    // Byte-identical values: the version still bumps (existing
+    // contract) but an empty diff announces nothing.
+    let updated = s
+        .update_product(
+            "DRINK-001",
+            "Espresso",
+            price(350),
+            None,
+            None,
+            None,
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(updated.version, 2);
+    assert!(
+        adr89_events(&conn).is_empty(),
+        "empty diff must capture nothing"
+    );
+}
+
+#[test]
+fn adr89_update_attributes_captures_patched_fields_excluding_local_only() {
+    let conn = fresh();
+    seed(&conn);
+    let s = Store::new(&conn);
+
+    // Same-value patch (brand already NULL, already active): no diff.
+    let noop = UpdateProductAttributes {
+        brand: Some(None),
+        is_active: Some(true),
+        ..Default::default()
+    };
+    s.update_product_attributes("DRINK-001", &noop).unwrap();
+    assert!(adr89_events(&conn).is_empty(), "same-value patch is a noop");
+
+    // Local-only fields ride along but are excluded entirely.
+    let patch = UpdateProductAttributes {
+        cost_minor: Some(123),
+        brand: Some(Some("Acme".to_string())),
+        notes: Some(Some("local note".to_string())),
+        unit: Some(Some("cup".to_string())),
+        is_active: Some(false),
+        default_supplier_id: Some(None),
+        ..Default::default()
+    };
+    s.update_product_attributes("DRINK-001", &patch).unwrap();
+    let events = adr89_events(&conn);
+    assert_eq!(events.len(), 1, "got {events:?}");
+    assert_eq!(events[0].0, "product.updated");
+    assert_eq!(events[0].1, "DRINK-001");
+    assert_eq!(
+        events[0].2["data"]["changed_fields"],
+        serde_json::json!(["brand", "unit", "is_active"]),
+        "cost_minor/notes/default_supplier_id never appear"
+    );
+    // Attributes do not bump the product version; the event carries
+    // the version as state.
+    assert_eq!(events[0].2["data"]["version"], 1);
+    assert_eq!(row(&conn).2, 1, "stored version unchanged");
+
+    // A patch touching only excluded fields captures nothing new:
+    // the coalesced body must keep the earlier field names.
+    let local_only = UpdateProductAttributes {
+        cost_minor: Some(999),
+        notes: Some(Some("other note".to_string())),
+        ..Default::default()
+    };
+    s.update_product_attributes("DRINK-001", &local_only)
+        .unwrap();
+    let events = adr89_events(&conn);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].2["data"]["changed_fields"],
+        serde_json::json!(["brand", "unit", "is_active"]),
+        "excluded-only patch must not rewrite the event"
+    );
+}
+
+#[test]
+fn adr89_delete_product_versioned_captures_the_tombstone() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    let created = s
+        .create_product("SKU-A", "Apple", price(100), None, None, 0, None)
+        .unwrap();
+    let tombstone = s.delete_product_versioned("SKU-A").unwrap();
+    assert_eq!(tombstone, created.version + 1);
+    let events = adr89_events(&conn);
+    assert_eq!(events.len(), 1, "got {events:?}");
+    assert_eq!(events[0].0, "product.deleted");
+    assert_eq!(events[0].1, "SKU-A");
+    assert_eq!(events[0].2["data"]["id"], created.id);
+    assert_eq!(events[0].2["data"]["version"], tombstone);
+    assert_eq!(events[0].2["data"]["changed_fields"], serde_json::json!([]));
+}
+
+#[test]
+fn adr89_delete_product_in_tx_is_the_suppressed_sync_seat() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    s.create_product("SKU-A", "Apple", price(100), None, None, 0, None)
+        .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    s.delete_product_in_tx(&tx, "SKU-A").unwrap();
+    tx.commit().unwrap();
+    assert!(
+        adr89_events(&conn).is_empty(),
+        "the sync applier seat captures nothing"
+    );
+}
+
+#[test]
+fn adr89_create_with_initial_stock_captures_stock_changed() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+    let created = s
+        .create_product("SKU-A", "Apple", price(100), None, None, 7, None)
+        .unwrap();
+    let events = adr89_events(&conn);
+    assert_eq!(events.len(), 1, "got {events:?}");
+    assert_eq!(events[0].0, "stock.changed");
+    assert_eq!(
+        events[0].1,
+        format!(
+            "{}:{}",
+            created.id,
+            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID
+        )
+    );
+    assert_eq!(events[0].2["data"]["sku"], "SKU-A");
+    assert_eq!(events[0].2["data"]["qty"], 7);
+    assert_eq!(events[0].2["data"]["delta"], 7);
+    assert_eq!(events[0].2["data"]["reason"], "initial-stock");
+
+    // Zero opening stock and untracked types announce nothing.
+    s.create_product("SKU-B", "Banana", price(100), None, None, 0, None)
+        .unwrap();
+    s.create_product(
+        "SKU-C",
+        "Consulting",
+        price(100),
+        None,
+        None,
+        5,
+        Some("service"),
+    )
+    .unwrap();
+    assert_eq!(adr89_events(&conn).len(), 1);
+}

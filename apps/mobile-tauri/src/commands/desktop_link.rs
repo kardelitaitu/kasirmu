@@ -17,6 +17,11 @@ use crate::state::AppState;
 /// minutes; five is enough for a consent screen and short enough not to pin a spinner).
 const LINK_WAIT: Duration = Duration::from_secs(300);
 
+/// The licence server origin every command in this module dials.
+fn origin() -> String {
+    kasirmu_core::attestation::resolved_origin().url
+}
+
 /// Link this device to the account that signs in with Google.
 #[tauri::command]
 #[specta::specta]
@@ -33,14 +38,13 @@ pub async fn link_device_google(
             }
         }
     };
-    let base_url = kasirmu_core::attestation::resolved_origin().url;
     tracing::info!(
         "link_device_google: starting Google link flow for machine_id={}",
         machine_id
     );
     let app_handle = state.app.clone();
     let mut account = match kasirmu_bridge::desktop_link::link_device(
-        &base_url,
+        &origin(),
         &api_key,
         &machine_id,
         LINK_WAIT,
@@ -97,8 +101,7 @@ pub async fn link_device_email_request(
         let ctx = state.bridge_ctx();
         kasirmu_bridge::license::stored_credentials(&ctx).await?
     };
-    let base_url = kasirmu_core::attestation::resolved_origin().url;
-    kasirmu_core::desktop_link::request_desktop_link_code(&base_url, &api_key, &machine_id, &email)
+    kasirmu_core::desktop_link::request_desktop_link_code(&origin(), &api_key, &machine_id, &email)
         .await
         .map_err(Into::into)
 }
@@ -114,9 +117,8 @@ pub async fn link_device_email_consume(
         let ctx = state.bridge_ctx();
         kasirmu_bridge::license::stored_credentials(&ctx).await?
     };
-    let base_url = kasirmu_core::attestation::resolved_origin().url;
     let mut account = kasirmu_core::desktop_link::consume_desktop_link_code(
-        &base_url,
+        &origin(),
         &api_key,
         &machine_id,
         &code,
@@ -139,8 +141,7 @@ pub async fn link_device_email_consume(
 #[tauri::command]
 #[specta::specta]
 pub async fn request_email_login_code(email: String) -> Result<(), AppError> {
-    let base_url = kasirmu_core::attestation::resolved_origin().url;
-    kasirmu_core::desktop_link::request_web_login_code(&base_url, &email)
+    kasirmu_core::desktop_link::request_web_login_code(&origin(), &email)
         .await
         .map_err(Into::into)
 }
@@ -152,8 +153,7 @@ pub async fn verify_email_login_code(
     email: String,
     code: String,
 ) -> Result<kasirmu_core::desktop_link::WebSession, AppError> {
-    let base_url = kasirmu_core::attestation::resolved_origin().url;
-    kasirmu_core::desktop_link::verify_web_login_code(&base_url, &email, &code)
+    kasirmu_core::desktop_link::verify_web_login_code(&origin(), &email, &code)
         .await
         .map_err(Into::into)
 }
@@ -165,8 +165,7 @@ pub async fn login_with_email_password(
     email: String,
     password: String,
 ) -> Result<kasirmu_core::desktop_link::WebSession, AppError> {
-    let base_url = kasirmu_core::attestation::resolved_origin().url;
-    kasirmu_core::desktop_link::login_web_password(&base_url, &email, &password)
+    kasirmu_core::desktop_link::login_web_password(&origin(), &email, &password)
         .await
         .map_err(Into::into)
 }
@@ -179,9 +178,8 @@ pub async fn start_device_pairing(
 ) -> Result<kasirmu_core::desktop_link::PairingSessionStart, AppError> {
     let ctx = state.bridge_ctx();
     let machine_id = kasirmu_bridge::license::get_machine_id(&ctx).await?;
-    let base_url = kasirmu_core::attestation::resolved_origin().url;
     let name = device_name.unwrap_or_else(|| "Tablet POS".to_string());
-    let session = kasirmu_core::desktop_link::start_device_pairing(&base_url, &machine_id, &name)
+    let session = kasirmu_core::desktop_link::start_device_pairing(&origin(), &machine_id, &name)
         .await
         .map_err(AppError::from)?;
     // The server mints exactly one shape (apps/license-server/pairing.go):
@@ -203,18 +201,9 @@ pub async fn start_device_pairing(
     let token_ok =
         session.poll_token.len() == 64 && session.poll_token.bytes().all(|b| b.is_ascii_hexdigit());
     let expiry_ok = chrono::DateTime::parse_from_rfc3339(&session.expires_at).is_ok();
-    let qr_host = session
-        .qr_url
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split('/').next())
-        .unwrap_or_default();
-    let qr_ok = (qr_host == "kasir.mu"
-        || qr_host.ends_with(".kasir.mu")
-        || qr_host == "ozpos.my.id"
-        || qr_host.ends_with(".ozpos.my.id"))
-        && session
-            .qr_url
-            .ends_with(&format!("/pair?code={}", session.code));
+    // The QR gate is the bridge's single implementation, shared
+    // with the desktop shell; see kasirmu_bridge::browser.
+    let qr_ok = kasirmu_bridge::browser::pairing_qr_url_ok(&session.qr_url, &session.code);
     if !(code_ok && token_ok && expiry_ok && qr_ok) {
         return Err(AppError::Internal(
             "pairing start returned a malformed session".into(),
@@ -230,8 +219,7 @@ pub async fn poll_device_pairing(
     poll_token: String,
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::desktop_link::PairingPollResponse, AppError> {
-    let base_url = kasirmu_core::attestation::resolved_origin().url;
-    let mut resp = kasirmu_core::desktop_link::poll_device_pairing(&base_url, &poll_token)
+    let mut resp = kasirmu_core::desktop_link::poll_device_pairing(&origin(), &poll_token)
         .await
         .map_err(AppError::from)?;
     // The wire vocabulary is exactly "pending" | "claimed" (the

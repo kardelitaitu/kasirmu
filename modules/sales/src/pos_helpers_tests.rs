@@ -751,3 +751,90 @@ fn stamp_attempt_split_keys_overwrites_stale_keys() {
     assert_eq!(splits[0].idempotency_key.as_deref(), Some("att-9:0"));
     assert_eq!(splits[1].idempotency_key.as_deref(), Some("att-9:1"));
 }
+
+#[test]
+fn preview_cart_preserves_client_line_order() {
+    // Mutation pin: building the preview cart in reverse line order
+    // survived — every fixture asserted only the total, which is
+    // order-blind. The lines-based promotion preview allocates
+    // against lines in client order, so the preview cart must carry
+    // the lines in the order the till displayed them.
+    let line = |sku: &str, minor: i64| PreviewCartLine {
+        sku: sku.into(),
+        qty: 1,
+        unit_price_minor: minor,
+        unit_price_currency: "USD".into(),
+    };
+    let cart = build_preview_cart(
+        &[line("SKU-B", 200), line("SKU-A", 100), line("SKU-C", 300)],
+        0,
+    )
+    .unwrap();
+    let skus: Vec<&str> = cart.lines().iter().map(|l| l.sku.as_str()).collect();
+    assert_eq!(skus, vec!["SKU-B", "SKU-A", "SKU-C"]);
+    assert_eq!(cart.total().map(|m| m.minor_units), Some(600));
+}
+
+#[test]
+fn override_line_price_keeps_the_cart_currency() {
+    // Mutation pin: stamping the override in hardcoded USD survived —
+    // every override fixture was a USD cart. An override on a EUR
+    // cart must price in EUR, or the line total mixes currencies
+    // against the cart the till charges.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let eur: Currency = "EUR".parse().unwrap();
+    let mut cart = Cart::new(eur);
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("SKU-1"),
+        1,
+        Money {
+            minor_units: 500,
+            currency: eur,
+        },
+    ))
+    .unwrap();
+    let (cart_id, line_id) = (cart.id(), cart.lines()[0].id);
+    Store::new(&conn).save_active_cart(&cart, None).unwrap();
+
+    run_override_line_price_unchecked(&conn, &cart_id, &line_id, 250).unwrap();
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(
+        loaded.lines()[0].overridden_price,
+        Some(Money {
+            minor_units: 250,
+            currency: eur
+        })
+    );
+    assert_eq!(
+        loaded.total(),
+        Some(Money {
+            minor_units: 250,
+            currency: eur
+        })
+    );
+}
+
+#[test]
+fn runtime_stock_targets_skip_blank_targets() {
+    // A qualifying route whose target is blank names no warehouse,
+    // exactly like the absent/non-string targets already skipped:
+    // pushing "" routes stock deduction to an empty instance id
+    // instead of the next real warehouse (or the legacy no-routing
+    // path when no route names one).
+    let stock = |target: &str| {
+        serde_json::json!({"source_instance_id": "pos-main", "from_port_id": "stock-out",
+         "to_port_id": "stock-in", "relationship_type": "stock-routing",
+         "target_instance_id": target})
+    };
+    let plan = serde_json::json!({"routes": [stock(""), stock("  "), stock("wh-good")]});
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "pos-main"),
+        vec!["wh-good".to_string()],
+        "blank targets name no warehouse and must not shadow the real one"
+    );
+    let blank_only = serde_json::json!({"routes": [stock("")]});
+    assert!(
+        runtime_stock_target_instances(&blank_only, "pos-main").is_empty(),
+        "a blank-only plan is the no-routing path, not a route to \"\""
+    );
+}

@@ -23,6 +23,7 @@ reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tier
 
 | Module | Contents |
 |---|---|
+| `assignments` | Role-assignment scope types and fail-closed scope evaluation (`ScopeMode`, `ScopeType`, `AssignmentSpec`, `Assignment`); persistence stays in `kasirmu-core`, which re-exports these names. Moved from core 2026-12-30. |
 | `money` | `Money` (i64 minor units) and `Currency`. Never `f32`/`f64`. |
 | `sku` | `Sku`, `LineId`. |
 | `cart` | `Cart`, `CartLine`, `CartId`, `CartError`. |
@@ -35,7 +36,7 @@ reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tier
 | `identity` | Identity normalisation/classification seam (`trimmed_identity`, strict-control variant, `classify_identity`, `validate_identity`, `validate_identity_exact`, plus the optional-reference forms `validate_optional_identity_exact` / `first_noncanonical_reference` — absent is legitimate, present must be blank/padded/control-free) and the CRDT tenant gate. |
 | `updater` | Android update manifest/DTO shapes and the pure `decide_update` decision (URL trust injected by the shell). |
 | `ledger_stamp` | Ledger-stamp parsing and candidate choice for the licence anti-rollback floor (`parse_ledger_stamp`, `choose_ledger_max`). |
-| `timestamp` | Sync timestamp seam: RFC 3339 parse with no trim or guessing, canonical UTC-millisecond `Z` rendering, 2000-01-01 floor and future-skew bounds (`bounded_stamp`/`bounded_stamps`), and half-open window parsing. |
+| `timestamp` | Sync timestamp seam: RFC 3339 parse with no trim or guessing, canonical UTC-millisecond `Z` rendering, 2000-01-01 floor and future-skew bounds (`bounded_stamp`/`bounded_stamps`), and half-open window parsing, plus stored-deadline verdicts for TEXT deadline columns (`stored_deadline_live`/`expired_stored_deadline_ids`): judged as instants through the time-verdict seam, absent means live, and an unparseable stored deadline fails closed as expired. |
 | `time_verdict` | Deadline/window/freshness verdicts with the boundary named (`deadline_verdict`/`window_verdict`/`freshness_verdict`, `Boundary::Exclusive/Inclusive`); hand-rolled expiry comparisons outside the seam are censused by `verify-time-verdicts.py`. |
 
 Production tests live in sibling `*_tests.rs` files (`money.rs` → `money_tests.rs`),
@@ -47,6 +48,15 @@ wired at the bottom of each production file. Property tests are the
 - **Money is `i64` minor units.** The arithmetic in `money.rs` and `percentage.rs`
   is overflow-checked (`checked_*`), currency mismatch returns `None`, and
   `format_minor` is safe for `i64::MIN`.
+- **Money wire shape is a named map, currency canonical-or-refuse.** `Money`
+  serialises as `{"minor_units": <i64>, "currency": "<CODE>"}` and
+  deserialises from that map only — the positional seq form (`[5,"USD"]`)
+  refuses; unknown fields are tolerated, duplicate or missing
+  `minor_units`/`currency` refuse. `Currency` bytes are public, so
+  serialisation re-parses them: a minted lowercase code emits canonical
+  uppercase (`usd` → `USD`), and bytes that are not a three-letter
+  alphabetic code refuse at serialise time rather than writing money that
+  reads back as a different currency or not at all.
 - **Cart totals conserve.** `subtotal == total + discount_amount`; a persisted
   negative fixed discount reads as no fixed discount in both `total` and
   `discount_amount`, and the fixed-discount cap is floored at zero so it can

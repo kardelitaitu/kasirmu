@@ -176,7 +176,19 @@ pub fn load_profile(
     }
 }
 
-/// Register every device the profile describes.
+/// Register every device the profile describes, unbinding profile-owned
+/// printers the profile no longer describes.
+///
+/// The profile owns exactly two printer ids ([`MAIN_PRINTER_ID`] and
+/// [`KITCHEN_PRINTER_ID`]), so this is a desired-state reconciliation for
+/// those ids only: a printer switched to `"disabled"`/`"none"`, or
+/// configured over USB with nothing on the bus to bind, is unregistered
+/// (companion drawer kick included) instead of staying live until restart.
+/// [`kasirmu_hal::apply_config`] itself stays additive — it is also called
+/// per EDC row by [`register_card_terminals`], where diffing against the
+/// whole registry would unregister sibling terminals — and ids this
+/// profile does not own (discovered scanners, EDC terminals, KDS routing
+/// printers) are never touched here.
 ///
 /// Does not call [`DriverRegistry::discover`]: discovery binds hardware-
 /// derived ids and probes devices the operator never named. The two are
@@ -185,7 +197,17 @@ pub async fn register_hardware(
     registry: &DriverRegistry,
     profile: &TerminalProfile,
 ) -> BootstrapReport {
-    kasirmu_hal::apply_config(registry, &config_from_profile(profile)).await
+    let report = kasirmu_hal::apply_config(registry, &config_from_profile(profile)).await;
+    for id in [MAIN_PRINTER_ID, KITCHEN_PRINTER_ID] {
+        if !report
+            .registered
+            .iter()
+            .any(|key| key == &format!("printer:{id}"))
+        {
+            registry.unregister_printer(id).await;
+        }
+    }
+    report
 }
 
 /// The registry id the EDC commands resolve when no terminal is named.

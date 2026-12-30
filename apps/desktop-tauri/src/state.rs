@@ -389,6 +389,51 @@ pub struct AppState {
     pub(crate) test_scratch: Option<TestScratch>,
 }
 
+/// The three settings AppState::new reads out of the freshly opened
+/// database before it hands the connection to the rest of the app.
+///
+/// Split out as a value-taking seam: reading them needs nothing but the
+/// connection, while AppState::new itself needs a live AppHandle and
+/// therefore cannot be driven from a test. Each field carries the same
+/// fallback the inline code used, so this is a move rather than a
+/// redesign.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuntimeSettings {
+    /// Redis URL for the cache layer; localhost when unreadable.
+    pub redis_url: String,
+    /// Cache entry TTL in seconds; 300 when unreadable.
+    pub cache_ttl: u64,
+    /// Session lifetime in seconds (see parse_session_ttl_seconds).
+    pub session_ttl_seconds: i64,
+}
+
+/// Read RuntimeSettings from an open database.
+///
+/// Every read falls back rather than failing the boot: a cache layer
+/// pointing at localhost is a degraded install, not a broken one, and
+/// the session TTL has its own clamp.
+pub(crate) fn resolve_runtime_settings(conn: &rusqlite::Connection) -> RuntimeSettings {
+    let redis_url = kasirmu_core::Settings::get_redis_url(conn).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "failed to read redis_url setting, falling back to localhost");
+        "redis://127.0.0.1/".into()
+    });
+    let cache_ttl = kasirmu_core::Settings::get_redis_cache_ttl(conn).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "failed to read cache_ttl setting, falling back to 300s");
+        300u64
+    });
+    let session_ttl_seconds = parse_session_ttl_seconds(
+        kasirmu_core::Settings::get(conn, "session.ttl_seconds")
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
+    RuntimeSettings {
+        redis_url,
+        cache_ttl,
+        session_ttl_seconds,
+    }
+}
+
 impl AppState {
     /// True when the running local API server serves `store_id`.
     /// Keyed on the serving store recorded on the handle, never the
@@ -428,125 +473,14 @@ impl AppState {
     pub fn new(app: &AppHandle) -> Result<Self, AppError> {
         let db_path = resolve_db_path(app)?;
         let db_dir = store_db_dir(&db_path)?;
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AppError::Internal(format!("creating db dir {parent:?}: {e}")))?;
-        }
+        let conn = open_prepared_db(&db_path)?;
 
-        // ── Open, with stale-`-shm` recovery ─────────────────────────────
-        // `scripts/dev/start-desktop.bat` stops a previous dev instance with
-        // `taskkill /F /T`, and `cargo tauri dev` restarts the binary after
-        // every Rust edit. Windows releases a memory-mapped `-shm` sidecar
-        // LAZILY, measurably later than the owning process exits, so the
-        // successor finds the file still mapped and the first statement that
-        // touches the database fails with SQLITE_CANTOPEN — "unable to open
-        // database file" (observed 2026-09-28, setup hook panicked).
-        //
-        // Every step that can raise that code lives inside
-        // `open_store_connection`, which re-deletes the stale `-shm` and
-        // retries. Coverage of the *whole* open sequence, not only the
-        // journal-mode transition, is the point: on a database whose header
-        // already says WAL the transition is skipped, so a retry wrapped
-        // around the transition alone would never run — and the plain
-        // `Connection::open` above is lazy, meaning the failure surfaces on
-        // whichever pragma happens to touch the file first.
-        // The `-wal` file is left intact so WAL recovery can commit its
-        // frames on the next open.
-        let mut conn = open_store_connection(&db_path)?;
-
-        // The writability gate (`BEGIN IMMEDIATE; ROLLBACK;`) runs inside
-        // `open_store_connection`, not here. See that function for why it has
-        // to be part of the retried sequence rather than a probe out here.
-
-        migrations::run(&mut conn)
-            .map_err(|e| AppError::Internal(format!("running migrations: {e}")))?;
-
-        // ── Bootstrap-subscription reconcile (ADR #56 §2.6 option C) ──
-        // §2.6 removed the schema's BOOTSTRAP_FREE seed and assigned that row to
-        // `provision_device`'s transaction, which never wrote it. A `local`
-        // terminal therefore reaches the capabilities read with no entitlement
-        // row, that read fails closed, and the shell renders an unlicensed
-        // install. Restore the row once, here, for installs provisioned before
-        // that write existed.
-        //
-        // Non-fatal on purpose: a failed repair leaves the install exactly as it
-        // was, and refusing to boot over a repair step is the worse failure.
-        match migrations::ensure_bootstrap_subscription(&conn) {
-            Ok(true) => tracing::info!(
-                "restored the missing bootstrap Free subscription row for this local terminal"
-            ),
-            Ok(false) => {}
-            Err(e) => tracing::warn!(
-                error = %e,
-                "bootstrap-subscription reconcile failed; a local terminal with no \
-                 subscription row stays locked"
-            ),
-        }
-
-        // If a terminal has a tenant_subscription row under a server-assigned ID but
-        // is missing the 'default' key expected by client quota readers, copy it.
-        // Non-fatal like the bootstrap reconcile above, but no longer silent:
-        // a failed copy leaves quota readers locked, so it must be visible.
-        match reconcile_default_tenant_subscription(&conn) {
-            Ok(true) => {
-                tracing::info!("reconciled 'default' tenant_subscription from existing tenant row")
-            }
-            Ok(false) => {}
-            Err(e) => tracing::warn!(
-                error = %e,
-                "tenant_subscription reconcile failed; quota readers may stay locked"
-            ),
-        }
-
-        // ── Tenant-integrity gate (fail loud) ────────────────────────
-        // Desktop store DBs are scoped by construction to the `default`
-        // tenant. A foreign-tenant row here means a sync/restore mishap
-        // planted another store's data into this file; refuse to boot so
-        // the operator reconciles it instead of silently mixing tenants.
-        // Two indexed COUNTs (`idx_products_tenant` / `idx_users_tenant`)
-        // — cheap enough to run at every startup.
-        kasirmu_core::db::Store::new(&conn)
-            .check_tenant_integrity()
-            .map_err(|e| AppError::Internal(format!("tenant integrity check: {e}")))?;
-
-        // Seed the primary store profile if none exists.
-        seed_primary_store(&mut conn)
-            .map_err(|e| AppError::Internal(format!("seeding primary store: {e}")))?;
-
-        // ── Popularity full pass (ADR #37) ────────────────────────────
-        // Materialize popularity scores right after migrations so the retail
-        // grid's default popularity sort is meaningful from the first launch:
-        // sales are read from sale_lines, edit events were seeded by
-        // migration 134, and search events accumulate from launch. The pass
-        // is local-only analytics — a failure must not block startup.
-        if let Err(e) = kasirmu_core::db::Store::new(&conn).recompute_all_popularity() {
-            tracing::warn!(
-                error = %e,
-                "popularity full pass failed; retail popularity sort falls back"
-            );
-        }
-
-        // ── Cache layer initialisation (read settings BEFORE moving conn) ──
-        let redis_url = kasirmu_core::Settings::get_redis_url(&conn).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "failed to read redis_url setting, falling back to localhost");
-            "redis://127.0.0.1/".into()
-        });
-        let cache_ttl = kasirmu_core::Settings::get_redis_cache_ttl(&conn).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "failed to read cache_ttl setting, falling back to 300s");
-            300u64
-        });
-        let cache = platform_startup::init_cache(&redis_url, cache_ttl);
-
-        // ── Session TTL ──────────────────────────────────────────────
-        // Read from settings; missing/unparseable/negative = 24h
-        // (fail closed), only an explicit 0 disables expiry.
-        // MUST be read before `conn` is moved into `Arc::new(Mutex::new(conn))`.
-        let session_ttl_seconds = parse_session_ttl_seconds(
-            kasirmu_core::Settings::get(&conn, "session.ttl_seconds")
-                .ok()
-                .flatten()
-                .as_deref(),
-        );
+        // ── Cache layer and session TTL (read BEFORE moving conn) ──
+        // One seam for all three settings; resolve_runtime_settings
+        // documents the fallback each field carries.
+        let runtime = resolve_runtime_settings(&conn);
+        let cache = platform_startup::init_cache(&runtime.redis_url, runtime.cache_ttl);
+        let session_ttl_seconds = runtime.session_ttl_seconds;
 
         // ── OZ_TERMINAL_ID for multi-terminal support ───────────────
         // On subsequent launches where MultiTerminal is already enabled,
@@ -668,6 +602,125 @@ impl AppState {
             test_scratch: None,
         })
     }
+}
+
+/// Open the boot database and bring it to the state the shell expects.
+///
+/// Everything here used to sit inline in AppState::new, behind a
+/// tauri::AppHandle that a unit test cannot build -- measured
+/// 2026-12-30 at roughly a hundred instrumented lines, all of them
+/// unreachable from the mock runtime. The sequence is unchanged: create
+/// the parent directory, open with the stale-shm recovery, run the
+/// migrations, reconcile the two boot-time subscription rows, refuse a
+/// foreign-tenant file, seed the primary store, and run the popularity
+/// full pass. Only the handle-dependent work (resolve_db_path, the
+/// media/log/picker resolution) remains in the caller.
+///
+/// db_path is the file the shell will use; callers pass
+/// resolve_db_path(app). A second call on the same file is a no-op:
+/// every step is idempotent, which is what lets a test call it twice.
+pub(crate) fn open_prepared_db(
+    db_path: &std::path::Path,
+) -> Result<rusqlite::Connection, AppError> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::Internal(format!("creating db dir {parent:?}: {e}")))?;
+    }
+
+    // ── Open, with stale-`-shm` recovery ─────────────────────────────
+    // `scripts/dev/start-desktop.bat` stops a previous dev instance with
+    // `taskkill /F /T`, and `cargo tauri dev` restarts the binary after
+    // every Rust edit. Windows releases a memory-mapped `-shm` sidecar
+    // LAZILY, measurably later than the owning process exits, so the
+    // successor finds the file still mapped and the first statement that
+    // touches the database fails with SQLITE_CANTOPEN — "unable to open
+    // database file" (observed 2026-09-28, setup hook panicked).
+    //
+    // Every step that can raise that code lives inside
+    // `open_store_connection`, which re-deletes the stale `-shm` and
+    // retries. Coverage of the *whole* open sequence, not only the
+    // journal-mode transition, is the point: on a database whose header
+    // already says WAL the transition is skipped, so a retry wrapped
+    // around the transition alone would never run — and the plain
+    // `Connection::open` above is lazy, meaning the failure surfaces on
+    // whichever pragma happens to touch the file first.
+    // The `-wal` file is left intact so WAL recovery can commit its
+    // frames on the next open.
+    let mut conn = open_store_connection(db_path)?;
+
+    // The writability gate (`BEGIN IMMEDIATE; ROLLBACK;`) runs inside
+    // `open_store_connection`, not here. See that function for why it has
+    // to be part of the retried sequence rather than a probe out here.
+
+    migrations::run(&mut conn)
+        .map_err(|e| AppError::Internal(format!("running migrations: {e}")))?;
+
+    // ── Bootstrap-subscription reconcile (ADR #56 §2.6 option C) ──
+    // §2.6 removed the schema's BOOTSTRAP_FREE seed and assigned that row to
+    // `provision_device`'s transaction, which never wrote it. A `local`
+    // terminal therefore reaches the capabilities read with no entitlement
+    // row, that read fails closed, and the shell renders an unlicensed
+    // install. Restore the row once, here, for installs provisioned before
+    // that write existed.
+    //
+    // Non-fatal on purpose: a failed repair leaves the install exactly as it
+    // was, and refusing to boot over a repair step is the worse failure.
+    match migrations::ensure_bootstrap_subscription(&conn) {
+        Ok(true) => tracing::info!(
+            "restored the missing bootstrap Free subscription row for this local terminal"
+        ),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            "bootstrap-subscription reconcile failed; a local terminal with no \
+             subscription row stays locked"
+        ),
+    }
+
+    // If a terminal has a tenant_subscription row under a server-assigned ID but
+    // is missing the 'default' key expected by client quota readers, copy it.
+    // Non-fatal like the bootstrap reconcile above, but no longer silent:
+    // a failed copy leaves quota readers locked, so it must be visible.
+    match reconcile_default_tenant_subscription(&conn) {
+        Ok(true) => {
+            tracing::info!("reconciled 'default' tenant_subscription from existing tenant row")
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            "tenant_subscription reconcile failed; quota readers may stay locked"
+        ),
+    }
+
+    // ── Tenant-integrity gate (fail loud) ────────────────────────
+    // Desktop store DBs are scoped by construction to the `default`
+    // tenant. A foreign-tenant row here means a sync/restore mishap
+    // planted another store's data into this file; refuse to boot so
+    // the operator reconciles it instead of silently mixing tenants.
+    // Two indexed COUNTs (`idx_products_tenant` / `idx_users_tenant`)
+    // — cheap enough to run at every startup.
+    kasirmu_core::db::Store::new(&conn)
+        .check_tenant_integrity()
+        .map_err(|e| AppError::Internal(format!("tenant integrity check: {e}")))?;
+
+    // Seed the primary store profile if none exists.
+    seed_primary_store(&mut conn)
+        .map_err(|e| AppError::Internal(format!("seeding primary store: {e}")))?;
+
+    // ── Popularity full pass (ADR #37) ────────────────────────────
+    // Materialize popularity scores right after migrations so the retail
+    // grid's default popularity sort is meaningful from the first launch:
+    // sales are read from sale_lines, edit events were seeded by
+    // migration 134, and search events accumulate from launch. The pass
+    // is local-only analytics — a failure must not block startup.
+    if let Err(e) = kasirmu_core::db::Store::new(&conn).recompute_all_popularity() {
+        tracing::warn!(
+            error = %e,
+            "popularity full pass failed; retail popularity sort falls back"
+        );
+    }
+
+    Ok(conn)
 }
 
 /// Copy the newest `tenant_subscription` row to the `'default'` key

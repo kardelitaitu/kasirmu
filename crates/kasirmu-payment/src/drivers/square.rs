@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
-use crate::processor::require_positive_amount;
+use crate::processor::require_bounded_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Default base URL for the Square API.
@@ -215,8 +215,18 @@ impl SquarePaymentProcessor {
             .map_err(|_| PaymentError::Network(format!("unknown gateway currency code: {code}")))
     }
 
-    /// Convert Square amount + currency code to [`Money`].
+    /// Convert Square amount + currency code to [`Money`], refusing
+    /// amounts outside `1..=MAX_MINOR_UNITS`: capture/void/receipt
+    /// carry no expected amount to cross-check, so the echoed figure
+    /// is the booked one — a COMPLETED body echoing `i64::MAX` (or a
+    /// negative amount) must not book as captured money.
     fn to_money(minor_units: i64, currency: &str) -> Result<Money, PaymentError> {
+        if minor_units <= 0 || minor_units > foundation::money::MAX_MINOR_UNITS {
+            return Err(PaymentError::InvalidResponse(format!(
+                "gateway amount {minor_units} is outside 1..={} minor units",
+                foundation::money::MAX_MINOR_UNITS
+            )));
+        }
         Ok(Money {
             minor_units,
             currency: Self::to_currency(currency)?,
@@ -496,7 +506,7 @@ impl SquarePaymentProcessor {
 #[async_trait]
 impl PaymentProcessor for SquarePaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
-        require_positive_amount(&request.amount, "charge")?;
+        require_bounded_amount(&request.amount, "charge")?;
         let currency_str = String::from_utf8_lossy(&request.amount.currency.0).into_owned();
         let body = CreatePaymentRequest {
             idempotency_key: Self::idempotency_key_for(request),
@@ -559,7 +569,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
         if let Some(ref a) = amount {
-            require_positive_amount(a, "refund")?;
+            require_bounded_amount(a, "refund")?;
         }
         // PAY-3: Square's Refund API requires an amount_money, so a full
         // refund (None) must resolve the original charge amount from the
@@ -598,7 +608,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
             }
             None => original,
         };
-        require_positive_amount(&charged_amount, "refund")?;
+        require_bounded_amount(&charged_amount, "refund")?;
         let currency_str = String::from_utf8_lossy(&charged_amount.currency.0).into_owned();
         // PAY-2: honor the caller-supplied idempotency key so a retried
         // refund resolves to the same Square refund instead of refunding

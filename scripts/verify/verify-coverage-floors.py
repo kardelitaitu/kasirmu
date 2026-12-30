@@ -185,6 +185,13 @@ CRATE_PREFIXES = {
     # kasirmu-bridge; floored at the modules/support tier on creation, ratcheted
     # to measured-2 at the next canonical pair.
     "modules-topology": "modules/topology/",
+    # Kitchen floor added 2026-12-30 at promotion from kasirmu-bridge
+    # (see _measured_kitchen_2026_12_30 in scripts/coverage-floors.json:
+    # 312/373 = 83.65% per-crate, floor 81.6; the canonical workspace
+    # report grades it 373/373 through the bridge KDS suites). The floor
+    # landed without this prefix, so the aggregator refused it as
+    # never measured; the mapping is the missing half of that slice.
+    "modules-kitchen": "modules/kitchen/",
     # License floor added 2026-12-26 (see _ratchet_license_2026_12_26 in
     # scripts/coverage-floors.json); previously unfloored.
     "kasirmu-license": "crates/kasirmu-license/",

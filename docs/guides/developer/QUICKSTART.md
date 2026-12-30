@@ -188,7 +188,7 @@ pre-commit step does — the workspace-wide check is red at HEAD most days from 
 hunks (`:152`), so enforcing it would fail every Rust-touching push for drift it did not
 introduce.
 
-CI splits the Rust gates into separate jobs (fmt/check/clippy below, plus migration, cargo-nextest + gate, coverage-floors, fuzz-typecheck, rust-doc), and which one went red is the whole
+CI splits the Rust gates into separate jobs (fmt/check/clippy below, plus migration, cargo-nextest + gate, coverage-floors shards + gate, fuzz-typecheck, rust-doc), and which one went red is the whole
 diagnosis:
 
 | Job (`dev-ci.yml`) | Display name | What it runs |
@@ -224,6 +224,9 @@ step is inserted above them.
 
 ```bash
 bash scripts/check.sh   # several minutes on a clean tree; faster on a focused subset or after `cargo build`
+```
+
+For a faster area-scoped pass, `bash scripts/dev/ci-fast.sh [base-ref]` mirrors the fast PR tier for changed areas only (default base `origin/main`, plus working-tree paths): Rust → fmt check, clippy `-D warnings`, nextest; `ui/` → typecheck, lint, `test:coverage`; `website/` → check + build; `apps/license-server/` → go vet + short tests. It exports `CARGO_INCREMENTAL=0` and is a pre-flight only — CI remains the verdict.
 
 > ✅ **On macOS run it exactly as written** — `bash scripts/check.sh`. There is no WSL on
 > this machine and no wrapper to route around.

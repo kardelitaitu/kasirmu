@@ -199,8 +199,13 @@ mandates against it):
   configurable budget, default **256 MB** — audit fix: 64 MB is smaller than
   the primaries alone of a 5k-product catalog (~100 MB), which would thrash
   the store with re-downloads; 256 MB ≈ ~12k images ≈ a 5k catalog with
-  primaries + ~40% of alternatives). Eviction is **slot-aware**: alternatives
-  evict before primaries, so POS tiles never thrash. Offline-first holds: missing image degrades to the
+  primaries + ~40% of alternatives). Eviction is plain LRU, not slot-aware
+  (downloads are primary-first; eviction does not know slots). Seed-time
+  eviction on the first cycle never deletes a catalog-referenced hash — it
+  evicts unreferenced files first and may leave the cache temporarily over
+  budget rather than delete a referenced image the tablet already holds;
+  the cycle-end eviction, after the present scan refreshed referenced
+  recency, enforces the budget without that protection. Offline-first holds: missing image degrades to the
   existing colored-initial tile. POS tiles only ever need slot 1; the
   manager downloads primary images first, alternatives opportunistically.
 

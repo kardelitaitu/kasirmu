@@ -117,7 +117,9 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 let sku = product_delete_sku(&payload)?;
-                if let Err(error) = store.delete_product(sku)
+                // ADR-89 section 9: suppressed — the originator
+                // terminal announces `product.deleted`, not this one.
+                if let Err(error) = store.delete_product_suppressed(sku)
                     && !matches!(error, CoreError::NotFound { .. })
                 {
                     return Err(error);
@@ -219,7 +221,9 @@ impl SyncQueue {
                             }
                         })?;
                     let product_type = optional_payload_str(&payload, "product_type")?;
-                    store.create_product(
+                    // ADR-89 section 9: suppressed — opening stock
+                    // was announced by the originator terminal.
+                    store.create_product_suppressed(
                         sku,
                         name,
                         price,

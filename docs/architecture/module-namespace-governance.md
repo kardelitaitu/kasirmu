@@ -166,10 +166,12 @@ Do not hand-edit either generated copy; change `modules/ownership.json` and re-r
 table below is prose *about* that file and must be updated with it.
 
 The table names here are the schema's own (`crates/kasirmu-core/migrations/20260813_init.sql`), not
-guesses. The four
-stub verticals (kitchen, promotions, purchasing, and the giftcard/terminal sub-tables) own their
+guesses. The three remaining
+stub verticals (promotions, purchasing, and the giftcard/terminal sub-tables) own their
 schema tables even though no production module code queries them yet — a stub that grows SQL later
-must not look like a foreign read.
+must not look like a foreign read. `kitchen` was promoted on 2026-12-30 (KDS service layer
+from `kasirmu-bridge`) but still issues no raw SQL: it reaches the `kds_*` tables through
+`kasirmu-core`'s `Store`, so its ownership row above is unchanged.
 
 The sanctioned facade `kasirmu_core::db::reports` is **not** a table owner; it is the permitted
 read path across all of them (ADR-62 D5).

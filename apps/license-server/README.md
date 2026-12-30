@@ -76,6 +76,15 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   boots with system collections only; the business collections
   (`license_keys`, `tenants`, `subscriptions`, `tenant_machines`) come from the
   embedded `pb_schema.json` so activation never fails with "collections not found".
+- **Webhook writers take the tenant and key locks.** Paddle/Midtrans webhook
+  handlers save whole `license_keys`/`subscriptions` records, so their write
+  phases serialize on the per-tenant lock, then the per-key lock (tenant → key,
+  the order activate/renew use), re-fetching each row under its lock before
+  mutating it. Concurrent provisions for one tenant mint one key and one
+  subscription, and a webhook save cannot overwrite a concurrent activation,
+  add-on grant, or admin pause. The receipt email is sent after the lock is
+  released, but still whenever a key was minted, even if the subscription save
+  then fails.
 - **Field names on the wire are frozen.** A rename is a client break, not a
   cleanup.
 - **No secrets in the repository.** Keys come from the environment.

@@ -1,6 +1,8 @@
-//! The browser-opener URL gate, kept out of `commands::browser` so
-//! the decision is testable without Tauri and the command tree stays
-//! wrappers.
+//! The shell's browser-opener URL gate, kept out of the command
+//! tree so the decision is testable without Tauri and the commands
+//! stay wrappers. The pairing QR gate is not here: both shells
+//! delegate to `kasirmu_bridge::browser::pairing_qr_url_ok`,
+//! re-exported below so the pairing command's call site is stable.
 //!
 //! Duplication debt: the honest home is a shared
 //! `kasirmu_bridge::browser` helper, but the bridge was dirty in
@@ -77,6 +79,10 @@ fn host_is_public(host: &str) -> bool {
         Err(_) => true,
     }
 }
+
+/// The single pairing-QR gate, owned by the bridge; this shell
+/// only re-exports it for its pairing command.
+pub(crate) use kasirmu_bridge::browser::pairing_qr_url_ok;
 
 #[cfg(test)]
 #[path = "browser_url_tests.rs"]

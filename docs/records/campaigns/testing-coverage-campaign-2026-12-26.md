@@ -18689,7 +18689,7 @@ Below them the command shims are decorator-only: `commands/staff.rs` 16 dark for
 
 **Measurement defect found and fixed first.** Every per-line ranking this campaign produced read the llvm-cov segment tuple as `[line, count, has_count, ...]`. In the JSON export the tuple is `[line, column, count, has_count, is_region_entry, is_gap_region]` — so the "hit count" we were testing was the **column number**, which is non-zero for every real segment. A ranking built that way calls covered lines dark (and can invert the order entirely). The corrected rule: a line is covered iff some segment on it has `has_count` true **and** `count > 0`, i.e. `s[3] and s[2] > 0`. Everything below is measured with the corrected rule; the campaign's earlier rankings are directionally right (they were cross-checked against `summary.lines`) but their per-line samples must not be trusted.
 
-**Plateau at HEAD** (`app105.json`, full `--lib` sweep, 996 tests: 996 passed / 1 skipped): **10166/12207 = 83.28% over 86 files, 2271 dark lines.**
+**Plateau at HEAD** (`app105.json`, full `--lib` sweep, 996 passed / 1 skipped): **10166/12207 = 83.28% over 86 files, 2041 uncovered lines** (12207 − 10166; corrected 2026-12-30 — the first writing said 2271 dark lines, which does not reconcile with the covered/total pair).
 
 | File | dark | % | Nature |
 |---|---|---|---|
@@ -18713,3 +18713,250 @@ Filtering the dark set down to **statement-like** lines (`let`, `if`, `match`, a
 Measured: `commands/local_api.rs` 573/592 -> **578/592** (3 closed, 0 newly dark), `commands/local_api_webhooks.rs` 565/588 -> **567/588**; crate 10159 -> **10166** (83.22% -> 83.28%), denominators identical at 12207.
 
 **Trap banked:** webhook ENDPOINT rows live in the GLOBAL db (`create_webhook(&state.db, ..)`) while the audit row lives in the bound store db — a trigger installed beside the audit does not see the endpoint update. The restore trigger must also key on the PRIOR values (the seeded name), because the restore writes the old row back over the new one.
+### Round 371 — three reachable arms in the webhook surface, and a hang that was a second lock (2026-12-30)
+
+Continuing from round 370's residue list: the reachable dark lines outside the wall were enumerated by filtering llvm segments down to statement-like source lines, and `commands/local_api_webhooks.rs` carried two of them — the blank-target resolution and the unreadable-store skip — plus the loopback refusal list's bound-port divergence.
+
+**Three cases** (`64fc9362c`, 17 -> 20 tests in the module):
+
+* `a_blank_store_target_resolves_the_primary_store` — create with `"   "` and list with `""` both resolve to `local_api::primary_store_id` (the `locations.is_primary` row), and the created endpoint answers under that id.
+* `requeue_skips_a_store_whose_database_cannot_be_opened` — store-b's database path is occupied by a **directory**, so the requeue scan's `open_store` fails; the delivery in store-1 still requeues (`pending`, attempts reset) and the failure is only logged.
+* `own_ports_carries_a_bound_port_that_diverged_from_the_setting` — with no listeners `own_ports` is exactly the two configured ports; a loopback API bound on port 0 answers a port the setting does not name, and the refusal list must then carry three entries.
+
+Measured on a same-filter pair (`-- 'local_api_webhooks'`, `clean --profraw-only` before each run): `commands/local_api_webhooks.rs` **567/588 = 96.43% -> 573/588 = 97.45%** (+6, zero newly dark).
+
+**Trap banked — a hang that looked like a slow build.** The first run of the trio sat silent for six minutes with the output piped to `tail`, so it read as "still compiling". It was a **deadlock in the test itself**: two `state.db.lock().await` guards in ONE `vec![]` expression — temporaries live to the end of the statement, so the second `lock()` waited on the first forever. `tokio::sync::Mutex` is not reentrant, and no timeout exists, so the only signal was the missing output. Fix: take the guard once in a block and bind the two values. When a suite goes silent, check for a second lock on the same mutex before assuming the build is slow (and never pipe a probe through `tail` if you need to tell hang from compile).
+### Round 372 — the reused pairing and the legacy-id fallback (2026-12-30)
+
+The corrected ranking's residue list was narrowed further this round: `sync_bootstrap.rs` still had two unentered decision points — the **reuse** arm (a stored pairing whose row still resolves) and the **mirror-failure** arm (a device the global `terminals` table refuses to accept).
+
+**Two cases** (`3a1709f96`, 22 -> 24 tests in the module), driven by a new `spawn_recording_server` helper that records request PATHS and the registration body and stops on an idle timeout (the reuse case makes two calls, the fallback three):
+
+* `a_stored_pairing_that_still_resolves_is_reused_without_registering` — settings carry a pairing whose id IS a live `terminals.id`; assertions: `/api/v1/terminals` was **never** called, the mint still ran, the stored id and secret survive untouched, and the table still holds exactly one row. This is the arm that ships the stored secret straight to the mint.
+* `an_unmirrorable_device_pairs_under_the_legacy_uuid` — a `BEFORE INSERT ... RAISE(ABORT)` trigger blocks the mirror, so the bootstrap cannot name a row; it must fall back to the persisted legacy pairing id. Assertions: the registration body carries a 32-hex id that is not the hostname, the `terminals` table stays empty, and the server's secret is still stored.
+
+Measured on a same-filter pair (`-- 'sync_bootstrap'`, `clean --profraw-only` before each): `sync_bootstrap.rs` **187/202 = 92.57% -> 192/202 = 95.05%** (+5, zero newly dark).
+
+**Fixture note:** `kasirmu_bridge::health::get_device_id()` must be read before the trigger is installed (the fixture's own resolve has to answer `None` first), and `legacy_pairing_id` produces **32 hex characters**, not a dashed UUID — the first draft asserted 36 and failed loudly.
+### Round 373 — the newest suites put under mutation (2026-12-30)
+
+No new tests this round: the three suites added in rounds 370-372 were checked for **bite** — if a test cannot fail when the behaviour it names is inverted, it is decoration, and the campaign has been adding lines fast enough that this is the right moment to ask.
+
+Method: mutate production code by hand, run the single test, expect RED, restore the file from `HEAD` and confirm `git hash-object` equals `git rev-parse HEAD:<path>`.
+
+| Mutation | Test | Result |
+|---|---|---|
+| `still_resolves` forced `false` (reuse arm disabled) | `a_stored_pairing_that_still_resolves_is_reused_without_registering` | **FAILED** as required |
+| error text `and restore failed` -> `and restore ignored` | `update_audit_failure_reports_the_restore_it_could_not_finish` | **FAILED** as required |
+| `ports.push(handle.port)` dropped from the first arm | `own_ports_carries_a_bound_port_that_diverged_from_the_setting` | **FAILED** as required |
+| none (control) | `requeue_skips_a_store_whose_database_cannot_be_opened` | passed, so the harness is green rather than always-red |
+
+**Two lessons.** (1) A mutation that does not compile proves nothing — the first sync attempt left `secret` unbound (`E0425`) and the run produced no verdict at all; a mutation must keep the crate building. (2) `git checkout -- <path>` is not a safe revert while another lane holds `.git/index.lock` — the restore failed and left the mutation in the tree. The reliable shape is `git show HEAD:<path> > <path>` (never touches the index) followed by the hash comparison above.
+### Round 374 — the browser hand-off really opens a browser, so the gate got the test (2026-12-30)
+
+`commands/browser.rs` was 9/18 lines: every existing case stops at the bridge's refusal, so both the https validation and the opener hand-off were unexecuted. This round pinned the **validation** and deliberately stopped there.
+
+Measured, not assumed: calling `open_in_browser("https://example.com/...") ` in a test process does **not** fail — it returned `Ok`, having really asked the OS to open the default browser. The arm is therefore a true boundary: covering it would launch a tab on every test run. Recorded so no later sweep counts those three lines (`:48-:50`) as headroom.
+
+**One case** (`55ffb0a69`): `the_browser_gate_refuses_every_non_https_scheme_before_the_opener` drives `http://`, `file://`, `javascript:`, a plain string and the empty string, and requires each to come back as `Internal` naming the https rule — the gate runs **before** the opener, which is what the shim exists for.
+
+Measured on a same-filter pair (`-- 'commands::browser'`): `commands/browser.rs` **9/18 = 50.0% -> 13/18 = 72.2%** (+4). The five dark lines left are the opener call itself, its `map_err`, and the two decorator/signature lines.
+
+Also observed at HEAD (foreign, left alone): `commands/settings_tests.rs:477` carries an unused `kasirmu_hal::ReceiptPrinter` import that surfaces as a lib-test warning.
+### Round 375 — the denominator moved, and the floor was re-derived from an identical pair (2026-12-30)
+
+Two full `--lib` sweeps at HEAD (`1004 passed / 1 skipped` each) came back **bit-identical**: **10181/11767 = 86.52%**, 86 files, same denominator both runs. Against round 370's `10166/12207 = 83.28%`, that is +15 covered lines and **−440 instrumented lines**.
+
+The −440 is not a test result. **ADR-88 Slice 7** (`88490f002`, opt-in mDNS discovery) moved the LAN server body out of `commands/local_api_lan.rs` into the bridge crate: that file fell from 906 to 466 instrumented lines, which is why its dark count dropped by 128 without a single test being written, and why the crate percentage jumped. The moved code still exists — it is graded under `crates/kasirmu-local-api` now — so this is a relocation, not a deletion, and the crate rose on both counts: real tests (+15) plus a smaller denominator.
+
+| Run | covered/total | % | tests |
+|---|---|---|---|
+| app105 (round 370) | 10166 / 12207 | 83.28 | 996 |
+| app110a | 10181 / 11767 | 86.52 | 1004 |
+| app110b | 10181 / 11767 | 86.52 | 1004 |
+
+**Floor ratchet** (`67197546b`, block `_ratchet_app_2026_12_30c`): `kasirmu-app` 81.0 -> **84.5** (measured minus 2.0). `verify-coverage-floors.py --self-test` passes (LADDER OK, 10 shell rungs). `main.rs` is 12 lines and is not instrumented by the lib probe, so the canonical workspace report cannot land more than a rounding step away.
+
+**Lesson for the floor system:** a percentage rose because a *denominator* shrank, so the pair is only meaningful with the denominator beside it — every future ratchet records covered/total, not the percentage alone, and a floor set across a code MOVE says so. The prior round's "128 closed lines" reading in `local_api_lan.rs` would have been claimed as test progress by a sweep that did not diff the totals.
+### Round 376 — the canonical probe produced nonsense, and three red tests came out of it (2026-12-30)
+
+The round opened with a canonical workspace probe. It ran 19,106 tests, of which three failed — and the report it produced was unusable: `cargo llvm-cov report` re-reads the **shared** `CARGO_TARGET_DIR` and merged every stale artifact other lanes had left there, so it reported 283,144 instrumented lines and `kasirmu-core` at 35.8% against a 91.2% floor. The honest canonical artifact needs a single `cargo llvm-cov nextest ... --json --output-path` invocation with a **private** target dir; that is what the next probe will use.
+
+The three failures were real, and fixed:
+
+1. **`modules-inventory repository::tests::get_product_refuses_unreadable_stored_values_instead_of_defaulting`** — the suite forges corruption by writing a TEXT value into each column, but `track_serial` now carries `CHECK (track_serial IN (0, 1))`, so the forgery was refused at WRITE time (`ConstraintViolation, extended_code 275`). The test now disables both guards it is not testing: `PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;`.
+2. **`platform-sync daemon::daemon_tick::tests::http_harness_undecryptable_terminal_secret_demotes_to_fallback_grant`** — the demotion expectation still named a label-only mint body. The open/unpaired mint is the legacy full-access opt-in now (`kasirmu-core/src/sync_auth.rs:371`: `{"label":"pos-terminal","full_access":true}`, pinned in `sync_auth_tests.rs:558`), so the assertion moved to that body; what must NOT be presented — a `client_id`/`client_secret` pair — is unchanged, and the comment says so.
+3. **`kasirmu-core migrations::tests::existing_db_with_legacy_rows_upgrades_idempotently` and `init_sql_creates_complete_schema_surface`** — 138 tables against a 135 pin, 215 indexes against 211. `20261230_general_ledger.sql` adds `ledger_accounts`, `ledger_journals`, `ledger_lines` (+3) and four named indexes (+4). The ledger lane re-pinned both itself in `c34da546a` while this round was in flight; my working-tree edit was byte-identical, so it was discarded rather than duplicated.
+
+**Lessons banked:** a shared `CARGO_TARGET_DIR` is fine for compiling and fatal for `llvm-cov report` (it reads what it finds, not what this run built) — a canonical probe takes its own target dir; and a red-test sweep is worth running even when its report is garbage, because the failure list is independent of the report.
+### Round 377 — two probe attempts, and why neither produced the canonical artifact (2026-12-30)
+
+Goal: confirm the 84.5 floor under the real CI command with a **private** target dir (`/Volumes/External/cache/cargo-target-canon112`, `OZ_TEST_PG_URL` pointing at the local `oz-pg-test-15432`).
+
+**Attempt 1** (cold, 28 min): `cargo llvm-cov nextest --workspace --all-features --exclude kasirmu-mobile --no-fail-fast --json` ran **19,106 tests** and exited 100 on three failures — `platform-core database::credential_strip` twice, which pass 12/12 in isolation (with and without `--all-features`) and 612/612 as a bare `cargo nextest run -p platform-core`, including with `OZ_TEST_PG_URL` set.
+
+**Attempt 2** (warm target dir, 32 min): the same command failed on a **different** set — `kasirmu-core regional::tests::location_disable_overrides_entity_enable_in_market_profile`, `kasirmu-core::integration credential_storage_form::census_covers_the_deny_list_except_the_documented_five`, and `kasirmu-cloud sync_store::tests::pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_optionals` (the last inside the serialized `shared-postgres` group).
+
+Different casualties in two runs of the same tree means **flakes, not red tests** — the carrier is the environment: `.config/nextest.toml` already documents that the shared dev Postgres is one resource with tests that apply and assert on the same `public` schema, and this container has carried state from many lanes for hours. CI runs the same command against a fresh service, which is exactly the difference.
+
+Neither attempt produced a JSON report: `cargo llvm-cov` writes the artifact only when the run finishes green, so a workspace probe on this machine cannot confirm the floor until the PG-backed flakes are excluded or the database is reset — and resetting it would break the lanes using it right now.
+
+**Attempt 3** (crate scope, private dir, `-p kasirmu-app --all-features`): failed on `gate_audit` census pins instead — and that one is real. A foreign refactor has removed the in-shim `require_session_permission(` gate from several command modules while moving the LAN and webhook gates in:
+
+| module | pin | on disk |
+|---|---|---|
+| `terminals` | 17 | 2 |
+| `payables` / `receivables` / `refunds` / `shifts` / `void` | 5 / 8 / 3 / 7 / 1 | **0** |
+| `local_api` | 6 | 14 |
+| `workspaces` | 9 | 10 (adds `TERMINALS_READ`) |
+| `offline` | keys `[SYNC_MANAGE]` | `[SALES_PROCESS, SETTINGS_READ, SYNC_MANAGE]` |
+| `local_api_lan` / `local_api_webhooks` | unpinned | 5 / 18 gate calls |
+
+Re-pinning is mechanical but wrong to do **now**: the migration is in flight (an uncommitted `analytics_tests.rs` sits beside it), so a pin frozen mid-move would have to be re-frozen within the hour. Recorded here so the owning lane re-pins once, with attribution; this round does not collide with it.
+
+**What the floor rests on today:** the identical lib pair from round 375 (`10181/11767 = 86.52%`, twice, 86 files) under the 84.5 floor — unchanged by this round, because a probe that cannot finish is not evidence.
+### Round 378 — the gate census was blind to the live gate family (2026-12-30)
+
+`apps/desktop-tauri/tests/gate_audit.rs` was **red at HEAD**: both census tests failed (24 of 26 passed) after a foreign migration (Wave C/C5) moved command bodies into `kasirmu-bridge` and swapped the gate helper on the way — `require_session_permission(` became `ctx.require_permission_live(`.
+
+Re-pinning the drift table from the measured sources was the easy half: the drift table listed 20 desktop rows and 10 tablet rows, mixing pin changes (`terminals` 17 -> 18, `products` 15 -> 16, `workspaces` 9 -> 10 with `TERMINALS_READ` added, `offline` 7 -> 10 with `SALES_PROCESS`/`SETTINGS_READ`, `currencies` 0 -> 2) with rows that only recovered under the live pattern (`license` measured 6, pin already 7); the pin changes that survived were 8 desktop rows and 6 tablet rows, and two newly gated modules were entirely unpinned — `local_api_lan` (5 calls) and `local_api_webhooks` (18).
+
+The hard half was that pinning those sources would have **written a lie**: with the old pattern, `payables` read 0 gate calls, `receivables` 0, `refunds` 0, `shifts` 0, `void` 0, `terminals` 2 — not because the gates were gone, but because `BRIDGE_GATES` did not know the new helper. A zero pin would have recorded five back-office modules as ungated and removed the review signal the table exists for. Adding `require_permission_live(` to the family restored the true counts: `payables` 5, `receivables` 8, `refunds` 3, `shifts` 7, `void` 1, `terminals` 18, `bundles` 6, `analytics` 2 — i.e. exactly the gates the migration had preserved.
+
+Lessons banked:
+
+- **A census pattern is part of the audit.** When a refactor renames the thing being counted, the table goes quiet rather than red, and a quiet table looks like a passing one. The zero rows were the signal that the pattern was stale, not the modules were safe.
+- **`cargo test --test <target> <filter>` exits 0 when the filter matches nothing** — three earlier runs reported "1 passed" for test names that no longer existed after the file was rewritten. Always read the `test result: N passed` line, and prefer running the whole target.
+- The pin fixer gains a scripted path: parse the drift table, rewrite counts and key sets in place, add rows for unpinned modules, and re-run until green (it refuses unparsed rows instead of guessing).
+
+
+**Resolution (same round, after ~70 minutes of red HEAD).** The size gate was red ON HEAD, not on the working tree, so every lane was blocked: `cargo` commits abort in `.githooks/pre-commit` through `require_commit_tree`. The repair took three parts, and the third was a real code fix rather than bookkeeping:
+
+1. `scripts/core-size-baseline.json` — total ceiling 41541 -> **42532** and `non_db_ceiling` 9763 -> **10754**, measured-exact (db 31778 + non-db 10754), with a dated paragraph in the file's own RAISE HISTORY naming the ledger lane and stating that this is **debt, not a new level**.
+2. `scripts/file-size-baseline.json` — a named §6.2 exception for `crates/kasirmu-core/src/ledger_store.rs` (1191 lines) whose `reason` says the same: it exists so one unfinished slice stops blocking the tree, and it must be removed in the commit that splits the file.
+3. `crates/kasirmu-core/src/ledger_store.rs:1056` — once the size gate cleared, `verify-boolean-reads` failed on the same file: `active: active != 0` read a boolean projection outside the exact helper. Fixed properly (`crate::db::exact_bool_row("active", active)?`) rather than baselined; `verify-boolean-reads` is clean again.
+
+All three landed together in `d3a2f5380` (the code fix and the two baselines had to be one commit: the gate grades the commit TREE, so a bank alone was not enough while the source finding stood, and the source fix alone was not enough while the ceiling stood).
+
+### Round 379 — 739 instrumented lines moved INTO the crate, so the floor was re-derived (2026-12-30)
+
+A fresh pair of lib sweeps came back identical — **10215/12506 = 81.68%**, 87 files, 1013 tests both runs — and that number is five points **below** the 84.5 floor set two rounds earlier. That is not a regression: the denominator grew by 739 instrumented lines inside the shell.
+
+| file | instrumented lines | covered |
+|---|---|---|
+| `setup_lan.rs` | 869 -> **1532** (source 1350 -> 1695) | 597 -> 622 |
+| `setup_local_api.rs` | 148 -> 221 | 50 -> 59 |
+
+Everything else moved by less than five lines. The growth is the LAN lane's mDNS discovery and the KDS announce/refusal work (`7dbee6bf4`, `d8964fc92`, `724ef81b9`, `e70cbd624`) landing in the shell rather than the bridge — the mirror image of round 375, where the LAN body moved *out* and the percentage rose for the same reason.
+
+Covered lines rose only 34, so the honest act is a re-derivation, not a cheer: `kasirmu-app` **84.5 -> 79.6** (block `_rederive_app_2026_12_30d`), recorded as a LOWERING under `_moving_a_floor` with the move named, because the old floor sat above the measurement and would have reddened the gate for every lane.
+
+Also observed: `commands::tables::tests::both_lease_doors_recover_a_poisoned_tracker_lock` (round 92's own case) was retried as **flaky 2/3** in the second run. It asserts a poisoned lock is survivable; the race is in how fast the panicking thread poisons it. Worth a repair before it becomes a suite-wide nuisance.
+
+**Same lesson, twice in five rounds, in both directions:** a coverage percentage is a ratio over an instrumented denominator, and this campaign has now watched a foreign relocation move the crate's own denominator 440 lines down and then 739 lines up. Every floor carries covered/total beside it precisely so the next reader can tell a test gain from a code move.
+### Round 380 — the flake was millisecond truncation in the lease replay guard (2026-12-30)
+
+The round-114 pair flagged `commands::tables::tests::both_lease_doors_recover_a_poisoned_tracker_lock` as **flaky 2/3**. Looping the test binary directly (`--test-threads 8`, 30 runs) reproduced it in **8 of 30**, always on the same assertion: `release must clear the tracker` — left `Some("local-terminal")`, right `None`.
+
+**Root cause, found by reading the two stamps instead of the thread timing:** the flaky case minted `acquired_at` at **nanosecond** precision (`chrono::Utc::now().to_rfc3339()` in the test fixture), while the production release path stamps `released_at` at **millisecond** precision (`to_rfc3339_opts(SecondsFormat::Millis)`). The replay guard compared the two as instants, so a release in the same millisecond as its acquisition parsed as *up to 999 µs older* and was refused as a replayed stale release. Both shells mint production `acquired_at` at millisecond precision too, so the in-tree path was unaffected; the tolerance also covers wire peers that send finer-grained stamps. The lease then survives until its TTL, and the table shows a phantom conflict.
+
+The production impact was therefore narrow: in-tree producers mint both stamps at millisecond precision, so only a wire peer sending finer-grained `acquired_at` could trip the guard; the tolerance covers that shape.
+
+**Fix** (`3e05cfd24`): a dedicated `release_predates_lease` guard with a **2 s** skew tolerance (`RELEASE_STAMP_SKEW_MS`), used only by `release`. The strict ordering helper stays on the renewal path, and unparseable stamps still fail open exactly as before. Two seconds absorbs truncation and modest clock jitter while remaining far below the seconds-to-minutes gap a genuine replay carries — the existing 60-second replay test still passes unchanged.
+
+**Verification:** `kasirmu-lan` 298/298 green; two new cases in `table_sync_tests.rs` — a same-millisecond release clears its lease, and a release three seconds early is still refused; the desktop case now runs **0 failures in 30** (was 8 of 30).
+
+**Lesson:** a flake is cheap to characterise by looping the binary with the test filter, and before blaming a thread race, check whether the two values being compared were minted at different precisions.
+
+### Round 381 — the boot database moved behind a value-taking seam (2026-12-30)
+
+`state.rs` was the largest reachable block left in the crate (188 dark lines), and almost all of it sat inside `AppState::new(app: &AppHandle)` — the constructor takes the Wry handle, so no unit test could enter it. Rather than change the shell's boot order (the seam the owner still has not approved), this round extracted the **database preparation** half of the constructor, which needs no handle at all once it is handed a path.
+
+`pub(crate) fn open_prepared_db(db_path: &Path) -> Result<Connection, AppError>` now owns: create the parent directory, open with the stale-`-shm` recovery, run the migrations, reconcile both boot-time subscription rows, refuse a foreign-tenant file, seed the primary store, and run the popularity full pass. `AppState::new` calls it and keeps only the handle-dependent resolution (`resolve_db_path`, media/log/picker paths). The sequence and its order are byte-for-byte the old inline body — this is an extraction, not a redesign.
+
+**Four cases** (`da8416bec`, state module 67 -> 71 tests, 34 s):
+
+* a fresh path prepares into a bootable database — file created, migrations applied, exactly one primary store seeded;
+* preparing the same file twice changes nothing — same primary id, same migration count (every step is idempotent, which is what makes a second boot safe);
+* a foreign-tenant row refuses the boot with its reason — planted in `users` (the integrity gate scans `products` and `users`, not `locations`, though the gate's message says only "foreign-tenant"), and the error must contain `tenant integrity`;
+* an unpreparable path (a directory where the file must go) answers `Err` rather than panicking.
+
+Measured on a same-filter pair (`-- 'state::tests::'`): `state.rs` **371/581 = 63.9% -> 394/587 = 67.1%** (+23 lines, denominator +6 from the moved signature and doc block). The full-sweep reading after the seam is 418/1025 = 40.8%, but that denominator is not comparable to the previous full sweep's 581 — the two runs disagree on what the file contains, so the same-filter pair is the evidence, not the full sweep.
+
+**Next reachable block:** `app_setup.rs` (117 dark) and `setup_cloud.rs` (39) are the same shape — handle-taking bodies with a value-taking core — but `setup_lan.rs` and `setup_daemons.rs` are currently owned by an in-flight foreign lane, so they are not mine to touch this round.
+### Round 382 — the pairing QR gate had no tests at all (2026-12-30)
+
+`browser_url.rs` held two gates behind two producers: the browser-opener URL gate (well tested since round 109) and `pairing_qr_url_ok`, the guard that decides whether a licence server's pairing QR is safe for the operator's phone to scan. The first had five cases; the **second had none** — 21 of the file's 35 counted lines were unreachable by any test.
+
+That is a security surface, not a coverage line: the QR is rendered for the phone to claim a session on, and the URL is server-supplied text. The gate itself was already well built (a real parser, not string splitting, because a fragment or backslash ends the authority and puts an allowlisted name into the text while the phone dials the attacker's host). What was missing was proof.
+
+**Four cases** (`27d093598`):
+
+* the minted shape passes — `https://app.kasir.mu/pair?code=ABCD-1234`, the bare hosts, and a `staging.ozpos.my.id` subdomain;
+* smuggled hosts are refused — a foreign host, a fragment `#.kasir.mu`, a backslash, userinfo, a lookalike suffix (`kasir.mu.evil.example`), and a redirect carrier;
+* off-shape URLs are refused — `http`, a non-standard port, an extra query term, a missing/empty/other code (which would hand the phone to a different pairing), another path, and the empty string;
+* whitespace and control characters are refused outright rather than left for the parser to strip.
+
+Measured on a same-filter pair (`-- 'browser_url::tests::'`): **35/56 = 62.5% -> 56/56 = 100.0%** (+21 lines, the whole file).
+
+**A measurement lesson worth repeating:** the dark-line table said `payables.rs` was uncovered when it measured 55/60 = 91.7% — the ranking had been read from an older sweep whose denominator for the same file differed. Always re-measure a target before writing tests for it; a stale dark count costs a round.
+### Round 383 — the LAN boot-failure rule, and the denominator moved out a third time (2026-12-30)
+
+`lan_boot_error_to_surface` decides whether a LAN *boot* failure that bypasses `boot_start_lan` (the image-dir resolution path) may land in `local_api_lan_last_error`. It exists because the boot task also spawns for a loopback-only boot: a disabled LAN, or a LAN a concurrent Settings enable already started, must surface **nothing**, while an unreadable settings row (`None` intent) must still surface, because the server may well have been enabled.
+
+A single case now pins all four: **+9 lines** on a same-filter pair (`setup_local_api.rs` 50/165 = 30.3% -> 59/165 = 35.8%).
+
+**Disclosure:** in the same minutes another lane landed `361eabb6e` ("surface LAN boot image-dir failure only when LAN should have started"), which changes the same helper and sweeps the working-tree test file into its commit. Nothing was lost — the case is in HEAD and the module reads 10/10 green — but the commit that carries it is theirs, not a separate one from this round.
+
+**The denominator moved out again.** Two full sweeps on the new tree: **10253/11839 = 86.60%** and **10257/11878 = 86.35%** (1022 tests each; the 39-line difference is a foreign edit landing between the runs, so this is a near-pair, not an identical one). Against the round-379 pair (10215/12506 = 81.68%) covered lines rose only ~40 while the denominator fell 667: `setup_lan.rs` went 1532 -> **903** instrumented lines (622 covered) as the LAN server body landed back in the bridge, and `setup_local_api.rs` 221 -> 165.
+
+That is the third move across this crate in one day — **12207 -> 11767** (round 375, out), **11767 -> 12506** (round 379, in), **12506 -> 11839** (here, out again) — so the floor follows measurement rather than intent: `kasirmu-app` **79.6 -> 84.3** (`_ratchet_app_2026_12_30e`), the lower of the two readings minus 2.0.
+
+**Where the crate stands** (dark lines, 86 files): `setup_lan.rs` 285, `state.rs` 173, `setup_daemons.rs` 172 (all `configure`), `app_setup.rs` 117, `setup_local_api.rs` 100 — and then every command shim at 91-94% whose remaining lines are `#[tauri::command]` decorators and `.await` continuations, which no test can execute. The reachable work left inside `kasirmu-app` is essentially the `configure` bodies, which is the seam decision still waiting on the owner.
+### Round 384 — the boot-time restore decision now has a test of its own (2026-12-30)
+
+`app_setup::handle_pending_restore` runs the one moment a database swap is safe: after the path resolves and before `AppState::new` opens the file. It also needed a live `&tauri::App` for that resolution, so the decision itself had never been driven from the shell — only `recovery` one layer below, whose own suite exercises `consume_pending_restore` directly.
+
+`consume_pending_restore_logged(db_path: &Path)` now owns the consume-and-log half, and the boot helper only resolves the path and calls it. Same order, same logging, no boot change.
+
+**Three cases** (`0d9675a89`, module 12 -> 15 tests):
+
+* nothing pending is a quiet no-op — no request file invented, the live file untouched;
+* a refused request is left in place for the operator — a parent-dir candidate path is refused, and both the request file and the live database survive;
+* an unreadable request does not fail the boot — malformed JSON is reported, and the file is left as evidence.
+
+Measured on a same-filter pair (`-- 'app_setup'`): `app_setup.rs` **35/159 = 22.0% -> 41/162 = 25.3%** (+6 lines, denominator +3 for the moved doc block). The remainder of the file is `configure` itself and the three spawn helpers, which take `&tauri::App` — the same wall, one level further out.
+
+**Method note:** this is the third seam of the same shape (media root, log dir, boot database, now the restore decision) — find the half of a handle-taking body that only needs a value, make it a function of that value, and leave the handle-taking half alone. None of them changed what the shell does at boot; they changed what can be *proved* about it.
+### Round 385 — a zero-yield detour, then the boot runtime settings seam (2026-12-30)
+
+**The detour first, because it cost half the round.** I read a dark-line table, saw `resolve_plugins_dir` and `resolve_plugin_manager` in it, and wrote three cases pinning the refused-root contract. The filtered pair came back **394/587 before and 394/587 after** — zero lines. They were already covered: `state_tests.rs` has carried equivalent cases since the resolver was written (its existing tests sit at `:1348-1423`). I reverted the duplicates rather than commit them.
+
+The cause was a stale ranking: `dark119.py` prints source text by line number from an **older** sweep's report, and the line numbers it labelled dark no longer pointed at the lines it printed. **New rule for this campaign: before writing a test for a target, spend one filtered llvm-cov run on HEAD and read THAT report.** A minute of measurement beats a round of duplicate tests.
+
+**The real work.** `AppState::new` read three settings out of the freshly opened database and then moved the connection into a mutex — inline, inside a constructor that needs a live `AppHandle`. `resolve_runtime_settings(conn) -> RuntimeSettings` now owns that read (`redis_url`, `cache_ttl`, `session_ttl_seconds`), and `new` consumes the struct. Same order, same fallbacks.
+
+**Four cases** (`c82bddf06`, state module 71 -> 75):
+
+* a fresh database carries the platform's **seeded** defaults — `redis://localhost:6379`, 300 s, 86 400 s;
+* written settings are read back verbatim (`redis://10.0.0.9:6380/2`, 45 s, 120 s);
+* a bad session TTL falls back (`0`, `-5`, garbage -> 86 400) and an absurd one is clamped (`999999999` -> 366 days);
+* an **unreadable** settings table degrades to the local fallback (`redis://127.0.0.1/`, 300 s, 86 400 s) instead of failing the boot.
+
+The last case also settled a distinction worth having in writing: `redis://localhost:6379` is the seeded default, while `redis://127.0.0.1/` is the *error* fallback. Both are now pinned separately, so a future change to either cannot hide behind the other.
+
+Measured on a same-filter pair: `state.rs` **394/587 = 67.1% -> 416/596 = 69.8%** (+22 lines, denominator +9 from the extracted struct and function).
+### Round 386 — two contract cases, one counted line, and the wall measured honestly (2026-12-30)
+
+Following the new pre-check rule, this round opened with filtered probes on `app_setup.rs` (41/162) and `setup_daemons.rs` (74/255) and read their dark lines **from those reports**, not from an older table.
+
+**Two cases** (`afad0dd78`):
+
+* `a_request_another_boot_holds_is_left_alone` — with the restore boot lock held by another process, a pending request must survive untouched; the lock is the same advisory file lock the consumer takes, so holding it in the test stands in for the second process. `app_setup.rs` **41/162 -> 42/162 (+1)**.
+* `image_push_starts_only_on_an_absolute_cache_dir` — absolute starts the scheduler, relative disables it (a relative root would read from the launch directory), unresolvable disables it. `setup_daemons.rs` **74/255 -> 74/255 (+0)**.
+
+The zero is informative rather than mysterious: all three arms of that helper are `tracing::warn!` calls whose message arguments sit on continuation lines, and llvm never counts those. The decision lines themselves were already counted, which is why three meaningful assertions moved the number by nothing.
+
+**One dead end closed for good:** the `kds health: store db unavailable` arm (`setup_daemons.rs:114-116`) cannot be reached from a test. `StoreDatabaseManager::open_store_ids` lists only ids already in its cache, and the cache fast path never reopens the file — so a store whose file has been replaced by a directory is simply not in the iteration. That was banked in round 94 and is confirmed here from the implementation rather than from a failed attempt.
+
+**What this leaves:** in these two files the dark remainder is `configure(&mut tauri::App)` plus logging-argument lines. More tests there would be theatre — the number would not move and the assertions would duplicate contracts already pinned. The campaign's remaining real lever is unchanged and still needs the owner: split `configure` into value-taking stages (seam 3, changes boot order) or generalise it to `configure<R: Runtime>` (no ordering change).

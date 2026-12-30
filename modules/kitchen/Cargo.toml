@@ -5,18 +5,24 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "kasir.mu Kitchen Module (stub): order firing, KDS ticket queue, course/table routing, prep SLA tracking."
+description = "kasir.mu Kitchen Module: KDS runtime-plan routing, chit printing, order/device/routing service layer."
 
 [lints]
 workspace = true
 
 [dependencies]
-anyhow = { workspace = true }
 thiserror = { workspace = true }
 foundation = { workspace = true }
+# The service layer sits above kasirmu-core (ticket tables, pure
+# router, Store) and below kasirmu-bridge (session/permission doors),
+# the same layering as modules-topology.
+kasirmu-core = { workspace = true }
+# Chit printing resolves printers through the HAL registry.
+kasirmu-hal = { workspace = true }
 rusqlite = { workspace = true }
+serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 platform-kernel = { workspace = true }
-serde_json = { workspace = true }
+tokio = { workspace = true }

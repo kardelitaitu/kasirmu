@@ -61,7 +61,7 @@ live work.
 //!
 //! # Contents
 //!
-//! - [`assignments`] — role-assignment scope types and fail-closed grant rules
+//! - [`assignments`] — role-assignment scope types and fail-closed grant rules (ADR #35 D5)
 //! - [`audit_dto`] — audit wire DTOs/args, cursor/review/date rules, CSV rows
 //! - [`memo`] — memo lifecycle/delivery state machines and duration rules
 //! - [`money`] — [`Money`] and [`Currency`] primitives
@@ -115,8 +115,10 @@ pub mod events;
 pub mod gift_card;
 pub mod identity;
 pub mod inventory;
+pub mod inventory_transaction;
 pub mod kds;
 pub mod lan_passphrase;
+pub mod ledger;
 pub mod ledger_stamp;
 pub mod loyalty;
 pub mod memo;
@@ -124,6 +126,7 @@ pub mod memo_dto;
 pub mod money;
 pub mod offline;
 pub mod offline_dto;
+pub mod payable;
 pub mod percentage;
 pub mod popularity;
 pub mod pre_pull_backup;
@@ -133,11 +136,13 @@ pub mod purchase_order;
 pub mod rate_limiter;
 pub mod receipt_code;
 pub mod receipt_format;
+pub mod receivable;
 pub mod regional;
 pub mod sales;
 pub mod shift_report;
 pub mod sku;
 pub mod staff_dto;
+pub mod stock_count;
 pub mod sync_dto;
 pub mod sync_wire;
 pub mod tax;

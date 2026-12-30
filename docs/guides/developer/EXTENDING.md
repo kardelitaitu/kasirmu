@@ -487,7 +487,10 @@ handler's terminal-identity check is its gate).
 - **Money is always integer minor units.** JSON shape:
   `{"minor_units": 19900, "currency": "IDR"}`. Never floats. IDR/JPY/KRW
   have exponent 0 (minor unit *is* the rupiah/yen). Source:
-  `foundation/src/money.rs`.
+  `foundation/src/money.rs`. The object form is the only accepted shape —
+  a positional array (`[19900,"IDR"]`) is refused. Currency codes are
+  three-letter alphabetic, canonicalised to uppercase on serialise; a
+  minted code that cannot canonicalise refuses instead of emitting verbatim.
 - **Rates:** tax in basis points (`rate_bps`, 1000 = 10 %). Exchange rates
   in 6-decimal fixed point (`rate_millionths`, 16000000 = 16.0). Exchange-rate
   `effective_date` values are canonicalized to zero-padded `YYYY-MM-DD` on
@@ -940,10 +943,14 @@ does **not** rotate webhook secrets — unlike API keys, which it
 revokes; each endpoint has its own rotation, effective immediately
 with no dual-secret grace, so update the receiver first.
 
-**Events (v1).** `sale.completed`, `sale.voided`,
-`refund.created`, and `ping`. Stock/product events are v1.1.
-Capture is transactional and originator-only: sync-applied and
-imported writes never echo. Two semantics surprise people, so they
+**Events.** The vocabulary is eight types: the money events
+`sale.completed`, `sale.voided`, and `refund.created`; the v1.1
+stock/product events `stock.changed`, `stock.low`,
+`product.updated`, and `product.deleted`; and `ping` (a test
+action, not a subscription). There is no `product.created` — a
+new product with positive opening stock announces itself through
+`stock.changed`. Capture is transactional and originator-only:
+sync-applied and imported writes never echo. Two semantics surprise people, so they
 are contractual: `sale.completed` fires at settlement insert, so
 `data.status` can read `pending` and a `sale.voided` for the same
 sale can legitimately follow — it means "settled into the ledger",
@@ -966,7 +973,49 @@ back through the scoped API.
 `sale.voided` data is `{"id","from_status"}`; `refund.created` is
 `{"id","sale_id","total_minor","currency","created_at"}`;
 `ping` has `entity_id` = endpoint id and
-`data: {"endpoint_id": "…"}`. `store_id` is the capture-time store
+`data: {"endpoint_id": "…"}`. The v1.1 payloads are latest-state
+summaries, not change records: `stock.changed` has
+`entity_id` = `product_id:location_id` and data
+`{"sku","product_id","location_id","qty","delta","reason"}`,
+where `qty` is the absolute quantity for that product at that
+location — apply `qty`, do not sum deltas. `stock.low` is its
+threshold-crossing twin for the same entity, with data
+`{"sku","product_id","location_id","qty","threshold"}`: it fires
+only when an enabled stock threshold is configured for the
+product (an enabled location-specific row wins, else an enabled
+global row; a disabled location row does not suppress the
+global one, and with no enabled row there is no event — no
+invented default), once when quantity crosses down
+to at or below the threshold, and re-arms only after rising
+above it. `product.updated` has `entity_id` = the product
+`sku` and data `{"id","sku","version","changed_fields"}` —
+field **names** only, never values, from `name`, `price_minor`,
+`currency`, `category_id`, `barcode`, `product_type`, `brand`,
+`rack_location`, `unit`, `is_active`, `image_hash`; local-only
+fields (cost, default supplier, notes) are excluded entirely,
+and category-unlink bulk and variant changes emit no event in
+v1.1. Read the product back through the scoped API for current
+values. One save can emit two `product.updated` events
+with disjoint `changed_fields` (the save spans more than one
+transaction), so do not dedupe by `version`; a tax-rate-only
+change emits no event in v1.1 — that gap is a known residual, so
+reconcile tax assignments by polling if you depend on them.
+`product.deleted` is its own type, never a flag on
+`product.updated`: read-back returns 404 after a delete, so its
+data is self-contained — the same `{"id","sku","version",
+"changed_fields"}` shape, with `version` the tombstone version
+and `changed_fields` empty. Repeatable v1.1
+events **coalesce**: while a captured event has not fanned out to
+any endpoint yet, a newer capture for the same type and entity
+rewrites it in place (same event id, latest body and
+`occurred_at`) — a multi-line checkout collapses to one
+`stock.changed` per product, and delivery is at most one event
+per type and entity per poll window. The rewrite is
+latest-capture-wins, not a merge: a coalesced
+`product.updated` names only the most recent transaction's
+`changed_fields`, so treat the event as "this product changed,
+read it back", never as a complete field list. Once fanned
+out, a body is never rewritten. `store_id` is the capture-time store
 stamp and can read `default` (the store database's local primary
 row) rather than the global store id the endpoint binds — do not
 route on it. The **`X-OZ-Store-Id` header is the authoritative
@@ -985,11 +1034,16 @@ re-signed per attempt. Verify in constant time over the **raw**
 body — never re-serialised JSON — and reject `t` outside ±300 s.
 Delivery is **at-least-once** and ordering is **not guaranteed**
 (a delivery in backoff does not block newer ones, so `sale.voided`
-can arrive before `sale.completed`): dedupe money events on
-`(type, entity_id)` from the body, with `X-OZ-Event-Id` as the
-transport-level twin — and dedupe `ping` on `X-OZ-Event-Id` alone,
-since distinct pings share `(ping, endpoint_id)` — and answer 2xx
-within 10 s.
+can arrive before `sale.completed`). Dedupe splits by class:
+money events are exactly-once per `(type, entity_id)`, so dedupe
+those on `(type, entity_id)` from the body, with `X-OZ-Event-Id`
+as the transport-level twin. The v1.1 types repeat per entity —
+the same product changes stock many times — so dedupe them (and
+`ping`, whose distinct sends share `(ping, endpoint_id)`) on
+`X-OZ-Event-Id` alone, and apply the latest `occurred_at` you
+have seen per entity: payloads are absolute latest state, so an
+older event arriving after a newer one must not roll you back.
+Answer 2xx within 10 s.
 
 **Retry and dead-letter.** Backoff from first failure: 1 m, 5 m,
 15 m, 1 h, then every 6 h with per-delivery jitter, until the
@@ -1042,7 +1096,7 @@ import hashlib, hmac, json, os, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SECRET = os.environ["WEBHOOK_SECRET"]  # whsec_… shown once at creation
-seen = set()  # persist this: dedupe key is (type, entity_id)
+seen = set()  # persist: money dedupes on (type, entity_id), v1.1/ping on event id
 
 def verify(raw_body, header):
     parts = dict(p.split("=", 1) for p in header.split(","))
@@ -1059,7 +1113,8 @@ class Receiver(BaseHTTPRequestHandler):
         if not verify(raw, self.headers.get("X-OZ-Signature", "")):
             return self.send_response(401) or self.end_headers()
         event = json.loads(raw)
-        key = (event["type"], event["entity_id"])
+        money = event["type"] in ("sale.completed", "sale.voided", "refund.created")
+        key = (event["type"], event["entity_id"]) if money else event["id"]
         if key not in seen:
             seen.add(key)
             print(event["type"], event["entity_id"], event["data"], flush=True)
@@ -1076,7 +1131,7 @@ import { createServer } from "node:http";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 const SECRET = process.env.WEBHOOK_SECRET; // whsec_… shown once
-const seen = new Set(); // persist this: dedupe (type, entity_id)
+const seen = new Set(); // persist: money (type, entity_id), v1.1/ping event id
 
 function verify(rawBody, header) {
   const parts = Object.fromEntries(
@@ -1098,7 +1153,8 @@ createServer((req, res) => {
       return;
     }
     const event = JSON.parse(raw);
-    const key = `${event.type}:${event.entity_id}`;
+    const money = ["sale.completed", "sale.voided", "refund.created"].includes(event.type);
+    const key = money ? `${event.type}:${event.entity_id}` : event.id;
     if (!seen.has(key)) {
       seen.add(key);
       console.log(event.type, event.entity_id, event.data);
@@ -1243,8 +1299,9 @@ interval is safe; honour `Retry-After`, cap your wait, add jitter,
 and bound the attempts (the Python/Node recipes do this). A `403`
 or `401` is never a retry signal — fix the key, preset, or plan.
 Write-audit rows carry the key id, peer IP, and surface, and LAN
-security events (enable/disable, start failure, certificate
-rotation, auth-failure bursts in aggregated form) are audited, so
+security events (enable/disable, discovery toggle, start failure,
+certificate rotation, auth-failure bursts in aggregated form) are
+audited, so
 "which key, from where" is answerable after the fact.
 
 **Host header and `kasirmu.local`.** Clients must send `Host`
@@ -1273,22 +1330,28 @@ starts broadcasting, and turning discovery on does not start the
 LAN listener: the advertisement exists **only while the LAN
 listener is actually running**, and stops when it stops or when
 discovery is turned off. Enable it in the same Settings → System →
-**Local API** → **LAN access** panel, after LAN access itself is
-enabled and paired as above. It does not relax bind validation: if
+**Local API** → **LAN access** panel. It may be switched on before
+LAN access (intent only — nothing advertises until the listener
+runs); pair as above before relying on it. There is no separate
+discovery tier: it inherits LAN's, because a plan that cannot enable
+LAN never runs the listener it would advertise. It does not relax bind validation: if
 DHCP moves the register off the entered address, LAN access still
 fails closed until the operator updates the address (above), so a
 DHCP reservation remains the right fix and discovery the fallback
 for finding the register afterwards.
 
 While running, the app advertises the service type
-`_kasirmu-api._tcp` under a neutral instance name — no store name,
-terminal id, role, or key material is broadcast. The TXT record
+`_kasirmu-api._tcp` as instance `kasirmu-api` on host
+`kasirmu.local.`, carrying only the bind address (announcements are
+restricted to that interface; other interfaces' addresses are never
+broadcast) — no store name, terminal id, role, or key material is
+broadcast. The TXT record
 carries exactly two entries:
 
 | TXT key | Value | Meaning |
 |---|---|---|
 | `v` | `1` | Discovery protocol version. Ignore advertisements with a version you do not understand. |
-| `fp` | First 16 hex characters of the anchor certificate's SHA-256 fingerprint | Recognition hint only: enough for a client that already pinned the full fingerprint to spot its register (compare hex digits, ignoring the grouping separators Settings displays), not a trust root. |
+| `fp` | First 16 lowercase hex characters of the anchor certificate's SHA-256 fingerprint | Recognition hint only: enough for a client that already pinned the full fingerprint to spot its register (compare case-insensitively, ignoring the grouping separators Settings displays), not a trust root. |
 
 Browse for it from the integration host:
 

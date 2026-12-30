@@ -333,14 +333,14 @@ pub async fn adjust_stock_scoped(
 /// deferred because it is NOT additive there:
 ///
 /// * `Store::list_products(&self) -> Result<Vec<ProductWithDetails>, CoreError>`
-///   (`crates/kasirmu-core/src/db/products_crud.rs:61`) has no bound parameters,
+///   (`crates/kasirmu-core/src/db/products_crud.rs:41`) has no bound parameters,
 ///   and it has ~40 call sites across `apps/`, `crates/`, `platform/` and
 ///   `cli/` (plus core's own integration tests) — every one of which would need
 ///   `None, None` threading. The sibling `list_products_bounded(limit, offset)`
-///   exists (`crates/kasirmu-core/src/db/products_crud.rs:74`); not adopted here yet.
+///   exists (`crates/kasirmu-core/src/db/products_crud.rs:54`); not adopted here yet.
 /// * The precedent for the sibling already exists in core and should be
 ///   mirrored, not invented: `Store::list_sales_for_customer` does a real
-///   `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:706`) and
+///   `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:461`) and
 ///   `Store::search_customers` clamps its page to `[1, 100]`
 ///   (`crates/kasirmu-core/src/db/customers.rs:165`).
 ///

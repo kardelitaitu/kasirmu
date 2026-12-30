@@ -219,6 +219,9 @@ impl From<kasirmu_export::ExportError> for CoreError {
             kasirmu_export::ExportError::Validation { field, message } => {
                 Self::Validation { field, message }
             }
+            kasirmu_export::ExportError::PackageLimitExceeded { limit, actual, cap } => {
+                Self::PackageLimitExceeded { limit, actual, cap }
+            }
             // ExportError is non_exhaustive; future variants land as
             // Internal with their wire-identical Display preserved.
             other => Self::Internal(other.to_string()),
@@ -230,6 +233,9 @@ impl From<kasirmu_license::LicenseError> for CoreError {
     fn from(e: kasirmu_license::LicenseError) -> Self {
         match e {
             kasirmu_license::LicenseError::Internal(msg) => Self::Internal(msg),
+            kasirmu_license::LicenseError::Validation { field, message } => {
+                Self::Validation { field, message }
+            }
             kasirmu_license::LicenseError::InvalidSubscriptionSignature(msg) => {
                 Self::InvalidSubscriptionSignature(msg)
             }

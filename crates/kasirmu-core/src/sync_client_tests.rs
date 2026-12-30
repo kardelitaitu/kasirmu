@@ -1402,7 +1402,6 @@ fn core_http_clients_start_from_the_hardened_builder() {
     for (name, src) in [
         ("sync_auth.rs", include_str!("sync_auth.rs")),
         ("sync_pull.rs", include_str!("sync_pull.rs")),
-        ("desktop_link.rs", include_str!("desktop_link.rs")),
     ] {
         assert!(
             !src.contains("reqwest::Client::builder()"),
@@ -1416,7 +1415,6 @@ fn core_http_clients_start_from_the_hardened_builder() {
     for (name, src) in [
         ("sync_client.rs", client_src),
         ("sync_auth.rs", include_str!("sync_auth.rs")),
-        ("desktop_link.rs", include_str!("desktop_link.rs")),
     ] {
         assert!(
             !src.contains("reqwest::Client::new()"),

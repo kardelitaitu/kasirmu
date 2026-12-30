@@ -617,6 +617,65 @@ mod doors {
                     "http://kasir.mu/pair?code=ABCD-1234",
                 ),
             ),
+            // Host smuggling: a fragment, query or backslash ends the
+            // authority, so splitting on '/' puts an allowlisted name
+            // in the "host" text while the operator's phone dials
+            // evil.example. Credentials on the real host are refused
+            // too -- the minted QR never carries them.
+            (
+                "qr fragment-smuggled host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://evil.example#.kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr query-smuggled host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://evil.example?x=.kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr backslash-smuggled host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://evil.example\\\\.kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr credentialed host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://evil.example@kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr non-default port",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://kasir.mu:8443/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr extra query term",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://kasir.mu/pair?code=ABCD-1234&next=evil",
+                ),
+            ),
         ];
         let responses = cases
             .iter()

@@ -244,6 +244,35 @@ fn init_module_system_with_invalid_db_path_fails() {
 }
 
 #[test]
+fn init_module_system_db_failure_leaves_kernel_retryable() {
+    // Failure injection: the handler DB cannot be opened at boot
+    // (unwritable/corrupt/locked). That failure must not leave the
+    // kernel half-initialised — modules registered and started with
+    // zero event handlers wired — because a retry would then fail on
+    // duplicate registration and the process could never recover
+    // in-process, while a caller that continued would run sales with
+    // no sync enqueue, audit, or loyalty handlers.
+    let kernel = AsyncMutex::new(Kernel::new());
+    let dir = kasirmu_test_support::tempdir();
+    let bad_path = dir.path().join("nonexistent_subdir").join("db.sqlite");
+    assert!(
+        init_module_system(&kernel, &bad_path).is_err(),
+        "unopenable handler DB must fail init"
+    );
+
+    // The transient failure clears (DB restored): retry on the SAME
+    // kernel must succeed and wire the handlers.
+    let (_dir, db_path) = create_temp_db();
+    init_module_system(&kernel, &db_path)
+        .expect("retry after a failed init must succeed on the same kernel");
+    let k = kernel.blocking_lock();
+    assert!(
+        k.event_bus().has_handlers("sale.completed"),
+        "retry must wire the sale.completed handlers"
+    );
+}
+
+#[test]
 fn init_module_system_twice_registers_duplicate_modules() {
     let kernel = AsyncMutex::new(Kernel::new());
     let (_dir, db_path) = create_temp_db();

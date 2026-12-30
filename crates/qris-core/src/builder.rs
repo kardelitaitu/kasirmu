@@ -630,7 +630,12 @@ impl QrisBuilder {
             return Err(QrisError::InvalidAmount(a.clone()));
         }
         match &self.tip {
-            Some(Tip::Fixed { amount }) if !crate::amount::is_valid_wire_amount(amount) => {
+            // Overflow past u64::MAX refuses too, mirroring the
+            // tag-54 amount rule above and the parser.
+            Some(Tip::Fixed { amount })
+                if !crate::amount::is_valid_wire_amount(amount)
+                    || crate::amount::parse_amount(amount).is_err() =>
+            {
                 return Err(QrisError::InvalidAmount(amount.clone()));
             }
             Some(Tip::Percentage { percent }) if !crate::amount::is_valid_wire_percent(percent) => {

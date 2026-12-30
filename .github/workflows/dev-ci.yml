@@ -1275,9 +1275,6 @@ jobs:
       # Gate: scripts/gates.json -> "ui-coverage-floors".
       - name: Run Vitest
         run: cd ui && npm run test:coverage
-      # Phase 0 of the coverage-completeness plan: keep the fresh UI summary
-      # for audit beside the Rust report (uploaded before the floor grade so
-      # a red floor still leaves the numbers to inspect).
       - name: Upload UI coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

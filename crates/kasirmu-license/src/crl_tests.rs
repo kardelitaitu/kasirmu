@@ -508,3 +508,79 @@ fn crl_legacy_entry_without_key_hash_field_still_revokes() {
             .contains("KEY-LEGACY-ONLY")
     );
 }
+
+/// A cached list that cannot prove it is a sane freshness floor —
+/// future-dated beyond the skew tolerance, or carrying an
+/// unparseable `issued_at` — must neither starve genuine lists nor
+/// drop the revocations it names. The incoming-side guard refuses
+/// to STORE a future-dated list, but a floor can still become
+/// future-dated after storage: a server clock briefly stepped
+/// forward mints one, a terminal whose clock was forward with it
+/// (or an older build without the guard) stores it, and once both
+/// clocks are corrected every genuine list is "older than the
+/// cache", so new revocations are neither enforced nor stored
+/// until real time passes the poisoned instant. The decision
+/// therefore judges the cached side too: enforce the union for
+/// this call (revocation stays monotone, a replayed old list
+/// cannot un-revoke through this door either) and store that
+/// union under the incoming list's sane `issued_at`, so the next
+/// genuine list replaces it normally and un-revocation lands then.
+#[test]
+fn crl_cache_decision_unusable_cached_floor_neither_starves_nor_drops() {
+    // 2027-01-15, after every sane issued_at below.
+    let now = 1_800_000_000i64;
+    let incoming = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-09-22T07:00:00Z".into(),
+        entries: vec![],
+        revoked_tenants: vec!["tenant-b".into()],
+        revoked_devices: vec![],
+    };
+    for cached_issued_at in ["2027-06-01T00:00:00Z", "not-a-date"] {
+        let cached = CrlPayload {
+            issuer: "kasir.mu".into(),
+            issued_at: cached_issued_at.into(),
+            entries: vec![],
+            revoked_tenants: vec!["tenant-a".into()],
+            revoked_devices: vec![],
+        };
+        let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+        assert!(
+            store,
+            "cached issued_at {cached_issued_at:?} must not starve the genuine list"
+        );
+        assert_eq!(
+            effective.issued_at, incoming.issued_at,
+            "stored floor must carry the sane incoming instant"
+        );
+        for tenant in ["tenant-a", "tenant-b"] {
+            assert!(
+                is_revoked_in_crl_payload(&effective, None, Some(tenant), None),
+                "{tenant} lost against cached issued_at {cached_issued_at:?}"
+            );
+        }
+        // The stored union is an ordinary floor afterwards: the
+        // next genuinely newer list replaces it, so un-revocation
+        // of a name only the poisoned cache carried still lands.
+        let mut next = incoming.clone();
+        next.issued_at = "2026-09-22T07:00:01Z".into();
+        let (effective, store) = crl_cache_decision(Some(&effective), &next, now);
+        assert!(store);
+        assert_eq!(effective.revoked_tenants, vec!["tenant-b"]);
+    }
+    // Control: a cached floor future-dated only within the skew
+    // tolerance is still a floor — an older incoming list enforces
+    // the cache and stores nothing, exactly as before.
+    let cached = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: chrono::DateTime::from_timestamp(now + 300, 0)
+            .expect("timestamp in range")
+            .to_rfc3339(),
+        entries: vec![],
+        revoked_tenants: vec!["tenant-a".into()],
+        revoked_devices: vec![],
+    };
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a"]);
+}

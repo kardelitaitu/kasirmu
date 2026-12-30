@@ -13,30 +13,34 @@ next: none (promote KDS ticket state when built) | perf: N/A
 //!
 //! Key types: [`KitchenModule`] (kernel lifecycle), [`KitchenError`].
 //!
-//! ## Stub status
+//! ## Promotion status
 //!
-//! This is a **stub**: it registers with the kernel, declares its
-//! dependencies, and logs its lifecycle transitions. The KDS today is
-//! frontend-only (`KdsScreen` plus the LAN sync path in `platform/sync`)
-//! with no Rust module owning ticket state. The `kitchen-display` and
-//! `table-management` feature flags already gate the capability, and both
-//! depend on `restaurant`.
+//! Promoted 2026-12-30: the KDS service layer moved here from
+//! `kasirmu-bridge` — runtime-plan routing ([`runtime_plan`]), chit
+//! printing ([`chit`]), order reads/writes ([`orders`]), devices
+//! ([`devices`]) and routing rules ([`routing`]). The bridge keeps the
+//! session/permission doors, the UI events and the error-arm rebuild;
+//! nothing here resolves a session or checks a permission, so callers
+//! must gate first. Ticket tables and the pure 3-phase router stay in
+//! `kasirmu-core` below this module.
 //!
-//! Note the existing runtime coupling: `kasirmu_core::features` enforces a
-//! disable guard that refuses to turn `kitchen-display` off while KDS
-//! tickets are open. When this stub is promoted, that guard should consult
-//! this module rather than reaching into `kasirmu-core` tables directly.
-//!
-//! Promotion path — see `modules/README.md`:
-//! 1. Move ticket tables and queries into `repository.rs`.
-//! 2. Subscribe to `order.fired` in `on_load` so tickets are created by
+//! Remaining promotion path — see `modules/README.md`:
+//! 1. Subscribe to `order.fired` in `on_load` so tickets are created by
 //!    event rather than by a direct call from the POS screen.
-//! 3. Move the overdue/SLA escalation timer into `on_start`, and cancel it
+//! 2. Move the overdue/SLA escalation timer into `on_start`, and cancel it
 //!    in `on_stop` so a stopped module leaves no live timer behind.
+//! 3. Repoint the `kitchen-display` disable guard in
+//!    `kasirmu_core::features` at this module (it still counts open
+//!    tickets in the core tables directly).
 
 #![deny(unsafe_code)]
 
+pub mod chit;
+pub mod devices;
 pub mod error;
+pub mod orders;
+pub mod routing;
+pub mod runtime_plan;
 
 pub use error::KitchenError;
 
@@ -72,17 +76,17 @@ impl Module for KitchenModule {
     }
 
     fn on_load(&mut self) -> ModuleResult {
-        info!("kitchen module: on_load (stub — no handlers registered yet)");
+        info!("kitchen module: on_load (no event handlers registered yet)");
         Ok(())
     }
 
     fn on_start(&mut self) -> ModuleResult {
-        info!("kitchen module: on_start (stub — no SLA timer spawned yet)");
+        info!("kitchen module: on_start (no SLA timer spawned yet)");
         Ok(())
     }
 
     fn on_stop(&mut self) -> ModuleResult {
-        info!("kitchen module: on_stop (stub)");
+        info!("kitchen module: on_stop");
         Ok(())
     }
 }

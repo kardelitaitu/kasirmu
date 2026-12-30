@@ -11,6 +11,7 @@ use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::lan_crdt::{CrdtDeltaOutcome, run_crdt_delta};
 use crate::lan_discovery::{DiscoveredQueueOutcome, DiscoveredTablesOutcome};
 use crate::lan_identity::load_or_create_noise_static;
+use crate::lan_kds::KdsEventOutcome;
 use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
 use crate::lan_table_lease::{
     TableLeaseAnnouncement, apply_table_lease_event, reconcile_discovered_leases,
@@ -149,7 +150,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
                     *guard = Some(client_handle);
                 }
-                while let Ok(event) = rx.recv().await {
+                while let Some(event) = next_lan_event(&mut rx).await {
                     match event {
                         kasirmu_lan::LanEvent::Table(
                             kasirmu_lan::TableSyncEvent::StatusChanged(sc),
@@ -233,37 +234,56 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             let _ = lan_app_handle.emit("tables:claim-requested", &claim);
                         }
                         kasirmu_lan::LanEvent::Kds(kds_ev) => {
-                            if let Some(state) = lan_app_handle.try_state::<AppState>() {
-                                let db = state.db.lock().await;
-                                let store = kasirmu_core::db::Store::new(&db);
-                                match &kds_ev {
-                                    kasirmu_lan::KdsSyncEvent::OrderPlaced(placed) => {
-                                        crate::kds_ticket::apply_placed(&db, placed);
-                                    }
-                                    kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
-                                        crate::kds_ticket::apply_line_bumped(&db, bump);
-                                    }
-                                    kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
-                                        match store.try_apply_remote_kds_status(
-                                            &ready.kds_order_id,
-                                            "ready",
-                                        ) {
-                                            // A refusal is the forward-only machine doing its job on a late
-                                            // or replayed event; only a real failure is worth a log.
-                                            Ok(_) => {}
-                                            Err(e) => tracing::warn!(
-                                                error = %e,
-                                                order = %ready.kds_order_id,
-                                                "failed to apply a replicated KDS ready"
-                                            ),
+                            // Announce only an event this store attempted
+                            // or applied, like the CRDT, lease, table-status,
+                            // and discovery arms: the emit used to run
+                            // unconditionally, so a missing AppState (nothing
+                            // could be applied) and an order-ready the
+                            // forward-only machine refused both announced a
+                            // board change that never landed. The decision
+                            // lives in `lan_kds`.
+                            let outcome = match lan_app_handle.try_state::<AppState>() {
+                                Some(state) => {
+                                    let db = state.db.lock().await;
+                                    let store = kasirmu_core::db::Store::new(&db);
+                                    match &kds_ev {
+                                        kasirmu_lan::KdsSyncEvent::OrderPlaced(placed) => {
+                                            crate::kds_ticket::apply_placed(&db, placed);
+                                            KdsEventOutcome::from_apply_attempt(true)
+                                        }
+                                        kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
+                                            crate::kds_ticket::apply_line_bumped(&db, bump);
+                                            KdsEventOutcome::from_apply_attempt(true)
+                                        }
+                                        kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
+                                            let result = store.try_apply_remote_kds_status(
+                                                &ready.kds_order_id,
+                                                "ready",
+                                            );
+                                            if let Err(e) = &result {
+                                                // A refusal is the forward-only machine
+                                                // doing its job on a late or replayed
+                                                // event; only a real failure is worth
+                                                // a log, and neither changed the board.
+                                                tracing::warn!(
+                                                    error = %e,
+                                                    order = %ready.kds_order_id,
+                                                    "failed to apply a replicated KDS ready"
+                                                );
+                                            }
+                                            KdsEventOutcome::from_ready_result(&result)
+                                        }
+                                        kasirmu_lan::KdsSyncEvent::Recalled(recalled) => {
+                                            crate::kds_ticket::apply_recalled(&db, recalled);
+                                            KdsEventOutcome::from_apply_attempt(true)
                                         }
                                     }
-                                    kasirmu_lan::KdsSyncEvent::Recalled(recalled) => {
-                                        crate::kds_ticket::apply_recalled(&db, recalled);
-                                    }
                                 }
+                                None => KdsEventOutcome::from_apply_attempt(false),
+                            };
+                            if outcome.should_announce() {
+                                crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                             }
-                            crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                         }
                         kasirmu_lan::LanEvent::Crdt(
                             kasirmu_lan::CrdtSyncEvent::DeltaBroadcast(delta),
@@ -448,3 +468,36 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     });
     Ok(())
 }
+
+/// The next LAN event, or `None` when the client task has ended.
+///
+/// The client feeds this loop through a bounded broadcast channel, so
+/// `recv` can also fail with `Lagged` when a burst (a discovery
+/// snapshot plus a KDS rush) outruns the tablet: the oldest events
+/// are dropped and the receiver resumes at the newest surviving one.
+/// That is not a disconnect -- the client task is still connected --
+/// so it must not end the session. Ending it here used to fall
+/// through to the reconnect ladder, which started a second client
+/// for the same terminal while the first kept reconnecting unstopped
+/// (its handle overwritten, `stop` never called).
+async fn next_lan_event(
+    rx: &mut tokio::sync::broadcast::Receiver<kasirmu_lan::LanEvent>,
+) -> Option<kasirmu_lan::LanEvent> {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match rx.recv().await {
+            Ok(event) => return Some(event),
+            Err(RecvError::Lagged(skipped)) => {
+                tracing::warn!(
+                    skipped,
+                    "tablet LAN client lagged; dropped events, session continues"
+                );
+            }
+            Err(RecvError::Closed) => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "setup_lan_tests.rs"]
+mod tests;

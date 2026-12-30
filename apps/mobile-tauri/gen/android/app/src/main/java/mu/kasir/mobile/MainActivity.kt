@@ -359,8 +359,8 @@ class MainActivity : TauriActivity() {
       val enabled = Settings.Secure.getString(
         activity.contentResolver,
         "enabled_notification_listeners"
-      ) ?: return false
-      return enabled.contains(activity.packageName)
+      )
+      return QrisNotificationContent.isListenerEnabled(enabled, activity.packageName)
     }
 
     @JavascriptInterface

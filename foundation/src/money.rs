@@ -70,7 +70,7 @@ pub fn refund_line_claim_ceiling(
 }
 
 /// A monetary amount in the smallest unit of a currency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, specta::Type)]
 pub struct Money {
     /// Amount in the smallest currency unit (e.g., cents for USD).
     pub minor_units: i64,
@@ -219,9 +219,24 @@ impl specta::Type for Currency {
 
 impl Serialize for Currency {
     fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
-        let s = std::str::from_utf8(&self.0)
-            .map_err(|e| serde::ser::Error::custom(format!("invalid currency bytes: {e}")))?;
-        ser.serialize_str(s)
+        // Canonical-or-refuse, mirroring the producer-side
+        // `currency_str` policy in kasirmu-core: the bytes are pub,
+        // so a caller can mint `Currency(*b"usd")` — or garbage —
+        // bypassing `FromStr`. Emitting the raw bytes verbatim
+        // would write money that reads back as a different
+        // currency (`usd` -> `USD`) or not at all (`U1D`, NUL
+        // bytes: serialise succeeds, deserialise refuses). Emit
+        // the canonical code, or refuse here at write time.
+        let canonical = std::str::from_utf8(&self.0)
+            .ok()
+            .and_then(|raw| raw.parse::<Currency>().ok())
+            .ok_or_else(|| {
+                serde::ser::Error::custom(format!(
+                    "invalid currency bytes: {:?} are not an ISO-4217 code",
+                    String::from_utf8_lossy(&self.0)
+                ))
+            })?;
+        ser.serialize_str(&canonical.to_string())
     }
 }
 
@@ -229,6 +244,81 @@ impl<'de> Deserialize<'de> for Currency {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         let s = String::deserialize(de)?;
         s.parse::<Currency>().map_err(serde::de::Error::custom)
+    }
+}
+
+/// Named-field map only — deliberately NOT derived. The derive
+/// also accepts the positional seq form (`[5,"USD"]`), letting an
+/// array minted for another context be read as an amount; the wire
+/// shape is the object `Serialize` emits. Unknown fields stay
+/// tolerated (forward compatibility), duplicates and missing
+/// fields refuse, exactly as the derive behaved on maps.
+impl<'de> Deserialize<'de> for Money {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        enum Field {
+            MinorUnits,
+            Currency,
+            Unknown,
+        }
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+                struct FieldVisitor;
+                impl serde::de::Visitor<'_> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("`minor_units` or `currency`")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Field, E> {
+                        Ok(match v {
+                            "minor_units" => Field::MinorUnits,
+                            "currency" => Field::Currency,
+                            _ => Field::Unknown,
+                        })
+                    }
+                }
+                de.deserialize_identifier(FieldVisitor)
+            }
+        }
+        struct MoneyVisitor;
+        impl<'de> serde::de::Visitor<'de> for MoneyVisitor {
+            type Value = Money;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a money object with `minor_units` and `currency`")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Money, A::Error> {
+                let mut minor_units: Option<i64> = None;
+                let mut currency: Option<Currency> = None;
+                while let Some(field) = access.next_key::<Field>()? {
+                    match field {
+                        Field::MinorUnits => {
+                            if minor_units.is_some() {
+                                return Err(serde::de::Error::duplicate_field("minor_units"));
+                            }
+                            minor_units = Some(access.next_value()?);
+                        }
+                        Field::Currency => {
+                            if currency.is_some() {
+                                return Err(serde::de::Error::duplicate_field("currency"));
+                            }
+                            currency = Some(access.next_value()?);
+                        }
+                        Field::Unknown => {
+                            let _ = access.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(Money {
+                    minor_units: minor_units
+                        .ok_or_else(|| serde::de::Error::missing_field("minor_units"))?,
+                    currency: currency
+                        .ok_or_else(|| serde::de::Error::missing_field("currency"))?,
+                })
+            }
+        }
+        de.deserialize_map(MoneyVisitor)
     }
 }
 

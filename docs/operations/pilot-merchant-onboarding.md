@@ -31,7 +31,7 @@
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
   - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:85`)
   - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:26`)
-  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:767`). -->
+  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:786`). -->
 
 > Operational manual for the 10–20 pilot merchant onboarding campaign in Indonesia (Retail & F&B / Restaurant Dining).
 
@@ -101,7 +101,7 @@ Preset, tax-preset, and feature slugs are exact-match: padded or control-bearing
 - When a server tablet opens Table 4 to add drinks, an optimistic tab lease (`tabs:changed`) is broadcast over LAN P2P.
 - If the cashier counter opens Table 4 simultaneously to tender, a prominent yellow conflict banner alerts:
   > *"Floor Tablet is currently editing this tab"* with an emergency **Take Over** button.
-- A lease this terminal claims expires after 60 seconds (`TAB_LEASE_DURATION_MS`). A peer's LAN lease runs on its wire TTL instead: a missing, zero, or invalid TTL defaults to 5 minutes and anything longer is clamped to 10 minutes, counted from when this terminal receives the frame — a peer with a wrong clock cannot mint a near-permanent lock. Only the terminal holding a lease can release it: a release frame from any other terminal is ignored, so a stale or foreign release never clears the holder's conflict banner.
+- A lease this terminal claims expires after 60 seconds (`TAB_LEASE_DURATION_MS`). A peer's LAN lease runs on its wire TTL instead: a missing, zero, or invalid TTL defaults to 5 minutes and anything longer is clamped to 10 minutes, counted from when this terminal receives the frame — a peer with a wrong clock cannot mint a near-permanent lock. Only the terminal holding a lease can release it: a release frame from any other terminal is ignored, so a stale or foreign release never clears the holder's conflict banner. A release from the holding terminal is also refused as a stale replay when its `released_at` stamp predates the live lease's `acquired_at` by more than 2 seconds; within that tolerance the release clears the lease, absorbing stamp truncation and modest clock jitter. A claim or renewal stamped before the live lease is refused with no tolerance. An unparseable stamp proves no ordering and does not block the release.
 
 ### 3.3 Recipe Inventory & Automated "86 / Habis" Badging
 - Composite dishes (e.g. *Nasi Goreng Spesial*) automatically deplete component raw ingredients (*Beras*, *Telur*) from the kitchen storage ledger.

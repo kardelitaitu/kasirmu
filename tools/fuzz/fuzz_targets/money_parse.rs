@@ -23,6 +23,19 @@
 //! currency strings) would have passed. All are now checked exactly,
 //! serde in both directions against an independent `serde_json::Value`
 //! reading of the input.
+//!
+//! Third strengthening (2026-12-30): `Currency` bytes are pub, so a
+//! caller can mint a non-canonical code (`usd`, `U1D`, non-UTF-8)
+//! bypassing `FromStr` — producers canonicalise or refuse
+//! (`currency_str` in kasirmu-core), but `Serialize` emitted the raw
+//! bytes verbatim, so a written `Money` could read back as a
+//! different currency or not at all. Raw-byte currencies are now
+//! checked exactly: exponent table on the raw bytes, `Display`
+//! verbatim-or-`???`, and serialisation canonical-or-refuse with
+//! identity round-trip. `Money` deserialisation must also refuse
+//! the derived positional seq form (`[5,"USD"]`): the wire shape
+//! is the named-field object, and an amount arriving positionally
+//! is shape confusion, not money.
 
 #![no_main]
 
@@ -350,6 +363,15 @@ fuzz_target!(|data: &[u8]| {
                 "non-JSON money must refuse: {s:?}"
             );
         }
+        // Positional seq form is not the wire shape: a derived
+        // struct visitor would accept `[5,"USD"]` as Money, letting
+        // an array from another context be read as an amount.
+        if matches!(value, Some(serde_json::Value::Array(_))) {
+            assert!(
+                serde_json::from_str::<Money>(s).is_err(),
+                "seq-form money must refuse: {s:?}"
+            );
+        }
     }
 
     // ── Raw i64 arithmetic against an exact i128 reference ────
@@ -505,6 +527,80 @@ fuzz_target!(|data: &[u8]| {
                 refund_line_claim_ceiling(a, sold_qty, refund_qty, exhausted_prior) <= 0,
                 "exhausted sequence must refuse positive claims"
             );
+        }
+    }
+
+    // ── Raw-byte (directly minted) currency ──────────────────────
+    // `Currency(pub [u8; 3])` lets any caller bypass `FromStr`
+    // normalisation. Whatever bytes were minted: the exponent
+    // table keys on the raw bytes (lowercase `idr` is exponent 2,
+    // NOT 0 — which is why producers must canonicalise), `Display`
+    // is verbatim or `???` for non-UTF-8, and serialisation is
+    // canonical-or-refuse — emitting `usd`/`U1D`/NUL bytes would
+    // write money that reads back as another currency or fails to
+    // read at all. Accepted serialisation round-trips identically.
+    if data.len() >= 19 {
+        let raw = [data[16], data[17], data[18]];
+        let minted = Currency(raw);
+        let expected_exp = match &raw {
+            b"IDR" | b"JPY" | b"KRW" | b"VND" | b"CLP" | b"ISK" | b"HUF" => 0,
+            b"KWD" | b"OMR" | b"BHD" | b"JOD" | b"TND" => 3,
+            _ => 2,
+        };
+        assert_eq!(
+            minted.minor_unit_exponent(),
+            expected_exp,
+            "exponent must key on raw bytes {raw:?}"
+        );
+        assert_eq!(
+            minted.to_string(),
+            std::str::from_utf8(&raw).unwrap_or("???"),
+            "Display must be verbatim or ??? for {raw:?}"
+        );
+        let canonical: Option<Currency> = std::str::from_utf8(&raw)
+            .ok()
+            .and_then(|text| text.parse::<Currency>().ok());
+        match serde_json::to_string(&minted) {
+            Ok(json) => {
+                let expected = canonical.expect("only canonicalisable codes serialise");
+                assert_eq!(
+                    json,
+                    format!("\"{expected}\""),
+                    "serialisation must emit the canonical code for {raw:?}"
+                );
+                assert_eq!(
+                    serde_json::from_str::<Currency>(&json).ok(),
+                    Some(expected),
+                    "serialised currency must read back identically"
+                );
+            }
+            Err(_) => {
+                assert!(
+                    canonical.is_none(),
+                    "refused to serialise canonicalisable code {raw:?}"
+                );
+            }
+        }
+        // The same contract through Money: a minted-currency amount
+        // either serialises canonically and round-trips to the
+        // canonical-currency amount, or refuses to serialise.
+        let amount = Money {
+            minor_units: 5,
+            currency: minted,
+        };
+        match (serde_json::to_string(&amount), canonical) {
+            (Ok(json), Some(expected)) => {
+                assert_eq!(
+                    serde_json::from_str::<Money>(&json).ok(),
+                    Some(Money {
+                        minor_units: 5,
+                        currency: expected,
+                    }),
+                    "minted-currency money must round-trip canonically: {json}"
+                );
+            }
+            (Err(_), None) => {}
+            (got, _) => panic!("money serialisation disagrees with currency: {got:?}"),
         }
     }
 

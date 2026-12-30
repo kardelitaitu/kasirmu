@@ -2081,3 +2081,29 @@ fn diff_rows_separates_an_empty_module_from_an_unpinned_gate() {
         "the real-debt row must carry the keys for the reviewer: {updater:?}"
     );
 }
+
+/// A duplicated vocabulary entry double-counts every call it names.
+///
+/// WHY. The PR #185 reconcile merge combined two branches that had each
+/// added `require_permission_live(` to `BRIDGE_GATES` once, at different
+/// positions, so the merge kept both. `census` sums matches per vocabulary
+/// entry, so each live-holder gate counted twice: analytics 2 -> 4,
+/// bundles 6 -> 12, terminals 18 -> 34, and eight more rows by exactly
+/// their live-call count. The pins were right and the counter was wrong;
+/// bumping the pins would have ratified the double count. This test names
+/// the invariant directly so the next merge that duplicates an entry
+/// fails here, with the cause in the message, instead of as eleven
+/// unexplained census drifts.
+#[test]
+fn gate_vocabularies_have_no_duplicate_entries() {
+    for (name, gates) in [("SHELL_GATES", SHELL_GATES), ("BRIDGE_GATES", BRIDGE_GATES)] {
+        let mut seen = std::collections::BTreeSet::new();
+        for gate in gates {
+            assert!(
+                seen.insert(gate),
+                "{name} lists {gate:?} twice; census counts per entry, \
+                 so every {gate} call would be counted twice"
+            );
+        }
+    }
+}

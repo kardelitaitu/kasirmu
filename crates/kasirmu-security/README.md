@@ -32,7 +32,7 @@ NOT the key that any settings or PII ciphertext is derived from.
 | Module | What |
 |--------|------|
 | `error` | `SecurityError` (thiserror) |
-| `mask` | PAN / sensitive-data masking |
+| `mask` | PAN / sensitive-data masking, incl. `sanitize_log_text` log redaction |
 | `tls` | TLS configuration helpers |
 | `install_key` | Per-install at-rest key **resolution** — `resolve_install_key`, the generate-once `InstallKeySource`/`InstallKeyResolution` verdicts, and the `begin_/resume_/retire_` rotation trio. This is the seam that hands 32 raw bytes to `kasirmu_crypto::set_install_key`; the two crates are deliberate siblings and neither depends on the other |
 | `keychain_status` | Backend-independent keychain status-code classification — `status_means_item_not_found` and the `errSec*` constants. Deliberately NOT `cfg`-gated, so the predicate is testable on every host rather than only macOS |
@@ -40,6 +40,8 @@ NOT the key that any settings or PII ciphertext is derived from.
 | `macos` | `MacOsKeychain` — macOS Keychain (Security framework) |
 | `windows` | `WindowsCredentialManager` — Windows Credential Manager |
 | `test_helpers` | Test-only helpers (not part of the production surface) |
+
+`sanitize_log_text` redacts over the whole text, not line by line: quoted `Bearer "…"` / `Bearer '…'` credentials redact inside their quotes, and a JSON secret (`pin`/`password`/`session_token`/`sessiontoken`) whose value wraps onto the next line still redacts. A Bearer credential does not cross a newline, and a JSON value containing a literal newline is unterminated and left alone so it cannot shield secrets on later lines. CRLF folds to LF and a final newline is added when missing; empty input stays empty.
 
 The `Keyring` trait, `default_keyring()` and `RotationInfo` live in the crate root
 (`src/lib.rs`); the three platform modules are compile-gated per target OS, and

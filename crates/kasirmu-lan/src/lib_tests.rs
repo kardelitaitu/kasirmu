@@ -395,6 +395,32 @@ async fn peer_flushes_initial_then_broadcast() {
 }
 
 #[tokio::test]
+async fn oversized_replay_line_is_dropped_not_written_to_plain_peer() {
+    // A line past the plain cap can never be read by the bounded
+    // client reader: writing it makes the client drop the
+    // connection and lose every line behind it. The undeliverable
+    // line is dropped (loudly) and the lines behind it still flow.
+    let (tx, rx) = broadcast::channel(16);
+    let oversized = "x".repeat(crate::noise::PLAIN_MAX_LINE);
+    let (server_handle, mut client, _) = spawn_test_peer(rx, vec![oversized, "after".into()]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tx.send("live".into()).unwrap();
+    drop(tx);
+    let mut buf = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
+        .await
+        .unwrap();
+    assert_eq!(
+        buf,
+        b"after\nlive\n",
+        "got {} bytes ending {:?}",
+        buf.len(),
+        String::from_utf8_lossy(&buf[buf.len().saturating_sub(16)..])
+    );
+    server_handle.await.unwrap();
+}
+
+#[tokio::test]
 async fn peer_sends_heartbeat_pings() {
     let (tx, rx) = broadcast::channel(16);
     let (server_handle, mut client, _) = spawn_test_peer(rx, vec![]).await;
@@ -674,6 +700,30 @@ async fn noise_peer_handshakes_and_receives_encrypted_event() {
         std::str::from_utf8(&pt[..n]).unwrap(),
         "{\"event\":\"noise\"}"
     );
+    server_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_live_line_does_not_disconnect_or_poison_noise_peer() {
+    // A broadcast past the Noise plaintext cap (a large CRDT batch
+    // is the realistic shape) can never be encrypted into one
+    // frame. Treating it as a write failure disconnects the peer
+    // and parks the line at the head of its replay queue, where
+    // every reconnect fails on it again before live streaming —
+    // one oversized event permanently wedges the terminal. The
+    // line is dropped and the session carries on.
+    let (server_handle, mut client, tx) = spawn_psk_peer("s3cret").await;
+    let mut transport = noise_initiator(&mut client, "s3cret").await;
+    tx.send("x".repeat(NOISE_MAX_FRAME)).unwrap();
+    tx.send("{\"event\":\"after\"}".into()).unwrap();
+    let received = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        noise_recv(&mut client, &mut transport),
+    )
+    .await
+    .expect("peer must stay connected past an oversized line");
+    assert_eq!(received, "{\"event\":\"after\"}");
+    drop(tx);
     server_handle.await.unwrap();
 }
 

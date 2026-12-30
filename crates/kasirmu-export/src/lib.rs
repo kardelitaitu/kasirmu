@@ -25,6 +25,8 @@ pub mod email_report;
 /// Shared email scheduling & sending logic.
 pub mod email_sender;
 mod error;
+/// Encrypted `.kasirpkg` data export/import format.
+pub mod kasirpkg;
 /// Analytics report row types (re-exported by kasirmu-core's db layer).
 pub mod rows;
 

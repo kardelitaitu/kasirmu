@@ -39,7 +39,7 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 - KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing.
 
 - **Station-scoped KDS delivery does not fail open on padding.** A station-scoped peer receives a scoped `kds.*` event only when its station id or device id matches the event's `stations`; an empty `stations` list is broadcast-intent, and legacy/unparsable lines still fail open to every peer. Surrounding whitespace on the wire line does not lose the scope: `event_station_scope` trims the line before the tag-prefix check, mirroring `LanEvent::parse`, so a whitespace-padded grill ticket is never delivered to the fry station.
-- **Raw LAN lines are classified by tag or payload shape, never by substring.** The desktop forwarder serialises `CourseFired` / `SaleCompleted` verbatim, so neither genuine payload carries its event name. On the tablet, `classify_raw_lan_event` (`apps/mobile-tauri/src/lan_raw_event.rs`) accepts an exact `type` tag (`order.course_fired` / `sale.completed`), consulting `event` only when `type` is absent; an unrecognised tag falls through to shape. Untagged, a course frame needs a non-blank `sale_id` and `course_id` plus an `items` array, and a sale frame needs a non-blank `sale_id`, a `line_items` array, a numeric `total_minor` and a non-blank `currency` (course shape wins if both match; arrays may be empty). A course frame emits the full payload as `kds:course-fired` and then `kds:orders-changed`; a sale frame emits only `kds:orders-changed`. Anything else — malformed or non-object JSON, an incomplete shape, or a payload merely mentioning an event name in a note or product name — emits nothing.
+- **Raw LAN lines are classified by tag or payload shape, never by substring.** The desktop forwarder serialises `CourseFired` / `SaleCompleted` verbatim, so neither genuine payload carries its event name. On the tablet, `classify_raw_lan_event` (`apps/mobile-tauri/src/lan_raw_event.rs`) accepts an exact `type` tag (`order.course_fired` / `sale.completed`), consulting `event` only when `type` is absent; an unrecognised tag falls through to shape. Untagged, a course frame needs a non-blank `sale_id` and `course_id` plus an `items` array, and its optional fields, when present, must be producer-shaped — `store_id` absent, null, or a clean identity, and `display_number` absent, null, or an integer ≥ 1; a malformed optional makes the frame not a course frame — and a sale frame needs a non-blank `sale_id`, a `line_items` array, a numeric `total_minor` and a non-blank `currency` (course shape wins if both match; arrays may be empty). A course frame emits the full payload as `kds:course-fired` and then `kds:orders-changed`; a sale frame emits only `kds:orders-changed`. Anything else — malformed or non-object JSON, an incomplete shape, or a payload merely mentioning an event name in a note or product name — emits nothing.
 - **KDS ingress is vetted whole-ticket.** The tablet refuses a placed
   ticket with no items, any line `qty < 1`, quantities overflowing i64, a
   line whose `kds_order_id` names another ticket, two lines sharing
@@ -107,13 +107,27 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   ephemeral port, so the queue is keyed by `device_id` when the peer presents
   one. Retention is capped twice: 1,024 events per queue and 8,192 total,
   drop-oldest, with a `tracing::warn!`.
+- **Oversized events are dropped, never buffered.** An event past the
+  transport cap can never be delivered to that peer — Noise plaintext
+  over 65,519 bytes (the 65,535-byte frame cap minus the 16-byte tag),
+  or a plain line of 65,535 bytes or more (the newline counts, so
+  65,534 bytes is the largest carryable plain payload). Such an event is
+  dropped with a `tracing::warn!` naming the peer and byte count, at
+  replay flush and in the live broadcast loops alike; the queue behind
+  it still flushes and the connection stays up. Buffering it instead
+  would park an undeliverable line at the head of the replay queue and
+  wedge every reconnect behind it. Carryable lines that fail
+  transiently still buffer for replay as before.
 - **The handshake runs inside the spawned task**, so the accept loop cannot be
   blocked by a slow peer.
-- **Table leases refuse stale replays.** A same-terminal claim or release
-  stamped strictly before the live lease's `acquired_at` (a queued frame from
-  a prior epoch landing after re-claim) is refused/ignored, leaving holder,
-  cart, and expiry untouched; an equal stamp renews/releases, a newer stamp
-  replaces, and an unparseable stamp keeps the prior behaviour.
+- **Table leases refuse stale replays.** A same-terminal claim stamped
+  strictly before the live lease's `acquired_at` (a queued frame from a
+  prior epoch landing after re-claim) is refused, leaving holder, cart,
+  and expiry untouched; an equal stamp renews and a newer stamp
+  replaces. A release is refused only when its `released_at` predates
+  `acquired_at` by more than 2 seconds — within that tolerance the
+  release clears the lease, absorbing stamp truncation and modest clock
+  jitter. An unparseable stamp proves no ordering and blocks neither.
 - `#![deny(unsafe_code)]` at the crate root.
 
 ## How to test

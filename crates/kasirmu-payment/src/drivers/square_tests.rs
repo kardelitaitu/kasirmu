@@ -777,3 +777,91 @@ async fn square_refund_sends_caller_key_currency_and_allows_full_amount() {
     assert!(keys.iter().all(|k| k.len() >= 36), "keys: {keys:?}");
     assert_ne!(keys[0], keys[1], "blank keys must not share one key");
 }
+
+#[tokio::test]
+async fn square_over_ceiling_charge_and_refund_are_refused_before_any_request() {
+    // Twin of the Stripe ceiling guard: require_positive_amount alone
+    // let i64::MAX through to the gateway — an amount no ledger row
+    // may carry (house ingest ceiling, MAX_MINOR_UNITS) must be
+    // refused locally, for refunds as well as charges.
+    use wiremock::MockServer;
+    for minor in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX] {
+        let server = MockServer::start().await;
+        let proc = SquarePaymentProcessor::new_with_endpoint(
+            &test_api_key(),
+            &test_location_id(),
+            &server.uri(),
+        );
+        let mut request = charge_request(None);
+        request.amount = Money {
+            minor_units: minor,
+            currency: "USD".parse().unwrap(),
+        };
+        let err = proc.authorize(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "charge minor={minor}: got {err:?}"
+        );
+        let err = proc
+            .refund("sq_1", Some(request.amount), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "refund minor={minor}: got {err:?}"
+        );
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "minor={minor}: no gateway request may be sent"
+        );
+    }
+}
+
+#[tokio::test]
+async fn square_over_ceiling_or_non_positive_capture_response_is_not_success() {
+    // Capture/receipt carry no expected amount, so a COMPLETED body
+    // echoing i64::MAX (or a negative/zero amount) booked that figure
+    // as captured money. The ceiling itself remains legitimate.
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for amount in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX, -5, 0] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/payments/sq_big/complete"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"payment":{{"id":"sq_big","status":"COMPLETED","amount_money":{{"amount":{amount},"currency":"USD"}}}}}}"#
+            )))
+            .mount(&server)
+            .await;
+        let proc = SquarePaymentProcessor::new_with_endpoint(
+            &test_api_key(),
+            &test_location_id(),
+            &server.uri(),
+        );
+        let err = proc.capture("sq_big").await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "amount={amount}: got {err:?}"
+        );
+    }
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payments/sq_max/complete"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+            r#"{{"payment":{{"id":"sq_max","status":"COMPLETED","amount_money":{{"amount":{},"currency":"USD"}}}}}}"#,
+            foundation::money::MAX_MINOR_UNITS
+        )))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let result = proc.capture("sq_max").await.unwrap();
+    assert!(result.success);
+    assert_eq!(
+        result.amount_charged.minor_units,
+        foundation::money::MAX_MINOR_UNITS
+    );
+}

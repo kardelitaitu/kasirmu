@@ -176,6 +176,27 @@ pub(crate) fn resolve_local_api_image_dir<E: std::fmt::Display>(
     }
 }
 
+/// Decide whether a LAN boot failure that bypasses
+/// `boot_start_lan` (the image-dir resolution above) may land in
+/// `local_api_lan_last_error`. It must mirror that door's silent
+/// skips: a disabled LAN (this task also spawns for a loopback-only
+/// boot, and a disable queued behind the op lock must win) and an
+/// already-running LAN (a concurrent Settings enable won the race)
+/// surface nothing. `None` intent means the settings read itself
+/// failed, so LAN may be enabled and the failure still surfaces,
+/// as `boot_start_lan` does for an unreadable settings row.
+fn lan_boot_error_to_surface(
+    lan_enabled: Option<bool>,
+    lan_running: bool,
+    error: String,
+) -> Option<String> {
+    if lan_running || lan_enabled == Some(false) {
+        None
+    } else {
+        Some(error)
+    }
+}
+
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // ── Outbound webhook delivery daemon (ADR-89 D7) ──
     // Unconditional: independent of both listener toggles.
@@ -267,7 +288,20 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             error = %e,
                             "LAN auto-start: cannot resolve app cache dir"
                         );
-                        *state.local_api_lan_last_error.lock().await = Some(e);
+                        // Re-read intent under the op lock, like
+                        // the loopback arm and `boot_start_lan`:
+                        // only a LAN that should have started may
+                        // carry this failure in Settings.
+                        let lan_enabled = {
+                            let db = state.db.lock().await;
+                            crate::local_api::lan::read_lan_settings(&db)
+                                .map(|s| s.enabled)
+                                .ok()
+                        };
+                        let lan_running = state.local_api_lan.lock().await.is_some();
+                        if let Some(e) = lan_boot_error_to_surface(lan_enabled, lan_running, e) {
+                            *state.local_api_lan_last_error.lock().await = Some(e);
+                        }
                     }
                 }
             });

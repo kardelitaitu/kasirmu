@@ -80,6 +80,28 @@ internal object QrisNotificationContent {
 
     fun isGroupSummary(flags: Int): Boolean = flags and FLAG_GROUP_SUMMARY != 0
 
+    /**
+     * Whether [packageName]'s notification listener is enabled, from
+     * the `enabled_notification_listeners` secure setting: a
+     * colon-separated list of flattened components
+     * (`package/class`, class relative or fully qualified).
+     *
+     * Exact package match only. A substring check over the raw
+     * setting reports the listener enabled when only a lookalike
+     * package (`mu.kasir.mobile.evil`) or another app whose class
+     * name carries our package string is enabled, and the UI then
+     * arms QRIS auto-confirm that can never fire. Malformed entries
+     * (no class part) never count.
+     */
+    fun isListenerEnabled(enabledListeners: String?, packageName: String): Boolean {
+        if (enabledListeners.isNullOrBlank() || packageName.isBlank()) return false
+        return enabledListeners.split(':').any { entry ->
+            val slash = entry.indexOf('/')
+            slash > 0 && slash < entry.length - 1 &&
+                entry.substring(0, slash) == packageName
+        }
+    }
+
     fun assemble(title: String?, text: String?, bigText: String?): String {
         val body = when {
             !bigText.isNullOrBlank() -> bigText

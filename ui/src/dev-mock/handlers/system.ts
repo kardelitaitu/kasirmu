@@ -593,7 +593,7 @@ let mockWebhookDeliverySeq = 0;
 const MOCK_WEBHOOK_CAPS: Record<string, number> = {
   free: 0, plus: 0, pro: 5, premium: 20, enterprise: 20,
 };
-const MOCK_WEBHOOK_EVENTS = ['sale.completed', 'sale.voided', 'refund.created', 'ping'];
+const MOCK_WEBHOOK_EVENTS = ['sale.completed', 'sale.voided', 'refund.created', 'stock.changed', 'stock.low', 'product.updated', 'product.deleted', 'ping'];
 
 function mockWebhookCap(): number {
   return MOCK_WEBHOOK_CAPS[getMockTier()] ?? 0;
@@ -632,7 +632,7 @@ function resolveMockWebhookEventTypes(raw: unknown): string[] {
   const eventTypes = Array.isArray(raw) ? [...new Set(raw as string[])] : [];
   if (eventTypes.length === 0) throw new Error('webhook endpoint must subscribe to at least one event type');
   const rejected = eventTypes.filter((t) => !MOCK_WEBHOOK_EVENTS.includes(t));
-  if (rejected.length > 0) throw new Error(`event types outside the v1 vocabulary: ${rejected.join(', ')}`);
+  if (rejected.length > 0) throw new Error(`event types outside the webhook vocabulary: ${rejected.join(', ')}`);
   return eventTypes;
 }
 

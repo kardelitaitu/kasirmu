@@ -122,10 +122,10 @@ fn create_validates_name_events_and_destination() {
         Err(WebhookError::EmptyEventTypes)
     ));
     let mut unknown = req();
-    unknown.event_types = vec!["sale.completed".to_string(), "stock.adjusted".to_string()];
+    unknown.event_types = vec!["sale.completed".to_string(), "order.created".to_string()];
     match create_on(&conn, unknown, now()) {
         Err(WebhookError::RejectedEventTypes(rejected)) => {
-            assert_eq!(rejected, vec!["stock.adjusted".to_string()]);
+            assert_eq!(rejected, vec!["order.created".to_string()]);
         }
         other => panic!("expected RejectedEventTypes, got {other:?}"),
     }
@@ -268,6 +268,41 @@ fn delete_is_store_scoped() {
 }
 
 #[test]
+fn v1_1_stock_and_product_types_are_subscribable() {
+    // ADR-89 section 9: the four v1.1 types join the vocabulary;
+    // the reserved stock.adjusted spelling stays refused (renamed
+    // to stock.changed, latest-state not an adjustment record).
+    let conn = conn();
+    let mut r = req();
+    r.event_types = vec![
+        "stock.changed".to_string(),
+        "stock.low".to_string(),
+        "product.updated".to_string(),
+        "product.deleted".to_string(),
+    ];
+    let created = create_on(&conn, r, now()).unwrap();
+    assert_eq!(
+        created.endpoint.event_types,
+        vec![
+            "stock.changed",
+            "stock.low",
+            "product.updated",
+            "product.deleted"
+        ]
+    );
+    assert_eq!(EVENT_TYPES.len(), 8);
+
+    let mut renamed = req();
+    renamed.event_types = vec!["stock.adjusted".to_string()];
+    match create_on(&conn, renamed, now()) {
+        Err(WebhookError::RejectedEventTypes(rejected)) => {
+            assert_eq!(rejected, vec!["stock.adjusted".to_string()]);
+        }
+        other => panic!("expected RejectedEventTypes, got {other:?}"),
+    }
+}
+
+#[test]
 fn corrupt_row_fails_closed() {
     let conn = conn();
     conn.execute(
@@ -275,7 +310,7 @@ fn corrupt_row_fails_closed() {
          (id, store_id, name, url, destination_class, event_types, \
           secret_ciphertext, secret_prefix, created_by) \
          VALUES ('wh-x', 'store-1', 'n', 'https://example.com/h', \
-                 'public_https', '[\"stock.adjusted\"]', 'cipher', \
+                 'public_https', '[\"order.created\"]', 'cipher', \
                  'whsec_abcdef', 'user-1')",
         [],
     )
@@ -400,7 +435,7 @@ fn error_display_and_source_cover_every_variant() {
                 "stock.adjusted".to_string(),
                 "order.created".to_string(),
             ]),
-            "event types outside the v1 vocabulary: stock.adjusted, order.created",
+            "event types outside the webhook vocabulary: stock.adjusted, order.created",
             false,
         ),
         (WebhookError::InvalidDestination(destination), "", true),
@@ -485,13 +520,13 @@ fn create_validates_store_and_creator_identity() {
     // Rejected types dedupe before reporting, in request order.
     let mut r = req();
     r.event_types = vec![
-        "stock.adjusted".to_string(),
-        "stock.adjusted".to_string(),
+        "order.created".to_string(),
+        "order.created".to_string(),
         "ping".to_string(),
     ];
     match create_on(&conn, r, now()) {
         Err(WebhookError::RejectedEventTypes(rejected)) => {
-            assert_eq!(rejected, vec!["stock.adjusted".to_string()]);
+            assert_eq!(rejected, vec!["order.created".to_string()]);
         }
         other => panic!("expected RejectedEventTypes, got {other:?}"),
     }

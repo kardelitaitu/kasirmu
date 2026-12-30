@@ -144,8 +144,13 @@ architecture, commands, verified figures — lives in
 Phases 1–7 of the [20-phase roadmap](./docs/guides/product/ROADMAP.md) are
 delivered: core sales pipeline, security hardening, transaction lifecycle,
 multi-store cloud sync, analytics and i18n, restaurant ecosystem, and the
-zero-compute cloud. Next is Phase 8, a full financial ledger, not yet
-started.
+zero-compute cloud. Phase 8, the financial ledger, has started: the
+general-ledger foundation (chart of accounts, balanced double-entry
+journals, reversals, trial balance, account balances, statements incl.
+opening balances, account hierarchy, and income statement / balance sheet /
+cash flow queries in `kasirmu-core`) has landed, but
+automated posting from sales/refunds and any merchant-facing
+accounting UI have not.
 
 ### Transparent gap disclosure (v0.0.44 in development; v0.0.43 latest published)
 
@@ -161,9 +166,16 @@ started.
   there is no auto-update in that build.
   Unsigned desktop and Android debug test builds may appear on the
   rolling `dev-builds` prerelease; they are not pilot builds.
-- **No full accounting ledger yet:** revenue, COGS, gross profit, shift
-  cash tracking, purchase history, and receivables/payables exist; chart
-  of accounts and double-entry journal entries arrive with Phase 8.
+- **Ledger foundation landed, accounting not yet merchant-facing:**
+  revenue, COGS, gross profit, shift cash tracking, purchase history,
+  and receivables/payables exist, and Phase 8's core foundation is in
+  (tenant-scoped chart of accounts, atomic balanced journal posting
+  with idempotent source keys, reversals, trial balance, signed
+  account balances and statements, account hierarchy, income statement,
+  balance sheet and cash flow queries,
+  SQLite + Postgres-mirrored schema). Nothing posts to it
+  automatically yet — no sale/refund/void journal creation and no
+  UI or API surface.
 - **Payments in progress:** QRIS (static and dynamic) works today, free on
   every plan including Free. In-store Midtrans e-wallet/cards (Plus+) and
   Stripe cards (Pro+) are not live yet — webhook hardening has landed,

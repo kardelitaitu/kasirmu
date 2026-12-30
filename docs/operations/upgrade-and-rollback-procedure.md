@@ -53,7 +53,7 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 ### Step 1: Pre-Upgrade State & Database Snapshot
 1. Locate the active store database:
    - **Windows Desktop:** `%APPDATA%\mu.kasir.app\kasir.db` (or custom path set via `--db`) —
-     resolved by `apps/desktop-tauri/src/state.rs:1154-1179` (`resolve_db_path` =
+     resolved by `apps/desktop-tauri/src/state.rs:1207-1232` (`resolve_db_path` =
      Tauri `app_data_dir()` + `kasir.db`; `app_data_dir()` is `data_dir()`, which on
      Windows is the ROAMING AppData folder). The one directory migration is from the
      pre-identifier-change `%APPDATA%\com.ozpos.app\oz-pos.db`, copied to the new
@@ -199,7 +199,10 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
      hash of the snapshot being restored (compute it over the file, do
      not invent it). The mobile boot path verifies the same pin since
      `1851df0bb`, so the hand-written request needs the hash on both
-     shells.
+     shells. `confirmed_store_name` must likewise match the
+     candidate's carried store name exactly, including any surrounding
+     whitespace — it is never trimmed before comparison; blank means
+     none recorded and skips the check.
      On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`), creates `<db>.pre-restore.db` as a safety net, swaps the candidate in place, and archives the request as `<db>.restore-request.json.done`.
 3. No lock cleanup is needed. `<db>.restore-boot.lock` is claimed through an OS advisory
    lock held on an open handle, so the kernel releases it when the process exits and a lock

@@ -39,7 +39,7 @@
       "reason": "path parent extraction; the blank check is on a path component, not an identity"
     },
     {
-      "path": "crates/kasirmu-core/src/db/products_crud.rs",
+      "path": "crates/kasirmu-core/src/db/products_capture.rs",
       "fn": "normalise_barcode",
       "params": "barcode",
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (barcode is a scanned code, trimmed to absent when blank)"

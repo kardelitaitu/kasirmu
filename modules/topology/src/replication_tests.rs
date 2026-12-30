@@ -1186,3 +1186,66 @@ fn stale_cross_boundary_revisions_are_refused_not_skipped_as_duplicates() {
         RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
     );
 }
+
+#[test]
+fn signed_malformed_envelope_shape_is_refused_whole_not_applied_as_empty() {
+    // Invariant I3 (reject, never half-apply): a valid signature over
+    // a diagram that is not a well-formed envelope must refuse. The
+    // verify door must not default missing/non-array nodes or wires
+    // to empty and apply that as an empty topology: doing so
+    // overwrites the live diagram setting, inserts a revision row,
+    // and advances the watermark, so the correct revision at the
+    // same number is then duplicate-skipped and can never land.
+    // An unsupported schema_version is the version-skew spelling of
+    // the same fault: a newer publisher's envelope must refuse on
+    // this terminal, not be silently reinterpreted.
+    let config = test_config("branch-main", "tenant-1");
+
+    let mut future_schema: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    future_schema["schema_version"] = json!(999);
+
+    let diagrams = [
+        // nodes present but not an array
+        json!({"schema_version": 1, "revision": 1, "nodes": {"id": "branch"}, "wires": []})
+            .to_string(),
+        // wires absent entirely
+        json!({"schema_version": 1, "revision": 1, "nodes": []}).to_string(),
+        // envelope is not an object at all
+        "[]".to_string(),
+        // well-formed graph under an unsupported schema version
+        future_schema.to_string(),
+    ];
+
+    for diagram in diagrams {
+        let mut conn = fresh_conn();
+        let mut rev = s21d_rev(1, None);
+        rev.diagram = Some(diagram.clone());
+        s21d_resign(&mut rev);
+        let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+            .expect_err("a signed malformed envelope must refuse whole");
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "diagram {diagram}: got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "diagram {diagram}: watermark must not advance"
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "diagram {diagram}: no revision row may land");
+        let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+        assert!(
+            kasirmu_core::Settings::get(&conn, &setting_key)
+                .unwrap()
+                .is_none(),
+            "diagram {diagram}: live diagram setting must not be written"
+        );
+    }
+}

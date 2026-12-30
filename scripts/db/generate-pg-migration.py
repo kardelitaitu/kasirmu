@@ -1303,6 +1303,17 @@ RLS_EXEMPT = {
         "routing fact in every other tenant's reach for no read that exists. "
         "Cover if provisioning ever moves cloud-side"
     ),
+    "ledger_accounts": (
+        "Phase 8 ledger foundation; no cloud write path exists yet. The "
+        "terminal schema reserves tenant_id, but ledger account CRUD and "
+        "posting sync must land before enabling PG RLS; cover when those "
+        "write paths stamp tenant_id"
+    ),
+    "ledger_journals": (
+        "Phase 8 ledger foundation; no cloud write path exists yet. Journal "
+        "posting is terminal-local until the transactional sync path is "
+        "implemented; cover when journal writes and sync stamp tenant_id"
+    ),
 }
 
 
