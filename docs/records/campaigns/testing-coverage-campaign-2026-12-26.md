@@ -18899,3 +18899,16 @@ That is a security surface, not a coverage line: the QR is rendered for the phon
 Measured on a same-filter pair (`-- 'browser_url::tests::'`): **35/56 = 62.5% -> 56/56 = 100.0%** (+21 lines, the whole file).
 
 **A measurement lesson worth repeating:** the dark-line table said `payables.rs` was uncovered when it measured 55/60 = 91.7% — the ranking had been read from an older sweep whose denominator for the same file differed. Always re-measure a target before writing tests for it; a stale dark count costs a round.
+### Round 383 — the LAN boot-failure rule, and the denominator moved out a third time (2026-12-30)
+
+`lan_boot_error_to_surface` decides whether a LAN *boot* failure that bypasses `boot_start_lan` (the image-dir resolution path) may land in `local_api_lan_last_error`. It exists because the boot task also spawns for a loopback-only boot: a disabled LAN, or a LAN a concurrent Settings enable already started, must surface **nothing**, while an unreadable settings row (`None` intent) must still surface, because the server may well have been enabled.
+
+A single case now pins all four: **+9 lines** on a same-filter pair (`setup_local_api.rs` 50/165 = 30.3% -> 59/165 = 35.8%).
+
+**Disclosure:** in the same minutes another lane landed `361eabb6e` ("surface LAN boot image-dir failure only when LAN should have started"), which changes the same helper and sweeps the working-tree test file into its commit. Nothing was lost — the case is in HEAD and the module reads 10/10 green — but the commit that carries it is theirs, not a separate one from this round.
+
+**The denominator moved out again.** Two full sweeps on the new tree: **10253/11839 = 86.60%** and **10257/11878 = 86.35%** (1022 tests each; the 39-line difference is a foreign edit landing between the runs, so this is a near-pair, not an identical one). Against the round-379 pair (10215/12506 = 81.68%) covered lines rose only ~40 while the denominator fell 667: `setup_lan.rs` went 1532 -> **903** instrumented lines (622 covered) as the LAN server body landed back in the bridge, and `setup_local_api.rs` 221 -> 165.
+
+That is the third move across this crate in one day — **12207 -> 11767** (round 375, out), **11767 -> 12506** (round 379, in), **12506 -> 11839** (here, out again) — so the floor follows measurement rather than intent: `kasirmu-app` **79.6 -> 84.3** (`_ratchet_app_2026_12_30e`), the lower of the two readings minus 2.0.
+
+**Where the crate stands** (dark lines, 86 files): `setup_lan.rs` 285, `state.rs` 173, `setup_daemons.rs` 172 (all `configure`), `app_setup.rs` 117, `setup_local_api.rs` 100 — and then every command shim at 91-94% whose remaining lines are `#[tauri::command]` decorators and `.await` continuations, which no test can execute. The reachable work left inside `kasirmu-app` is essentially the `configure` bodies, which is the seam decision still waiting on the owner.
