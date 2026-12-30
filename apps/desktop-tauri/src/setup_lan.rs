@@ -14,6 +14,37 @@ use tauri::{Emitter, Manager};
 ///
 /// Split out of `configure` so the provider can be driven without starting a
 /// listener: the closure is only ever invoked from inside the accept task.
+/// Build the LAN uplink handler from the pieces it needs, so the wiring can be
+/// driven without starting a listener.
+///
+/// The closure only ever ran inside the forwarder's peer task: it named the
+/// emit/broadcast callbacks, assembled the [`UplinkContext`] and called
+/// [`apply_uplink_message`]. Nothing about that needs the accept loop.
+pub(crate) fn uplink_handler_from<R: tauri::Runtime>(
+    app_handle: tauri::AppHandle<R>,
+    db_manager: std::sync::Arc<platform_core::StoreDatabaseManager>,
+    kds_cache: std::sync::Arc<std::sync::RwLock<kasirmu_lan::KdsQueueSnapshot>>,
+    table_leases: std::sync::Arc<std::sync::RwLock<kasirmu_lan::TableLeaseTracker>>,
+    forwarder_handle: kasirmu_lan::LanForwarderHandle,
+) -> crate::lan_server::UplinkHandler {
+    std::sync::Arc::new(move |raw_msg: String| {
+        let emit_kds_changed = || crate::ipc_specta::emit_kds_orders_changed(&app_handle);
+        let emit = |name: &str, payload: serde_json::Value| {
+            let _ = app_handle.emit(name, payload);
+        };
+        let broadcast = |msg: String| forwarder_handle.broadcast(msg);
+        let ctx = UplinkContext {
+            db_manager: &db_manager,
+            kds_cache: &kds_cache,
+            table_leases: &table_leases,
+            broadcast: &broadcast,
+            emit: &emit,
+            emit_kds_changed: &emit_kds_changed,
+        };
+        apply_uplink_message(&raw_msg, &ctx);
+    })
+}
+
 pub(crate) fn table_lease_provider_from(
     tracker: std::sync::Arc<std::sync::RwLock<kasirmu_lan::TableLeaseTracker>>,
 ) -> crate::lan_server::TableLeaseProvider {
@@ -186,24 +217,13 @@ pub(crate) fn configure<R: tauri::Runtime>(
     let uplink_table_leases = app.state::<AppState>().table_lease_tracker.clone();
     let uplink_forwarder_handle = handle.clone();
 
-    let uplink_handler: crate::lan_server::UplinkHandler =
-        std::sync::Arc::new(move |raw_msg: String| {
-            let emit_kds_changed =
-                || crate::ipc_specta::emit_kds_orders_changed(&uplink_app_handle);
-            let emit = |name: &str, payload: serde_json::Value| {
-                let _ = uplink_app_handle.emit(name, payload);
-            };
-            let broadcast = |msg: String| uplink_forwarder_handle.broadcast(msg);
-            let ctx = UplinkContext {
-                db_manager: &uplink_db_manager,
-                kds_cache: &uplink_kds_cache,
-                table_leases: &uplink_table_leases,
-                broadcast: &broadcast,
-                emit: &emit,
-                emit_kds_changed: &emit_kds_changed,
-            };
-            apply_uplink_message(&raw_msg, &ctx);
-        });
+    let uplink_handler = uplink_handler_from(
+        app.handle().clone(),
+        std::sync::Arc::new(uplink_db_manager),
+        uplink_kds_cache,
+        uplink_table_leases,
+        uplink_forwarder_handle,
+    );
     let forwarder = forwarder.with_uplink_handler(uplink_handler);
     platform_startup::spawn_daemon("LAN event forwarder", forwarder.run());
 

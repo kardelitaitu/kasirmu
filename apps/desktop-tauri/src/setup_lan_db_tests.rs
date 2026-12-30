@@ -1092,3 +1092,68 @@ async fn the_enrolment_callback_persists_an_unpinned_peer() {
         "the peer address is kept for the operator: {stored}"
     );
 }
+
+#[test]
+fn the_uplink_handler_assembles_its_context_and_survives_a_bad_frame() {
+    use tauri::Manager as _;
+
+    let dir = std::env::temp_dir().join(format!("kasirmu-uplink-wire-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let manager =
+        platform_core::StoreDatabaseManager::new(dir.join("stores"), kasirmu_core::migrations::ALL);
+    let app = tauri::test::mock_builder()
+        .manage(crate::state::AppState::for_test_with_conn(
+            kasirmu_core::migrations::fresh_db(),
+        ))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+
+    let forwarder = kasirmu_lan::LanEventForwarder::new("127.0.0.1:0".to_string(), None);
+    let handler = super::uplink_handler_from(
+        app.handle().clone(),
+        std::sync::Arc::new(manager),
+        std::sync::Arc::new(std::sync::RwLock::new(
+            kasirmu_lan::KdsQueueSnapshot::default(),
+        )),
+        std::sync::Arc::new(std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new())),
+        forwarder.handle(),
+    );
+
+    // A frame that is not JSON must be dropped silently: the handler runs
+    // inside the peer task, so a panic there would kill the connection.
+    handler("not-a-frame".to_string());
+    assert!(app.try_state::<crate::state::AppState>().is_some());
+}
+
+#[test]
+fn the_uplink_handler_ignores_a_json_frame_with_no_known_op() {
+    use tauri::Manager as _;
+
+    let dir = std::env::temp_dir().join(format!("kasirmu-uplink-op-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let manager =
+        platform_core::StoreDatabaseManager::new(dir.join("stores"), kasirmu_core::migrations::ALL);
+    let app = tauri::test::mock_builder()
+        .manage(crate::state::AppState::for_test_with_conn(
+            kasirmu_core::migrations::fresh_db(),
+        ))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+
+    let forwarder = kasirmu_lan::LanEventForwarder::new("127.0.0.1:0".to_string(), None);
+    let handler = super::uplink_handler_from(
+        app.handle().clone(),
+        std::sync::Arc::new(manager),
+        std::sync::Arc::new(std::sync::RwLock::new(
+            kasirmu_lan::KdsQueueSnapshot::default(),
+        )),
+        std::sync::Arc::new(std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new())),
+        forwarder.handle(),
+    );
+
+    // Well-formed JSON with an op nothing handles: ignored, not fatal.
+    handler("{\"op\":\"no-such-op\"}".to_string());
+    assert!(app.try_state::<crate::state::AppState>().is_some());
+}
