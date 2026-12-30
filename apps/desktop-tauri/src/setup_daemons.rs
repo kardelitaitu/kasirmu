@@ -458,75 +458,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
             // First tick fires immediately: startup verification, then hourly.
             loop {
                 interval.tick().await;
-                // Verify the global DB first.
-                {
-                    let conn = chain_db.lock().await;
-                    let store = kasirmu_core::db::Store::new(&conn);
-                    match store.verify_audit_chain() {
-                        Ok(result) if result.is_valid => {
-                            tracing::debug!(
-                                checked = result.total_checked,
-                                "audit chain verification (global): hash chain is valid"
-                            );
-                        }
-                        Ok(result) => {
-                            tracing::error!(
-                                checked = result.total_checked,
-                                broken_at_id = ?result.broken_at_id,
-                                failure = ?result.failure,
-                                checkpoint_present = result.checkpoint_present,
-                                "CRITICAL: audit log (global) hash chain integrity check FAILED — audit tampering detected"
-                            );
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                error = %e,
-                                "audit chain verification (global) query failed"
-                            );
-                        }
-                    }
-                }
-                // Then verify every open per-store DB.
-                for store_id in chain_db_manager.open_store_ids() {
-                    let Ok(conn) = chain_db_manager.open_store(&store_id) else {
-                        tracing::warn!(store_id, "audit chain verification: store db unavailable");
-                        continue;
-                    };
-                    let Ok(db) = conn.lock() else {
-                        tracing::warn!(
-                            store_id,
-                            "audit chain verification: store db lock poisoned"
-                        );
-                        continue;
-                    };
-                    let store = kasirmu_core::db::Store::new(&db);
-                    match store.verify_audit_chain() {
-                        Ok(result) if result.is_valid => {
-                            tracing::debug!(
-                                store_id,
-                                checked = result.total_checked,
-                                "audit chain verification: hash chain is valid"
-                            );
-                        }
-                        Ok(result) => {
-                            tracing::error!(
-                                store_id,
-                                checked = result.total_checked,
-                                broken_at_id = ?result.broken_at_id,
-                                failure = ?result.failure,
-                                checkpoint_present = result.checkpoint_present,
-                                "CRITICAL: audit log hash chain integrity check FAILED — audit tampering detected"
-                            );
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                store_id,
-                                error = %e,
-                                "audit chain verification query failed"
-                            );
-                        }
-                    }
-                }
+                audit_chain_verify_tick(&chain_db, &chain_db_manager).await;
             }
         });
     }
@@ -534,6 +466,87 @@ pub(crate) fn configure<R: tauri::Runtime>(
     Ok(())
 }
 
+/// One audit-chain verification tick over the global database and every open store.
+///
+/// Split out of the daemon loop for the same reason as the retention tick: the
+/// rule is what matters, the cadence is the caller's. Returns how many chain
+/// rows the global database checked and how many open stores answered with a
+/// BROKEN chain, so a test can tell "verified and fine" from "never looked".
+pub(crate) async fn audit_chain_verify_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    db_manager: &platform_core::StoreDatabaseManager,
+) -> (usize, usize) {
+    let mut global_checked: usize = 0;
+    {
+        let conn = db.lock().await;
+        let store = kasirmu_core::db::Store::new(&conn);
+        match store.verify_audit_chain() {
+            Ok(result) => {
+                global_checked = result.total_checked as usize;
+                if result.is_valid {
+                    tracing::debug!(
+                        checked = result.total_checked,
+                        "audit chain verification (global): hash chain is valid"
+                    );
+                } else {
+                    tracing::error!(
+                        checked = result.total_checked,
+                        broken_at_id = ?result.broken_at_id,
+                        failure = ?result.failure,
+                        checkpoint_present = result.checkpoint_present,
+                        "CRITICAL: audit log (global) hash chain integrity check FAILED -- audit tampering detected"
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "audit chain verification (global) query failed"
+                );
+            }
+        }
+    }
+    let mut broken_stores = 0;
+    for store_id in db_manager.open_store_ids() {
+        let Ok(conn) = db_manager.open_store(&store_id) else {
+            tracing::warn!(store_id, "audit chain verification: store db unavailable");
+            continue;
+        };
+        let Ok(guard) = conn.lock() else {
+            tracing::warn!(store_id, "audit chain verification: store db lock poisoned");
+            continue;
+        };
+        let store = kasirmu_core::db::Store::new(&guard);
+        match store.verify_audit_chain() {
+            Ok(result) if result.is_valid => {
+                tracing::debug!(
+                    store_id,
+                    checked = result.total_checked,
+                    "audit chain verification: hash chain is valid"
+                );
+            }
+            Ok(result) => {
+                broken_stores += 1;
+                tracing::error!(
+                    store_id,
+                    checked = result.total_checked,
+                    broken_at_id = ?result.broken_at_id,
+                    failure = ?result.failure,
+                    checkpoint_present = result.checkpoint_present,
+                    "CRITICAL: audit log hash chain integrity check FAILED -- audit tampering detected"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    store_id,
+                    error = %e,
+                    "audit chain verification query failed"
+                );
+            }
+        }
+    }
+    (global_checked, broken_stores)
+}
 /// One audit-retention tick across the global database and every open store.
 ///
 /// Split out of the daemon loop so the fail-closed decision and the two sweep

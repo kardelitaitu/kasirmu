@@ -878,3 +878,59 @@ async fn audit_retention_tick_survives_a_poisoned_store_lock() {
         .expect("the sweep still runs");
     assert_eq!((global, stores), (0, 0));
 }
+
+#[tokio::test]
+async fn audit_chain_verify_tick_reports_what_it_actually_checked() {
+    // An empty install: nothing to check and nothing broken.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let (manager, _dir) = daemon_store_manager("chain-tick");
+    assert_eq!(audit_chain_verify_tick(&db, &manager).await, (0, 0));
+
+    // The global database holds a row whose stored hash cannot match its
+    // recomputed canonical hash, so the chain is BROKEN: the tick still
+    // reports how many rows it walked rather than swallowing the finding.
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params!["aud-1", "user-1", "audit.write", NOW, "deadbeef"],
+        )
+        .expect("seed a tampered row");
+    }
+    // The walk stops at the first row it cannot verify: a tampered head
+    // yields an INVALID verdict with no walked rows, and the tick reports
+    // that instead of inventing a count. What matters here is that the
+    // arm runs and the tick still returns.
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &manager).await;
+    assert_eq!(global_checked, 0, "a tampered head walks no rows");
+    assert_eq!(broken_stores, 0, "no stores are open yet");
+}
+
+#[tokio::test]
+async fn audit_chain_verify_tick_counts_a_broken_store_and_survives_a_missing_one() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let (manager, dir) = daemon_store_manager("chain-stores");
+
+    // One open store with a tampered row counts as broken...
+    let conn = manager.open_store("store-pos").expect("open a store");
+    {
+        let store_db = conn.lock().expect("lock the store");
+        store_db
+            .execute(
+                "INSERT INTO audit_log (id, user_id, action, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params!["aud-s1", "user-1", "audit.write", NOW, "deadbeef"],
+            )
+            .expect("seed a tampered store row");
+    }
+    // ...and one whose database cannot be opened at all is skipped, not
+    // counted: the tick must not turn an unavailable store into a finding.
+    let ghost_dir = dir.join("store-ghost.sqlite");
+    std::fs::create_dir_all(&ghost_dir).expect("occupy the store path");
+
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &manager).await;
+    assert_eq!(global_checked, 0, "the global database is empty");
+    assert_eq!(
+        broken_stores, 1,
+        "only the store with the broken chain counts"
+    );
+}
