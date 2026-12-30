@@ -1068,6 +1068,103 @@ async fn update_audit_failure_reports_the_restore_it_could_not_finish() {
 }
 
 #[tokio::test]
+async fn create_audit_failure_reports_the_delete_it_could_not_finish() {
+    // Create is fail-closed on audit by deleting the just-created
+    // endpoint — but if that compensating delete itself fails, the
+    // endpoint stays live and unaudited, so the error must say the
+    // delete failed instead of claiming the endpoint was deleted.
+    if !seeded_row_reaches_a_paid_tier() {
+        return; // create would tier-refuse before audit in release
+    }
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_webhook_delete BEFORE DELETE ON webhook_endpoints_local
+             WHEN OLD.name = 'doomed hook'
+             BEGIN SELECT RAISE(ABORT, 'compensating delete blocked'); END;",
+        )
+        .unwrap();
+    }
+    block_audit(&state, "store-1").await;
+    let err = create_webhook_door(
+        &state,
+        "editor-token",
+        "store-1",
+        "doomed hook",
+        "https://example.com/y",
+        "public_https",
+        vec!["ping".into()],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref m)
+            if m.contains("delete failed")
+                && m.contains("audit blocked")
+                && m.contains("compensating delete blocked")
+                && !m.contains("endpoint deleted")),
+        "{err:?}"
+    );
+    let listed = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1, "the undeleted endpoint is still there");
+    assert_eq!(listed[0].name, "doomed hook");
+    assert!(
+        listed[0].active,
+        "and still live, which the error must admit"
+    );
+}
+
+#[tokio::test]
+async fn enable_audit_failure_reports_the_revert_it_could_not_finish() {
+    // Same ignored-result shape on the enable door: if reverting a
+    // parked endpoint back to parked fails after the audit write
+    // failed, the endpoint stays enabled and unaudited, so the
+    // error must not claim it was left as it was.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    let id = seeded.endpoint.id.clone();
+    set_webhook_active_door(
+        &state,
+        "editor-token",
+        &id,
+        false,
+        Some("quiet hours".to_string()),
+    )
+    .await
+    .unwrap();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_webhook_revert BEFORE UPDATE ON webhook_endpoints_local
+             WHEN NEW.active = 0
+             BEGIN SELECT RAISE(ABORT, 'revert blocked'); END;",
+        )
+        .unwrap();
+    }
+    block_audit(&state, "store-1").await;
+    let err = set_webhook_active_door(&state, "editor-token", &id, true, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref m)
+            if m.contains("revert failed")
+                && m.contains("audit blocked")
+                && m.contains("revert blocked")
+                && !m.contains("left as it was")),
+        "{err:?}"
+    );
+    let after = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert!(after[0].active, "the unreverted endpoint stays enabled");
+}
+
+#[tokio::test]
 async fn requeue_stands_when_its_audit_cannot_be_written() {
     let app = webhook_app().await;
     let state = app.state::<crate::state::AppState>();

@@ -33,7 +33,9 @@
 //! fail closed (bound store preflighted before mutating; an audit
 //! failure deletes the created endpoint / restores the prior row),
 //! enable fails closed with a revert to parked when it
-//! transitioned, and disable/delete/rotate/ping audit best-effort
+//! transitioned (a failed compensating delete/revert is reported
+//! as such, never claimed done), and disable/delete/rotate/ping
+//! audit best-effort
 //! and are never blocked by an audit failure.
 
 use std::sync::Arc;
@@ -276,10 +278,12 @@ async fn create_webhook_door(
     .await
     {
         let db = state.db.lock().await;
-        let _ = webhook_doors::delete_webhook(&db, &target, &created.endpoint.id);
-        return Err(AppError::Internal(format!(
-            "webhook creation audit failed; endpoint deleted: {e}"
-        )));
+        let msg = match webhook_doors::delete_webhook(&db, &target, &created.endpoint.id) {
+            Ok(true) => format!("webhook creation audit failed; endpoint deleted: {e}"),
+            Ok(false) => format!("webhook creation audit failed ({e}); endpoint already gone"),
+            Err(d) => format!("webhook creation audit failed ({e}) and delete failed: {d}"),
+        };
+        return Err(AppError::Internal(msg));
     }
     Ok(created)
 }
@@ -419,9 +423,10 @@ async fn set_webhook_active_door(
     )
     .await
     {
+        let mut revert = None;
         if !prior.active {
             let db = state.db.lock().await;
-            let _ = webhook_doors::set_webhook_active(
+            revert = Some(webhook_doors::set_webhook_active(
                 &db,
                 &prior.store_id,
                 id,
@@ -429,11 +434,12 @@ async fn set_webhook_active_door(
                 prior.pause_reason.as_deref(),
                 None,
                 chrono::Utc::now(),
-            );
+            ));
         }
-        return Err(AppError::Internal(format!(
-            "webhook enable audit failed; endpoint left as it was: {e}"
-        )));
+        return Err(AppError::Internal(match revert {
+            Some(Err(r)) => format!("webhook enable audit failed ({e}) and revert failed: {r}"),
+            _ => format!("webhook enable audit failed; endpoint left as it was: {e}"),
+        }));
     }
     Ok(updated)
 }
