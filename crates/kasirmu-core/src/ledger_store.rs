@@ -49,6 +49,18 @@ pub enum LedgerStoreError {
         /// Existing journal identifier.
         existing_id: String,
     },
+    /// A journal identifier was already committed for another source event.
+    #[error(
+        "ledger journal {journal_id} already belongs to source {existing_source_type}/{existing_source_id}"
+    )]
+    ConflictingJournal {
+        /// Reused journal identifier.
+        journal_id: String,
+        /// Source event kind already stored on the journal.
+        existing_source_type: String,
+        /// Source event identifier already stored on the journal.
+        existing_source_id: String,
+    },
 }
 
 /// Validate and atomically create one chart-of-accounts entry.
@@ -877,6 +889,23 @@ pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, 
     journal.validate()?;
     let currency = journal.lines[0].currency.trim();
     let tx = conn.unchecked_transaction()?;
+
+    let existing_journal: Option<(String, String, String)> = tx.query_row(
+        "SELECT id, source_type, source_id FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2",
+        params![journal.id, journal.tenant_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional()?;
+    if let Some((journal_id, existing_source_type, existing_source_id)) = existing_journal {
+        if existing_source_type != journal.source_type || existing_source_id != journal.source_id {
+            return Err(LedgerStoreError::ConflictingJournal {
+                journal_id,
+                existing_source_type,
+                existing_source_id,
+            });
+        }
+        tx.commit()?;
+        return Ok(PostStatus::AlreadyPosted);
+    }
 
     let existing_id: Option<String> = tx.query_row(
         "SELECT id FROM ledger_journals WHERE tenant_id = ?1 AND source_type = ?2 AND source_id = ?3",

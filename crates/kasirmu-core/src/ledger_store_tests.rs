@@ -511,6 +511,35 @@ fn retry_is_idempotent() {
 }
 
 #[test]
+fn different_source_cannot_reuse_journal_id() {
+    let conn = connection();
+    post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
+    let error = post_journal(&conn, &journal("journal-1", "sale-2")).unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::ConflictingJournal {
+            journal_id,
+            existing_source_type,
+            existing_source_id
+        } if journal_id == "journal-1"
+            && existing_source_type == "sale"
+            && existing_source_id == "sale-1"
+    ));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
 fn different_journal_cannot_reuse_source_key() {
     let conn = connection();
     post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
