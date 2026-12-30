@@ -761,10 +761,19 @@ fn has_grouped_prefix(text: &str, start: usize, end: usize) -> bool {
 /// A label before the figure counts only within its own clause (after the
 /// last `,`, `.`, `;`, `|` or newline since the previous figure), so
 /// `saldo Rp 1.000.000. QRIS masuk Rp 50.000` taints only the first figure.
-/// A label after the figure counts only when it immediately follows and
-/// is not merely introducing the next figure (`Rp 50.000, biaya admin
-/// Rp 1.000` labels the fee, not the payment; `Rp 1.000.000 saldo akhir.
-/// QRIS masuk Rp 50.000` labels the balance). The payment phrase
+/// Punctuation between a label and its figure does not sever them: the
+/// dot in `Saldo Rp. 50.000` belongs to the currency spelling, and
+/// `Saldo akhir, Rp 50.000` is apposition, not a new clause -- splitting
+/// on that dot or comma lost the label and read a balance figure as
+/// money arriving (the Kotlin twin's `isNonPaymentFigure` strips the
+/// trailing currency token before the clause split for exactly this).
+/// Only a full stop with clause text after it -- a label in its own
+/// earlier sentence -- still bounds the clause. A label after the
+/// figure counts only when it immediately follows (a comma or other
+/// separator before it does not sever it either) and is not merely
+/// introducing the next figure (`Rp 50.000, biaya admin Rp 1.000`
+/// labels the fee, not the payment; `Rp 1.000.000 saldo akhir. QRIS
+/// masuk Rp 50.000` labels the balance). The payment phrase
 /// `saldo masuk` is not a balance label.
 fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize, bool)], index: usize) -> bool {
     let (start, end, _) = candidates[index];
@@ -779,7 +788,18 @@ fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize, bool)], index
     let before = lower.get(seg_start..start).unwrap_or("");
     let after = lower.get(end..seg_end).unwrap_or("");
 
-    let clause = before
+    // Strip the currency token immediately before the figure first:
+    // its dot ("Rp.") is spelling, not a clause boundary, and a label
+    // set off by a comma directly before it ("Saldo akhir, Rp ...")
+    // is apposition. A pattern that fails to compile sets the figure
+    // aside rather than admitting it as the payment.
+    let Ok(trailing_currency_re) = Regex::new(r"\b(?:rp\.?|idr)\s*$") else {
+        return true;
+    };
+    let clause_source = trailing_currency_re.replace(before, "");
+    let clause_source =
+        clause_source.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '|'));
+    let clause = clause_source
         .rsplit(['.', ',', ';', '|', '\n'])
         .next()
         .unwrap_or("")
@@ -788,7 +808,9 @@ fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize, bool)], index
         return true;
     }
 
-    let after = after.trim_start_matches([' ', ':', '-']);
+    let after = after.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ':' | ',' | '-' | ';' | '|')
+    });
     if after.starts_with("saldo masuk") {
         return false;
     }

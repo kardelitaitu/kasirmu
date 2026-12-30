@@ -449,6 +449,45 @@ fn test_amount_ignores_balance_and_fee_figures() {
 }
 
 #[test]
+fn test_amount_balance_label_currency_and_apposition_forms() {
+    // Twin parity with the Kotlin parser's isNonPaymentFigure: the dot
+    // in "Rp." belongs to the currency spelling, not a clause boundary,
+    // and a label set off by a comma ("Saldo akhir, Rp ...") is
+    // apposition to its figure. Splitting the clause on that dot/comma
+    // lost the label, so a balance figure read as money arriving (or
+    // made a settled payment ambiguous and refused).
+    assert_eq!(
+        extract_amount("Saldo Rp. 1.000.000. QRIS masuk Rp 50.000 dari BUDI"),
+        Some(50_000)
+    );
+    assert_eq!(
+        extract_amount("Saldo akhir, Rp 1.000.000. QRIS masuk Rp 50.000 dari BUDI"),
+        Some(50_000)
+    );
+    // Balance figure alone, payment keyword elsewhere: nothing arrived.
+    assert_eq!(
+        parse_notification(
+            "com.bca",
+            None,
+            "Pembayaran diterima. Saldo Rp. 50.000",
+            1726400000000,
+        ),
+        None
+    );
+    // A trailing balance label after a comma labels its figure too.
+    assert_eq!(
+        extract_amount("Pembayaran diterima Rp 50.000, saldo akhir"),
+        None
+    );
+    // A label in its own earlier clause still does not taint the
+    // payment figure that follows it.
+    assert_eq!(
+        extract_amount("Saldo, pembayaran QRIS Rp 50.000 diterima dari BUDI"),
+        Some(50_000)
+    );
+}
+
+#[test]
 fn test_amount_ambiguous_multiple_figures_refused() {
     // Two distinct unlabelled figures: guessing either could confirm the
     // wrong sale, so refuse.
