@@ -384,6 +384,15 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before renewing"})
 		case "revoked":
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"})
+		case "active", "expired", "grace_period":
+			// The statuses renew may extend/reactivate.
+		default:
+			// Fail closed on an unrecognised status (future schema
+			// value, legacy/imported row, empty): falling through
+			// would force it active and extend expires_at, granting
+			// entitlement on a status nobody has mapped. Mirrors the
+			// pause/resume default arms and mapPaddleStatus.
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to renew"})
 		}
 
 		var newExpiry time.Time
@@ -591,6 +600,17 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			// Renew first (it moves expiry into the future and
 			// reactivates), then change tier.
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is in grace period; renew or grant-subscription before changing tier"})
+		case "active":
+			// The only status a tier change may re-sign (subject to
+			// the lapsed-date check below).
+		default:
+			// Fail closed on an unrecognised status (future schema
+			// value, legacy/imported row, empty): falling through
+			// would force it active and re-sign it at the new tier,
+			// the same resurrection the named refusals above close,
+			// reached by spelling. Mirrors the pause/resume default
+			// arms and mapPaddleStatus.
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to change tier"})
 		}
 
 		// Active-but-lapsed is the same resurrection with a stale

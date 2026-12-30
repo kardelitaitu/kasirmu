@@ -411,6 +411,83 @@ func TestAdminTierOverride_RefusesActiveButLapsedSubscription(t *testing.T) {
 	}
 }
 
+// Unknown/future status strings must fail closed, not fall through
+// the refusal switch: the switch named only the four known non-active
+// statuses, so a row carrying any other status (a future schema value
+// such as "suspended"/"canceled", a legacy/imported row, or an empty
+// status) with a future expires_at was forced back to "active" and
+// re-signed at the new tier -- the same resurrection the expired/
+// grace_period/active-but-lapsed refusals above close, reached by
+// spelling. The renew twin had the same hole and additionally
+// extended expires_at. Pause/resume (pause.go/resume.go default arms)
+// and mapPaddleStatus already fail closed on unknown statuses; these
+// two admin paths now match. The unknown status is written by direct
+// SQL because the PocketBase select field would refuse it on Save --
+// exactly the future-schema/legacy-row shape the guard exists for.
+func TestAdminTierOverrideAndRenew_RefuseUnknownSubscriptionStatus(t *testing.T) {
+	for _, tc := range []struct{ name, status string }{
+		{"suspended", "suspended"},
+		{"canceled", "canceled"},
+		{"empty", ""},
+	} {
+		for _, action := range []string{"tier-override", "renew"} {
+			t.Run(tc.name+"/"+action, func(t *testing.T) {
+				app, mux := dashboardMux(t)
+				defer app.Cleanup()
+				tenantID, _ := seedDashboardTenant(t, app, "override-unknown-"+tc.name+"-"+action+"@test.com")
+				t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+				subs, err := app.FindRecordsByFilter("subscriptions",
+					"tenant_id = {:tid}", "-starts_at", 1, 0, map[string]any{"tid": tenantID})
+				if err != nil || len(subs) == 0 {
+					t.Fatalf("seed sub lookup: %v", err)
+				}
+				// Seeded expiry (2027-01-01) is in the future, so the
+				// active-but-lapsed date check cannot mask the status
+				// fallthrough under test.
+				if _, err := app.DB().NewQuery(
+					"UPDATE subscriptions SET status = {:status} WHERE id = {:id}",
+				).Bind(map[string]any{"status": tc.status, "id": subs[0].Id}).Execute(); err != nil {
+					t.Fatalf("write unknown status %q: %v", tc.status, err)
+				}
+				signedBefore := subs[0].GetString("signed_payload")
+				expiresBefore := subs[0].GetDateTime("expires_at").Time()
+
+				body := `{"tier_key":"premium","reason":"probe"}`
+				if action == "renew" {
+					body = `{"days": 30}`
+				}
+				rec := doJSON(mux, http.MethodPost,
+					"/api/v1/admin/tenants/"+tenantID+"/"+action,
+					"Bearer secret-admin-key", body)
+				if rec.Code != http.StatusConflict {
+					t.Fatalf("%s of unknown-status (%q) sub: expected 409, got %d: %s",
+						action, tc.status, rec.Code, rec.Body.String())
+				}
+
+				got, err := app.FindRecordById("subscriptions", subs[0].Id)
+				if err != nil {
+					t.Fatalf("reload sub: %v", err)
+				}
+				if got.GetString("status") != tc.status {
+					t.Errorf("status = %q, want unchanged %q (must not resurrect to active)",
+						got.GetString("status"), tc.status)
+				}
+				if got.GetString("tier_key") != "pro" {
+					t.Errorf("tier_key = %q, want unchanged pro", got.GetString("tier_key"))
+				}
+				if !got.GetDateTime("expires_at").Time().Equal(expiresBefore) {
+					t.Errorf("expires_at = %s, want unchanged %s",
+						got.GetDateTime("expires_at").Time(), expiresBefore)
+				}
+				if got.GetString("signed_payload") != signedBefore {
+					t.Errorf("signed_payload re-signed by refused %s", action)
+				}
+			})
+		}
+	}
+}
+
 func TestAdminTierOverride_SerializesOnTenantLockAndKeepsFreshExpiry(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
