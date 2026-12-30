@@ -507,3 +507,144 @@ fn a_blocked_security_event_write_keeps_the_pending_record() {
         .expect("the pending record is written before the security event");
     assert!(pending.contains(&"12".repeat(32)));
 }
+
+// ── The uplink frame arms (extracted 2026-12-30) ─────────────────────
+//
+// configure() used to hold ~200 lines of frame handling inside a closure
+// that only a live peer could reach. The rules now live in
+// apply_uplink_message over a context of closures, so they are driven here
+// against a real store manager and asserted on what they decided.
+
+use kasirmu_lan::{TableClaimRequested, TableSyncEvent};
+
+/// A store manager plus every effect an uplink frame can reach.
+struct UplinkProbe {
+    _dir: tempfile::TempDir,
+    manager: platform_core::StoreDatabaseManager,
+    cache: std::sync::RwLock<kasirmu_lan::KdsQueueSnapshot>,
+    leases: std::sync::RwLock<kasirmu_lan::TableLeaseTracker>,
+    broadcasts: std::sync::Mutex<Vec<String>>,
+    emits: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    kds_announces: std::sync::atomic::AtomicUsize,
+}
+
+impl UplinkProbe {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let manager =
+            platform_core::StoreDatabaseManager::new(dir.path().join("stores"), migrations::ALL);
+        Self {
+            _dir: dir,
+            manager,
+            cache: std::sync::RwLock::new(kasirmu_lan::KdsQueueSnapshot::default()),
+            leases: std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new()),
+            broadcasts: std::sync::Mutex::new(Vec::new()),
+            emits: std::sync::Mutex::new(Vec::new()),
+            kds_announces: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn run(&self, msg: &str) {
+        let ctx = UplinkContext {
+            db_manager: &self.manager,
+            kds_cache: &self.cache,
+            table_leases: &self.leases,
+            broadcast: &|msg: String| self.broadcasts.lock().unwrap().push(msg),
+            emit: &|name: &str, payload: serde_json::Value| {
+                self.emits.lock().unwrap().push((name.to_string(), payload));
+            },
+            emit_kds_changed: &|| {
+                self.kds_announces
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        };
+        apply_uplink_message(msg, &ctx);
+    }
+
+    fn broadcast_count(&self) -> usize {
+        self.broadcasts.lock().unwrap().len()
+    }
+
+    fn emit_names(&self) -> Vec<String> {
+        self.emits
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    fn kds_announce_count(&self) -> usize {
+        self.kds_announces.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn an_unparseable_frame_is_rebroadcast_and_announces_nothing() {
+    let probe = UplinkProbe::new();
+    // Garbage is still forwarded: the peers judge their own parse.
+    probe.run("not a frame at all");
+    assert_eq!(probe.broadcast_count(), 1);
+    assert!(probe.emit_names().is_empty());
+    assert_eq!(probe.kds_announce_count(), 0);
+
+    // A frame that claims to be a table event but does not parse applies
+    // nothing, so it announces nothing either.
+    probe.run("{\"type\":\"table.claim_requested\"");
+    assert_eq!(probe.broadcast_count(), 2);
+    assert!(probe.emit_names().is_empty());
+}
+
+#[test]
+fn a_table_claim_is_rebroadcast_only_when_it_is_plausible() {
+    let probe = UplinkProbe::new();
+    let implausible = TableSyncEvent::ClaimRequested(TableClaimRequested {
+        table_id: String::new(),
+        requester_terminal_id: String::new(),
+        requested_at: "whenever".to_string(),
+    });
+    probe.run(&serde_json::to_string(&implausible).expect("wire form"));
+    // Neither re-broadcast nor announced: nobody can act on it.
+    assert_eq!(probe.broadcast_count(), 0);
+    assert!(probe.emit_names().is_empty());
+
+    let plausible = TableSyncEvent::ClaimRequested(TableClaimRequested {
+        table_id: "T5".to_string(),
+        requester_terminal_id: "term-1".to_string(),
+        requested_at: now(),
+    });
+    probe.run(&serde_json::to_string(&plausible).expect("wire form"));
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(
+        probe.emit_names(),
+        vec!["tables:claim-requested".to_string()]
+    );
+}
+
+#[test]
+fn a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open() {
+    let probe = UplinkProbe::new();
+    let placed = KdsSyncEvent::OrderPlaced(KdsOrderPlaced {
+        kds_order_id: "kds-1".to_string(),
+        sale_id: "sale-1".to_string(),
+        store_id: None,
+        stations: Vec::new(),
+        display_number: None,
+        table_number: None,
+        ticket_prefix: String::new(),
+        items: Vec::new(),
+        notes: String::new(),
+        priority: false,
+        occurred_at: now(),
+    });
+    let wire = serde_json::to_string(&placed).expect("wire form");
+    assert!(wire.starts_with(kasirmu_lan::KDS_EVENT_TAG_PREFIX));
+
+    probe.run(&wire);
+    // Re-broadcast happened, but with no store open nothing landed: no
+    // board announcement, and the cache kept its previous (empty) snapshot.
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.kds_announce_count(), 0);
+    let cache = probe.cache.read().unwrap();
+    assert!(cache.tickets.is_empty());
+}
