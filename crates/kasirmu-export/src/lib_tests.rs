@@ -952,6 +952,7 @@ fn custom_report_every_dataset_accepts_its_full_whitelist() {
                 "sku",
                 "name",
                 "price_minor",
+                "currency",
                 "category_id",
                 "barcode",
                 "product_type",
@@ -968,6 +969,7 @@ fn custom_report_every_dataset_accepts_its_full_whitelist() {
                 "phone",
                 "loyalty_points",
                 "total_spent_minor",
+                "currency",
                 "created_at",
             ],
             Some("created_at"),
@@ -1074,6 +1076,38 @@ fn custom_report_sales_currency_denominates_total() {
         "{}",
         queries[0].0
     );
+}
+
+#[test]
+fn custom_report_inventory_and_customers_currency_denominates_money() {
+    // Twin of the sales fix: products.price_minor is denominated by
+    // products.currency (NOT NULL; the low-stock CSV already pairs
+    // them) and customers.total_spent_minor by customers.currency
+    // (NOT NULL). Without a selectable currency, 5,000 USD and 5,000
+    // IDR read as the same money in these datasets too.
+    for (dataset, money, table) in [
+        ("inventory", "price_minor", "products"),
+        ("customers", "total_spent_minor", "customers"),
+    ] {
+        let store = FakeReportStore::default();
+        *store.rows.borrow_mut() = vec![
+            vec!["5000".into(), "USD".into()],
+            vec!["5000".into(), "IDR".into()],
+        ];
+        let resp = build_custom_report(&store, report_req(dataset, &[money, "currency"]))
+            .unwrap_or_else(|e| panic!("{dataset} currency must be selectable: {e:?}"));
+        assert_eq!(resp.columns, vec![money, "currency"], "{dataset}");
+        assert_eq!(resp.rows[0][1], "USD", "{dataset}");
+        assert_eq!(resp.rows[1][1], "IDR", "{dataset}");
+        let queries = store.queries.borrow();
+        assert!(
+            queries[0]
+                .0
+                .starts_with(&format!("SELECT {money}, currency FROM {table}")),
+            "{dataset}: {}",
+            queries[0].0
+        );
+    }
 }
 
 #[test]

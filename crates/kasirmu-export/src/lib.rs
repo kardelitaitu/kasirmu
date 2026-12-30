@@ -1328,6 +1328,10 @@ fn get_dataset_def(key: &str) -> Result<DatasetDef, ExportError> {
                 ("sku", "SKU"),
                 ("name", "Name"),
                 ("price_minor", "Price (minor)"),
+                // Adjacent to the price it denominates: products carry
+                // their own currency, so price_minor alone mixes
+                // denominations in one report (twin of the sales fix).
+                ("currency", "Currency"),
                 ("category_id", "Category ID"),
                 ("barcode", "Barcode"),
                 ("product_type", "Type"),
@@ -1345,6 +1349,10 @@ fn get_dataset_def(key: &str) -> Result<DatasetDef, ExportError> {
                 ("phone", "Phone"),
                 ("loyalty_points", "Loyalty Points"),
                 ("total_spent_minor", "Total Spent (minor)"),
+                // Adjacent to the total it denominates: customers carry
+                // their own currency, so total_spent_minor alone mixes
+                // denominations in one report (twin of the sales fix).
+                ("currency", "Currency"),
                 ("created_at", "Created"),
             ],
             has_date_filter: true,
