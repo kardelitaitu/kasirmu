@@ -1044,3 +1044,51 @@ fn configure_treats_a_foreign_ciphertext_psk_as_unreadable() {
         "an unreadable PSK is loud but not fatal"
     );
 }
+
+#[test]
+fn the_lease_provider_answers_the_trackers_live_leases() {
+    let tracker =
+        std::sync::Arc::new(std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new()));
+    let provider = super::table_lease_provider_from(std::sync::Arc::clone(&tracker));
+
+    // Nothing claimed yet: the provider answers an empty set rather than
+    // failing, which is what a discovering peer must see.
+    assert!(provider().is_empty(), "no leases yet");
+}
+
+#[tokio::test]
+async fn the_enrolment_callback_persists_an_unpinned_peer() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-enrol-cb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let mut conn = rusqlite::Connection::open(dir.join("kasirmu.db")).expect("open global");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    let callback = super::enrolment_callback_for(std::sync::Arc::clone(&db));
+    callback("ab".repeat(32), "10.1.2.3:5150".to_string());
+
+    // The callback spawns the write, so give it a moment to land.
+    let mut recorded = None;
+    for _ in 0..100 {
+        {
+            let conn = db.lock().await;
+            recorded = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    ["lan_server.noise_v2.pending_peers"],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok();
+        }
+        if recorded.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let stored = recorded.expect("the pending peer is persisted");
+    assert!(
+        stored.contains("10.1.2.3:5150"),
+        "the peer address is kept for the operator: {stored}"
+    );
+}

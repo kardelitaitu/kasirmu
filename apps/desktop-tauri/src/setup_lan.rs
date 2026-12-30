@@ -9,6 +9,40 @@ use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
 use tauri::{Emitter, Manager};
 
+/// The lease provider handed to the LAN forwarder: current time, then the
+/// tracker's live leases.
+///
+/// Split out of `configure` so the provider can be driven without starting a
+/// listener: the closure is only ever invoked from inside the accept task.
+pub(crate) fn table_lease_provider_from(
+    tracker: std::sync::Arc<std::sync::RwLock<kasirmu_lan::TableLeaseTracker>>,
+) -> crate::lan_server::TableLeaseProvider {
+    std::sync::Arc::new(move || {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        active_table_leases(&tracker, now_ms)
+    })
+}
+
+/// The first-seen-peer callback handed to the LAN forwarder: persist an
+/// unpinned device key as a pending peer, on the global DB lock.
+///
+/// Split out of `configure` for the same reason as the lease provider — the
+/// callback lives inside the handshake, so nothing could invoke it.
+pub(crate) fn enrolment_callback_for(
+    db: std::sync::Arc<tokio::sync::Mutex<rusqlite::Connection>>,
+) -> std::sync::Arc<dyn Fn(String, String) + Send + Sync> {
+    std::sync::Arc::new(move |key_hex: String, peer_addr: String| {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let conn = db.lock().await;
+            record_pending_lan_peer(&conn, &key_hex, &peer_addr, unix_now_secs());
+        });
+    })
+}
+
 pub(crate) fn configure<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -122,14 +156,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
         let table_provider: crate::lan_server::TableStateProvider =
             std::sync::Arc::new(move || collect_table_states(&table_db_manager));
         let lease_tracker = state.table_lease_tracker.clone();
-        let table_lease_provider: crate::lan_server::TableLeaseProvider =
-            std::sync::Arc::new(move || {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                active_table_leases(&lease_tracker, now_ms)
-            });
+        let table_lease_provider = table_lease_provider_from(lease_tracker);
         (json, provider, table_provider, table_lease_provider)
     };
     let mut forwarder = crate::lan_server::LanEventForwarder::new(lan_bind_addr, lan_psk)
@@ -150,15 +177,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // and a refused (unpinned, enrolment closed) key still is: that
     // is how a new terminal enrols without reopening enrolment.
     let enrolment_db = app.state::<AppState>().db.clone();
-    let forwarder = forwarder.with_first_seen_peer_callback(std::sync::Arc::new(
-        move |key_hex: String, peer_addr: String| {
-            let db = enrolment_db.clone();
-            tokio::spawn(async move {
-                let conn = db.lock().await;
-                record_pending_lan_peer(&conn, &key_hex, &peer_addr, unix_now_secs());
-            });
-        },
-    ));
+    let forwarder = forwarder.with_first_seen_peer_callback(enrolment_callback_for(enrolment_db));
     let handle = forwarder.handle();
 
     let uplink_db_manager = app.state::<AppState>().db_manager.clone();
