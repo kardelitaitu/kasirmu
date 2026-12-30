@@ -225,10 +225,18 @@ fn lock_lease_table_keys() -> MutexGuard<'static, HashMap<String, String>> {
 
 fn remember_lease_table(terminal_id: &str, tab_id: &str, table_id: &str) {
     let mut keys = lock_lease_table_keys();
-    if keys.len() >= 512 {
-        keys.clear();
+    let key = format!("{terminal_id}\0{tab_id}");
+    // Bound the map without forgetting every outstanding claim: a
+    // forgotten key makes that tab's release publish the tab id
+    // instead of the claimed table key, so the peer lease lingers
+    // to TTL. A re-claim needs no eviction; a new claim at the
+    // bound evicts a single entry.
+    if keys.len() >= 512 && !keys.contains_key(&key) {
+        if let Some(evicted) = keys.keys().next().cloned() {
+            keys.remove(&evicted);
+        }
     }
-    keys.insert(format!("{terminal_id}\0{tab_id}"), table_id.to_string());
+    keys.insert(key, table_id.to_string());
 }
 
 fn take_lease_table(terminal_id: &str, tab_id: &str) -> Option<String> {

@@ -632,3 +632,50 @@ async fn lease_doors_normalise_cached_terminal_identity() {
         "a blank cached identity is absent, so the fallback identity must publish"
     );
 }
+
+/// The remembered-key map is bounded, but hitting the bound must not
+/// forget every outstanding claim: each forgotten key makes that
+/// tab's release publish the tab id instead of the claimed table
+/// key, so the peer lease lingers to TTL still raising conflicts.
+/// A re-claim of a tab already remembered needs no eviction at all,
+/// and a genuinely new claim at the bound evicts at most one entry.
+#[test]
+fn lease_key_map_at_bound_evicts_at_most_one_claim() {
+    lock_lease_table_keys().clear();
+    for i in 0..512 {
+        remember_lease_table(
+            "cap-terminal",
+            &format!("cap-tab-{i}"),
+            &format!("Table {i}"),
+        );
+    }
+    // Re-claiming a remembered tab updates its key in place.
+    remember_lease_table("cap-terminal", "cap-tab-0", "Table 0 moved");
+    {
+        let keys = lock_lease_table_keys();
+        assert_eq!(keys.len(), 512, "re-claim must not grow or clear the map");
+        assert_eq!(
+            keys.get("cap-terminal\0cap-tab-0").map(String::as_str),
+            Some("Table 0 moved")
+        );
+        assert!(
+            keys.contains_key("cap-terminal\0cap-tab-511"),
+            "re-claim at the bound must not forget other outstanding claims"
+        );
+    }
+    // A new claim at the bound evicts one entry, never the whole map.
+    remember_lease_table("cap-terminal", "cap-tab-512", "Table 512");
+    let keys = lock_lease_table_keys();
+    assert_eq!(keys.len(), 512, "map stays bounded");
+    assert_eq!(
+        keys.get("cap-terminal\0cap-tab-512").map(String::as_str),
+        Some("Table 512")
+    );
+    let survivors = (0..512)
+        .filter(|i| keys.contains_key(&format!("cap-terminal\0cap-tab-{i}")))
+        .count();
+    assert!(
+        survivors >= 511,
+        "one new claim may evict at most one outstanding claim, {survivors} survived"
+    );
+}
