@@ -18977,3 +18977,18 @@ Casualties and triage:
 **Repair** (`da7a58a98`): both sales tests pinned `field: "qty"`, but `validate_sale_charges` (`crates/kasirmu-core/src/db/sales_crud.rs:61`) runs at the settlement choke point **before** the per-line quantity loop and now bounds the header first — `bounded("total", sale.total.minor_units)` at `:94`. A `-2` qty at 350 puts `total` at `-700`, so the refusal names the total: `total must be non-negative, got -700`. Both assertions now pin that with a comment recording the ordering, and the intent (this hand-built sale never reaches the ledger, stock untouched) is unchanged. Three matching tests green in isolation.
 
 **Lesson:** the canonical probe is worth its 26 minutes even when it produces no report — it is the only check that exercises every shell and every crate together, and it found two genuine red tests that no filtered run had touched. What it cannot do is distinguish an empty-database environment from a code defect, so each casualty still needs one isolation run before it is called real.
+### Round 388 — the three tablet reds behind the canonical probe (2026-12-30)
+
+Round 387's canonical probe left four untriaged failures. Three were real and are now repaired (`ea4732474`); the fourth group is PG-environmental and is recorded as such.
+
+**1. `commands::settings::tests::scoped_user_preferences_roundtrip_targets_session_store_and_user`** — `InvalidSession` on the first write. The fixture seeded tokens into `session_store` and nothing else, but `BridgeCtx::resolve_session` (`crates/kasirmu-bridge/src/ctx.rs:424-495`) revalidates the token's user against the identity DB: a row that is missing, deleted or inactive gets its session **revoked**, with the same error an unknown token gets. The fixture now seeds `role-staff` plus the two cashiers (`is_active = 1`) before minting sessions — which is what the real picker produces.
+
+**2. `commands::inventory_counts::tests::completing_a_count_freezes_it_and_returns_the_adjustments`** — `validation error on sku: duplicate counted line for sku COUNT-SHIM-1`. The fixture wanted one short line and one exact line, and used the same SKU for both; `complete_stock_count` now refuses a second line for the same SKU. The test gained a second product (`COUNT-SHIM-2`) and a `line_args_for` helper, which is the honest shape: two discrepancies need two products.
+
+**3. `commands::registration_gate_tests::drift_pin_guard_marker_vocabulary_is_closed`** — `require_table_read` was a gate call the census vocabulary had never heard of, so commands calling it were being counted as ungated debt. Added to `GUARD_MARKERS` (it gates table reads on `tables:read`), which is exactly what that drift pin exists to force.
+
+**Verification:** the tablet shell now runs **1268 passed / 0 failed / 1 ignored** in 613 s, whole-crate.
+
+**Not repaired, classified:** the `kasirmu-core regional`, `credential_storage_form` and `kasirmu-cloud pg_integration` failures all run against PostgreSQL and all failed on the **empty** private database. They are environment-shaped; a re-run needs the schema seeded, not a code change. That check belongs to the next canonical attempt.
+
+**Lesson:** a boot or session fixture that mints a token without minting its account is passing on borrowed time — the account revalidation window hides it on the first resolve and revokes on the next. Seed the account.
