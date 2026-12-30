@@ -60,6 +60,13 @@ It has no Tauri dependency, so a headless binary can drive it.
   scoped Tauri commands read, so a script sees what the register shows.
 - **The secret never leaves the backend** except through the dedicated mint and
   status commands. It is on the settings secret deny-list.
+- **Debug never prints a destination or a sealed row.** `WebhookEndpoint`,
+  `WebhookEndpointDto`, `NewWebhook`, `UpdateWebhook` and
+  `ValidatedDestination` print `url` (and `secret_prefix` where present) as
+  `<redacted>` — a tokenised query must not reach a log line through a stray
+  `{:?}`; `host` stays as the log-safe handle. `IdentityRows` likewise prints
+  only cert/key presence, never the sealed LAN TLS key row. This is Debug-only:
+  the IPC wire still carries the full `url` and `secretPrefix` for the edit form.
 - **Mutating requests are audited** into that store's `audit_log`.
 - **CORS is fail-closed** (empty allowlist). Local scripts are not browser pages.
 - `GET /api/openapi.json` serves `kasirmu_api::spec::local_spec()`, the shared
