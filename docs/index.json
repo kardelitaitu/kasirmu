@@ -4031,7 +4031,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 582,
+   "lines": 584,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -19717,7 +19717,7 @@
    "path": "docs/records/releases/checklist.md",
    "class": "records",
    "title": "Release Checklist — kasir.mu",
-   "lines": 203,
+   "lines": 205,
    "headings": [
     "Release Checklist — kasir.mu",
     "Pre-Release",
@@ -19726,7 +19726,7 @@
     "Smoke Test",
     "Release"
    ],
-   "keywords": "cargo cashier check dmg json pos run scripts tag version yml",
+   "keywords": "cargo cashier dmg gate json pos run scripts tag version yml",
    "audited": "2026-12-18"
   },
   {
