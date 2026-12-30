@@ -30,3 +30,38 @@ fn setting_item_new_carries_key_and_value_with_no_stamp_yet() {
     assert_eq!(item.value, "Toko");
     assert_eq!(item.updated_at, "");
 }
+
+/// Mutation (2026-12-30): `#[serde(skip)]` on `value`, and dropping the
+/// `Clone` or `PartialEq`/`Eq` derives, all survived the whole suite —
+/// nothing serialised, cloned, or compared a `SettingItem`. The derives
+/// are the public wire/equality contract of this re-exported record: a
+/// skipped field silently loses the setting on the wire, and equality
+/// must distinguish value and stamp, not just the key.
+#[test]
+fn setting_item_serde_round_trip_carries_every_field() {
+    let mut item = SettingItem::new("store.name", "Toko");
+    item.updated_at = "2026-12-30T10:00:00.000Z".into();
+
+    let wire = serde_json::to_value(&item).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({
+            "key": "store.name",
+            "value": "Toko",
+            "updated_at": "2026-12-30T10:00:00.000Z",
+        }),
+        "every field must reach the wire under its own name"
+    );
+    let back: SettingItem = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, item, "round trip must preserve the whole record");
+
+    let mut cloned = item.clone();
+    assert_eq!(cloned, item);
+    cloned.value = "Toko Baru".into();
+    assert_ne!(cloned, item, "a different value is a different record");
+    assert_eq!(item.value, "Toko", "mutating the clone must not alias");
+
+    let mut restamped = item.clone();
+    restamped.updated_at = "2026-12-30T11:00:00.000Z".into();
+    assert_ne!(restamped, item, "a different stamp is a different record");
+}

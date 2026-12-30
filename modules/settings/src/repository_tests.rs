@@ -515,3 +515,35 @@ fn set_asks_the_canonical_typed_and_bounds_gate() {
     repo.set(CREDIT_MAX_LIMIT, " +007500 ").unwrap();
     assert_eq!(repo.get(CREDIT_MAX_LIMIT).unwrap().as_deref(), Some("7500"));
 }
+
+/// Mutation (2026-12-30): embedding `"{}"` instead of the manifest, or
+/// building the repository with `Grants::none()`, both survived — the
+/// repository only touches its own table, which needs no grant, so no
+/// runtime assertion can tell them apart today. The wiring is still the
+/// Phase 4 P4.1 contract (the grant set derives from the same manifest
+/// the governance checker reads, on both the read handle and the
+/// transactional write handle), so grade the source, as
+/// `set_writes_inside_a_transaction` does for its contract.
+#[test]
+fn repository_grants_derive_from_the_embedded_manifest() {
+    let text = source("src/repository.rs");
+    assert!(
+        text.contains("const MANIFEST: &str = include_str!(\"../manifest.json\");"),
+        "the embedded manifest must be this module's own manifest.json"
+    );
+    assert_eq!(
+        text.matches("Grants::from_manifest_json(OWNER, MANIFEST)")
+            .count(),
+        2,
+        "both repository handles must derive grants from the manifest"
+    );
+    // And the manifest being embedded still declares the capabilities
+    // the repository exercises, so the derivation is not vacuous.
+    let manifest = source("manifest.json");
+    for capability in ["\"read:settings\"", "\"write:settings\""] {
+        assert!(
+            manifest.contains(capability),
+            "manifest must declare {capability}"
+        );
+    }
+}
