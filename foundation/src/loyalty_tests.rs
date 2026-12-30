@@ -517,4 +517,67 @@ proptest! {
             / (2 * i128::from(sale_total));
         prop_assert_eq!(i128::from(reversed), expected, "partition telescopes");
     }
+
+    /// Partition conservation for the lifetime-spend twin, which had
+    /// only fixed thirds/sevenths examples: refunding in any pieces
+    /// (the last may over-refund) reverses base-currency spend whose
+    /// parts sum to exactly the cumulative half-up share of the
+    /// effective base, each delta non-negative. A non-positive base
+    /// falls back to the sale total, so the oracle uses that too.
+    #[test]
+    fn lifetime_spend_reversal_partition_conserves_base(
+        base in -5_000_i64..=10_000,
+        sale_total in 1_i64..=100_000,
+        pieces in prop::collection::vec(0_i64..=60_000, 1..=8),
+    ) {
+        let effective_base = if base > 0 { base } else { sale_total };
+        let mut cumulative: i64 = 0;
+        let mut reversed: i64 = 0;
+        for piece in &pieces {
+            let prior = cumulative;
+            cumulative += piece;
+            let delta =
+                lifetime_spend_reversal_delta(Some(base), cumulative, sale_total, prior);
+            prop_assert!(delta >= 0, "delta never credits spend back: {delta}");
+            reversed += delta;
+            prop_assert!(
+                reversed <= effective_base,
+                "parts never exceed the effective base"
+            );
+        }
+        let capped = i128::from(cumulative.min(sale_total));
+        let expected = (2 * i128::from(effective_base) * capped + i128::from(sale_total))
+            / (2 * i128::from(sale_total));
+        prop_assert_eq!(i128::from(reversed), expected, "partition telescopes");
+    }
+}
+
+#[test]
+fn reversal_deltas_at_i64_extremes_partition_exactly() {
+    // Both twins at the top of the range: the penultimate minor unit
+    // of a maximal sale reverses all but one unit of a maximal
+    // award/base, and the final unit reverses exactly that one --
+    // no i128 overflow in either rounding form, no wrapped credit.
+    assert_eq!(
+        loyalty_reversal_delta(i64::MAX, i64::MAX - 1, i64::MAX, 0),
+        Some(i64::MAX - 1)
+    );
+    assert_eq!(
+        loyalty_reversal_delta(i64::MAX, i64::MAX, i64::MAX, i64::MAX - 1),
+        Some(1)
+    );
+    assert_eq!(
+        lifetime_spend_reversal_delta(Some(i64::MAX), i64::MAX - 1, i64::MAX, 0),
+        i64::MAX - 1
+    );
+    assert_eq!(
+        lifetime_spend_reversal_delta(Some(i64::MAX), i64::MAX, i64::MAX, i64::MAX - 1),
+        1
+    );
+    // A negative award reverses nothing even on a full refund.
+    assert_eq!(
+        loyalty_reversal_delta(i64::MIN, i64::MAX, i64::MAX, 0),
+        Some(0)
+    );
+    assert_eq!(loyalty_reversal_delta(-10, 100, 100, 0), Some(0));
 }
