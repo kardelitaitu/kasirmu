@@ -306,12 +306,23 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     [l10n],
   );
 
+  // Sequence guard for the sections load, same shape as loadSeqRef (TBL-02):
+  // loadSections re-runs on every session-token change, so a store/cashier
+  // switch starts a second load while the first is in flight, and a slower
+  // earlier answer landing last would resurrect the previous session
+  // sections -- whose chips filter the new session tables, and which
+  // handleAddSection would then persist into the new session
+  // restaurant.table_sections setting. The catch arm is guarded too: a
+  // superseded failure must not collapse a good list to [Main].
+  const sectionsSeqRef = useRef(0);
+
   // TBL-09: sections are stable metadata loaded independently of the table
   // page, so selecting a section never makes the other filters disappear and
   // empty sections stay representable. Non-fatal — the floor plan still works
   // if section loading fails.
   const loadSections = useCallback(async () => {
     if (!sessionToken) return;
+    const seq = ++sectionsSeqRef.current;
     try {
       const [data, customRaw] = await Promise.all([
         listSectionsScoped(sessionToken).catch(() => []),
@@ -331,10 +342,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // ignore invalid json in custom sections
         }
       }
+      if (seq !== sectionsSeqRef.current) return;
       const combined = Array.from(new Set(['Main', ...customSections, ...dbSections]));
       setSections(combined);
     } catch {
-      setSections(['Main']);
+      if (seq === sectionsSeqRef.current) setSections(['Main']);
     }
   }, [sessionToken]);
 
