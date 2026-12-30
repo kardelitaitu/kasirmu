@@ -43,7 +43,8 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 
-use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
+use crate::commands::authz::require_permission_for_session;
+use crate::commands::local_api::authorize_store_target;
 use crate::error::AppError;
 use crate::local_api;
 use crate::local_api::webhook_doors;
@@ -66,34 +67,6 @@ fn not_found() -> AppError {
     AppError::Invalid(webhook_doors::NOT_FOUND.to_string())
 }
 
-/// Branch-scope gate for a caller-supplied store target under
-/// `permission`; returns the resolved target (empty = primary).
-/// Duplicated from `commands::local_api` (private there) so this
-/// sibling does not edit that file — same predicate, same shape.
-async fn authorize_store_target(
-    state: &AppState,
-    session: &kasirmu_core::session::SessionContext,
-    store_id: &str,
-    permission: &str,
-) -> Result<String, AppError> {
-    let db = state.db.lock().await;
-    let trimmed = store_id.trim();
-    let target = if trimmed.is_empty() {
-        local_api::primary_store_id(&db)
-    } else {
-        trimmed.to_string()
-    };
-    let store = kasirmu_core::db::Store::new(&db);
-    require_permission_for_user_scoped(
-        &store,
-        &session.user_id,
-        permission,
-        Some(&target),
-        Some(&session.type_key),
-    )?;
-    Ok(target)
-}
-
 /// Authorize `permission` against the resolved target store and
 /// require it to be a registered store. Permission refusal
 /// precedes the existence answer.
@@ -103,7 +76,7 @@ async fn resolve_webhook_store(
     store_id: &str,
     permission: &str,
 ) -> Result<String, AppError> {
-    let target = authorize_store_target(state, session, store_id, permission).await?;
+    let target = authorize_store_target(state, session, store_id, permission, true).await?;
     let db = state.db.lock().await;
     if local_api::store_exists(&db, &target) {
         Ok(target)
@@ -132,6 +105,7 @@ async fn authorize_endpoint(
         session,
         &endpoint.store_id,
         permissions::SETTINGS_EDIT,
+        false,
     )
     .await
     .map_err(|e| match e {
@@ -581,7 +555,9 @@ async fn requeue_webhook_delivery_door(
     let mut stores = Vec::new();
     let mut unavailable = 0usize;
     for store_id in &store_ids {
-        match authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT).await {
+        match authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT, false)
+            .await
+        {
             Ok(_) => {}
             // Another branch's store is outside the scan set; an
             // internal authorization failure is not a branch refusal.

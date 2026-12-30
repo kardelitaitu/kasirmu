@@ -727,6 +727,7 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
         &session,
         "store-pin",
         kasirmu_core::permissions::SETTINGS_EDIT,
+        true,
     )
     .await
     .unwrap();
@@ -736,7 +737,8 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
             &state,
             &session,
             "store-b",
-            kasirmu_core::permissions::SETTINGS_EDIT
+            kasirmu_core::permissions::SETTINGS_EDIT,
+            true
         )
         .await,
         Err(AppError::PermissionDenied(_))
@@ -748,7 +750,8 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
             &state,
             &session,
             "",
-            kasirmu_core::permissions::SETTINGS_EDIT
+            kasirmu_core::permissions::SETTINGS_EDIT,
+            true
         )
         .await,
         Err(AppError::PermissionDenied(_))
@@ -3060,5 +3063,47 @@ async fn a_revoke_survives_an_audit_write_that_cannot_land() {
     assert!(
         listed[0].revoked_at.is_some(),
         "the key must be dead even though its audit row is missing"
+    );
+}
+
+#[tokio::test]
+async fn revoke_key_blank_bound_store_is_not_the_primary_store() {
+    // Twin of the webhook bound-store rule: empty means primary
+    // only for a caller-supplied target. A key whose bound store
+    // is blank names no branch, so a branch editor assigned to
+    // the primary store (store-1 in key_app) must not revoke it
+    // by that mapping; an unrestricted editor still can, so a
+    // corrupt row stays cleanable.
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = create_key_door(
+        &state,
+        "local-api-token",
+        "foreign",
+        "store-b",
+        Some("audit".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "UPDATE api_keys SET store_id = '  ' WHERE id = ?1",
+            rusqlite::params![foreign.key.id],
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        revoke_key_door(&state, "branch-token", &foreign.key.id).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(
+        revoke_key_door(&state, "local-api-token", &foreign.key.id)
+            .await
+            .unwrap(),
+        "unrestricted editor must still revoke a blank-bound key"
     );
 }

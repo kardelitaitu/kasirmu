@@ -1445,3 +1445,42 @@ async fn own_ports_without_a_listener_is_the_configured_pair() {
     sorted.dedup();
     assert_eq!(sorted.len(), ports.len(), "no duplicates: {ports:?}");
 }
+
+#[tokio::test]
+async fn authorize_endpoint_blank_bound_store_is_not_the_primary_store() {
+    // Empty means primary only for a caller-supplied target. An
+    // endpoint whose bound store is blank (corrupt/restored row)
+    // names no branch: authorizing it as the primary store let a
+    // branch editor assigned to the primary rotate its shown-once
+    // secret, delete it, or ping it. It must read as not-found to
+    // that editor, while an unrestricted editor can still clean
+    // the row up.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-b").await;
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-1';",
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE webhook_endpoints_local SET store_id = '  ' WHERE id = ?1",
+            rusqlite::params![seeded.endpoint.id],
+        )
+        .unwrap();
+    }
+    let branch_session = state.resolve_session("branch-token").unwrap();
+    assert!(matches!(
+        authorize_endpoint(&state, &branch_session, &seeded.endpoint.id).await,
+        Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"
+    ));
+    let editor_session = state.resolve_session("editor-token").unwrap();
+    assert!(
+        authorize_endpoint(&state, &editor_session, &seeded.endpoint.id)
+            .await
+            .is_ok(),
+        "unrestricted editor must still reach a blank-bound endpoint to clean it up"
+    );
+}

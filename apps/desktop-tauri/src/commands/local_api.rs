@@ -559,10 +559,15 @@ async fn set_port_door(
     run_set_port(state, image_dir()?, port).await
 }
 
-/// Branch-scope gate for a caller-supplied store target under
-/// `permission`; returns the resolved target (empty = primary).
-/// Shared by the served-store switch and the API-key doors, and
-/// (via the served-store helper below) the lifecycle and mint doors.
+/// Branch-scope gate for a store target under `permission`;
+/// returns the resolved target. `empty_is_primary` is true only
+/// for a caller-supplied target, where empty names the primary
+/// store; a bound store read off a stored row (an API key's)
+/// passes false, so a blank bound store names no branch instead
+/// of authorizing as the primary.
+/// Shared by the served-store switch, the API-key doors, the
+/// webhook doors, and (via the served-store helper below) the
+/// lifecycle and mint doors.
 ///
 /// The command wrapper's session gate evaluates the SESSION store; a
 /// target store named by (or served for) the call must ALSO sit
@@ -573,15 +578,16 @@ async fn set_port_door(
 /// resolves to, not skipped. Global assignments and legacy users
 /// stay unrestricted (the scoped checker's documented carve-outs),
 /// mirroring the terminals binding fix.
-async fn authorize_store_target(
+pub(crate) async fn authorize_store_target(
     state: &AppState,
     session: &kasirmu_core::session::SessionContext,
     store_id: &str,
     permission: &str,
+    empty_is_primary: bool,
 ) -> Result<String, AppError> {
     let db = state.db.lock().await;
     let target = match store_id.trim() {
-        "" => local_api::primary_store_id(&db),
+        "" if empty_is_primary => local_api::primary_store_id(&db),
         trimmed => trimmed.to_string(),
     };
     let store = kasirmu_core::db::Store::new(&db);
@@ -607,7 +613,7 @@ async fn require_permission_on_served_store(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permission).await?;
     let served = state.local_api_served_store_id().await;
-    authorize_store_target(state, &session, &served, permission).await
+    authorize_store_target(state, &session, &served, permission, true).await
 }
 
 /// Choose which store the local API serves. Empty string resets to the
@@ -652,7 +658,7 @@ async fn set_store_door(
 ) -> Result<LocalApiStatus, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT, true).await?;
     run_set_store(state, image_dir()?, store_id).await
 }
 
@@ -771,7 +777,7 @@ async fn resolve_key_store(
     store_id: &str,
     permission: &str,
 ) -> Result<String, AppError> {
-    let target = authorize_store_target(state, session, store_id, permission).await?;
+    let target = authorize_store_target(state, session, store_id, permission, true).await?;
     let db = state.db.lock().await;
     if local_api::store_exists(&db, &target) {
         Ok(target)
@@ -884,7 +890,14 @@ async fn revoke_key_door(state: &AppState, token: &str, key_id: &str) -> Result<
     // Authorize against the bound store before mutating; no
     // existence requirement — revoking a key whose store profile
     // was deleted must stay possible.
-    authorize_store_target(state, &session, &key.store_id, permissions::SETTINGS_EDIT).await?;
+    authorize_store_target(
+        state,
+        &session,
+        &key.store_id,
+        permissions::SETTINGS_EDIT,
+        false,
+    )
+    .await?;
     let transitioned = {
         let db = state.db.lock().await;
         key_doors::revoke_key(&db, key_id, chrono::Utc::now()).map_err(key_err)?
