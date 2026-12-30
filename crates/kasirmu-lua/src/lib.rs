@@ -118,6 +118,19 @@ next: none — crate stable | perf: N/A
 //!   by the memory, stack, range, and pattern budgets above.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
+//! - **No `__gc` finalizers**: `setmetatable` refuses a metatable
+//!   carrying a raw `__gc`, as a catchable Lua error. Lua disables
+//!   the counting hook while a finalizer executes, and a finalizer
+//!   triggered by a host-side GC step between invocations has no
+//!   invocation deadline for the guarded doors to check either --
+//!   measured, a finalizer looping admitted pattern calls ran
+//!   about 9.4 s host-side and a pure host-call loop completed
+//!   100,000 calls past the instruction limit, so no budget above
+//!   bounds one. Marking for finalization happens at
+//!   `setmetatable` time (adding `__gc` to the metatable later
+//!   does not mark the table), which makes that call the choke
+//!   point. `__close` stays available: it runs as ordinary counted
+//!   Lua under both budgets.
 //!
 //! # Hooks
 //!
@@ -707,6 +720,51 @@ fn install_sort_guard(
     Ok(())
 }
 
+/// Wrap the global `setmetatable` so a plugin cannot mark a
+/// table for finalization: a metatable carrying a raw `__gc` is
+/// refused as a catchable Lua error, everything else delegates
+/// untouched (including the real function's own type and
+/// protected-metatable errors). Lua disables the counting hook
+/// while a finalizer runs, and a finalizer triggered host-side
+/// between invocations also escapes the deadline the guarded
+/// doors check -- measured about 9.4 s for a finalizer looping
+/// 5,000 admitted `string.find` calls and 100,000 completed host
+/// calls for a pure host-call loop, where the identical loops
+/// inside an invocation abort at the budgets. Marking happens
+/// when `setmetatable` sees the raw `__gc`: adding `__gc` to the
+/// metatable afterwards does not mark the table, and an
+/// `__index`-provided `__gc` never finalizes (metamethod lookup
+/// is raw), so refusing here leaves no plugin finalizer to run.
+/// Installed after the read-only proxy setup, which uses the
+/// real `setmetatable` on trusted metatables; no plugin code has
+/// run yet, so no unwrapped original is reachable.
+fn install_setmetatable_guard(lua: &mlua::Lua) -> Result<(), LuaError> {
+    let original: mlua::Function = lua
+        .globals()
+        .get("setmetatable")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let wrapper = lua
+        .create_function(
+            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                if let Some(mlua::Value::Table(metatable)) = args.get(1) {
+                    let gc: mlua::Value = metatable.raw_get("__gc")?;
+                    if !matches!(gc, mlua::Value::Nil) {
+                        return Err(mlua::Error::RuntimeError(
+                            "setmetatable refused: __gc finalizers are not available in the sandbox (a finalizer runs outside the instruction and deadline budgets)"
+                                .to_string(),
+                        ));
+                    }
+                }
+                original.call(args)
+            },
+        )
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    lua.globals()
+        .set("setmetatable", wrapper)
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    Ok(())
+}
+
 /// Maximum element range one `table.move` call may copy. The C
 /// loop copies element by element, nils included, executing no
 /// Lua instructions, and the range is an explicit argument no
@@ -1061,6 +1119,11 @@ impl LuaRuntime {
             )
             .exec()
             .map_err(|e| LuaError::Init(e.to_string()))?;
+
+            // No plugin __gc finalizers (see
+            // install_setmetatable_guard); after the trusted
+            // read-only setup above, before any plugin code runs.
+            install_setmetatable_guard(&lua)?;
         }
 
         install_budget_hook(&lua, &state).map_err(|e| LuaError::Init(e.to_string()))?;

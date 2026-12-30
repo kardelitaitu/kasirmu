@@ -4065,3 +4065,91 @@ fn sandbox_refuses_large_sort_whose_lua_lt_can_swap_to_host_mid_sort() {
     )
     .unwrap();
 }
+
+/// A `__gc` finalizer runs outside every sandbox budget: Lua
+/// disables the counting hook while a finalizer executes, and a
+/// finalizer triggered host-side (a GC step during a host
+/// allocation between invocations) also has no invocation
+/// deadline for the guarded doors to check. Measured before the
+/// refusal: a finalizer looping 5,000 admitted `string.find`
+/// calls ran about 9.4 s host-side, and a pure host-call loop
+/// completed all 100,000 calls past the instruction limit; a
+/// `while true` finalizer would hang the terminal outright.
+/// Marking for finalization happens when `setmetatable` sees a
+/// raw `__gc` in the metatable, so that call is the choke point:
+/// it must refuse, as a catchable error, before any finalizer
+/// exists. `__close` needs no refusal -- it executes as ordinary
+/// counted Lua (measured aborting at the instruction limit, and
+/// running zero iterations when the unwind follows a deadline
+/// poison).
+#[test]
+fn sandbox_refuses_gc_finalizers_that_escape_the_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _v: mlua::Value| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    lua.inner().globals().set("host_sink", sink).unwrap();
+
+    // A Lua finalizer looping over a guarded door and a host
+    // binding must be refused at setmetatable time.
+    let result = lua.load_str(
+        "local subject = string.rep(\"a\", 100) \
+         victim = setmetatable({}, {__gc = function() \
+           for i = 1, 5000 do string.find(subject, \"a*a*b\") host_sink() end \
+         end}) \
+         victim = nil",
+    );
+    let err = result.expect_err("__gc finalizer must be refused");
+    assert!(
+        err.to_string().contains("__gc"),
+        "refusal must name __gc, got: {err}"
+    );
+
+    // A host function as the finalizer is refused the same way.
+    let result = lua.load_str("victim = setmetatable({}, {__gc = host_sink})");
+    assert!(result.is_err(), "host __gc finalizer must be refused");
+
+    // The refusal is catchable and the runtime stays usable.
+    lua.load_str(
+        "local ok = pcall(setmetatable, {}, {__gc = function() end}) \
+         assert(ok == false) \
+         function validate_order() return {} end",
+    )
+    .unwrap();
+
+    // Ordinary metatables and __close keep working.
+    lua.load_str(
+        "local mt = {__index = {greeting = \"hi\"}} \
+         local t = setmetatable({}, mt) \
+         assert(t.greeting == \"hi\") \
+         do local x <close> = setmetatable({}, {__close = host_sink}) end",
+    )
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "__close still runs once");
+
+    // Adding __gc after an unmarked setmetatable does not mark
+    // the table for finalization (the semantics the refusal
+    // relies on): a host-side collection runs nothing.
+    lua.load_str(
+        "local mt = {} \
+         victim = setmetatable({}, mt) \
+         mt.__gc = function() host_sink() end \
+         victim = nil",
+    )
+    .unwrap();
+    lua.inner().gc_collect().unwrap();
+    lua.inner().gc_collect().unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "no finalizer may run host-side"
+    );
+}
