@@ -37,6 +37,11 @@
 //!    breakdown `tax_minor`, plus the DB arm's `rate_bps` stamp and
 //!    first-rate `tax_rate_id`, unpinned by this suite.
 //!
+//! 8. **Refusal atomicity** — a refused computation (overflow folds,
+//!    mixed-currency line) leaves `sale.total` unchanged, so correcting
+//!    the cause and retrying the same sale folds exclusive tax and
+//!    charges exactly once, never twice.
+//!
 //! Deterministic seeded loops instead of proptest: `modules-tax` has no
 //! proptest dev-dependency, and a fixed seed keeps failures reproducible
 //! without adding a dependency for one test file.
@@ -646,4 +651,100 @@ fn lua_override_allocation_conserves_and_stamps_breakdown() {
             assert_conservation(&sale, subtotal, tip, service);
         }
     }
+}
+
+// ── 6. Refusal atomicity: a refused computation is retry-safe ────────
+
+/// Every refusal door must leave `sale.total` exactly as it arrived, so
+/// the caller can correct the cause and retry the SAME sale without the
+/// exclusive tax (or charges) folding in twice. The combined door is the
+/// sharp one: exclusive tax fits into a near-maximum total but the
+/// tip/service fold after it overflows — if the exclusive fold already
+/// landed in `total` when the error returns, the corrected retry
+/// double-counts the exclusive tax and overcharges the customer.
+#[test]
+fn refused_tax_computation_leaves_total_unchanged_and_retry_conserves() {
+    // Door 1 (combined): exclusive fold fits, charges fold overflows.
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.create_tax_rate("VAT 10%", 1000, true, false).unwrap();
+    let initial_total = i64::MAX - 1500;
+    let mut sale = make_sale(&[("SKU-1", 10_000)], initial_total, 1000, 0);
+    let err = store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            kasirmu_core::CoreError::Validation { field: "total", .. }
+        ),
+        "combined overflow must refuse on total, got {err:?}"
+    );
+    assert_eq!(
+        sale.total.minor_units, initial_total,
+        "a refused computation must not fold exclusive tax into total"
+    );
+    // Correct the charge and retry the same sale: exclusive tax lands
+    // exactly once.
+    sale.tip_minor = 0;
+    store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(sale.tax_total.minor_units, 1000);
+    assert_eq!(sale.total.minor_units, initial_total + 1000);
+    assert_conservation(&sale, initial_total, 0, 0);
+
+    // Door 2 (exclusive only): the exclusive fold itself overflows.
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.create_tax_rate("VAT 10%", 1000, true, false).unwrap();
+    let mut sale = make_sale(&[("SKU-1", 10_000)], i64::MAX - 10, 0, 0);
+    let err = store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            kasirmu_core::CoreError::Validation { field: "total", .. }
+        ),
+        "exclusive overflow must refuse on total, got {err:?}"
+    );
+    assert_eq!(sale.total.minor_units, i64::MAX - 10);
+    sale.total = money(10_000);
+    store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(sale.total.minor_units, 11_000);
+    assert_conservation(&sale, 10_000, 0, 0);
+
+    // Door 3 (mid-loop): the first line taxes cleanly, the second line
+    // is denominated in another currency and refuses. The header total
+    // must not move, and the corrected retry folds tax exactly once
+    // even though the first line already carries a tax stamp.
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.create_tax_rate("VAT 10%", 1000, true, false).unwrap();
+    let mut sale = make_sale(&[("SKU-1", 10_000), ("SKU-2", 10_000)], 20_000, 0, 0);
+    sale.lines[1].line_total = Money {
+        minor_units: 10_000,
+        currency: Currency::from_str("USD").unwrap(),
+    };
+    let err = store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            kasirmu_core::CoreError::Validation { field: "tax", .. }
+        ),
+        "mixed-currency line must refuse on tax, got {err:?}"
+    );
+    assert_eq!(sale.total.minor_units, 20_000);
+    sale.lines[1].line_total = money(10_000);
+    store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(sale.tax_total.minor_units, 2000);
+    assert_eq!(sale.total.minor_units, 22_000);
+    assert_conservation(&sale, 20_000, 0, 0);
 }

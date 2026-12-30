@@ -334,8 +334,16 @@ impl Store<'_> {
         // already returned a `Validation` error. `unwrap_or_else` is defensive
         // only; it must NOT silently zero real money, which is why overflow
         // is propagated above instead of folded into `None`.
-        sale.subtotal = subtotal.unwrap_or_else(|| Money::zero(currency));
-        sale.tax_total = total_tax.unwrap_or_else(|| Money::zero(currency));
+        // Refusal atomicity: fold exclusive tax and charges into a
+        // LOCAL total and assign the header fields only after every
+        // fold has succeeded. Assigning `sale.total` fold-by-fold left
+        // the exclusive tax already landed when the charges fold then
+        // overflowed, so a caller that corrected the charge and
+        // retried the same sale double-counted the exclusive tax.
+        // Line stamps may already be written on a mid-loop refusal,
+        // but they are recomputed from `line_total` on retry; the
+        // header must not move until the computation is known good.
+        let mut new_total = sale.total;
 
         // TAX-06: when exclusive tax was computed, the sale total must
         // include it. `Sale::from_cart` sets `total` from the cart total
@@ -344,8 +352,7 @@ impl Store<'_> {
         // `sales.total_minor` the true collectible amount, matching the
         // receipt's "grand total (subtotal + tax)" contract.
         if let Some(et) = exclusive_tax {
-            sale.total = sale
-                .total
+            new_total = new_total
                 .checked_add(et)
                 .ok_or_else(|| CoreError::Validation {
                     field: "total",
@@ -385,8 +392,7 @@ impl Store<'_> {
         // The charge sign/overflow refusals live in the pre-pass above
         // (NEGATIVE-CHARGE-UNDERCHARGE-01); `charges` is their sum.
         if charges != 0 {
-            sale.total = sale
-                .total
+            new_total = new_total
                 .checked_add(Money {
                     minor_units: charges,
                     currency,
@@ -396,6 +402,10 @@ impl Store<'_> {
                     message: "sale total overflow from tip + service charge".into(),
                 })?;
         }
+
+        sale.subtotal = subtotal.unwrap_or_else(|| Money::zero(currency));
+        sale.tax_total = total_tax.unwrap_or_else(|| Money::zero(currency));
+        sale.total = new_total;
 
         Ok(())
     }
