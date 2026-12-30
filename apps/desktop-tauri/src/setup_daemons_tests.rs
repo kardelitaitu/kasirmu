@@ -934,3 +934,33 @@ async fn audit_chain_verify_tick_counts_a_broken_store_and_survives_a_missing_on
         "only the store with the broken chain counts"
     );
 }
+
+#[tokio::test]
+async fn audit_chain_verify_tick_reports_a_sound_store_and_a_poisoned_guard() {
+    // A healthy open store answers with a valid chain: the tick walks it and
+    // counts nothing broken. This is the arm that says "verified and fine",
+    // as opposed to the tampered-store case which counts the store.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let (manager, _dir) = daemon_store_manager("chain-sound");
+    manager.open_store("store-sound").expect("open a store");
+
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &manager).await;
+    assert_eq!(global_checked, 0, "the scratch global db has no rows");
+    assert_eq!(broken_stores, 0, "a sound store is never counted as broken");
+
+    // A poisoned per-store guard is skipped with a warning: one bad store
+    // must not abort the sweep over the others.
+    let (poisoned_manager, _pdir) = daemon_store_manager("chain-poison");
+    let conn = poisoned_manager
+        .open_store("store-poison")
+        .expect("open a store");
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().expect("lock once");
+        panic!("poison the store guard");
+    });
+    assert!(poisoner.join().is_err(), "the writer panicked on purpose");
+
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &poisoned_manager).await;
+    assert_eq!(global_checked, 0);
+    assert_eq!(broken_stores, 0, "a poisoned guard is skipped, not counted");
+}
