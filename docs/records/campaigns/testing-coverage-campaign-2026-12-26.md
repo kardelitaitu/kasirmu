@@ -18854,3 +18854,16 @@ Covered lines rose only 34, so the honest act is a re-derivation, not a cheer: `
 Also observed: `commands::tables::tests::both_lease_doors_recover_a_poisoned_tracker_lock` (round 92's own case) was retried as **flaky 2/3** in the second run. It asserts a poisoned lock is survivable; the race is in how fast the panicking thread poisons it. Worth a repair before it becomes a suite-wide nuisance.
 
 **Same lesson, twice in five rounds, in both directions:** a coverage percentage is a ratio over an instrumented denominator, and this campaign has now watched a foreign relocation move the crate's own denominator 440 lines down and then 739 lines up. Every floor carries covered/total beside it precisely so the next reader can tell a test gain from a code move.
+### Round 380 — the flake was millisecond truncation in the lease replay guard (2026-12-30)
+
+The round-114 pair flagged `commands::tables::tests::both_lease_doors_recover_a_poisoned_tracker_lock` as **flaky 2/3**. Looping the test binary directly (`--test-threads 8`, 30 runs) reproduced it in **8 of 30**, always on the same assertion: `release must clear the tracker` — left `Some("local-terminal")`, right `None`.
+
+**Root cause, found by reading the two stamps instead of the thread timing:** a release stamps `released_at` at **millisecond** precision (`to_rfc3339_opts(SecondsFormat::Millis)`), while a lease keeps `acquired_at` at **nanosecond** precision (`chrono::Utc::now().to_rfc3339()`). The replay guard compares the two as instants, so a release that happens in the same millisecond as its acquisition parses as *up to 999 µs older* and is refused as a replayed stale release. The lease then survives until its TTL, and the table shows a phantom conflict.
+
+The production impact is not test-only: any settle-release that runs in the acquisition millisecond — and a release right after a renewal, which re-stamps `acquired_at` — silently does nothing.
+
+**Fix** (`3e05cfd24`): a dedicated `release_predates_lease` guard with a **2 s** skew tolerance (`RELEASE_STAMP_SKEW_MS`), used only by `release`. The strict ordering helper stays on the renewal path, and unparseable stamps still fail open exactly as before. Two seconds absorbs truncation and modest clock jitter while remaining far below the seconds-to-minutes gap a genuine replay carries — the existing 60-second replay test still passes unchanged.
+
+**Verification:** `kasirmu-lan` 298/298 green; two new cases in `table_sync_tests.rs` — a same-millisecond release clears its lease, and a release three seconds early is still refused; the desktop case now runs **0 failures in 30** (was 8 of 30).
+
+**Lesson:** a flake is cheap to characterise by looping the binary with the test filter, and before blaming a thread race, check whether the two values being compared were minted at different precisions.
