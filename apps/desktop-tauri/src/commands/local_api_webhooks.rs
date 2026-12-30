@@ -132,7 +132,12 @@ async fn authorize_endpoint(
         permissions::SETTINGS_EDIT,
     )
     .await
-    .map_err(|_| not_found())?;
+    .map_err(|e| match e {
+        // Only a branch refusal is masked as not-found; an internal
+        // authorization failure must surface as itself.
+        AppError::PermissionDenied(_) => not_found(),
+        other => other,
+    })?;
     Ok(endpoint)
 }
 
@@ -568,23 +573,40 @@ async fn requeue_webhook_delivery_door(
         webhook_doors::registered_store_ids(&db).map_err(door_err)?
     };
     let mut stores = Vec::new();
+    let mut unavailable = 0usize;
     for store_id in &store_ids {
-        if authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT)
-            .await
-            .is_err()
-        {
-            continue;
+        match authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT).await {
+            Ok(_) => {}
+            // Another branch's store is outside the scan set; an
+            // internal authorization failure is not a branch refusal.
+            Err(AppError::PermissionDenied(_)) => continue,
+            Err(e) => return Err(e),
         }
         match local_api::open_store_connection(&state.db_manager, store_id) {
             Ok((conn, _path)) => stores.push((store_id.clone(), conn)),
             Err(e) => {
+                unavailable += 1;
                 tracing::warn!(error = %e, store_id, "webhook requeue: store db unavailable")
             }
         }
     }
-    let (_store_id, requeued, store_conn) =
-        webhook_doors::requeue_delivery_across_stores(stores, delivery_id, chrono::Utc::now())
-            .map_err(door_err)?;
+    let (_store_id, requeued, store_conn) = match webhook_doors::requeue_delivery_across_stores(
+        stores,
+        delivery_id,
+        chrono::Utc::now(),
+    )
+    .map_err(door_err)
+    {
+        // An empty scan cannot claim not-found while a store it was
+        // entitled to search could not be opened: the delivery may
+        // sit in exactly that store.
+        Err(AppError::Invalid(m)) if m == webhook_doors::DELIVERY_NOT_FOUND && unavailable > 0 => {
+            return Err(AppError::Internal(format!(
+                "webhook delivery lookup incomplete: {unavailable} store database(s) unavailable"
+            )));
+        }
+        other => other?,
+    };
     let endpoint = {
         let db = state.db.lock().await;
         webhook_doors::get_webhook(&db, &requeued.endpoint_id).map_err(door_err)?

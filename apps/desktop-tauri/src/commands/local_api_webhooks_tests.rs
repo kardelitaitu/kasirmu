@@ -1213,3 +1213,67 @@ async fn own_ports_carries_a_bound_port_that_diverged_from_the_setting() {
     assert!(ports.contains(&bound), "{ports:?}");
     assert_eq!(ports.len(), 3);
 }
+
+#[tokio::test]
+async fn authorize_endpoint_masks_only_branch_refusal_not_internal_failure() {
+    // The not-found shape exists so an endpoint id is not an existence
+    // oracle across branches: a branch refusal must read exactly like
+    // an unknown id. An internal failure while authorizing (here the
+    // permission lookup itself is broken) is not a branch refusal —
+    // masking it as "not found" tells the operator the endpoint is
+    // gone when the database is what failed.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = seed(&state, "store-b").await;
+    let branch_session = state.resolve_session("branch-token").unwrap();
+    assert!(matches!(
+        authorize_endpoint(&state, &branch_session, &foreign.endpoint.id).await,
+        Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"
+    ));
+
+    let seeded = seed(&state, "store-1").await;
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("ALTER TABLE roles RENAME TO roles_broken;")
+            .unwrap();
+    }
+    let editor_session = state.resolve_session("editor-token").unwrap();
+    let result = authorize_endpoint(&state, &editor_session, &seeded.endpoint.id).await;
+    assert!(
+        matches!(result, Err(AppError::Core { .. })),
+        "internal authorization failure must surface, not read as not-found: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn requeue_does_not_call_a_delivery_not_found_when_its_store_is_unavailable() {
+    // Skipping an unavailable store is right when the delivery is
+    // found elsewhere, but when the scan comes up empty the door
+    // cannot claim "not found": the delivery may sit in the store
+    // it could not open. That must surface as an internal failure,
+    // not send the operator hunting for a delivery that exists.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-hidden",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    let path = state
+        .db_manager
+        .checked_store_db_path("store-1")
+        .expect("store-1 path");
+    let _ = std::fs::remove_file(&path);
+    std::fs::create_dir_all(&path).unwrap();
+
+    let result = requeue_webhook_delivery_door(&state, "editor-token", "del-hidden").await;
+    assert!(
+        matches!(&result, Err(AppError::Internal(m)) if m.contains("unavailable")),
+        "unavailable store must not read as delivery not-found: {result:?}"
+    );
+}
