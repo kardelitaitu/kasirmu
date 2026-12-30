@@ -2,7 +2,7 @@
      Re-audit of the crate README's two counted claims, by running the commands the page publishes
      rather than trusting its own arithmetic.
      · MAJOR: the module table was one row short. `receivable.rs` is a declared module
-     (`crates/kasirmu-core/src/lib.rs:318` `pub mod receivable;`) holding the whole Piutang /
+     (`crates/kasirmu-core/src/lib.rs:328` `pub mod receivable;`) holding the whole Piutang /
      Kasbon sell-now-pay-later domain — `Receivable` `:91`, `ReceivablePayment` `:152`,
      `ReceivableStatus` `:24`, `NewReceivable` `:175`, `ReceivableAgingReport` `receivable.rs:243` — and it had
      no row, while its mirror `payable` did. The page's own two-count paragraph could not catch
@@ -33,7 +33,7 @@ Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 majo
 
 Domain models, SQLite persistence, and migrations for kasir.mu. Every other crate builds on types defined here.
 
-## Public modules (69 — `grep -c '^pub mod ' crates/kasirmu-core/src/lib.rs`, measured 2026-12-09)
+## Public modules (65 — `grep -c '^pub mod ' crates/kasirmu-core/src/lib.rs`, measured 2026-12-30)
 
 | Module | Key types |
 |--------|-----------|
@@ -61,6 +61,8 @@ Domain models, SQLite persistence, and migrations for kasir.mu. Every other crat
 | `inventory` | Stock adjustment types |
 | `inventory_transaction` | Inventory transaction types |
 | `kds` | Kitchen Display System types |
+| `ledger` | General-ledger contracts — `Account`/`AccountType` (normal balances), `Journal`/`JournalLine` double-entry validation, balanced `reversal` |
+| `ledger_store` | Atomic SQLite ledger persistence — `create_account`, `set_account_active`, `post_journal` (idempotent source keys), `post_reversal`, `list_accounts`/`list_journals`, `account_ledger`, `trial_balance`, signed `account_balances`, `income_statement`, `balance_sheet`, `cash_flow` |
 | `legal_entity` | Legal Entity domain type for the Organization/Tenant hierarchy |
 | `license_verification` | License verification types |
 | `location_resolver` | Location resolution |
@@ -113,7 +115,7 @@ Domain models, SQLite persistence, and migrations for kasir.mu. Every other crat
 | `user_preferences` | User preference types |
 | `workspace_type` | Workspace type keys — the vertical a workspace instance is licensed for |
 
-**How to read the two counts (live, 2026-12-09).** The heading counts top-level `pub mod` declarations in `src/lib.rs`, which is what its command reproduces (**73**). The table above has **75** rows — `grep -cE '^\| [^A-Z]' crates/kasirmu-core/README.md` = 75 (data rows only; the `| Module | Key types |` header and the `|---|` rule do not match it). The numbers differ by exactly 2, and cfg-gating is **not** the reason: no `pub mod` in `lib.rs` carries a `#[cfg` attribute — `grep -B1 '^pub mod ' crates/kasirmu-core/src/lib.rs | grep -c '#\[cfg'` = 0 — and the file's single `#[cfg` (`grep -c '#\[cfg' crates/kasirmu-core/src/lib.rs` = 1, at `lib.rs:418`) gates a `pub use`, not a module. The 2 extra rows over the 73 are `sync_auth` and `sync_pull`, which have no `pub mod` line in `lib.rs` at all. They are declared inside `sync_client.rs` — `grep -c '^mod sync_' crates/kasirmu-core/src/sync_client.rs` = 2 (`:41`, `:46`) — and glob-re-exported there — `grep -c '^pub use sync_' crates/kasirmu-core/src/sync_client.rs` = 2 (`:43`, `:48`). Their **items** are therefore public as `kasirmu_core::sync_client::*`, while the two module **names** are not public paths; they keep a row because the items are usable, and they are absent from the 73 by construction, not by omission.
+**How to read the two counts (live, 2026-12-30).** The heading counts top-level `pub mod` declarations in `src/lib.rs`, which is what its command reproduces (**65**, including the inline `license_verification` module). The table above has **77** rows — `grep -cE '^\| [^A-Z]' crates/kasirmu-core/README.md` = 77 (data rows only; the `| Module | Key types |` header and the `|---|` rule do not match it). The 12-row gap is not cfg-gating: the file's single `#[cfg` (`lib.rs:433`) gates a `pub use`, not a module. Thirteen rows have no `pub mod` line: eleven are `pub use` re-exports from `foundation`/`kasirmu-license` (`attestation`, `audit`, `build_fingerprint`, `memo`, `popularity`, `rate_limiter`, `server_origin`, `service_health`, `timezone`, `topology`, `workspace_type`), kept because the `kasirmu_core::<name>` paths are public, and two are privately declared in `sync_client.rs` and glob-re-exported (`sync_auth` at `sync_client.rs:47`, `sync_pull` at `:52`). Offsetting that, one `pub mod` has no row yet: `license_cache` (`lib.rs:159`). 65 + 13 - 1 = 77.
 
 The reverse gap was real and is fixed here: `timezone` is a `pub mod` (`lib.rs:254`) that had **no** row until 2026-09-14; its row is described from that module's own `//!` header. The retired heading value, 57, agreed with neither side — not with the crate as it stood then (66) and not with this page's own table (67 rows before the `timezone` row). The 2026-09-08 audit stamp above records "67 rows, 0 dead" and is left exactly as written: it is a point-in-time record, superseded by the live counts in these two paragraphs rather than rewritten by them.
 
