@@ -277,6 +277,58 @@ async fn charge_validates_body_before_any_gateway_call() {
     );
 }
 
+/// An over-ceiling amount is the caller's error, not an upstream
+/// outage: the driver refuses it locally as `InvalidAmount` (outside
+/// `1..=MAX_MINOR_UNITS`, before any gateway call), so the endpoint
+/// must answer 400 like its sibling body validations — a 502 invites
+/// retries and pages monitoring for a permanent refusal. The ceiling
+/// itself stays chargeable (inclusive bound).
+#[tokio::test]
+async fn charge_over_amount_ceiling_is_400_not_502() {
+    let mock = midtrans_mock().await;
+    let router = payment_router(state_for(&mock.uri()));
+    for amount in [foundation::money::MAX_MINOR_UNITS + 1, i64::MAX] {
+        let body = format!(r#"{{"sale_id":"s","amount_minor":{amount}}}"#);
+        let resp = router
+            .clone()
+            .oneshot(authed_post(
+                "/api/payment/midtrans/qris",
+                &body,
+                Some("tenant-A"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "amount {amount} is a client error, not a gateway failure"
+        );
+    }
+    assert!(
+        mock.received_requests().await.unwrap().is_empty(),
+        "an over-ceiling amount must refuse before any gateway call"
+    );
+
+    let body = format!(
+        r#"{{"sale_id":"s","amount_minor":{}}}"#,
+        foundation::money::MAX_MINOR_UNITS
+    );
+    let resp = router
+        .oneshot(authed_post(
+            "/api/payment/midtrans/qris",
+            &body,
+            Some("tenant-A"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "the ceiling itself is inclusive and must still charge"
+    );
+    assert_eq!(mock.received_requests().await.unwrap().len(), 1);
+}
+
 /// A whitespace-bearing `sale_id` is not the identity of any synced sale:
 /// the ledger stores it verbatim, so settlement would resolve to
 /// `" sale-1 "` and never match the device sale `sale-1` — a paid QR
