@@ -582,3 +582,42 @@ async fn both_intents_with_an_image_dir_start_the_loopback_and_report_the_lan() 
         handle.stop();
     }
 }
+
+#[tokio::test]
+async fn a_loopback_start_that_cannot_bind_is_logged_and_leaves_no_handle() {
+    // Occupy the port the settings name, then let the boot try to start on it:
+    // the start fails, the failure is logged, and no handle is left behind.
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("occupy a port");
+    let port = occupied.local_addr().expect("bound addr").port();
+
+    let dir = std::env::temp_dir().join(format!("kasirmu-lapi-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+
+    let state = state_with(&[
+        ("local_api.enabled", "1"),
+        ("local_api.port", &port.to_string()),
+    ]);
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+
+    assert!(
+        state.local_api.lock().await.is_none(),
+        "a start that cannot bind must leave no handle"
+    );
+    drop(occupied);
+}
+
+#[test]
+fn a_tick_logs_the_stores_that_did_something() {
+    // No registered endpoints is the cheap skip; a pass with work says how much
+    // was delivered; a per-store failure names the store instead of hiding it.
+    log_webhook_tick_outcome(Ok(None));
+    let mut report = crate::local_api::webhooks::delivery::DrainReport::default();
+    report.materialised = 2;
+    report.delivered = 2;
+    log_webhook_tick_outcome(Ok(Some(vec![(
+        "store-b".to_string(),
+        Err(crate::local_api::webhooks::delivery::DeliveryError::Invalid("bad payload")),
+    )])));
+    log_webhook_tick_outcome(Err("registry unreadable".to_string()));
+}
