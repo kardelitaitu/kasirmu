@@ -150,7 +150,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
                     *guard = Some(client_handle);
                 }
-                while let Ok(event) = rx.recv().await {
+                while let Some(event) = next_lan_event(&mut rx).await {
                     match event {
                         kasirmu_lan::LanEvent::Table(
                             kasirmu_lan::TableSyncEvent::StatusChanged(sc),
@@ -468,3 +468,36 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     });
     Ok(())
 }
+
+/// The next LAN event, or `None` when the client task has ended.
+///
+/// The client feeds this loop through a bounded broadcast channel, so
+/// `recv` can also fail with `Lagged` when a burst (a discovery
+/// snapshot plus a KDS rush) outruns the tablet: the oldest events
+/// are dropped and the receiver resumes at the newest surviving one.
+/// That is not a disconnect -- the client task is still connected --
+/// so it must not end the session. Ending it here used to fall
+/// through to the reconnect ladder, which started a second client
+/// for the same terminal while the first kept reconnecting unstopped
+/// (its handle overwritten, `stop` never called).
+async fn next_lan_event(
+    rx: &mut tokio::sync::broadcast::Receiver<kasirmu_lan::LanEvent>,
+) -> Option<kasirmu_lan::LanEvent> {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match rx.recv().await {
+            Ok(event) => return Some(event),
+            Err(RecvError::Lagged(skipped)) => {
+                tracing::warn!(
+                    skipped,
+                    "tablet LAN client lagged; dropped events, session continues"
+                );
+            }
+            Err(RecvError::Closed) => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "setup_lan_tests.rs"]
+mod tests;

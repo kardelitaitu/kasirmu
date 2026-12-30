@@ -28,7 +28,10 @@ pub mod ipc_specta;
 #[cfg_attr(test, allow(dead_code))]
 mod setup_daemons;
 /// LAN phases (image download cache, LAN peer client).
-#[cfg(not(test))]
+/// Compiled in test builds too (like `setup_daemons`) so the LAN
+/// receive loop's lag handling pinned in `setup_lan_tests` runs;
+/// nothing calls `configure` under test.
+#[cfg_attr(test, allow(dead_code))]
 mod setup_lan;
 
 /// The audit retention sweep's tier gate, kept out of
