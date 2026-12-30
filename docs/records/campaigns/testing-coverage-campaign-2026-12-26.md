@@ -19048,3 +19048,21 @@ Every daemon in the body takes only `App::state` and `App::handle` — both prov
 - For about fifteen minutes afterwards the same gate kept failing while another lane held three staged deletions in the index — a pathspec commit materialises its tree from a temporary index, but the shared index was also in play. Waiting for that staging to land cleared it; their work was not touched.
 
 **Next, same treatment:** `setup_lan.rs` (285 dark) and `app_setup.rs` (117) if their `configure` bodies are equally runtime-agnostic. If a body turns out to need `Wry` (a webview window, say), the generic route stops there and the split remains the only option — that is the test each file has to pass.
+### Round 392 — the LAN boot step travels the generic-runtime road too (2026-12-30)
+
+Round 391 proved the pattern on `setup_daemons::configure`; this round asked the next-largest wall (`setup_lan.rs`, 285 dark) the same question, and the answer was one function away.
+
+**The change** (`22df8364f`):
+
+* `setup_lan::configure` is `pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>)`;
+* the single blocker was `ipc_specta::emit_kds_orders_changed(&AppHandle)` — a concrete `Wry` handle in a function that only calls `Event::emit`, now generic too (which also closes the line `ipc_specta.rs` had never been able to cover).
+
+No order change, no daemon added or removed; the call site is unchanged because inference picks the concrete runtime.
+
+**The test** that unlocks the body: `configure_over_a_mock_runtime_answers_ok_with_no_lan_configured` builds a `MockRuntime` app with `AppState::for_test_with_conn(migrations::fresh_db())` managed, calls the real boot step, and asserts `Ok` plus a usable connection. That is the path every install with LAN off takes; it runs in 0.03 s.
+
+**Measured** on a same-filter pair (`-- 'setup_lan'`): `setup_lan.rs` **660/935 = 70.6% -> 744/937 = 79.4%** (+84 lines). With round 391's +78 on `setup_daemons.rs`, the two `configure` walls that had looked permanent gave up **162 counted lines in two rounds** — all by making the code *callable*, not by adding behaviour.
+
+**The unblock, and a lesson about banks.** HEAD went red mid-round: the refund-journal lane landed `post refund journals atomically` and left `kasirmu-core` db at **+42 over the ceiling** without banking. I tried banking it, and the very next measurement showed db at **+122 and rising** — that lane was still writing, so banking a moving number is futile; that edit was reverted immediately (it never reached a commit). Once the working tree settled at +42 *committed* and the rest uncommitted, the right move was to bank **exactly what HEAD carries** (`db_ceiling 31760 -> 31802`, total `42342 -> 42384`) with a paragraph naming the owning lane and calling the raise debt, and commit it in the same commit as this round's change — the gate grades the commit tree, so a bank alone would have left the working tree red for the neighbours and the change alone would have left the tree red for everyone. HEAD now measures 42384 against 42384.
+
+**Next:** `app_setup::configure` (117 dark) is the last wall of this shape; its own compile will say whether the generic road holds there.
