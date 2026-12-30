@@ -61,6 +61,7 @@ live work.
 //!
 //! # Contents
 //!
+//! - [`assignments`] — role assignment scope types and fail-closed scope evaluation (ADR #35 D5)
 //! - [`audit_dto`] — audit wire DTOs/args, cursor/review/date rules, CSV rows
 //! - [`memo`] — memo lifecycle/delivery state machines and duration rules
 //! - [`money`] — [`Money`] and [`Currency`] primitives
@@ -87,6 +88,7 @@ live work.
 
 #![deny(unsafe_code)]
 
+pub mod assignments;
 pub mod audit;
 pub mod audit_dto;
 pub mod audit_security;
