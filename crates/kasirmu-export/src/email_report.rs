@@ -87,11 +87,34 @@ impl Default for SmtpConfig {
 impl SmtpConfig {
     /// Validate the configuration — returns an error message for the
     /// first field that fails validation.
+    ///
+    /// Parity contract with `build_smtp_transport`, the shared choke
+    /// point every sender reaches: a config this accepts must not be
+    /// one the builder refuses, or the cloud save door stores it
+    /// successfully and the failure only surfaces at send time. The
+    /// one deliberate exception is a half credential pair — this also
+    /// runs on the pre-merge save blob, where a masked password is
+    /// legitimately absent (keep-on-blank), so half a pair passes
+    /// here and the builder refuses it on the merged config.
     pub fn validate(&self) -> Result<(), ExportError> {
-        if self.host.trim().is_empty() {
+        let host = self.host.trim();
+        if host.is_empty() {
             return Err(ExportError::Validation {
                 field: "smtp_host",
                 message: "SMTP host must not be empty".into(),
+            });
+        }
+        // Whitespace/control inside the host is a typo the builder
+        // refuses; '@' and '/' appear in no hostname and mark a
+        // credential-in-URL or scheme shape pasted into the host field.
+        if host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '@' || c == '/')
+        {
+            return Err(ExportError::Validation {
+                field: "smtp_host",
+                message: "SMTP host must be a hostname, without whitespace,                           control characters, or URL parts"
+                    .into(),
             });
         }
         if self.port == 0 {
@@ -106,11 +129,40 @@ impl SmtpConfig {
                 message: "From-address must not be empty".into(),
             });
         }
+        // Control characters (CR/LF above all) in the from-address are
+        // a header-injection shape; lettre refuses them at send time,
+        // so refuse them here where the field can be named. Spaces
+        // stay allowed: a display-name mailbox is sendable.
+        if self.from.chars().any(|c| c.is_control()) {
+            return Err(ExportError::Validation {
+                field: "smtp_from",
+                message: "From-address must not contain control characters".into(),
+            });
+        }
         // Basic email format check
         if !self.from.contains('@') || !self.from.contains('.') {
             return Err(ExportError::Validation {
                 field: "smtp_from",
                 message: "From-address must be a valid email".into(),
+            });
+        }
+        // COR-34 at this door too: both credential halves supplied
+        // (judged trimmed for blankness, as the builder judges them)
+        // over plaintext can never send. Half a pair is the pre-merge
+        // masked-field shape and passes — see the parity contract.
+        let has_username = self
+            .username
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty());
+        let has_password = self
+            .password
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+        if has_username && has_password && !self.use_tls && self.port != 465 {
+            return Err(ExportError::Validation {
+                field: "smtp_credentials",
+                message: "plaintext SMTP cannot be used with credentials —                           set use_tls=true or use the implicit-TLS port 465 (COR-34)"
+                    .into(),
             });
         }
         Ok(())

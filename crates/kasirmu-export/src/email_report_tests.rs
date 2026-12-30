@@ -978,6 +978,116 @@ fn smtp_config_port_one_valid() {
     assert!(cfg.validate().is_ok());
 }
 
+// ── validate()/build_smtp_transport parity ───────────────────────────────────
+// `validate()` is the cloud save door (pre-merge) and the cloud sender's
+// first check; `build_smtp_transport` is the shared choke point every
+// sender reaches. A config validate() accepts but the builder refuses is
+// stored successfully and then fails at send time naming nothing. The
+// rules below mirror the builder for every field that is complete at
+// validate() time. Credentials are the exception: validate() also runs
+// on the pre-merge blob, where a masked password is legitimately absent
+// (keep-on-blank), so a half pair must pass here and is refused by the
+// builder on the merged config at send time.
+
+fn parity_smtp() -> SmtpConfig {
+    SmtpConfig {
+        host: "smtp.example.com".into(),
+        port: 587,
+        username: Some("user".into()),
+        password: Some("secret".into()),
+        from: "reports@store.com".into(),
+        use_tls: true,
+    }
+}
+
+fn validation_field(cfg: &SmtpConfig) -> &'static str {
+    match cfg.validate().unwrap_err() {
+        ExportError::Validation { field, .. } => field,
+        other => panic!("expected Validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn smtp_validate_refuses_host_the_transport_builder_refuses() {
+    for host in [
+        "smtp example.com",
+        "smtp\texample.com",
+        "smtp\r\nexample.com",
+        // Credential-in-URL / scheme shapes: no hostname contains '@' or
+        // '/', and the plaintext builder would try to resolve them as-is.
+        "user:secret@smtp.example.com",
+        "smtp://smtp.example.com",
+    ] {
+        let cfg = SmtpConfig {
+            host: host.into(),
+            ..parity_smtp()
+        };
+        assert_eq!(validation_field(&cfg), "smtp_host", "host {host:?}");
+    }
+    // Surrounding padding is the copy-paste case both doors trim.
+    let cfg = SmtpConfig {
+        host: "  smtp.example.com  ".into(),
+        ..parity_smtp()
+    };
+    assert!(cfg.validate().is_ok());
+}
+
+#[test]
+fn smtp_validate_refuses_control_characters_in_from() {
+    for from in [
+        "reports@store.com\r\nBcc: other@example.com",
+        "reports@store.com\nBcc: other@example.com",
+        "reports\u{0}@store.com",
+    ] {
+        let cfg = SmtpConfig {
+            from: from.into(),
+            ..parity_smtp()
+        };
+        assert_eq!(validation_field(&cfg), "smtp_from", "from {from:?}");
+    }
+    // A display-name mailbox is sendable through lettre and stays valid.
+    let cfg = SmtpConfig {
+        from: "Store Reports <reports@store.com>".into(),
+        ..parity_smtp()
+    };
+    assert!(cfg.validate().is_ok());
+}
+
+#[test]
+fn smtp_validate_refuses_plaintext_with_both_credentials() {
+    // COR-34 at the save door: both halves supplied, no TLS, not the
+    // implicit-TLS port — the merged config can never send, so storing
+    // it only moves the refusal to send time.
+    let cfg = SmtpConfig {
+        port: 25,
+        use_tls: false,
+        ..parity_smtp()
+    };
+    assert_eq!(validation_field(&cfg), "smtp_credentials");
+    // Unauthenticated plaintext relay and implicit-TLS port stay valid.
+    let cfg = SmtpConfig {
+        port: 25,
+        username: None,
+        password: None,
+        use_tls: false,
+        ..parity_smtp()
+    };
+    assert!(cfg.validate().is_ok());
+    let cfg = SmtpConfig {
+        port: 465,
+        use_tls: false,
+        ..parity_smtp()
+    };
+    assert!(cfg.validate().is_ok());
+    // Half a pair passes validate() (pre-merge masked field); the
+    // transport builder refuses it on the merged config at send time.
+    let cfg = SmtpConfig {
+        password: None,
+        ..parity_smtp()
+    };
+    assert!(cfg.validate().is_ok());
+}
+
 // ── ReportEmail struct ───────────────────────────────────────────────────────
 
 #[test]
