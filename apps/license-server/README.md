@@ -118,6 +118,7 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   notice invalid-recipient error. `safePrefix` (admin reason, PEM-decode error) escapes
   CR/LF literally and renders every other non-graphic rune or invalid UTF-8
   byte as `?`, never splitting a rune.
+- **A trial-lock lookup failure is not an absent claim.** Only `sql.ErrNoRows` means no prior claim; any other `trial_registrations` lookup error at mint fails closed (generic 500, nothing minted) instead of degrading to allow.
 - **A release-pin lookup failure is not an absent channel.** Only `sql.ErrNoRows` means unpinned; any other query error propagates — the admin GET answers 500 `release channel lookup failed` (not `pinned=false`) and POST rotation refuses instead of creating a duplicate channel row, writing nothing.
 - **Field names on the wire are frozen.** A rename is a client break, not a
   cleanup.

@@ -372,7 +372,16 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
   Still mint short-lived and re-mint — revocation is the emergency
   brake, not the lifecycle.
 - Validation is exact at `exp` (zero leeway, `nbf` enforced); the 60 s
-  validation cache never extends a token past its own `exp`.
+  validation cache never extends a token past its own `exp`. A token whose
+  `iat` is more than 60 s ahead of the validator is refused as not-yet-issued
+  (`invalid_token`); only small mint-clock skew is allowed, so a pre-minted
+  future token cannot outlive its class ceiling or sit past every revocation
+  cutoff.
+- Revocation denials are monotonic — re-denying never shortens the horizon,
+  and a supplied past horizon is treated as unknown. If the revocation store
+  is unreadable at cold start (no snapshot yet), validation fails closed
+  (`token_revoked`) and retries on the next request rather than caching an
+  empty record; with a snapshot, the last known record is kept.
 
 ### 4.3 401 taxonomy (act on the code, not the message)
 
