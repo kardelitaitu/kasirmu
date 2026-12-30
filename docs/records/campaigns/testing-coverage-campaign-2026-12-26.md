@@ -19979,3 +19979,22 @@ denominator unchanged — the arms already existed, they simply had no caller).
 `height` are `f64` (integers are E0308), a table must be at least 2 % wide and tall, and `status` must
 come from `TableStatus`'s vocabulary — `"available"` works, `"free"` is refused with
 `invalid table status`.
+
+## Round 427 — 2026-12-30 · the cleanest pair of the campaign, and the floor to 88.9
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 11001 / 12102 | 90.90 | 87 | 1107 passed / 1 skipped |
+| B | 11001 / 12102 | 90.90 | 87 | 1107 passed / 1 skipped |
+
+**Zero differing files** — not one spawned-task line moved between the sweeps, and not one test
+failed. After the one-, two-, seven- and thirteen-line spreads of earlier rounds, this is the
+distribution's calm end, and it makes the number unusually trustworthy.
+
+**Ratchet**: `kasirmu-app` 88.7 → **88.9** (90.90 − 2.0 = 88.90). Both readings agree, so the floor is
+not taking a conservative side here — it is simply what the measurement supports.
+
+**Crate status**: 12102 instrumented lines over 87 files, 1107 tests, 90.90 % covered, floor 88.9. The
+remaining statement-dark lines are the concrete-`AppHandle<Wry>` wall (`AppState::new`,
+`app_setup::configure`, `app_builder::run`, the enabled-LAN boot path) and a handful of error branches
+that need specific broken states to reach.
