@@ -14,7 +14,11 @@
 //! `apply + complement` loses at most the single truncation unit.
 //! Serde is checked both ways: accepted iff the input is a canonical
 //! JSON integer in `0..=100` (JSON whitespace padding allowed), with
-//! serialize/reparse round-trip.
+//! serialize/reparse round-trip. The nested doors (sequence/map) and
+//! the `serde_json::Value` door (payloads already parsed to `Value`,
+//! e.g. IPC) are checked to the same contract: only an unsigned
+//! integer in range accepts — floats (even integral), strings, bools,
+//! null, and containers refuse, never coerce into a rate.
 //!
 //! Percentages sit in the discount/tax path, so the checked-mul/div
 //! overflow boundaries here are payment-adjacent — the same class of
@@ -143,10 +147,67 @@ fuzz_target!(|data: &[u8]| {
                     Some(p),
                     "serde must round-trip"
                 );
+                // Value door round-trip: serialises to the bare JSON
+                // number Value and reparses from it.
+                let value = serde_json::to_value(p).expect("percentage to_value");
+                assert_eq!(value, serde_json::Value::from(v), "to_value form");
+                assert_eq!(
+                    serde_json::from_value::<Percentage>(value).ok(),
+                    Some(p),
+                    "from_value must round-trip"
+                );
             }
             None => {
                 assert!(v > 100, "rejected percentage must be > 100");
             }
+        }
+
+        // ── Nested and Value doors ─────────────────────────────────
+        // Percentage rides inside DTOs, so the sequence/map doors and
+        // `serde_json::Value` must enforce the same 0..=100 integer
+        // contract as the bare text door, for every first byte.
+        let in_range = (v <= 100).then_some(v);
+        let seq: Result<Vec<Percentage>, _> = serde_json::from_str(&format!("[{v}]"));
+        assert_eq!(
+            seq.ok()
+                .map(|xs| xs.iter().map(|p| p.get()).collect::<Vec<_>>()),
+            in_range.map(|x| vec![x]),
+            "sequence door for {v}"
+        );
+        let map: Result<std::collections::BTreeMap<String, Percentage>, _> =
+            serde_json::from_str(&format!("{{\"p\":{v}}}"));
+        assert_eq!(
+            map.ok().and_then(|m| m.get("p").map(|p| p.get())),
+            in_range,
+            "map door for {v}"
+        );
+
+        // Value variants: only the unsigned-integer shape may accept.
+        // Floats refuse even when integral — 10.0 is not an integer
+        // rate a producer sent, and 10.5 must never truncate to 10.
+        // The negative-integer shape accepts only -0, which is the
+        // integer 0. Strings/bools/null/containers never coerce.
+        let variants: [(serde_json::Value, Option<u8>); 8] = [
+            (serde_json::Value::from(u64::from(v)), in_range),
+            (
+                serde_json::Value::from(-i64::from(v)),
+                (v == 0).then_some(0),
+            ),
+            (serde_json::Value::from(f64::from(v)), None),
+            (serde_json::Value::from(f64::from(v) + 0.5), None),
+            (serde_json::Value::from(v.to_string()), None),
+            (serde_json::Value::Bool(true), None),
+            (serde_json::Value::Null, None),
+            (serde_json::Value::from(vec![u64::from(v)]), None),
+        ];
+        for (value, expected) in variants {
+            assert_eq!(
+                serde_json::from_value::<Percentage>(value.clone())
+                    .ok()
+                    .map(|p| p.get()),
+                expected,
+                "from_value door for {value} (v={v})"
+            );
         }
     }
 
@@ -233,6 +294,26 @@ fuzz_target!(|data: &[u8]| {
                     "rejected canonical percentage JSON: {s:?}"
                 );
             }
+        }
+
+        // Text -> Value -> Percentage chain: a payload parsed to
+        // `Value` first must accept exactly the unsigned-integer
+        // Values in 0..=100. This pins the chain against the bare
+        // text door above for every input that is valid JSON at all
+        // (floats/exponents/huge numbers become f64 Values and must
+        // refuse; containers/strings/bools/null likewise).
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(s) {
+            let expected = value
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|n| *n <= 100);
+            assert_eq!(
+                serde_json::from_value::<Percentage>(value)
+                    .ok()
+                    .map(|p| p.get()),
+                expected,
+                "text->Value->Percentage chain for {s:?}"
+            );
         }
     }
 });
