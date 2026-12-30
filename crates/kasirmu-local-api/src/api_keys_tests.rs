@@ -422,6 +422,73 @@ fn corrupt_stored_permissions_fail_closed() {
     }
 }
 
+/// Synthesized claims bypass JWT validation, so the stored identity
+/// must be re-judged at verify like the stored permissions: the key
+/// id becomes the claims `jti` (and the write-audit `key_id`) and the
+/// name becomes `sub`. A blank/padded/control id or name -- only
+/// reachable through a tampered or pre-guard row, since mint refuses
+/// a blank name and generates a UUID id; the schema CHECKs only
+/// non-empty length on name/store_id and nothing on id, so
+/// whitespace-only and blank-id rows are storable -- would
+/// otherwise authenticate with an identity the JWT door refuses
+/// (blank `sub`, unrevocable blank `jti`), and every write it made
+/// would audit to nobody. A blank/padded `store_id` is the same
+/// corruption on the binding half. All of it fails closed.
+#[test]
+fn corrupt_stored_identity_fails_closed() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    let original_id = created.metadata.id.clone();
+    for (column, corrupt) in [
+        ("id", ""),
+        ("id", "   "),
+        ("id", " padded-id "),
+        ("id", "two words"),
+        ("name", "   "),
+        ("name", " padded name "),
+        ("name", "line\nbreak"),
+        ("store_id", "   "),
+        ("store_id", " store-1 "),
+    ] {
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                &format!("UPDATE api_keys SET {column} = ?1 WHERE key_hash = ?2"),
+                rusqlite::params![corrupt, hash_api_key(&created.plaintext)],
+            )
+            .unwrap();
+        }
+        assert!(
+            matches!(
+                store.verify(&created.plaintext, now()),
+                Err(ApiKeyError::CorruptIdentity)
+            ),
+            "corrupt {column} {corrupt:?} must fail closed, never Valid"
+        );
+        // Restore the minted row for the next case.
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE api_keys SET id = ?1, name = ?2, store_id = ?3 \
+                 WHERE key_hash = ?4",
+                rusqlite::params![
+                    original_id,
+                    "accounting sync",
+                    "store-1",
+                    hash_api_key(&created.plaintext)
+                ],
+            )
+            .unwrap();
+        }
+    }
+    // The restored minted row verifies again: the refusal judged the
+    // stored identity, not the presented key.
+    assert!(matches!(
+        store.verify(&created.plaintext, now()).unwrap(),
+        VerifyOutcome::Valid(_)
+    ));
+}
+
 #[test]
 fn fresh_db_migration_creates_table_and_unique_hash_index() {
     let conn = kasirmu_core::migrations::fresh_db();
@@ -560,6 +627,7 @@ fn error_display_names_the_refusal_without_secrets() {
         ApiKeyError::RejectedPermissions(vec!["sales:void".to_string()]),
         ApiKeyError::DuplicateHash,
         ApiKeyError::CorruptPermissions,
+        ApiKeyError::CorruptIdentity,
     ];
     for err in cases {
         let msg = err.to_string();
