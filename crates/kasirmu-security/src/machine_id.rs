@@ -56,10 +56,14 @@ fn parse_reg_machine_guid(stdout: &str) -> Option<String> {
 }
 
 /// Parse a machine-id file (`/etc/machine-id`, dbus fallback): one hex id,
-/// possibly newline-terminated. Empty and placeholder contents refuse.
+/// possibly newline-terminated. Empty and placeholder contents refuse —
+/// including the literal `uninitialized` systemd writes on first boot
+/// (machine-id(5)): an image that ships that string without a real ID
+/// being committed would otherwise anchor every such machine to the same
+/// machine ID and hardware fingerprint.
 fn parse_machine_id_file(content: &str) -> Option<String> {
     let id = content.trim();
-    if id.is_empty() || is_placeholder_id(id) {
+    if id.is_empty() || id == "uninitialized" || is_placeholder_id(id) {
         return None;
     }
     Some(id.to_string())
