@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -223,6 +225,16 @@ func enforceTrialLock(app core.App, hardwareFingerprint, machineID, tenantID str
 		}
 	}
 	existing, err := app.FindFirstRecordByData("trial_registrations", "hardware_fingerprint", fp)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Only sql.ErrNoRows means "no claim yet": any other lookup
+		// error (unreadable collection, database failure) must fail
+		// closed like the fraud check above, not fall through to a
+		// fresh registration whose unique-index save failure then
+		// degrades to allow — that minted a trial for a device
+		// already claimed by a different tenant. The handler renders
+		// this non-denial error as its generic 500.
+		return fmt.Errorf("checking existing trial claim in trial_registrations: %w", err)
+	}
 	if err != nil {
 		// No claim yet — this activation is the device's first trial.
 		coll, collErr := app.FindCollectionByNameOrId("trial_registrations")
