@@ -93,7 +93,15 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   controls, U+2028/U+2029, bidi/format runes — as `?`; `maskEmail` keeps
   first local rune plus domain and masks entirely (`***`) on malformed
   shape, any space/non-graphic rune, or invalid UTF-8. Tenant-list/stats
-  key masking uses the same function.
+  key masking uses the same function. The same masks cover the enterprise
+  approval code in the minted key's stored `notes` and the trial success log
+  (generated `ENT-…` codes mask fully to `***`; the notes no longer identify
+  which code minted the key), and tenant email in the web
+  register/OTP/password-reset, enterprise-trial, and contact log lines (the
+  contact forwarded line no longer logs the submitter name; the Discord
+  payload is unchanged). `safePrefix` (admin reason, PEM-decode error) escapes
+  CR/LF literally and renders every other non-graphic rune or invalid UTF-8
+  byte as `?`, never splitting a rune.
 - **Field names on the wire are frozen.** A rename is a client break, not a
   cleanup.
 - **No secrets in the repository.** Keys come from the environment.
