@@ -533,6 +533,33 @@ pub async fn validate_token_with_secret(
         }
     };
 
+    // A present-but-invalid identity claim is not a scope. The mint and
+    // registration doors refuse blank/padded tenant and terminal ids,
+    // so a token carrying one is a legacy (pre-guard) credential or one
+    // minted from a stored row written before those guards: a blank
+    // tenant passed the tenantless refusal (which judges absence only)
+    // and scoped every such token to one shared phantom tenant, while
+    // a blank terminal claimed the device lifetime ceiling yet could
+    // never be terminal-revoked (that door refuses blank ids).
+    // Validation is the one door every surface passes -- including a
+    // cached entry, which is why the check sits after the cache read --
+    // so it refuses both, as `InvalidToken` rather than an expiry:
+    // re-minting through the same broken registration would reproduce
+    // the claim; an operator must fix the identity.
+    let identity_claim_invalid = claims
+        .tenant_id
+        .as_deref()
+        .is_some_and(|id| foundation::identity::classify_identity(id).is_err())
+        || claims
+            .terminal_id
+            .as_deref()
+            .is_some_and(|id| foundation::identity::classify_identity(id).is_err());
+    if identity_claim_invalid {
+        return Err(jsonwebtoken::errors::Error::from(
+            jsonwebtoken::errors::ErrorKind::InvalidToken,
+        ));
+    }
+
     Ok(claims)
 }
 

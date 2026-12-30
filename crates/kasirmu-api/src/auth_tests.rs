@@ -761,3 +761,69 @@ fn token_response_debug_redacts_the_bearer_token() {
     assert!(debug.contains("tok-123"), "got: {debug}");
     assert!(debug.contains("2026-12-28T00:00:00Z"), "got: {debug}");
 }
+
+/// A present-but-invalid identity claim is not a scope: the mint doors
+/// refuse blank/padded tenant and terminal ids, so a token carrying one
+/// is a legacy (pre-guard) or stored-row credential. A blank tenant used
+/// to pass the tenantless refusal (`is_none` only) and scope every such
+/// token to one shared phantom tenant; a blank terminal claimed the
+/// 7-day device ceiling while the terminal-revoke door refuses blank
+/// ids, so it could never be terminal-revoked. Validation is the one
+/// door every surface passes, so it refuses both -- classified
+/// `InvalidToken`, not expiry: re-minting through a broken registration
+/// would reproduce the claim, an operator must fix the identity.
+#[tokio::test]
+async fn a_token_with_an_invalid_identity_claim_is_refused_at_validation() {
+    let secret = "invalid-identity-claim-secret-06";
+    let now = chrono::Utc::now().timestamp();
+    let encode = |tenant_id: Option<&str>, terminal_id: Option<&str>| {
+        let claims = ApiTokenClaims {
+            sub: "legacy-identity".into(),
+            jti: uuid::Uuid::now_v7().to_string(),
+            iat: now as usize,
+            exp: (now + 3600) as usize,
+            tenant_id: tenant_id.map(str::to_owned),
+            terminal_id: terminal_id.map(str::to_owned),
+            permissions: None,
+        };
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
+        )
+        .expect("hand-encoding a test token")
+    };
+    for tenant in ["", "   ", " tenant-a", "tenant-a ", "tenant a"] {
+        let err = validate_token_with_secret(&encode(Some(tenant), None), Some(secret))
+            .await
+            .expect_err("a blank/padded tenant claim must not validate");
+        assert!(
+            matches!(err.kind(), jsonwebtoken::errors::ErrorKind::InvalidToken),
+            "tenant {tenant:?} must be an invalid token, got {err}"
+        );
+    }
+    for terminal in ["", "   ", " till-1", "till-1 ", "till 1"] {
+        let err =
+            validate_token_with_secret(&encode(Some("tenant-a"), Some(terminal)), Some(secret))
+                .await
+                .expect_err("a blank/padded terminal claim must not validate");
+        assert!(
+            matches!(err.kind(), jsonwebtoken::errors::ErrorKind::InvalidToken),
+            "terminal {terminal:?} must be an invalid token, got {err}"
+        );
+    }
+    // The legitimate shapes keep validating: absent tenant (single-store
+    // surfaces) and an ordinary tenant + terminal pair.
+    assert!(
+        validate_token_with_secret(&encode(None, None), Some(secret))
+            .await
+            .is_ok(),
+        "an absent tenant claim stays the single-store shape"
+    );
+    assert!(
+        validate_token_with_secret(&encode(Some("tenant-a"), Some("till-1")), Some(secret))
+            .await
+            .is_ok(),
+        "an ordinary tenant + terminal pair must keep validating"
+    );
+}
