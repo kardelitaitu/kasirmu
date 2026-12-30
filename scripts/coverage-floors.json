@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 88.9,
+    "kasirmu-app": 89.2,
     "kasirmu-mobile": 60.9
   },
   "_measured_kitchen_2026_12_30": {
@@ -1641,6 +1641,13 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_app_2026_12_30o": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.9 -> 89.2 (measured minus 2.0, truncated to one decimal). A RAISE, recorded per _moving_a_floor.",
+    "measured": "B and C BOTH 11049/12104 = 91.284%, 87 files, 1111 passed / 1 skipped, ZERO differing files. An earlier sweep A (11007/12102) was DISCARDED: a foreign lane changed apps/desktop-tauri/src/setup_local_api.rs mid-pair, so its denominator differed from B's by two lines and 42 covered lines - a pair whose denominators disagree is not a pair.",
+    "gained_by": "rounds 428-429: the LAN identity refusals (+6 in setup_lan.rs) and a foreign lane's setup_local_api work (covered 132 -> 174 in that file).",
+    "open_observation": "A load-sensitive flake was repaired this round: setup_local_api_tests::configure_does_not_report_the_autostart_launcher_as_a_dead_daemon waited 5s for a launcher thread that a 1111-test sweep can starve; the deadline is now 30s with the reason in the comment."
   },
   "_ratchet_app_2026_12_30n": {
     "date": "2026-12-30",
