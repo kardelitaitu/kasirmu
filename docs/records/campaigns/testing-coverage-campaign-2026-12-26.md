@@ -19637,3 +19637,32 @@ shapes" is evidence, and it moves the next investigator past the module.
   store cannot hide every other store's verdict.
 
 **Measured** (same filtered command, `setup_daemons::`): 254/306 = 83.0 % → **258/306 = 84.3 %**.
+
+## Round 414 — 2026-12-30 · the memo expiry tick leaves its loop
+
+**Two phases, one decision.** The memo daemon is the only tick in this file with a network step
+between two lock scopes: phase one sweeps locally and narrows a snapshot under one guard (no awaits
+inside, because the `Store` borrow is not `Send`), phase two pushes it. Both halves were already
+extracted and tested; what had no test was the **join** — the code that decides whether there is
+anything to push at all, and what a push's outcome means.
+
+**What moved.** `memo_expiry_tick(db, now) -> MemoTickOutcome` now owns that join:
+
+```
+pub(crate) enum MemoTickOutcome { Idle, Pushed { upserted, deleted }, PushFailed }
+```
+
+The loop is `interval.tick` + `now` + one call. The enum is the point: "nothing to push", "pushed
+this much" and "could not reach the server" were previously three shapes of control flow whose only
+difference was which `tracing!` fired.
+
+**Three tests** (`setup_daemons_tests.rs` 32 → 35):
+
+- no configured server → `Idle`, and the local sweep still ran;
+- a loopback server answering `{"upserted":2,"deleted":1}` → `Pushed { 2, 1 }`, with the captured
+  request checked for `POST /api/v1/memos/sync` so the tick is proven to push where it claims;
+- a 500 answer → `PushFailed`, and the row is **still in the table**, which is the property that
+  makes "retries next tick" true rather than aspirational.
+
+**Measured** (same filtered command, `setup_daemons::`): 258/306 = 84.3 % → **276/321 = 86.0 %**
+(+18 covered; denominator +15 from the tick and its outcome enum).
