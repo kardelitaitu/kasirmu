@@ -291,3 +291,72 @@ fn map_dto_refuses_a_non_utf8_currency_instead_of_relabelling_it() {
         "the batch refusal must name currency, got: {err:?}"
     );
 }
+
+/// Money-sign laundering through the DTO mapper: every product
+/// write door refuses a negative price and a negative cost
+/// (COST-SIGN-01), but `products.cost_minor` carries no CHECK, so a
+/// pre-fix row, a restored backup, or a sync/import write can still
+/// hold one — and the mapper forwarded it to the wire verbatim,
+/// where margin display reads revenue minus a negative cost as
+/// inflated profit. A caller-constructed negative price (the same
+/// public-input shape as the currency refusal above) likewise
+/// reached the wire. Both must refuse by field name, in the batch
+/// and single mappers alike; zero stays legitimate (free item /
+/// unknown cost).
+#[test]
+fn map_dto_refuses_negative_price_and_cost_instead_of_laundering_them() {
+    let conn = fresh();
+    seed(&conn);
+    // Reachable stored shape: the column has no CHECK.
+    conn.execute(
+        "UPDATE products SET cost_minor = -100000 WHERE id = 'p1'",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    assert_eq!(
+        pwd.product.cost_minor, -100000,
+        "fixture must store the negative cost"
+    );
+
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a negative cost must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "cost_minor"),
+        "the refusal must be a typed Validation naming cost_minor, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse the same stored shape");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "cost_minor"),
+        "the batch refusal must name cost_minor, got: {err:?}"
+    );
+
+    // Caller-constructed negative price, cost repaired to zero.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.cost_minor = 0;
+    pwd.product.price.minor_units = -1;
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a negative price must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the refusal must be a typed Validation naming price, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse a negative price too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the batch refusal must name price, got: {err:?}"
+    );
+
+    // Zero price and zero cost stay legitimate.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.cost_minor = 0;
+    pwd.product.price.minor_units = 0;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("zero money must still map");
+    assert_eq!(dto.price.minor_units, 0);
+    assert_eq!(dto.cost_minor, 0);
+}

@@ -31,7 +31,9 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// read fails; a failed read must not degrade into empty
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
-/// code rather than relabelling the price (see [`product_dto`]).
+/// code rather than relabelling the price, and a negative price
+/// or cost rather than laundering either onto the wire (see
+/// [`product_dto`]).
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -58,7 +60,7 @@ pub fn map_products_to_dtos(
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
-/// price currency the same way.
+/// price currency or a negative price/cost the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -75,8 +77,9 @@ pub fn map_pwd_to_dto(
 ///
 /// # Errors
 ///
-/// Refuses with [`CoreError::Validation`] naming `currency` when
-/// the price currency bytes are not a valid currency code. The
+/// Refuses with [`CoreError::Validation`] naming `price` or
+/// `cost_minor` when either is negative, and naming `currency`
+/// when the price currency bytes are not a valid currency code. The
 /// store read path parses currency fail-closed, so this shape
 /// arrives only through a caller-constructed
 /// `ProductWithDetails`; the previous `unwrap_or("USD")` silently
@@ -87,6 +90,32 @@ fn product_dto(
     pwd: ProductWithDetails,
     tax_rate_ids: Vec<String>,
 ) -> Result<ProductDto, CoreError> {
+    // Money-sign guard, same fail-closed shape as the currency
+    // refusal below: every write door refuses a negative price and
+    // a negative cost (COST-SIGN-01), but `products.cost_minor`
+    // carries no CHECK, so a pre-fix, restored, or imported row can
+    // still hold one. Forwarding it would let margin display read
+    // revenue minus a negative cost as inflated profit; a negative
+    // price is the same laundering through the caller-constructed
+    // input. Zero stays legitimate (free item / unknown cost).
+    if pwd.product.price.minor_units < 0 {
+        return Err(CoreError::Validation {
+            field: "price",
+            message: format!(
+                "product price must be non-negative, got {}",
+                pwd.product.price.minor_units
+            ),
+        });
+    }
+    if pwd.product.cost_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "cost_minor",
+            message: format!(
+                "product cost must be non-negative, got {}",
+                pwd.product.cost_minor
+            ),
+        });
+    }
     let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
         .ok()
         .and_then(|code| code.parse::<foundation::Currency>().ok())
