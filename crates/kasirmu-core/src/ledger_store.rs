@@ -12,6 +12,7 @@ use crate::ledger::{
     Account, EntryDirection, Journal, JournalLine, LedgerError, SaleTender, refund_journal,
     sale_journal, validate_account,
 };
+use crate::ledger_mapping::{LedgerMappingError, LedgerMappingKey, resolve_ledger_account_mapping};
 
 /// Outcome of attempting to post a source journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,9 @@ pub enum LedgerStoreError {
     /// SQLite rejected a query or write.
     #[error(transparent)]
     Database(#[from] rusqlite::Error),
+    /// Account mapping configuration was missing or invalid.
+    #[error(transparent)]
+    Mapping(#[from] LedgerMappingError),
     /// A journal line referenced no active account in its tenant and currency.
     #[error(
         "ledger account {account_id} is missing or mismatched for tenant {tenant_id} and currency {currency}"
@@ -1461,6 +1465,45 @@ pub fn post_sale_journal_from_payments_in_tx(
         revenue_account_id,
         tender_accounts,
     )
+}
+
+/// Resolve persisted account mappings and post a sale journal in a caller-owned transaction.
+///
+/// The sale tenant, currency, and payment methods are read from SQLite. Every
+/// required mapping must be active and scoped to that tenant and currency; a
+/// missing mapping fails before any journal row is written.
+///
+/// This helper is intended for lifecycle boundaries that must commit the sale
+/// transition and its ledger journal atomically.
+pub fn post_sale_journal_from_mappings_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+) -> Result<PostStatus, LedgerStoreError> {
+    let (tenant_id, currency): (String, String) = tx.query_row(
+        "SELECT tenant_id, currency FROM sales WHERE id = ?1",
+        [sale_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let revenue_account_id =
+        resolve_ledger_account_mapping(tx, &tenant_id, &currency, &LedgerMappingKey::Revenue)?;
+    let methods: Vec<String> = {
+        let mut statement =
+            tx.prepare("SELECT DISTINCT method FROM payments WHERE sale_id = ?1 ORDER BY method")?;
+        statement
+            .query_map([sale_id], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?
+    };
+    let mut tender_accounts = BTreeMap::new();
+    for method in methods {
+        let account_id = resolve_ledger_account_mapping(
+            tx,
+            &tenant_id,
+            &currency,
+            &LedgerMappingKey::Tender(method.clone()),
+        )?;
+        tender_accounts.insert(method.trim().to_ascii_lowercase(), account_id);
+    }
+    post_sale_journal_from_payments_in_tx(tx, sale_id, &revenue_account_id, &tender_accounts)
 }
 
 /// Validate and atomically persist one general-ledger journal.

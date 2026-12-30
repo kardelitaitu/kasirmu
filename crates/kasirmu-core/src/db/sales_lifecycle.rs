@@ -249,6 +249,35 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// Finalize a pending sale using tenant and currency scoped ledger mappings.
+    ///
+    /// Revenue and each persisted payment method are resolved inside the same
+    /// transaction as the status transition. Missing mappings roll back the
+    /// sale completion and leave no ledger journal behind.
+    pub fn finalize_sale_with_mapped_ledger(&self, sale_id: &str) -> Result<(), CoreError> {
+        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE sales SET status = 'completed', updated_at = ?1, version = version + 1 \
+             WHERE id = ?2 AND status = 'pending'",
+            rusqlite::params![
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                sale_id
+            ],
+        )?;
+        if changed == 1 {
+            crate::ledger_store::post_sale_journal_from_mappings_in_tx(&tx, sale_id).map_err(
+                |error| CoreError::Validation {
+                    field: "ledger",
+                    message: error.to_string(),
+                },
+            )?;
+            apply_customer_stats_on_completion(&tx, sale_id);
+            Self::log_sale_completed_on_finalize(&tx, sale_id, "finalize_with_mapped_ledger")?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Transition a pending sale's status to `completed` after payment capture is successful.
     pub fn finalize_sale(&self, sale_id: &str) -> Result<(), CoreError> {
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
