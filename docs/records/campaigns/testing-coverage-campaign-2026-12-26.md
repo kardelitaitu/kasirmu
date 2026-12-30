@@ -20052,3 +20052,20 @@ the launcher having *finished*, not about it having finished quickly.
 **Ratchet**: `kasirmu-app` 88.9 → **89.2** (91.28 − 2.0 = 89.28). The crate crossed 91 % this round, part
 of it from another lane's work in `setup_local_api.rs` — attributed in the ratchet block rather than
 claimed.
+
+## Round 430 — 2026-12-30 · a pair that confirms the floor without raising it
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 11035 / 12104 | 91.168 | 87 | 1111 passed / 1 skipped |
+| B | 11049 / 12104 | 91.284 | 87 | 1111 passed / 1 skipped |
+
+Denominators identical; the whole 14-line spread sits in one file — `setup_daemons.rs` (280 vs 294 of
+337), the spawned daemons that had not all ticked when A ended. Same race the earlier rounds quantified,
+now confined to a single file because the other spawned-task sites are unchanged.
+
+**Floor: unchanged at 89.2.** Measured-minus-two from the *lower* run is 89.168, i.e. 89.1, which is
+below the current floor. The rule is that floors only move up; a noisy pair cannot pull one down, and
+last round's clean pair (both runs 91.284) is the better evidence for 89.2. Recording a non-ratchet
+explicitly matters as much as recording a ratchet: a campaign that only writes down its raises is
+indistinguishable from one that ignores the noise.

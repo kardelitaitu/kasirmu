@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 20055,
+   "lines": 20072,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16854,7 +16854,8 @@
     "Round 426 — 2026-12-30 · what table discovery serves when a store is broken",
     "Round 427 — 2026-12-30 · the cleanest pair of the campaign, and the floor to 88.9",
     "Round 428 — 2026-12-30 · the LAN identity refuses a store it cannot read",
-    "Round 429 — 2026-12-30 · a discardable sweep, a load-sensitive flake, and the floor to 89.2"
+    "Round 429 — 2026-12-30 · a discardable sweep, a load-sensitive flake, and the floor to 89.2",
+    "Round 430 — 2026-12-30 · a pair that confirms the floor without raising it"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },
