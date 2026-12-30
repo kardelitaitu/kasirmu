@@ -1461,3 +1461,46 @@ fn updates_account_parent_with_scope_and_cycle_guards() {
         .unwrap();
     assert_eq!(cleared, None);
 }
+
+#[test]
+fn reports_ignore_persisted_cross_currency_account_lines() {
+    let conn = connection();
+    let usd_account = Account {
+        id: "usd-cash".into(),
+        tenant_id: "tenant-1".into(),
+        code: "9000".into(),
+        name: "USD cash".into(),
+        account_type: crate::ledger::AccountType::Asset,
+        currency: "USD".into(),
+        parent_id: None,
+        active: true,
+    };
+    create_account(&conn, &usd_account).unwrap();
+    conn.execute(
+        "INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES ('cross-currency', 'tenant-1', 'manual', 'cross-currency', 'Corrupt row', 'IDR')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES
+         ('cross-currency:0', 'cross-currency', 'cash', 'debit', 100, 'IDR'),
+         ('cross-currency:1', 'cross-currency', 'usd-cash', 'credit', 100, 'IDR')",
+    )
+    .unwrap();
+
+    let trial = trial_balance(&conn, "tenant-1", "IDR").unwrap();
+    assert_eq!(trial.len(), 1);
+    assert_eq!(trial[0].account_id, "cash");
+    assert_eq!(trial[0].debit_minor, 100);
+    assert!(
+        account_ledger(&conn, "tenant-1", "usd-cash", "IDR")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        account_ledger(&conn, "tenant-1", "cash", "IDR")
+            .unwrap()
+            .len(),
+        1
+    );
+}

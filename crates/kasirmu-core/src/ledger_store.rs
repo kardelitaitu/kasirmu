@@ -400,7 +400,7 @@ pub fn trial_balance(
         "SELECT a.id, a.code, a.name, l.currency, l.direction, l.amount_minor
          FROM ledger_lines l
          JOIN ledger_journals j ON j.id = l.journal_id
-         JOIN ledger_accounts a ON a.id = l.account_id AND a.tenant_id = j.tenant_id
+         JOIN ledger_accounts a ON a.id = l.account_id AND a.tenant_id = j.tenant_id AND a.currency = l.currency
          WHERE j.tenant_id = ?1 AND j.currency = ?2 AND l.currency = ?2
          ORDER BY a.code, a.id, l.id",
     )?;
@@ -1145,8 +1145,8 @@ pub fn account_ledger(
                 l.direction, l.amount_minor, l.currency
          FROM ledger_lines l
          JOIN ledger_journals j ON j.id = l.journal_id
-         JOIN ledger_accounts a ON a.id = l.account_id
-         WHERE j.tenant_id = ?1 AND a.tenant_id = ?1
+         JOIN ledger_accounts a ON a.id = l.account_id AND a.tenant_id = j.tenant_id AND a.currency = l.currency
+         WHERE j.tenant_id = ?1
            AND l.account_id = ?2 AND j.currency = ?3 AND l.currency = ?3
          ORDER BY j.posted_at, j.id, l.id",
     )?;
