@@ -69,10 +69,22 @@
 //!   must refuse; one that decodes past the cap must refuse with
 //!   `PackageLimitExceeded` at cap 262144.
 //!
-//! Number boundaries are exact too: a payload number that
-//! overflows `f64` (`1e999`, a 400-digit integer) must refuse —
-//! probed 2026-12-29, the production bounded parser refuses both
-//! rather than mapping a non-finite value to `Null`.
+//! Number boundaries are exact too: a number inside a known
+//! collection that overflows `f64` (`1e999`, a 400-digit integer)
+//! must refuse — probed 2026-12-29, the production bounded parser
+//! refuses both rather than mapping a non-finite value to `Null`.
+//!
+//! Unknown arms are the mirror image (fixed 2026-12-30): production
+//! skips an unknown payload/header field unmaterialised through
+//! `IgnoredAny`, and that skip accepts what a `Value` parse refuses
+//! — numbers outside `f64` range, invalid UTF-8 inside a string,
+//! lone-surrogate escapes, deep nesting — so a newer writer's
+//! extra arm does not brick an older reader. The reference below
+//! therefore materialises only known fields and skips unknown
+//! ones the same way; a whole-payload `Value` re-parse judged the
+//! crash input of run 52735058408 (invalid UTF-8 under an unknown
+//! arm) reference-invalid and panicked on a package production
+//! rightly imports: a false crash masking real findings.
 //!
 //! Requires the `kasirmu-core-fuzz` feature (which enables
 //! kasirmu-core's `fuzz` seam):
@@ -170,46 +182,63 @@ fn envelope(version: u32, compressed: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Top-level object keys in order, values skipped unmaterialised.
-/// `None` when the bytes are not exactly one JSON object (syntax
-/// error, non-object top level, or trailing content).
+/// The known top-level fields of a JSON object, materialised as
+/// `Value`s, plus whether any known field was declared twice.
+/// Unknown fields are skipped unmaterialised through `IgnoredAny`
+/// — exactly production's skip, with its exact strictness (see
+/// module docs): materialising an unknown arm would refuse
+/// numbers, strings, and nesting production accepts, and the
+/// reference would demand refusal of importable packages.
+/// `None` when the bytes are not exactly one JSON object, a known
+/// field's value is not a readable `Value` (production refuses
+/// those too: known collections/rows are materialised, header
+/// fields are typed), or trailing content follows the object.
 #[cfg(feature = "kasirmu-core-fuzz")]
-fn top_level_keys(bytes: &[u8]) -> Option<Vec<String>> {
-    use serde::de::{Deserialize, IgnoredAny, MapAccess, Visitor};
+fn known_fields(
+    bytes: &[u8],
+    known: &[&str],
+) -> Option<(serde_json::Map<String, serde_json::Value>, bool)> {
+    use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 
-    struct Keys(Vec<String>);
-    struct KeysVisitor;
-    impl<'de> Visitor<'de> for KeysVisitor {
-        type Value = Keys;
+    struct KnownFields<'a> {
+        known: &'a [&'a str],
+    }
+    struct FieldsVisitor<'a> {
+        known: &'a [&'a str],
+    }
+    impl<'de> Visitor<'de> for FieldsVisitor<'_> {
+        type Value = (serde_json::Map<String, serde_json::Value>, bool);
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a JSON object")
         }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Keys, A::Error> {
-            let mut keys = Vec::new();
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut object = serde_json::Map::new();
+            let mut duplicate_known = false;
             while let Some(key) = map.next_key::<String>()? {
-                keys.push(key);
-                map.next_value::<IgnoredAny>()?;
+                if self.known.contains(&key.as_str()) {
+                    let value = map.next_value::<serde_json::Value>()?;
+                    duplicate_known |= object.insert(key, value).is_some();
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
             }
-            Ok(Keys(keys))
+            Ok((object, duplicate_known))
         }
     }
-    impl<'de> Deserialize<'de> for Keys {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_map(KeysVisitor)
+    impl<'de> DeserializeSeed<'de> for KnownFields<'_> {
+        type Value = (serde_json::Map<String, serde_json::Value>, bool);
+        fn deserialize<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_map(FieldsVisitor { known: self.known })
         }
     }
 
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let keys = Keys::deserialize(&mut deserializer).ok()?;
+    let fields = KnownFields { known }.deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
-    Some(keys.0)
-}
-
-#[cfg(feature = "kasirmu-core-fuzz")]
-fn has_duplicate_known(keys: &[String], known: &[&str]) -> bool {
-    known
-        .iter()
-        .any(|field| keys.iter().filter(|key| key.as_str() == *field).count() > 1)
+    Some(fields)
 }
 
 /// The harness reference verdict for one decompressed payload.
@@ -226,18 +255,13 @@ enum PayloadRef {
 
 #[cfg(feature = "kasirmu-core-fuzz")]
 fn payload_reference(plain: &[u8]) -> PayloadRef {
-    let Some(keys) = top_level_keys(plain) else {
+    let Some((object, duplicate_known)) = known_fields(plain, &PAYLOAD_FIELDS) else {
         return PayloadRef::Invalid;
     };
-    if has_duplicate_known(&keys, &PAYLOAD_FIELDS) {
+    if duplicate_known {
         return PayloadRef::Invalid;
     }
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(plain) else {
-        return PayloadRef::Invalid;
-    };
-    let Some(object) = value.as_object() else {
-        return PayloadRef::Invalid;
-    };
+    let object = &object;
     for required in ["products", "categories"] {
         match object.get(required) {
             Some(serde_json::Value::Array(rows)) => {
@@ -271,7 +295,7 @@ fn payload_reference(plain: &[u8]) -> PayloadRef {
     if sale_lines > ROW_CAP {
         return PayloadRef::CapCrossed;
     }
-    PayloadRef::Valid(value)
+    PayloadRef::Valid(serde_json::Value::Object(object.clone()))
 }
 
 /// On `Ok`, every collection must equal the raw JSON field exactly:
@@ -460,11 +484,11 @@ fn raw_header_reference(package: &[u8]) -> Option<(serde_json::Value, Vec<u8>)> 
         .rposition(|&b| b != b' ')
         .map_or(0, |pos| pos + 1);
     let header_bytes = &header_block[..trimmed_len];
-    let keys = top_level_keys(header_bytes)?;
-    if has_duplicate_known(&keys, &HEADER_FIELDS) {
+    let (object, duplicate_known) = known_fields(header_bytes, &HEADER_FIELDS)?;
+    if duplicate_known {
         return None;
     }
-    let value = serde_json::from_slice::<serde_json::Value>(header_bytes).ok()?;
+    let value = serde_json::Value::Object(object);
     let object = value.as_object()?;
     // version: a u32, and only 1 or 2 are readable formats.
     let version = object.get("version")?.as_u64()?;
