@@ -43,6 +43,10 @@ custom-report SQL builder, and the `Store` inherent methods.
   destination under an unwritable parent) installs file by file instead,
   marker last. No fsync is performed.
 
+- Custom-report money columns are denominated: sales `total_minor`,
+  inventory `price_minor`, and customers `total_spent_minor` each carry an
+  adjacent selectable `currency` column, since rows are per-currency and
+  the minor amount alone mixes denominations.
 - Bundle CSV sections carry every money field their rows hold, appended
   after the established columns: revenue sections include COGS, gross
   profit/margin, refunds and net revenue (so a refund-heavy period does

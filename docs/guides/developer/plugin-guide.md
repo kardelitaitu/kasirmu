@@ -321,6 +321,8 @@ Key requirements:
 
 ## Security
 
+- Plugin SQL may reference only tables carrying the `plugin_<plugin_id>_` prefix. A CTE name is exempt from the prefix rule only as a real, in-scope CTE: defined in a `WITH` list and referenced inside that definition's scope. A CTE-shaped string literal, a generated column, a CTE defined inside a subquery, or a name from an earlier statement in a batch exempts nothing, and a foreign-key `REFERENCES` parent is always prefix-checked — naming a core table in any of those shapes is refused, not laundered. Legitimate CTEs (recursive, materialized, column lists) stay allowed.
+
 - Lua scripts run in a sandbox with no filesystem or network access
 - CPU time and memory are limited per invocation (100 000 instructions and 250 ms per hook, 2 s per script load, uncatchable via `pcall` / 10 MiB)
 - Each plugin loads into its own isolated environment; hooks are owner-tagged

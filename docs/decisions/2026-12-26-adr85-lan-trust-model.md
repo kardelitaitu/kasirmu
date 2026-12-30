@@ -34,7 +34,11 @@ serving was removed 2026-12-26 by owner ruling**: its SHA-256 PSK
 derivation is offline-brute-forceable from one captured handshake. A v1
 peer is refused with an upgrade message and must update and re-pair;
 there is no fallback in either direction. Frames are length-prefixed and
-capped at the Noise maximum.
+capped at the Noise maximum. Reads are cancellation-safe: a half-arrived
+frame interrupted by the discovery deadline, a broadcast/heartbeat, or an
+uplink resumes as the same message on the next read rather than desyncing
+framing or truncating to its suffix; errors are terminal and reset the
+partial state.
 
 **D2 - Key derivation and identity material.** The 32-byte Noise PSK is
 Argon2id (OWASP floor m=19MiB, t=2, p=1) over the passphrase with a

@@ -52,6 +52,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Custom reports denominate money with currency**: the `sales`, `inventory`, and `customers` datasets each gain a selectable `currency` column beside the money column it denominates (`total_minor`, `price_minor`, `total_spent_minor`), so a report spanning currencies no longer shows same-sized amounts in different denominations as identical. Unknown column names still refuse by name.
+- **Plugin SQL CTE names cannot launder core tables**: the table-prefix exemption now applies only to a real CTE referenced inside its own scope; CTE shapes inside string literals or generated columns, subquery-scoped definitions, and names carried across statements no longer exempt a later core-table reference, and `REFERENCES` parents are always prefix-checked. Legitimate CTEs (recursive, materialized, column lists) are unaffected.
+- **LAN peer reads resume after cancellation**: a half-arrived Noise frame interrupted by the discovery deadline or a broadcast/heartbeat/uplink now resumes as the same frame instead of desyncing the connection.
 - **Product reads refuse a non-finite or negative popularity score** (`Validation` on `popularity_score`; zero stays legitimate, one such product fails the whole list) instead of forwarding a value that would serialize as JSON null.
 - **Settings mirror writes stamp the canonical origin** (write instant + trimmed `sync_terminal_id`), so an older remote write cannot overwrite a mirror write and an overwrite never keeps the previous writer's origin.
 - **Android QRIS dedupe ignores invisible format characters**: sender and raw text compare equal when they differ only by soft hyphen / zero-width / word-joiner / BOM characters, stripped or spaced, so an invisible-character re-delivery dedupes instead of double-confirming.

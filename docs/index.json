@@ -2607,7 +2607,7 @@
    "path": "docs/decisions/2026-12-26-adr85-lan-trust-model.md",
    "class": "claims",
    "title": "ADR-85: LAN trust model",
-   "lines": 114,
+   "lines": 118,
    "headings": [
     "ADR-85: LAN trust model",
     "1. Context",
@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announce announces applied apps broadcast cannot changed claim crdt desktop device event identity kds lease mobile noise passphrase peer psk refused setup shop snapshot src status store table tablet tauri terminal toko transition v1 v2"
+   "keywords": "announce announces applied apps broadcast cannot changed claim crdt desktop event identity kds lease mobile noise passphrase peer psk refused setup shop snapshot src status store table tablet tauri terminal toko transition uplink v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2839,7 +2839,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "again auditor auth automatically cadangan cart cash cashier check close core day dialog dmg end error feature features inventory karyawan latency open opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tab tenant toko v0 v1",
+   "keywords": "again auditor auth automatically cadangan cart cash cashier check close columns core currency day dialog dmg end error features inventory karyawan open opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tab tenant toko v0 v1",
    "audited": "2026-10-19"
   },
   {
@@ -2963,7 +2963,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 370,
+   "lines": 372,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
