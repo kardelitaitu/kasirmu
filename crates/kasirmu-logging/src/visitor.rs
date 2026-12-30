@@ -39,11 +39,14 @@ pub struct MessageVisitor<'a>(
 /// printing a token is a leak, and the segment rule stays predictable.
 /// (`shipping` does not match: segments, not substrings.)
 ///
-/// An `api`/`private` segment followed by a `key` segment also
-/// redacts, wherever the pair sits: `apiKey`, `api_key_enc` (a real
-/// field name in this repo), `my_private_key` and `private_key_id`
-/// are the same credential as the exact `api_key`/`private_key`
-/// spellings. Acronym-led camelCase segments at the acronym's end
+/// An `api`/`private` segment next to a `key` segment also
+/// redacts, in either order and wherever the pair sits: `apiKey`,
+/// `api_key_enc` (a real field name in this repo), `my_private_key`,
+/// `private_key_id` and the reversed `key_api`/`key_private` are the
+/// same credential as the exact `api_key`/`private_key` spellings.
+/// The auth/payment names (`auth`, `otp`, `cvv`, `cookie`, `bearer`)
+/// and the one-word `privatekey` are segments in their own right.
+/// Acronym-led camelCase segments at the acronym's end
 /// (`APIToken` is `API` + `Token`, `PINCode` is `PIN` + `Code`), and
 /// a numbered field (`password1`, `api1_key`) matches its unnumbered segment.
 fn is_credential_field(name: &str) -> bool {
@@ -58,6 +61,13 @@ fn is_credential_field(name: &str) -> bool {
         "credential",
         "credentials",
         "pin",
+        "auth",
+        "bearer",
+        "cookie",
+        "cookies",
+        "cvv",
+        "otp",
+        "privatekey",
     ];
     // Split on `_`/`-`/`.` and on camelCase humps, so the camelCase
     // spellings JSON APIs use segment like the snake_case ones:
@@ -95,7 +105,9 @@ fn is_credential_field(name: &str) -> bool {
         .iter()
         .any(|segment| SEGMENTS.contains(&unnumbered(segment)))
         || segments.windows(2).any(|pair| {
-            matches!(unnumbered(&pair[0]), "api" | "private") && unnumbered(&pair[1]) == "key"
+            (matches!(unnumbered(&pair[0]), "api" | "private") && unnumbered(&pair[1]) == "key")
+                || (unnumbered(&pair[0]) == "key"
+                    && matches!(unnumbered(&pair[1]), "api" | "private"))
         })
 }
 
