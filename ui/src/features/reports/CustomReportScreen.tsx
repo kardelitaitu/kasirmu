@@ -17,7 +17,7 @@ import './CustomReportScreen.css';
 const DATASETS = {
   sales: {
     label: 'Sales History',
-    columns: { id: 'Sale ID', total_minor: 'Total', created_at: 'Created', status: 'Status', customer_id: 'Customer' },
+    columns: { id: 'Sale ID', total_minor: 'Total', currency: 'Currency', created_at: 'Created', status: 'Status', customer_id: 'Customer' },
     hasDateFilter: true,
   },
   inventory: {

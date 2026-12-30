@@ -1164,7 +1164,7 @@ pub fn build_custom_report<S: CustomReportStore>(
     //
     // COLUMN-WHITELIST-SILENT-DROP-01: this used `filter_map`, so an
     // unknown column simply vanished from the response. A caller asking for
-    // `currency` on the `sales` dataset got `Ok` with `columns: ["id"]` —
+    // a column the dataset lacks got `Ok` with `columns: ["id"]` —
     // a report that reads as complete while missing a field it names. That
     // is the same shape `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` shipped: a
     // money column that is present in the data and absent from the file.
@@ -1310,6 +1310,10 @@ fn get_dataset_def(key: &str) -> Result<DatasetDef, ExportError> {
             columns: &[
                 ("id", "Sale ID"),
                 ("total_minor", "Total (minor)"),
+                // Adjacent to the total it denominates: sales are
+                // per-currency (REP-06), so total_minor without its
+                // currency mixes denominations in one report.
+                ("currency", "Currency"),
                 ("created_at", "Created"),
                 ("status", "Status"),
                 ("customer_id", "Customer ID"),

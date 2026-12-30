@@ -210,7 +210,7 @@ describe('CustomReportScreen', () => {
   it('renders all columns in the drag-and-drop list for sales dataset', () => {
     render(<CustomReportScreen />);
     const items = getColumnItems();
-    expect(items.length).toBe(5);
+    expect(items.length).toBe(6);
     expect(screen.getByText('Sale ID')).toBeTruthy();
     expect(screen.getByText('Status')).toBeTruthy();
   });
@@ -235,7 +235,7 @@ describe('CustomReportScreen', () => {
 
   it('shows selected count', () => {
     render(<CustomReportScreen />);
-    expect(screen.getByText('5 / 5 selected')).toBeTruthy();
+    expect(screen.getByText('6 / 6 selected')).toBeTruthy();
   });
 
   it('updates selected count when toggling a column', async () => {
@@ -244,12 +244,12 @@ describe('CustomReportScreen', () => {
 
     fireEvent.click(checkboxes[0]!);
     await waitFor(() => {
-      expect(screen.getByText(/4 \/ 5 selected/)).toBeTruthy();
+      expect(screen.getByText(/5 \/ 6 selected/)).toBeTruthy();
     });
 
     fireEvent.click(checkboxes[1]!);
     await waitFor(() => {
-      expect(screen.getByText(/3 \/ 5 selected/)).toBeTruthy();
+      expect(screen.getByText(/4 \/ 6 selected/)).toBeTruthy();
     });
   });
 
@@ -507,6 +507,7 @@ describe('CustomReportScreen — builder seams (gate, drag order, export, pager)
     expect(items.map((el) => el.textContent)).toEqual([
       expect.stringContaining('Sale ID'),
       expect.stringContaining('Total'),
+      expect.stringContaining('Currency'),
       expect.stringContaining('Created'),
       expect.stringContaining('Status'),
       expect.stringContaining('Customer'),
@@ -524,15 +525,16 @@ describe('CustomReportScreen — builder seams (gate, drag order, export, pager)
     const reordered = getColumnItems();
     expect(reordered.map((el) => el.textContent)).toEqual([
       expect.stringContaining('Total'),
-      expect.stringContaining('Created'),
+      expect.stringContaining('Currency'),
       expect.stringContaining('Sale ID'),
+      expect.stringContaining('Created'),
       expect.stringContaining('Status'),
       expect.stringContaining('Customer'),
     ]);
 
     // and the request carries that order, not the definition's.
     const api = await runAndWait();
-    expect(lastRequest(api)['columns']).toEqual(['total_minor', 'created_at', 'id', 'status', 'customer_id']);
+    expect(lastRequest(api)['columns']).toEqual(['total_minor', 'currency', 'id', 'created_at', 'status', 'customer_id']);
   });
 
   it('ignores a drop with no drag in progress', async () => {
@@ -542,7 +544,7 @@ describe('CustomReportScreen — builder seams (gate, drag order, export, pager)
 
     expect(getColumnItems().map((el) => el.textContent)[0]).toContain('Sale ID');
     const api = await runAndWait();
-    expect(lastRequest(api)['columns']).toEqual(['id', 'total_minor', 'created_at', 'status', 'customer_id']);
+    expect(lastRequest(api)['columns']).toEqual(['id', 'total_minor', 'currency', 'created_at', 'status', 'customer_id']);
   });
 
   it('ignores a drop on the row it was dragged from', async () => {
@@ -553,7 +555,7 @@ describe('CustomReportScreen — builder seams (gate, drag order, export, pager)
     fireEvent.drop(items[1]!);
 
     const api = await runAndWait();
-    expect(lastRequest(api)['columns']).toEqual(['id', 'total_minor', 'created_at', 'status', 'customer_id']);
+    expect(lastRequest(api)['columns']).toEqual(['id', 'total_minor', 'currency', 'created_at', 'status', 'customer_id']);
   });
 
   it('clears the drag-over highlight when the drag ends without a drop', () => {

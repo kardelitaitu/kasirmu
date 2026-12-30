@@ -935,7 +935,14 @@ fn custom_report_every_dataset_accepts_its_full_whitelist() {
         (
             "sales",
             "sales",
-            &["id", "total_minor", "created_at", "status", "customer_id"],
+            &[
+                "id",
+                "total_minor",
+                "currency",
+                "created_at",
+                "status",
+                "customer_id",
+            ],
             Some("created_at"),
         ),
         (
@@ -1034,6 +1041,42 @@ fn custom_report_every_dataset_accepts_its_full_whitelist() {
 }
 
 #[test]
+fn custom_report_sales_currency_denominates_total() {
+    // Sales rows are per-currency (REP-06: revenue reports group by
+    // `sales.currency`), so a custom report selecting `total_minor`
+    // without its currency mixes denominations: 5,000 USD and 5,000
+    // IDR read as the same money. The currency column must be
+    // selectable beside the total it denominates.
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = vec![
+        vec!["s1".into(), "5000".into(), "USD".into()],
+        vec!["s2".into(), "5000".into(), "IDR".into()],
+    ];
+    let resp = build_custom_report(
+        &store,
+        report_req("sales", &["id", "total_minor", "currency"]),
+    )
+    .unwrap();
+    assert_eq!(resp.columns, vec!["id", "total_minor", "currency"]);
+    assert_eq!(
+        resp.rows,
+        vec![
+            vec!["s1".to_string(), "5000".to_string(), "USD".to_string()],
+            vec!["s2".to_string(), "5000".to_string(), "IDR".to_string()],
+        ]
+    );
+    let queries = store.queries.borrow();
+    assert_eq!(queries.len(), 1);
+    assert!(
+        queries[0]
+            .0
+            .starts_with("SELECT id, total_minor, currency FROM sales"),
+        "{}",
+        queries[0].0
+    );
+}
+
+#[test]
 fn custom_report_refuses_unknown_dataset() {
     for key in ["orders", "Sales", "SALES", "", "sales; DROP TABLE sales"] {
         let store = FakeReportStore::default();
@@ -1056,16 +1099,17 @@ fn custom_report_refuses_unknown_dataset() {
 #[test]
 fn custom_report_refuses_unknown_columns_by_name() {
     let store = FakeReportStore::default();
-    // `currency` exists in the data but not on this dataset — the
-    // silent-drop shape COLUMN-WHITELIST-SILENT-DROP-01 removed.
-    let err = build_custom_report(&store, report_req("sales", &["id", "currency", "nope"]))
+    // A name the dataset lacks — the silent-drop shape
+    // COLUMN-WHITELIST-SILENT-DROP-01 removed. (`currency` used to be
+    // the example here; it is supported now, beside total_minor.)
+    let err = build_custom_report(&store, report_req("sales", &["id", "currencies", "nope"]))
         .expect_err("unknown columns must refuse, not vanish");
     match err {
         ExportError::Validation { field, message } => {
             assert_eq!(field, "columns");
-            assert!(message.contains("currency"), "{message}");
+            assert!(message.contains("currencies"), "{message}");
             assert!(message.contains("nope"), "{message}");
-            assert!(message.contains("total_minor"), "supported list: {message}");
+            assert!(message.contains("currency"), "supported list: {message}");
         }
         other => panic!("expected columns validation, got {other:?}"),
     }
@@ -1293,7 +1337,7 @@ fn custom_report_limit_boundary_and_refusal_precedence() {
     // Only-unknown columns refuse; they do not read as the empty
     // request. Whitespace-padded names are not trimmed into the
     // whitelist (mutation survivor: trimming requested names).
-    for columns in [&["currency"][..], &[" id"][..], &["id "][..]] {
+    for columns in [&["currencies"][..], &[" id"][..], &["id "][..]] {
         let store = FakeReportStore::default();
         let err = build_custom_report(&store, report_req("sales", columns))
             .expect_err("unknown-only columns must refuse");
