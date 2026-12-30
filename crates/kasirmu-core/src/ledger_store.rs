@@ -5,10 +5,13 @@
 //! and lines in one transaction. The source key makes retries idempotent.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
-use crate::ledger::{Account, EntryDirection, Journal, JournalLine, LedgerError, validate_account};
+use crate::ledger::{
+    Account, EntryDirection, Journal, JournalLine, LedgerError, SaleTender, sale_journal,
+    validate_account,
+};
 
 /// Outcome of attempting to post a source journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1339,6 +1342,37 @@ pub fn account_statement_with_opening_balance(
         opening_balance_minor,
         rows,
     })
+}
+
+/// Build and persist a sale journal inside a caller-owned SQLite transaction.
+///
+/// The tender-to-account mapping is explicit: missing mappings fail before any ledger
+/// row is written, and the caller controls commit or rollback with the source sale.
+///
+/// # Errors
+///
+/// Returns [`LedgerStoreError::InvalidJournal`] when the sale inputs do not produce a
+/// valid balanced journal, or a persistence error when the ledger write is rejected.
+pub fn post_sale_journal_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    sale_id: &str,
+    currency: &str,
+    sale_total_minor: i64,
+    tenders: &[SaleTender],
+    revenue_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+) -> Result<PostStatus, LedgerStoreError> {
+    let journal = sale_journal(
+        tenant_id,
+        sale_id,
+        currency,
+        sale_total_minor,
+        tenders,
+        revenue_account_id,
+        tender_accounts,
+    )?;
+    post_journal_in_tx(tx, &journal)
 }
 
 /// Validate and atomically persist one general-ledger journal.

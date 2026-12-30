@@ -1,5 +1,5 @@
 use super::*;
-use crate::ledger::{EntryDirection, JournalLine};
+use crate::ledger::{EntryDirection, JournalLine, SaleTender};
 
 fn connection() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -31,6 +31,40 @@ fn journal(id: &str, source_id: &str) -> Journal {
             },
         ],
     }
+}
+
+#[test]
+fn post_sale_journal_in_tx_composes_builder_and_caller_transaction() {
+    let conn = connection();
+    let tx = conn.unchecked_transaction().unwrap();
+    let tenders = vec![SaleTender {
+        method: " CASH ".into(),
+        amount_minor: 1_000,
+    }];
+    let accounts = std::collections::BTreeMap::from([("cash".into(), "cash".into())]);
+    let status = post_sale_journal_in_tx(
+        &tx,
+        "tenant-1",
+        "sale-posted",
+        "IDR",
+        1_000,
+        &tenders,
+        "sales",
+        &accounts,
+    )
+    .unwrap();
+    assert_eq!(status, PostStatus::Posted);
+    tx.commit().unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT source_type, source_id FROM ledger_journals",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        )
+        .unwrap(),
+        ("sale".to_owned(), "sale-posted".to_owned())
+    );
+    assert_eq!(conn.query_row("SELECT account_id, direction, amount_minor FROM ledger_lines WHERE direction = 'debit'", [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))).unwrap(), ("cash".to_owned(), "debit".to_owned(), 1_000));
 }
 
 #[test]
