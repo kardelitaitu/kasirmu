@@ -748,6 +748,33 @@ func midtransProvision(app core.App, n midtransNotification) error {
 	startsAt := time.Now().UTC().Format(time.RFC3339)
 	expiresAt := midtransChargeExpiry(period).Format(time.RFC3339)
 
+	// Serialize the write phase on the tenant lock (see the lock
+	// discipline note in paddle_webhook.go): concurrent settlements
+	// for the same tenant mint one key/subscription instead of two,
+	// and the subscription save cannot overwrite a tenant-locked
+	// admin/pause write. The receipt email is sent after the lock is
+	// released (SMTP must not block the tenant), but still whenever
+	// a key was minted, even if the subscription save then fails.
+	receiptKey, err := func() (string, error) {
+		unlockTenant := tenantLocks.lock(tenant.Id)
+		defer unlockTenant()
+		return midtransProvisionLocked(app, n, intent, tenant, tier, bundle, startsAt, expiresAt)
+	}()
+	if receiptKey != "" {
+		// Non-fatal: a failed receipt must not fail provisioning.
+		if mailErr := sendReceiptEmail(email, receiptKey, tier, expiresAt); mailErr != nil {
+			log.Printf("midtrans webhook: receipt email to %q failed (non-fatal): %v", email, mailErr)
+		}
+	}
+	return err
+}
+
+// midtransProvisionLocked is midtransProvision's write phase, run
+// under the tenant lock. It returns the minted key when a receipt
+// email is due, else "".
+func midtransProvisionLocked(app core.App, n midtransNotification, intent *midtransCheckoutIntent, tenant *core.Record, tier, bundle, startsAt, expiresAt string) (string, error) {
+	receiptKey := ""
+
 	// ── Mint or refresh the license key ───────────────────────
 	// Idempotent: keyed by subscription (recurring charges refresh the same
 	// key); a first charge without a subscription_id yet is keyed by order.
@@ -755,11 +782,11 @@ func midtransProvision(app core.App, n midtransNotification) error {
 	if err != nil {
 		keyColl, collErr := app.FindCollectionByNameOrId("license_keys")
 		if collErr != nil {
-			return fmt.Errorf("license_keys collection not found: %w", collErr)
+			return "", fmt.Errorf("license_keys collection not found: %w", collErr)
 		}
 		key, genErr := generateLicenseKey(tier)
 		if genErr != nil {
-			return fmt.Errorf("failed to generate license key: %w", genErr)
+			return "", fmt.Errorf("failed to generate license key: %w", genErr)
 		}
 		keyRecord = core.NewRecord(keyColl)
 		keyRecord.Set("key", key)
@@ -777,30 +804,35 @@ func midtransProvision(app core.App, n midtransNotification) error {
 		keyRecord.Set("midtrans_order_id", n.OrderID)
 		keyRecord.Set("payment_provider", "midtrans")
 		if saveErr := app.Save(keyRecord); saveErr != nil {
-			return fmt.Errorf("failed to save license key for transaction %s: %w", n.OrderID, saveErr)
+			return "", fmt.Errorf("failed to save license key for transaction %s: %w", n.OrderID, saveErr)
 		}
 		log.Printf("midtrans webhook: minted key %q (tier=%s, bundle=%s) for order %s", maskLicenseKey(key), tier, bundle, n.OrderID)
-		// Non-fatal: a failed receipt must not fail provisioning.
-		if mailErr := sendReceiptEmail(email, key, tier, expiresAt); mailErr != nil {
-			log.Printf("midtrans webhook: receipt email to %q failed (non-fatal): %v", email, mailErr)
-		}
+		receiptKey = key
 	} else {
-		// Refresh tier/expiry on the existing key (renewal / re-delivery).
+		// Refresh tier/expiry on the existing key (renewal / re-delivery),
+		// under the per-key lock on the freshly re-fetched row so a
+		// concurrent activation/add-on write is not overwritten.
 		// A recurring-charge notification may not echo custom_field4, so the
 		// bundle falls back to what was persisted at mint — a bundle the
 		// customer is still paying for must survive renewals. When the price
 		// map resolves a bundle for the charged amount it wins (plan change).
+		freshKey, unlockKey, lockErr := lockWebhookLicenseKey(app, keyRecord)
+		if lockErr != nil {
+			return "", fmt.Errorf("failed to refresh license key for order %s: %w", n.OrderID, lockErr)
+		}
 		if bundle == "" {
-			bundle = keyRecord.GetString("bundle_id")
+			bundle = freshKey.GetString("bundle_id")
 		}
-		keyRecord.Set("tier_key", tier)
-		keyRecord.Set("expires_at", expiresAt)
-		keyRecord.Set("midtrans_order_id", n.OrderID)
+		freshKey.Set("tier_key", tier)
+		freshKey.Set("expires_at", expiresAt)
+		freshKey.Set("midtrans_order_id", n.OrderID)
 		if n.SubscriptionID != "" {
-			keyRecord.Set("midtrans_sub_id", n.SubscriptionID)
+			freshKey.Set("midtrans_sub_id", n.SubscriptionID)
 		}
-		if saveErr := app.Save(keyRecord); saveErr != nil {
-			return fmt.Errorf("failed to refresh license key for order %s: %w", n.OrderID, saveErr)
+		saveErr := app.Save(freshKey)
+		unlockKey()
+		if saveErr != nil {
+			return "", fmt.Errorf("failed to refresh license key for order %s: %w", n.OrderID, saveErr)
 		}
 	}
 
@@ -826,14 +858,14 @@ func midtransProvision(app core.App, n midtransNotification) error {
 	payload.Features = featureGrantsForTenant(app, tenant.Id)
 	payloadStr, signature, err := signSubscription(payload)
 	if err != nil {
-		return fmt.Errorf("failed to sign subscription: %w", err)
+		return receiptKey, fmt.Errorf("failed to sign subscription: %w", err)
 	}
 
 	subRecord, err := findMidtransSubscription(app, n)
 	if err != nil {
 		subColl, collErr := app.FindCollectionByNameOrId("subscriptions")
 		if collErr != nil {
-			return fmt.Errorf("subscriptions collection not found: %w", collErr)
+			return receiptKey, fmt.Errorf("subscriptions collection not found: %w", collErr)
 		}
 		subRecord = core.NewRecord(subColl)
 		subRecord.Set("midtrans_sub_id", n.SubscriptionID)
@@ -863,13 +895,13 @@ func midtransProvision(app core.App, n midtransNotification) error {
 	subRecord.Set("signed_payload", payloadStr)
 	subRecord.Set("signature", signature)
 	if err := app.Save(subRecord); err != nil {
-		return fmt.Errorf("failed to save subscription for order %s: %w", n.OrderID, err)
+		return receiptKey, fmt.Errorf("failed to save subscription for order %s: %w", n.OrderID, err)
 	}
 	log.Printf("midtrans webhook: provisioned subscription (tier=%s, expires=%s) for order %s", tier, expiresAt, n.OrderID)
 	if intent != nil {
 		markMidtransIntentSettled(app, intent, n.TransactionID)
 	}
-	return nil
+	return receiptKey, nil
 }
 
 // midtransChargeExpiry extends from the charge time by the plan period
@@ -929,6 +961,13 @@ func midtransSetGrace(app core.App, n midtransNotification) error {
 		log.Printf("midtrans webhook: %s for unknown order=%s (no local record)", n.TransactionStatus, n.OrderID)
 		return nil
 	}
+	// Serialize on the tenant lock and mutate the freshly re-fetched
+	// row (see the lock discipline note in paddle_webhook.go).
+	subRecord, unlockTenant, err := lockWebhookSubscription(app, subRecord)
+	if err != nil {
+		return fmt.Errorf("failed to reload subscription for order %s: %w", n.OrderID, err)
+	}
+	defer unlockTenant()
 	// Mirror paddleDowngradeSubscription: terminal records
 	// (expired/revoked/paused-by-admin) are left untouched so a late
 	// failure/clawback notification cannot resurrect entitlement as

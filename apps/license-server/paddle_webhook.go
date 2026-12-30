@@ -1187,6 +1187,69 @@ func subscriptionTimes(sub *paddleSubscription, tier string) (startsAt, expiresA
 	return startsAt, expiresAt
 }
 
+// ── Webhook writer lock discipline ──────────────────────────────────
+//
+// Webhook handlers save WHOLE license_keys / subscriptions records, so
+// computing from an unlocked snapshot overwrites concurrent writers:
+// activate/renew/addon-admin hold activationLocks for the key while
+// mutating license_keys, and admin/pause/resume/feature-grant paths
+// hold tenantLocks for the tenant while mutating subscriptions. A
+// racing webhook write reverted a just-activated key to unused, lost
+// a paid add-on, or overwrote an admin pause back to grace_period.
+// Webhook writers therefore take the same locks, in the same
+// tenant -> key order activate/renew use, and re-fetch the row only
+// under the lock. The helpers below implement the fetch-to-learn-the-
+// lock-identity, lock, re-fetch dance: the first fetch only learns
+// which key/tenant to lock on; the record actually mutated is the
+// fresh re-fetch. If the identity changed between the two fetches
+// (the row was re-pointed at another key/tenant), retry on the new
+// identity rather than mutating under the wrong lock.
+
+// lockWebhookLicenseKey locks activationLocks for the key record's
+// license key and returns the freshly re-fetched record plus the
+// unlock closure. The caller must call unlock exactly once.
+func lockWebhookLicenseKey(app core.App, keyRecord *core.Record) (*core.Record, func(), error) {
+	for {
+		key := keyRecord.GetString("key")
+		unlock := activationLocks.lock(key)
+		fresh, err := app.FindRecordById("license_keys", keyRecord.Id)
+		if err != nil {
+			unlock()
+			return nil, nil, err
+		}
+		if fresh.GetString("key") != key {
+			unlock()
+			keyRecord = fresh
+			continue
+		}
+		return fresh, unlock, nil
+	}
+}
+
+// lockWebhookSubscription locks tenantLocks for the subscription
+// record's tenant and returns the freshly re-fetched record plus the
+// unlock closure. The caller must call unlock exactly once. A legacy
+// record with no tenant_id locks the empty identity: it still
+// serializes against other webhook writers of the same record, and
+// there is no tenant-locked writer to race.
+func lockWebhookSubscription(app core.App, subRecord *core.Record) (*core.Record, func(), error) {
+	for {
+		tenantID := subRecord.GetString("tenant_id")
+		unlock := tenantLocks.lock(tenantID)
+		fresh, err := app.FindRecordById("subscriptions", subRecord.Id)
+		if err != nil {
+			unlock()
+			return nil, nil, err
+		}
+		if fresh.GetString("tenant_id") != tenantID {
+			unlock()
+			subRecord = fresh
+			continue
+		}
+		return fresh, unlock, nil
+	}
+}
+
 // paddleProvision handles subscription.created / activated / trialing:
 // upsert tenant by email, mint (or refresh) the license key, and create
 // (or update) the RSA-signed subscription. sendReceipt is true only for
@@ -1255,6 +1318,35 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 		expiresAt = time.Now().UTC().Format(time.RFC3339)
 	}
 
+	// Serialize the write phase on the tenant lock (see the lock
+	// discipline note above): concurrent provisions for the same
+	// tenant — e.g. subscription.created racing subscription.activated
+	// under distinct event_ids — then mint one key/subscription
+	// instead of two, and the subscription save cannot overwrite a
+	// tenant-locked admin/pause write. The receipt email is sent
+	// after the lock is released (SMTP must not block the tenant),
+	// but still whenever a key was minted, even if the subscription
+	// save below then fails — the same contract as before.
+	receiptKey, err := func() (string, error) {
+		unlockTenant := tenantLocks.lock(tenant.Id)
+		defer unlockTenant()
+		return paddleProvisionLocked(app, sub, tenant, tier, bundle, status, startsAt, expiresAt, sendReceipt)
+	}()
+	if receiptKey != "" {
+		// Non-fatal: a failed receipt must not fail provisioning.
+		if mailErr := sendReceiptEmail(email, receiptKey, tier, expiresAt); mailErr != nil {
+			log.Printf("paddle webhook: receipt email to %q failed (non-fatal): %v", email, mailErr)
+		}
+	}
+	return err
+}
+
+// paddleProvisionLocked is paddleProvision's write phase, run under
+// the tenant lock. It returns the minted key when a receipt email is
+// due (subscription.created for an active subscription), else "".
+func paddleProvisionLocked(app core.App, sub *paddleSubscription, tenant *core.Record, tier, bundle, status, startsAt, expiresAt string, sendReceipt bool) (string, error) {
+	receiptKey := ""
+
 	// ── Mint or refresh the license key ───────────────────────
 	// Idempotent: a re-delivered subscription.created (after a restart
 	// cleared the dedup map) must not mint a second key.
@@ -1262,11 +1354,11 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 	if err != nil {
 		keyColl, collErr := app.FindCollectionByNameOrId("license_keys")
 		if collErr != nil {
-			return fmt.Errorf("license_keys collection not found: %w", collErr)
+			return "", fmt.Errorf("license_keys collection not found: %w", collErr)
 		}
 		key, genErr := generateLicenseKey(tier)
 		if genErr != nil {
-			return fmt.Errorf("failed to generate license key: %w", genErr)
+			return "", fmt.Errorf("failed to generate license key: %w", genErr)
 		}
 		keyRecord = core.NewRecord(keyColl)
 		keyRecord.Set("key", key)
@@ -1283,28 +1375,33 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 		keyRecord.Set("paddle_sub_id", sub.ID)
 		keyRecord.Set("payment_provider", "paddle")
 		if saveErr := app.Save(keyRecord); saveErr != nil {
-			return fmt.Errorf("failed to save license key for subscription %s: %w", sub.ID, saveErr)
+			return "", fmt.Errorf("failed to save license key for subscription %s: %w", sub.ID, saveErr)
 		}
 		log.Printf("paddle webhook: minted key %q (tier=%s, bundle=%s) for subscription %s", maskLicenseKey(key), tier, bundle, sub.ID)
 		if sendReceipt && status == "active" {
-			// Non-fatal: a failed receipt must not fail provisioning.
-			if mailErr := sendReceiptEmail(email, key, tier, expiresAt); mailErr != nil {
-				log.Printf("paddle webhook: receipt email to %q failed (non-fatal): %v", email, mailErr)
-			}
+			receiptKey = key
 		}
 	} else {
-		// Refresh tier/expiry on the existing key (renewal / re-delivery).
+		// Refresh tier/expiry on the existing key (renewal / re-delivery),
+		// under the per-key lock on the freshly re-fetched row so a
+		// concurrent activation/add-on write is not overwritten.
 		// Paddle renewals echo custom_data, but fall back to the persisted
 		// bundle_id anyway: a bundle the customer is still paying for must
 		// survive renewals. When the price map resolves a bundle for the
 		// charged price it wins (plan change).
-		if bundle == "" {
-			bundle = keyRecord.GetString("bundle_id")
+		freshKey, unlockKey, lockErr := lockWebhookLicenseKey(app, keyRecord)
+		if lockErr != nil {
+			return "", fmt.Errorf("failed to refresh license key for subscription %s: %w", sub.ID, lockErr)
 		}
-		keyRecord.Set("tier_key", tier)
-		keyRecord.Set("expires_at", expiresAt)
-		if saveErr := app.Save(keyRecord); saveErr != nil {
-			return fmt.Errorf("failed to refresh license key for subscription %s: %w", sub.ID, saveErr)
+		if bundle == "" {
+			bundle = freshKey.GetString("bundle_id")
+		}
+		freshKey.Set("tier_key", tier)
+		freshKey.Set("expires_at", expiresAt)
+		saveErr := app.Save(freshKey)
+		unlockKey()
+		if saveErr != nil {
+			return "", fmt.Errorf("failed to refresh license key for subscription %s: %w", sub.ID, saveErr)
 		}
 	}
 
@@ -1335,14 +1432,14 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 	payload.Features = featureGrantsForTenant(app, tenant.Id)
 	payloadStr, signature, err := signSubscription(payload)
 	if err != nil {
-		return fmt.Errorf("failed to sign subscription: %w", err)
+		return receiptKey, fmt.Errorf("failed to sign subscription: %w", err)
 	}
 
 	subRecord, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", sub.ID)
 	if err != nil {
 		subColl, collErr := app.FindCollectionByNameOrId("subscriptions")
 		if collErr != nil {
-			return fmt.Errorf("subscriptions collection not found: %w", collErr)
+			return receiptKey, fmt.Errorf("subscriptions collection not found: %w", collErr)
 		}
 		subRecord = core.NewRecord(subColl)
 		subRecord.Set("paddle_sub_id", sub.ID)
@@ -1366,10 +1463,10 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 	subRecord.Set("signed_payload", payloadStr)
 	subRecord.Set("signature", signature)
 	if saveErr := app.Save(subRecord); saveErr != nil {
-		return fmt.Errorf("failed to save subscription %s: %w", sub.ID, saveErr)
+		return receiptKey, fmt.Errorf("failed to save subscription %s: %w", sub.ID, saveErr)
 	}
 	log.Printf("paddle webhook: provisioned subscription %s (tier=%s, tenant=%s)", sub.ID, tier, tenant.Id)
-	return nil
+	return receiptKey, nil
 }
 
 // mustParseTime parses an RFC 3339 timestamp, falling back to now (the
@@ -1394,13 +1491,23 @@ func mustParseTime(s string) time.Time {
 func upsertTenantByEmail(app core.App, email, phone, provider string) (*core.Record, error) {
 	tenant, err := app.FindFirstRecordByData("tenants", "email", email)
 	if err == nil {
-		if phone != "" && (tenant.GetString("phone") == "" || tenant.GetString("phone") == "-") {
-			tenant.Set("phone", phone)
-			if saveErr := app.Save(tenant); saveErr != nil {
+		// Backfill under the tenant lock on the freshly re-fetched
+		// row: saving the whole record from an unlocked snapshot
+		// would overwrite a concurrent tenant-locked admin edit.
+		unlock := tenantLocks.lock(tenant.Id)
+		fresh, ferr := app.FindRecordById("tenants", tenant.Id)
+		if ferr != nil {
+			unlock()
+			return nil, fmt.Errorf("failed to reload tenant %q: %w", email, ferr)
+		}
+		if phone != "" && (fresh.GetString("phone") == "" || fresh.GetString("phone") == "-") {
+			fresh.Set("phone", phone)
+			if saveErr := app.Save(fresh); saveErr != nil {
 				log.Printf("%s webhook: failed to backfill phone for tenant %q: %v", provider, email, saveErr)
 			}
 		}
-		return tenant, nil
+		unlock()
+		return fresh, nil
 	}
 
 	tenantColl, collErr := app.FindCollectionByNameOrId("tenants")
@@ -1452,6 +1559,13 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 		log.Printf("paddle webhook: subscription.updated for unknown paddle_sub_id=%s (no local record)", sub.ID)
 		return nil
 	}
+	// Serialize on the tenant lock and mutate the freshly re-fetched
+	// row (see the lock discipline note above paddleProvision).
+	subRecord, unlockTenant, err := lockWebhookSubscription(app, subRecord)
+	if err != nil {
+		return fmt.Errorf("failed to reload subscription %s: %w", sub.ID, err)
+	}
+	defer unlockTenant()
 
 	// Unknown status fails closed BEFORE any mutation: keeping the
 	// previous (active) status while extending expiry below would
@@ -1494,15 +1608,21 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 			subRecord.Set("allowed_types", string(b))
 		}
 		if keyRecord, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", sub.ID); err == nil {
-			keyRecord.Set("tier_key", tier)
-			keyRecord.Set("bundle_id", bundle)
-			keyRecord.Set("max_stores", maxStores)
-			keyRecord.Set("max_pos_instances", maxPOS)
-			if b, err := json.Marshal(allowedTypes); err == nil {
-				keyRecord.Set("allowed_types", string(b))
-			}
-			if saveErr := app.Save(keyRecord); saveErr != nil {
-				log.Printf("paddle webhook: failed to sync key tier for %s: %v", sub.ID, saveErr)
+			if freshKey, unlockKey, lockErr := lockWebhookLicenseKey(app, keyRecord); lockErr == nil {
+				freshKey.Set("tier_key", tier)
+				freshKey.Set("bundle_id", bundle)
+				freshKey.Set("max_stores", maxStores)
+				freshKey.Set("max_pos_instances", maxPOS)
+				if b, err := json.Marshal(allowedTypes); err == nil {
+					freshKey.Set("allowed_types", string(b))
+				}
+				saveErr := app.Save(freshKey)
+				unlockKey()
+				if saveErr != nil {
+					log.Printf("paddle webhook: failed to sync key tier for %s: %v", sub.ID, saveErr)
+				}
+			} else {
+				log.Printf("paddle webhook: failed to sync key tier for %s: %v", sub.ID, lockErr)
 			}
 		}
 	}
@@ -1534,9 +1654,15 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 	}
 	subRecord.Set("grace_until", graceUntil)
 	if keyRecord, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", sub.ID); err == nil {
-		keyRecord.Set("expires_at", expiresAt)
-		if saveErr := app.Save(keyRecord); saveErr != nil {
-			log.Printf("paddle webhook: failed to sync key expiry for %s: %v", sub.ID, saveErr)
+		if freshKey, unlockKey, lockErr := lockWebhookLicenseKey(app, keyRecord); lockErr == nil {
+			freshKey.Set("expires_at", expiresAt)
+			saveErr := app.Save(freshKey)
+			unlockKey()
+			if saveErr != nil {
+				log.Printf("paddle webhook: failed to sync key expiry for %s: %v", sub.ID, saveErr)
+			}
+		} else {
+			log.Printf("paddle webhook: failed to sync key expiry for %s: %v", sub.ID, lockErr)
 		}
 	}
 
@@ -1585,6 +1711,11 @@ func paddleSetGrace(app core.App, ev paddleEvent) error {
 		log.Printf("paddle webhook: %s for unknown paddle_sub_id=%s (no local record)", ev.EventType, sub.ID)
 		return nil
 	}
+	subRecord, unlockTenant, err := lockWebhookSubscription(app, subRecord)
+	if err != nil {
+		return fmt.Errorf("failed to reload subscription %s: %w", sub.ID, err)
+	}
+	defer unlockTenant()
 
 	graceUntil := subRecord.GetDateTime("expires_at").Time().Format(time.RFC3339)
 	if ev.EventType == "subscription.past_due" {
@@ -1597,7 +1728,7 @@ func paddleSetGrace(app core.App, ev paddleEvent) error {
 	} else if sub.CurrentBillingPeriod != nil && sub.CurrentBillingPeriod.EndsAt != "" {
 		graceUntil = sub.CurrentBillingPeriod.EndsAt
 	}
-	return paddleDowngradeSubscription(app, subRecord, graceUntil, ev.EventType)
+	return paddleDowngradeSubscriptionLocked(app, subRecord, graceUntil, ev.EventType)
 }
 
 // paddleDowngradeForTransaction downgrades entitlement for a
@@ -1638,13 +1769,38 @@ func paddleDowngradeForSubscriptionRefund(app core.App, ev paddleEvent) error {
 	return paddleDowngradeSubscription(app, subRecord, subRecord.GetDateTime("expires_at").Time().Format(time.RFC3339), ev.EventType)
 }
 
-// paddleDowngradeSubscription moves a subscription record to grace_period
-// with the given grace_until and re-signs the payload. Idempotent and
-// monotonic: redelivery (fresh event_id, or after a restart forgets the
-// dedup map) converges on the same state and never extends an existing
-// grace_until; terminal records (expired/revoked/paused-by-admin) are left
-// untouched so a late downgrade event cannot resurrect entitlement.
+// paddleDowngradeSubscription serializes on the tenant lock and
+// re-fetches the subscription row under it, then downgrades. Callers
+// that already hold the tenant lock (paddleSetGrace, paddleResume)
+// call paddleDowngradeSubscriptionLocked directly — the lock is not
+// re-entrant.
 func paddleDowngradeSubscription(app core.App, subRecord *core.Record, graceUntil, eventType string) error {
+	fresh, unlockTenant, err := lockWebhookSubscription(app, subRecord)
+	if err != nil {
+		return fmt.Errorf("failed to reload subscription %s: %w", subRecord.GetString("paddle_sub_id"), err)
+	}
+	defer unlockTenant()
+	// The caller's grace_until was derived from the pre-lock snapshot
+	// (the paid period end). Cap it at the fresh row's expires_at so
+	// a concurrently shortened period is not resurrected; an earlier
+	// caller-chosen grace_until stands.
+	if freshExpiry := fresh.GetDateTime("expires_at").Time(); !freshExpiry.IsZero() {
+		if grace, perr := time.Parse(time.RFC3339, graceUntil); perr == nil && grace.After(freshExpiry) {
+			graceUntil = freshExpiry.Format(time.RFC3339)
+		}
+	}
+	return paddleDowngradeSubscriptionLocked(app, fresh, graceUntil, eventType)
+}
+
+// paddleDowngradeSubscriptionLocked moves a subscription record to
+// grace_period with the given grace_until and re-signs the payload.
+// The caller must hold the tenant lock and pass the freshly
+// re-fetched record. Idempotent and monotonic: redelivery (fresh
+// event_id, or after a restart forgets the dedup map) converges on
+// the same state and never extends an existing grace_until; terminal
+// records (expired/revoked/paused-by-admin) are left untouched so a
+// late downgrade event cannot resurrect entitlement.
+func paddleDowngradeSubscriptionLocked(app core.App, subRecord *core.Record, graceUntil, eventType string) error {
 	switch subRecord.GetString("status") {
 	case "active", "grace_period":
 	default:
@@ -1701,6 +1857,11 @@ func paddleResume(app core.App, ev paddleEvent) error {
 		log.Printf("paddle webhook: subscription.resumed for unknown paddle_sub_id=%s", sub.ID)
 		return nil
 	}
+	subRecord, unlockTenant, err := lockWebhookSubscription(app, subRecord)
+	if err != nil {
+		return fmt.Errorf("failed to reload subscription %s: %w", sub.ID, err)
+	}
+	defer unlockTenant()
 	// The event name alone does not reactivate: a resumed snapshot
 	// still reporting canceled/paused/past_due (out-of-order delivery)
 	// downgrades to grace without extending expiry, and an unknown
@@ -1710,7 +1871,7 @@ func paddleResume(app core.App, ev paddleEvent) error {
 		return fmt.Errorf("subscription %s has unknown status %q — refusing resume", sub.ID, sub.Status)
 	}
 	if status != "active" {
-		return paddleDowngradeSubscription(app, subRecord,
+		return paddleDowngradeSubscriptionLocked(app, subRecord,
 			subRecord.GetDateTime("expires_at").Time().Format(time.RFC3339), ev.EventType)
 	}
 	subRecord.Set("status", "active")
@@ -1724,9 +1885,15 @@ func paddleResume(app core.App, ev paddleEvent) error {
 	graceUntil := calculateGraceUntil(subRecord.GetString("tier_key"), mustParseTime(expiresAt)).Format(time.RFC3339)
 	subRecord.Set("grace_until", graceUntil)
 	if keyRecord, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", sub.ID); err == nil {
-		keyRecord.Set("expires_at", expiresAt)
-		if saveErr := app.Save(keyRecord); saveErr != nil {
-			log.Printf("paddle webhook: failed to sync key expiry on resume for %s: %v", sub.ID, saveErr)
+		if freshKey, unlockKey, lockErr := lockWebhookLicenseKey(app, keyRecord); lockErr == nil {
+			freshKey.Set("expires_at", expiresAt)
+			saveErr := app.Save(freshKey)
+			unlockKey()
+			if saveErr != nil {
+				log.Printf("paddle webhook: failed to sync key expiry on resume for %s: %v", sub.ID, saveErr)
+			}
+		} else {
+			log.Printf("paddle webhook: failed to sync key expiry on resume for %s: %v", sub.ID, lockErr)
 		}
 	}
 	payload := SubscriptionPayload{
