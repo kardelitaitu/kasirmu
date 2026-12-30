@@ -121,13 +121,13 @@ Example: `["read:inventory", "read:sales", "write:sales"]` (from `modules/sales/
 
 ## Validation Rules
 
-1. `id` must be non-empty and kebab-case (lowercase letters, digits and hyphens, starting with a lowercase letter). `ModuleManifest::validate` enforces the character set at load time; the schema additionally caps the length at 64 characters, and that cap is **not** re-checked by `validate` — an over-long id passes load and fails schema validation. "Unique within the workspace" is enforced by `Kernel::register` (duplicate ids are rejected).
-2. `name` must be non-empty.
-3. `version` must follow SemVer format (`X.Y.Z`) where `X`, `Y`, `Z` are non-negative integers.
-4. `dependencies` entries must be unique, and each must match the `id` of a registered module. `Kernel::load_all` resolves the edges by topological sort and returns `KernelError::MissingDependency` when one is absent (`platform/kernel/src/kernel/lifecycle.rs`).
+1. `id` must be non-empty and kebab-case (lowercase letters, digits and hyphens, starting with a lowercase letter). `ModuleManifest::validate` enforces the character set at load time; the 64-character length cap is re-checked by `validate` too, so an over-long id refuses at load. "Unique within the workspace" is enforced by `Kernel::register` (duplicate ids are rejected).
+2. `name` must be non-empty and at most 128 characters; `description` is capped at 512 and `author` at 128. `database_namespace`, when non-empty, must match `^[a-z][a-z0-9_]*_$` and be at most 64 characters.
+3. `version` must be digits-only `X.Y.Z` (each part non-negative integers, no pre-release/build suffix).
+4. `dependencies` entries must be unique, each a kebab-case id, and each must match the `id` of a registered module. `Kernel::load_all` resolves the edges by topological sort and returns `KernelError::MissingDependency` when one is absent (`platform/kernel/src/kernel/lifecycle.rs`).
 5. Circular dependencies are rejected by the topological sort at load time.
-6. `permissions` and `capabilities` entries must each be unique, and both follow the `<domain>:<action>` / `<namespace>:<action>` shape with two non-empty halves (`ModuleManifest::validate`; `Capability::parse`).
-7. Unknown fields are **not** accepted by the formal schema: `docs/specs/module-manifest.schema.json` sets `additionalProperties: false`. Note the split — the runtime `ModuleManifest` struct (serde, no `deny_unknown_fields`) ignores extras, so schema validation and load-time parsing disagree on this point. Treat the schema as authoritative for authoring.
+6. `permissions` and `capabilities` entries must each be unique, and permissions follow `^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$` and capabilities `^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$` (`ModuleManifest::validate`; `Capability::parse`).
+7. Unknown fields are **not** accepted by the formal schema: `docs/specs/module-manifest.schema.json` sets `additionalProperties: false`. The runtime agrees: `ModuleManifest` parses with `deny_unknown_fields`, so an unknown field refuses at load as it does under the schema point. Treat the schema as authoritative for authoring.
 
 ---
 
