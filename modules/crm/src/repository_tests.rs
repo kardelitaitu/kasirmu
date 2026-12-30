@@ -573,3 +573,129 @@ fn create_writes_inside_the_passed_transaction() {
         "insert must not leak onto the repository connection"
     );
 }
+
+// ── Mutation slice 4 (Coding Agent #3, 2026-12-30): survivors ────────────
+
+/// A supplied timestamp that is not a real RFC 3339 instant must refuse by
+/// field name instead of being stored verbatim: every other door stamps
+/// canonical UTC millis, and a garbage or padded stamp breaks the string
+/// ordering and parsing downstream readers rely on. Empty and
+/// whitespace-only stamps still mean "stamp at insert" (pinned above).
+#[test]
+fn create_refuses_garbage_supplied_timestamps() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for (id, created, updated, field) in [
+        ("cust-ts-garbage", "not-a-date", "", "created_at"),
+        ("cust-ts-date-only", "2025-01-02", "", "created_at"),
+        (
+            "cust-ts-padded",
+            " 2025-01-02T03:04:05.000Z ",
+            "",
+            "created_at",
+        ),
+        ("cust-ts-updated", "", "yesterday", "updated_at"),
+        (
+            "cust-ts-impossible",
+            "",
+            "2025-13-40T99:99:99.000Z",
+            "updated_at",
+        ),
+    ] {
+        let mut c = make_customer(id, "BadStamp");
+        c.created_at = created.into();
+        c.updated_at = updated.into();
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &c).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field} for {id}, got {err:?}"
+        );
+        drop(tx);
+        assert!(repo.get_customer(id).unwrap().is_none());
+    }
+}
+
+/// The 255 cap counts characters of the stored (trimmed) name, not bytes
+/// and not the caller's padding: 255 multibyte characters fit, 256 refuse,
+/// and a padded at-cap name stores at exactly the cap.
+#[test]
+fn name_cap_counts_trimmed_characters_not_bytes() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let multibyte_at_cap = "é".repeat(255);
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-name-mb", &multibyte_at_cap))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-name-mb")
+            .unwrap()
+            .unwrap()
+            .name
+            .chars()
+            .count(),
+        255
+    );
+
+    let multibyte_over_cap = "é".repeat(256);
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(
+            &tx,
+            &make_customer("cust-name-mb-over", &multibyte_over_cap),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "name"),
+        "expected Validation on name, got {err:?}"
+    );
+    drop(tx);
+
+    let padded_at_cap = format!("  {}  ", "a".repeat(255));
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-name-padded-cap", &padded_at_cap))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-name-padded-cap")
+            .unwrap()
+            .unwrap()
+            .name
+            .len(),
+        255
+    );
+}
+
+/// Notes are the customer's own text and round-trip verbatim, padding
+/// included, exactly as the core door stores them; only the name is trimmed.
+#[test]
+fn notes_round_trip_verbatim() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let mut c = make_customer("cust-notes", "Notes");
+    c.notes = "  prefers morning pickup\nsecond line  ".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &c).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-notes").unwrap().unwrap().notes,
+        "  prefers morning pickup\nsecond line  "
+    );
+}
+
+/// Lookup is exact-id, like the core door: a padded spelling of an existing
+/// id is a different (absent) identity, never a fuzzy match onto the row.
+#[test]
+fn get_customer_lookup_is_exact_id() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-exact", "Exact"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert!(repo.get_customer("cust-exact").unwrap().is_some());
+    assert!(repo.get_customer(" cust-exact ").unwrap().is_none());
+    assert!(repo.get_customer("CUST-EXACT").unwrap().is_none());
+}

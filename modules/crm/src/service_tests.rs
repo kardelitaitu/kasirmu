@@ -91,3 +91,30 @@ fn get_customer_surfaces_database_error_not_none() {
         "expected Err on missing table, got {result:?}"
     );
 }
+
+/// A duplicate create through the service surfaces the database refusal,
+/// preserves the original row, and leaves the connection usable: the
+/// failed transaction rolls back instead of wedging later creates.
+#[test]
+fn create_customer_duplicate_refuses_and_connection_stays_usable() {
+    let mut conn = fresh();
+    let mut original = make_service_customer("svc-dup");
+    original.loyalty_points = 42;
+    CrmService::create_customer(&mut conn, &original).unwrap();
+
+    let mut impostor = make_service_customer("svc-dup");
+    impostor.name = "Impostor".into();
+    let result = CrmService::create_customer(&mut conn, &impostor);
+    assert!(result.is_err(), "duplicate id must refuse, got {result:?}");
+
+    let loaded = CrmService::get_customer(&conn, "svc-dup").unwrap().unwrap();
+    assert_eq!(loaded.name, "Service");
+    assert_eq!(loaded.loyalty_points, 42);
+
+    CrmService::create_customer(&mut conn, &make_service_customer("svc-after")).unwrap();
+    assert!(
+        CrmService::get_customer(&conn, "svc-after")
+            .unwrap()
+            .is_some()
+    );
+}
