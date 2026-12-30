@@ -441,10 +441,15 @@ async fn failure_retries_on_schedule_resigned_then_delivers() {
         (status.as_str(), attempts, last_error.as_deref()),
         ("pending", 1, Some("http_500"))
     );
-    let delay = (parse_ts(&next) - t0).num_seconds();
+    // Stored timestamps carry millisecond precision, so the parsed
+    // next_attempt_at can sit up to 1ms below t0 + backoff; grading
+    // whole seconds floored that to 59s whenever t0 landed late in
+    // its millisecond. Grade milliseconds with that truncation
+    // accounted for, not a widened backoff window.
+    let delay_ms = (parse_ts(&next) - t0).num_milliseconds();
     assert!(
-        (60..=66).contains(&delay),
-        "first backoff 1m+jitter, got {delay}s"
+        (59_999..=66_000).contains(&delay_ms),
+        "first backoff 1m+jitter, got {delay_ms}ms"
     );
 
     // Not due yet: nothing claimed, nothing sent.
