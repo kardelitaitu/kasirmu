@@ -31,7 +31,7 @@
 //! toggle, and audits `discovery_toggled` on a persisted change.
 //!
 //! Store-switch and secret-rotation in `commands::local_api` call
-//! [`restart_lan_for_served_change`] after either succeeds, under
+//! `restart_lan_for_served_change` after either succeeds, under
 //! the same op lock, so a running LAN listener moves onto the new
 //! served store / secret (or stops with `last_error` set and the
 //! failure surfaced) instead of silently serving its start-time

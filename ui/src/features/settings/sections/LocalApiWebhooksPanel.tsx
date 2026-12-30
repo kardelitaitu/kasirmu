@@ -18,8 +18,8 @@ import {
   type WebhookDeliveryDto,
 } from '@/api/localApi';
 import { isTabletShell } from '@/utils/shellKind';
-import { parseAppError, redactDiagnostic } from '@/utils/app-error';
 import { ShownOnceSecret } from './LocalApiKeysPanel';
+import { datePart, operatorErrorMessage } from './localApiShared';
 
 /** The v1 subscribable events (ADR-89 D2); ping is a test action, not a subscription. */
 const WEBHOOK_EVENTS = [
@@ -29,34 +29,6 @@ const WEBHOOK_EVENTS = [
 ] as const;
 
 const DELIVERY_LOG_LIMIT = 50;
-
-/**
- * Operator-facing text for a refused webhook door call, the LAN
- * panel's shape: the backend raises validation/tier/cap refusals as
- * `AppError::Invalid` with a message written for the operator (the
- * tier refusal names the upgrade remedy), so that one kind is
- * surfaced — redacted and capped. Every other typed kind collapses
- * to the localized fallback: raw backend text must never render
- * (app-error.ts). A plain `Error` only comes from the dev-mock,
- * which mirrors the same operator messages.
- */
-function webhookErrorMessage(err: unknown, fallback: string): string {
-  const typed = parseAppError(err);
-  if (typed) {
-    return typed.kind === 'invalid' && typed.message
-      ? redactDiagnostic(typed.message).slice(0, 300)
-      : fallback;
-  }
-  if (err instanceof Error && err.message) {
-    return redactDiagnostic(err.message).slice(0, 300);
-  }
-  return fallback;
-}
-
-/** ISO timestamp → its calendar date (YYYY-MM-DD), as the keys panel shows. */
-function datePart(iso: string): string {
-  return iso.slice(0, 10);
-}
 
 /**
  * Settings → Local API → Webhooks (ADR-89 D8/D9, slice 5): outbound
@@ -201,7 +173,7 @@ export default function LocalApiWebhooksPanel({
         // Tier/cap refusals surface their operator message inline —
         // a generic toast would hide the remedy (upgrade / disable).
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString(
               editingId
@@ -240,7 +212,7 @@ export default function LocalApiWebhooksPanel({
         void loadEndpoints();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-active-failed'),
           ),
@@ -267,7 +239,7 @@ export default function LocalApiWebhooksPanel({
         void loadEndpoints();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-rotate-failed'),
           ),
@@ -300,7 +272,7 @@ export default function LocalApiWebhooksPanel({
         void loadDeliveries();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-delete-failed'),
           ),
@@ -328,7 +300,7 @@ export default function LocalApiWebhooksPanel({
         void loadDeliveries();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-ping-failed'),
           ),
@@ -359,7 +331,7 @@ export default function LocalApiWebhooksPanel({
         void loadEndpoints();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-requeue-failed'),
           ),

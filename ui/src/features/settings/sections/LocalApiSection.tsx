@@ -21,7 +21,11 @@ import { parseAppError } from '@/utils/app-error';
 import LocalApiKeysPanel, { ShownOnceSecret } from './LocalApiKeysPanel';
 import LocalApiLanPanel from './LocalApiLanPanel';
 import LocalApiWebhooksPanel from './LocalApiWebhooksPanel';
-import { LOCAL_API_PRESETS, localApiPresetByName } from './localApiPresets';
+import {
+  LOCAL_API_PRESETS,
+  localApiPresetByName,
+  type LocalApiPreset,
+} from './localApiPresets';
 
 /** Token-picker sentinel for the explicit full-access choice (not a preset). */
 const FULL_ACCESS = 'full-access';
@@ -357,18 +361,14 @@ export default function LocalApiSection() {
     });
   };
 
-  const portDirty = status !== null && portDraft !== String(status.port);
-  const selectedTokenPreset =
-    tokenPreset === FULL_ACCESS ? undefined : localApiPresetByName(tokenPreset);
-  const mintDisabled = tokenPreset === FULL_ACCESS && !fullAccessAck;
-  const servedStoreName = status
-    ? (stores.find((store) => store.id === status.storeId)?.name ?? null)
-    : null;
-  // Local const so TypeScript keeps the narrowing inside JSX callbacks.
-  const baseUrl = status?.running && !statusLoadError ? status.baseUrl : null;
-  // No verified status (still loading, or the load failed): lifecycle
-  // controls stay disabled rather than acting on a guessed state.
-  const statusUnavailable = status === null || statusLoadError !== null;
+  const {
+    portDirty,
+    selectedTokenPreset,
+    mintDisabled,
+    servedStoreName,
+    baseUrl,
+    statusUnavailable,
+  } = sectionDerived({ status, stores, portDraft, tokenPreset, fullAccessAck, statusLoadError });
 
   // The tablet gets the heading and a reason, never the controls: every command behind
   // them is desktop-only (see `desktopOnly` above). Rendering the form there would offer
@@ -404,279 +404,62 @@ export default function LocalApiSection() {
       }
     >
       <div className="settings-form">
-        <p className="settings-hint">
-          <Localized id="settings-local-api-intro">
-            <span>
-              Run your own scripts against this register over HTTP. The server listens only on
-              this machine (127.0.0.1) and is off by default.
-            </span>
-          </Localized>
-        </p>
-
-        {statusLoadError && (
-          <p className="settings-hint settings-hint--error" role="alert" data-testid="local-api-load-failed">
-            {l10n.getString(
-              statusLoadError === 'denied' ? 'permission-denied-title' : 'settings-load-failed',
-            )}{' '}
-            <Button variant="ghost" onClick={() => void refresh()}>
-              <Localized id="settings-retry">
-                <span>Retry</span>
-              </Localized>
-            </Button>
-          </p>
-        )}
-
-        <div className="settings-field settings-field--horizontal">
-          <span className="settings-label">
-            <Localized id="settings-local-api-enabled">
-              <span>Enable Local API</span>
-            </Localized>
-          </span>
-          <span className="settings-field-input-wrap">
-            <label className="settings-toggle" htmlFor="local-api-enabled" aria-label={requiredLocalized(l10n, 'toggle')}>
-              <span className="sr-only">
-                <Localized id="toggle">Toggle</Localized>
-              </span>
-              <span className="settings-toggle-switch">
-                <input
-                  id="local-api-enabled"
-                  type="checkbox"
-                  role="switch"
-                  checked={status?.enabled ?? false}
-                  aria-checked={status?.enabled ?? false}
-                  disabled={busy || statusUnavailable}
-                  onChange={(e) => void onToggle(e.target.checked)}
-                />
-                <span className="settings-toggle-slider" />
-              </span>
-            </label>
-          </span>
-        </div>
-
-        <div className="settings-field settings-field--horizontal">
-          <label htmlFor="local-api-port" className="settings-label">
-            {l10n.getString('settings-local-api-port')}
-          </label>
-          <span className="settings-field-input-wrap">
-            <div className="settings-input-wrap" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input
-                className="settings-input"
-                type="number"
-                id="local-api-port"
-                min={1024}
-                max={65535}
-                inputMode="numeric"
-                value={portDraft}
-                disabled={busy || statusUnavailable}
-                onChange={(e) => { portEditedRef.current = true; setPortDraft(e.target.value); }}
-              />
-              {portDirty && !statusUnavailable && (
-                <Button variant="ghost" onClick={() => void onApplyPort()} disabled={busy}>
-                  <Localized id="settings-local-api-port-apply">
-                    <span>Apply</span>
-                  </Localized>
-                </Button>
-              )}
-            </div>
-          </span>
-        </div>
-
-        {status?.enabled && !statusLoadError && stores.length > 1 && (
-          <div className="settings-field settings-field--horizontal" data-testid="local-api-store-row">
-            <label htmlFor="local-api-store" className="settings-label">
-              {l10n.getString('settings-local-api-store')}
-            </label>
-            <span className="settings-field-input-wrap">
-              <select
-                id="local-api-store"
-                className="settings-input"
-                value={status.storeId}
-                disabled={busy || statusUnavailable}
-                onChange={(e) => void onApplyStore(e.target.value)}
-              >
-                {stores.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                    {s.is_primary ? ` (${requiredLocalized(l10n, 'settings-local-api-store-primary')})` : ''}
-                  </option>
-                ))}
-              </select>
-              <p className="settings-hint">
-                <Localized id="settings-local-api-store-hint">
-                  <span>
-                    Scripts see exactly one store&apos;s data. Switching restarts the server
-                    against the selected store&apos;s database.
-                  </span>
-                </Localized>
-              </p>
-            </span>
-          </div>
-        )}
-
-        {status?.enabled && !statusLoadError && (
-          <div className="settings-field settings-field--horizontal" data-testid="local-api-rotate-row">
-            <span className="settings-label">
-              <Localized id="settings-local-api-rotate">
-                <span>Rotate secret</span>
-              </Localized>
-            </span>
-            <span className="settings-field-input-wrap">
-              {confirmRotate ? (
-                <>
-                  <p className="settings-hint" data-testid="local-api-rotate-warning">
-                    <Localized id="settings-local-api-rotate-warning">
-                      <span>
-                        Rotating invalidates every minted token immediately, revokes ALL API
-                        keys for every store, and changes the operator key. Scripts will need
-                        freshly minted tokens and new API keys.
-                      </span>
-                    </Localized>
-                  </p>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <Button variant="ghost" loading={rotating} onClick={() => void onRotate()}>
-                      <Localized id="settings-local-api-rotate-confirm">
-                        <span>Confirm rotate</span>
-                      </Localized>
-                    </Button>
-                    <Button variant="ghost" disabled={rotating} onClick={() => setConfirmRotate(false)}>
-                      <Localized id="settings-local-api-rotate-cancel">
-                        <span>Cancel</span>
-                      </Localized>
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <Button variant="ghost" disabled={busy || rotating} onClick={() => setConfirmRotate(true)}>
-                  <Localized id="settings-local-api-rotate">
-                    <span>Rotate secret</span>
-                  </Localized>
-                </Button>
-              )}
-            </span>
-          </div>
-        )}
-
+        <SectionIntro statusLoadError={statusLoadError} onRetry={() => void refresh()} />
+        <LoopbackToggle
+          status={status}
+          busy={busy}
+          statusUnavailable={statusUnavailable}
+          onToggle={(checked) => void onToggle(checked)}
+        />
+        <PortField
+          portDraft={portDraft}
+          busy={busy}
+          statusUnavailable={statusUnavailable}
+          portDirty={portDirty}
+          onPortChange={(value) => {
+            portEditedRef.current = true;
+            setPortDraft(value);
+          }}
+          onApplyPort={() => void onApplyPort()}
+        />
+        <StoreSelector
+          status={status}
+          statusLoadError={statusLoadError}
+          stores={stores}
+          busy={busy}
+          statusUnavailable={statusUnavailable}
+          onApplyStore={(storeId) => void onApplyStore(storeId)}
+        />
+        <RotateSecretRow
+          status={status}
+          statusLoadError={statusLoadError}
+          confirmRotate={confirmRotate}
+          rotating={rotating}
+          busy={busy}
+          onRotate={() => void onRotate()}
+          onConfirmRotateChange={setConfirmRotate}
+        />
         {baseUrl && (
-          <>
-            <div className="settings-sync-status" data-testid="local-api-status-row">
-              <span className="settings-sync-dot settings-sync-dot--ok" aria-hidden="true" />
-              <span className="settings-sync-status-text">{baseUrl}</span>
-              <Button variant="ghost" onClick={() => void onCopy(baseUrl, 'settings-local-api-url-copied')}>
-                <Localized id="settings-local-api-copy-url">
-                  <span>Copy URL</span>
-                </Localized>
-              </Button>
-            </div>
-
-            <div className="settings-field settings-field--horizontal">
-              <label htmlFor="local-api-token-label" className="settings-label">
-                {l10n.getString('settings-local-api-token-label')}
-              </label>
-              <span className="settings-field-input-wrap">
-                <div className="settings-input-wrap" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <Localized id="settings-local-api-token-label-placeholder" attrs={{ placeholder: true }}>
-                    <input
-                      className="settings-input"
-                      type="text"
-                      id="local-api-token-label"
-                      placeholder="my-integration"
-                      value={tokenLabel}
-                      onChange={(e) => setTokenLabel(e.target.value)}
-                    />
-                  </Localized>
-                  <Button
-                    variant="ghost"
-                    loading={minting}
-                    disabled={mintDisabled}
-                    onClick={() => void onMint()}
-                  >
-                    <Localized id="settings-local-api-generate">
-                      <span>Generate Token</span>
-                    </Localized>
-                  </Button>
-                </div>
-                <div
-                  className="settings-input-wrap"
-                  style={{ display: 'flex', gap: 8, alignItems: 'center' }}
-                >
-                  <label htmlFor="local-api-token-preset" className="settings-label">
-                    {l10n.getString('settings-local-api-token-preset')}
-                  </label>
-                  <select
-                    id="local-api-token-preset"
-                    className="settings-input"
-                    value={tokenPreset}
-                    aria-describedby="local-api-token-preset-desc"
-                    onChange={(e) => {
-                      setTokenPreset(e.target.value);
-                      setFullAccessAck(false);
-                    }}
-                  >
-                    {LOCAL_API_PRESETS.map((preset) => (
-                      <option key={preset.name} value={preset.name}>
-                        {l10n.getString(preset.labelId)}
-                      </option>
-                    ))}
-                    <option value={FULL_ACCESS}>
-                      {l10n.getString('settings-local-api-token-full-access')}
-                    </option>
-                  </select>
-                </div>
-                <p className="settings-hint" id="local-api-token-preset-desc">
-                  {tokenPreset === FULL_ACCESS
-                    ? l10n.getString('settings-local-api-token-full-access-warning')
-                    : selectedTokenPreset
-                      ? l10n.getString(selectedTokenPreset.descriptionId)
-                      : ''}
-                </p>
-                {tokenPreset === FULL_ACCESS && (
-                  <label
-                    htmlFor="local-api-token-full-access-ack"
-                    style={{ display: 'flex', gap: 8, alignItems: 'center' }}
-                  >
-                    <input
-                      id="local-api-token-full-access-ack"
-                      type="checkbox"
-                      checked={fullAccessAck}
-                      onChange={(e) => setFullAccessAck(e.target.checked)}
-                    />
-                    <span>
-                      {l10n.getString('settings-local-api-token-full-access-ack')}
-                    </span>
-                  </label>
-                )}
-                <p className="settings-hint">
-                  <Localized id="settings-local-api-token-hint">
-                    <span>
-                      Tokens last at most 24 hours and are limited to the access you choose.
-                      Master-data writes need a write scope (for example catalog sync), not the
-                      operator key. For a longer-lived integration, create an API key below.
-                    </span>
-                  </Localized>
-                </p>
-              </span>
-            </div>
-
-            {token && (
-              <ShownOnceSecret
-                testId="local-api-token-row"
-                labelId="settings-local-api-token"
-                copyId="settings-local-api-copy-token"
-                copiedId="settings-local-api-token-copied"
-                value={token.token}
-                onCopy={(text, okKey) => void onCopy(text, okKey)}
-                onDismiss={() => setToken(null)}
-              >
-                <p className="settings-hint">
-                  <Localized id="settings-local-api-token-expires" vars={{ expires: token.expires_at }}>
-                    <span>Expires {token.expires_at}</span>
-                  </Localized>
-                </p>
-              </ShownOnceSecret>
-            )}
-          </>
+          <TokenMint
+            baseUrl={baseUrl}
+            tokenLabel={tokenLabel}
+            tokenPreset={tokenPreset}
+            selectedTokenPreset={selectedTokenPreset}
+            fullAccessAck={fullAccessAck}
+            minting={minting}
+            mintDisabled={mintDisabled}
+            token={token}
+            onCopy={(text, okKey) => void onCopy(text, okKey)}
+            onTokenLabelChange={setTokenLabel}
+            onTokenPresetChange={(value) => {
+              setTokenPreset(value);
+              setFullAccessAck(false);
+            }}
+            onFullAccessAckChange={setFullAccessAck}
+            onMint={() => void onMint()}
+            onDismissToken={() => setToken(null)}
+          />
         )}
-
         {status && !status.running && !statusLoadError && (
           <p className="settings-hint" data-testid="local-api-stopped-hint">
             <Localized id="settings-local-api-stopped">
@@ -713,5 +496,424 @@ export default function LocalApiSection() {
         )}
       </div>
     </Card>
+  );
+}
+
+/** Render-ready derivations from the loaded status and form drafts. */
+function sectionDerived(args: {
+  status: LocalApiStatusDto | null;
+  stores: LocationProfile[];
+  portDraft: string;
+  tokenPreset: string;
+  fullAccessAck: boolean;
+  statusLoadError: 'denied' | 'failed' | null;
+}) {
+  const { status, stores, portDraft, tokenPreset, fullAccessAck, statusLoadError } = args;
+  return {
+    portDirty: status !== null && portDraft !== String(status.port),
+    selectedTokenPreset:
+      tokenPreset === FULL_ACCESS ? undefined : localApiPresetByName(tokenPreset),
+    mintDisabled: tokenPreset === FULL_ACCESS && !fullAccessAck,
+    servedStoreName: status
+      ? (stores.find((store) => store.id === status.storeId)?.name ?? null)
+      : null,
+    // Non-null only for a verified running server, so JSX callbacks
+    // never act on a stale snapshot.
+    baseUrl: status?.running && !statusLoadError ? status.baseUrl : null,
+    // No verified status (still loading, or the load failed):
+    // lifecycle controls stay disabled rather than acting on a
+    // guessed state.
+    statusUnavailable: status === null || statusLoadError !== null,
+  };
+}
+
+function SectionIntro({
+  statusLoadError,
+  onRetry,
+}: {
+  statusLoadError: 'denied' | 'failed' | null;
+  onRetry: () => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    <p className="settings-hint">
+      <Localized id="settings-local-api-intro">
+        <span>
+          Run your own scripts against this register over HTTP. The server listens only on
+          this machine (127.0.0.1) and is off by default.
+        </span>
+      </Localized>
+    </p>
+
+    {statusLoadError && (
+      <p className="settings-hint settings-hint--error" role="alert" data-testid="local-api-load-failed">
+        {l10n.getString(
+          statusLoadError === 'denied' ? 'permission-denied-title' : 'settings-load-failed',
+        )}{' '}
+        <Button variant="ghost" onClick={onRetry}>
+          <Localized id="settings-retry">
+            <span>Retry</span>
+          </Localized>
+        </Button>
+      </p>
+    )}
+    </>
+  );
+}
+
+function LoopbackToggle({
+  status,
+  busy,
+  statusUnavailable,
+  onToggle,
+}: {
+  status: LocalApiStatusDto | null;
+  busy: boolean;
+  statusUnavailable: boolean;
+  onToggle: (checked: boolean) => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <div className="settings-field settings-field--horizontal">
+      <span className="settings-label">
+        <Localized id="settings-local-api-enabled">
+          <span>Enable Local API</span>
+        </Localized>
+      </span>
+      <span className="settings-field-input-wrap">
+        <label className="settings-toggle" htmlFor="local-api-enabled" aria-label={requiredLocalized(l10n, 'toggle')}>
+          <span className="sr-only">
+            <Localized id="toggle">Toggle</Localized>
+          </span>
+          <span className="settings-toggle-switch">
+            <input
+              id="local-api-enabled"
+              type="checkbox"
+              role="switch"
+              checked={status?.enabled ?? false}
+              aria-checked={status?.enabled ?? false}
+              disabled={busy || statusUnavailable}
+              onChange={(e) => onToggle(e.target.checked)}
+            />
+            <span className="settings-toggle-slider" />
+          </span>
+        </label>
+      </span>
+    </div>
+  );
+}
+
+function PortField({
+  portDraft,
+  busy,
+  statusUnavailable,
+  portDirty,
+  onPortChange,
+  onApplyPort,
+}: {
+  portDraft: string;
+  busy: boolean;
+  statusUnavailable: boolean;
+  portDirty: boolean;
+  onPortChange: (value: string) => void;
+  onApplyPort: () => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <div className="settings-field settings-field--horizontal">
+      <label htmlFor="local-api-port" className="settings-label">
+        {l10n.getString('settings-local-api-port')}
+      </label>
+      <span className="settings-field-input-wrap">
+        <div className="settings-input-wrap" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input
+            className="settings-input"
+            type="number"
+            id="local-api-port"
+            min={1024}
+            max={65535}
+            inputMode="numeric"
+            value={portDraft}
+            disabled={busy || statusUnavailable}
+            onChange={(e) => onPortChange(e.target.value)}
+          />
+          {portDirty && !statusUnavailable && (
+            <Button variant="ghost" onClick={onApplyPort} disabled={busy}>
+              <Localized id="settings-local-api-port-apply">
+                <span>Apply</span>
+              </Localized>
+            </Button>
+          )}
+        </div>
+      </span>
+    </div>
+  );
+}
+
+function StoreSelector({
+  status,
+  statusLoadError,
+  stores,
+  busy,
+  statusUnavailable,
+  onApplyStore,
+}: {
+  status: LocalApiStatusDto | null;
+  statusLoadError: 'denied' | 'failed' | null;
+  stores: LocationProfile[];
+  busy: boolean;
+  statusUnavailable: boolean;
+  onApplyStore: (storeId: string) => void;
+}) {
+  const { l10n } = useLocalization();
+  if (!status || !status.enabled || statusLoadError || stores.length <= 1) {
+    return null;
+  }
+  return (
+    <div className="settings-field settings-field--horizontal" data-testid="local-api-store-row">
+      <label htmlFor="local-api-store" className="settings-label">
+        {l10n.getString('settings-local-api-store')}
+      </label>
+      <span className="settings-field-input-wrap">
+        <select
+          id="local-api-store"
+          className="settings-input"
+          value={status.storeId}
+          disabled={busy || statusUnavailable}
+          onChange={(e) => onApplyStore(e.target.value)}
+        >
+          {stores.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+              {s.is_primary ? ` (${requiredLocalized(l10n, 'settings-local-api-store-primary')})` : ''}
+            </option>
+          ))}
+        </select>
+        <p className="settings-hint">
+          <Localized id="settings-local-api-store-hint">
+            <span>
+              Scripts see exactly one store&apos;s data. Switching restarts the server
+              against the selected store&apos;s database.
+            </span>
+          </Localized>
+        </p>
+      </span>
+    </div>
+  );
+}
+
+function RotateSecretRow({
+  status,
+  statusLoadError,
+  confirmRotate,
+  rotating,
+  busy,
+  onRotate,
+  onConfirmRotateChange,
+}: {
+  status: LocalApiStatusDto | null;
+  statusLoadError: 'denied' | 'failed' | null;
+  confirmRotate: boolean;
+  rotating: boolean;
+  busy: boolean;
+  onRotate: () => void;
+  onConfirmRotateChange: (confirm: boolean) => void;
+}) {
+  if (!status || !status.enabled || statusLoadError) {
+    return null;
+  }
+  return (
+    <div className="settings-field settings-field--horizontal" data-testid="local-api-rotate-row">
+      <span className="settings-label">
+        <Localized id="settings-local-api-rotate">
+          <span>Rotate secret</span>
+        </Localized>
+      </span>
+      <span className="settings-field-input-wrap">
+        {confirmRotate ? (
+          <>
+            <p className="settings-hint" data-testid="local-api-rotate-warning">
+              <Localized id="settings-local-api-rotate-warning">
+                <span>
+                  Rotating invalidates every minted token immediately, revokes ALL API
+                  keys for every store, and changes the operator key. Scripts will need
+                  freshly minted tokens and new API keys.
+                </span>
+              </Localized>
+            </p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button variant="ghost" loading={rotating} onClick={onRotate}>
+                <Localized id="settings-local-api-rotate-confirm">
+                  <span>Confirm rotate</span>
+                </Localized>
+              </Button>
+              <Button variant="ghost" disabled={rotating} onClick={() => onConfirmRotateChange(false)}>
+                <Localized id="settings-local-api-rotate-cancel">
+                  <span>Cancel</span>
+                </Localized>
+              </Button>
+            </div>
+          </>
+        ) : (
+          <Button variant="ghost" disabled={busy || rotating} onClick={() => onConfirmRotateChange(true)}>
+            <Localized id="settings-local-api-rotate">
+              <span>Rotate secret</span>
+            </Localized>
+          </Button>
+        )}
+      </span>
+    </div>
+  );
+}
+
+function TokenMint({
+  baseUrl,
+  tokenLabel,
+  tokenPreset,
+  selectedTokenPreset,
+  fullAccessAck,
+  minting,
+  mintDisabled,
+  token,
+  onCopy,
+  onTokenLabelChange,
+  onTokenPresetChange,
+  onFullAccessAckChange,
+  onMint,
+  onDismissToken,
+}: {
+  baseUrl: string;
+  tokenLabel: string;
+  tokenPreset: string;
+  selectedTokenPreset: LocalApiPreset | undefined;
+  fullAccessAck: boolean;
+  minting: boolean;
+  mintDisabled: boolean;
+  token: LocalApiTokenDto | null;
+  onCopy: (text: string, okKey: string) => void;
+  onTokenLabelChange: (value: string) => void;
+  onTokenPresetChange: (value: string) => void;
+  onFullAccessAckChange: (checked: boolean) => void;
+  onMint: () => void;
+  onDismissToken: () => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+              <>
+                <div className="settings-sync-status" data-testid="local-api-status-row">
+                  <span className="settings-sync-dot settings-sync-dot--ok" aria-hidden="true" />
+                  <span className="settings-sync-status-text">{baseUrl}</span>
+                  <Button variant="ghost" onClick={() => onCopy(baseUrl, 'settings-local-api-url-copied')}>
+                    <Localized id="settings-local-api-copy-url">
+                      <span>Copy URL</span>
+                    </Localized>
+                  </Button>
+                </div>
+
+                <div className="settings-field settings-field--horizontal">
+                  <label htmlFor="local-api-token-label" className="settings-label">
+                    {l10n.getString('settings-local-api-token-label')}
+                  </label>
+                  <span className="settings-field-input-wrap">
+                    <div className="settings-input-wrap" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <Localized id="settings-local-api-token-label-placeholder" attrs={{ placeholder: true }}>
+                        <input
+                          className="settings-input"
+                          type="text"
+                          id="local-api-token-label"
+                          placeholder="my-integration"
+                          value={tokenLabel}
+                          onChange={(e) => onTokenLabelChange(e.target.value)}
+                        />
+                      </Localized>
+                      <Button
+                        variant="ghost"
+                        loading={minting}
+                        disabled={mintDisabled}
+                        onClick={onMint}
+                      >
+                        <Localized id="settings-local-api-generate">
+                          <span>Generate Token</span>
+                        </Localized>
+                      </Button>
+                    </div>
+                    <div
+                      className="settings-input-wrap"
+                      style={{ display: 'flex', gap: 8, alignItems: 'center' }}
+                    >
+                      <label htmlFor="local-api-token-preset" className="settings-label">
+                        {l10n.getString('settings-local-api-token-preset')}
+                      </label>
+                      <select
+                        id="local-api-token-preset"
+                        className="settings-input"
+                        value={tokenPreset}
+                        aria-describedby="local-api-token-preset-desc"
+    onChange={(e) => onTokenPresetChange(e.target.value)}
+                      >
+                        {LOCAL_API_PRESETS.map((preset) => (
+                          <option key={preset.name} value={preset.name}>
+                            {l10n.getString(preset.labelId)}
+                          </option>
+                        ))}
+                        <option value={FULL_ACCESS}>
+                          {l10n.getString('settings-local-api-token-full-access')}
+                        </option>
+                      </select>
+                    </div>
+                    <p className="settings-hint" id="local-api-token-preset-desc">
+                      {tokenPreset === FULL_ACCESS
+                        ? l10n.getString('settings-local-api-token-full-access-warning')
+                        : selectedTokenPreset
+                          ? l10n.getString(selectedTokenPreset.descriptionId)
+                          : ''}
+                    </p>
+                    {tokenPreset === FULL_ACCESS && (
+                      <label
+                        htmlFor="local-api-token-full-access-ack"
+                        style={{ display: 'flex', gap: 8, alignItems: 'center' }}
+                      >
+                        <input
+                          id="local-api-token-full-access-ack"
+                          type="checkbox"
+                          checked={fullAccessAck}
+                          onChange={(e) => onFullAccessAckChange(e.target.checked)}
+                        />
+                        <span>
+                          {l10n.getString('settings-local-api-token-full-access-ack')}
+                        </span>
+                      </label>
+                    )}
+                    <p className="settings-hint">
+                      <Localized id="settings-local-api-token-hint">
+                        <span>
+                          Tokens last at most 24 hours and are limited to the access you choose.
+                          Master-data writes need a write scope (for example catalog sync), not the
+                          operator key. For a longer-lived integration, create an API key below.
+                        </span>
+                      </Localized>
+                    </p>
+                  </span>
+                </div>
+
+                {token && (
+                  <ShownOnceSecret
+                    testId="local-api-token-row"
+                    labelId="settings-local-api-token"
+                    copyId="settings-local-api-copy-token"
+                    copiedId="settings-local-api-token-copied"
+                    value={token.token}
+                    onCopy={onCopy}
+                    onDismiss={onDismissToken}
+                  >
+                    <p className="settings-hint">
+                      <Localized id="settings-local-api-token-expires" vars={{ expires: token.expires_at }}>
+                        <span>Expires {token.expires_at}</span>
+                      </Localized>
+                    </p>
+                  </ShownOnceSecret>
+                )}
+              </>
   );
 }

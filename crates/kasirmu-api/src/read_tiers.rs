@@ -14,7 +14,7 @@
 //!
 //! Presets are named key lists used at mint time: terminal client-credential
 //! tokens bind the `terminal` preset unconditionally; admin-key mints and
-//! named API keys accept a preset name (see [`PRESET_NAMES`]) or an
+//! named API keys accept a preset name (see [`PRESET_NAMES`](crate::read_tiers::PRESET_NAMES)) or an
 //! explicit permission list.
 
 use axum::{

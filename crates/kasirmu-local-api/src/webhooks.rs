@@ -175,7 +175,7 @@ impl From<DestinationError> for WebhookError {
 }
 
 /// Everything needed to register an endpoint. `now` is passed to
-/// [`create_on`] explicitly so the door layer owns the clock and
+/// `create_on` explicitly so the door layer owns the clock and
 /// tests are deterministic; `own_ports` are the desktop's own
 /// listener ports, refused as loopback destinations (ADR-89 D5).
 #[derive(Debug, Clone)]
@@ -342,7 +342,7 @@ impl WebhookStore {
         }
     }
 
-    /// Register an endpoint. See [`create_on`].
+    /// Register an endpoint. See `create_on`.
     pub fn create(
         &self,
         req: NewWebhook,
@@ -362,7 +362,7 @@ impl WebhookStore {
         get_on(&self.lock(), store_id, id)
     }
 
-    /// Edit an endpoint. See [`update_on`].
+    /// Edit an endpoint. See `update_on`.
     pub fn update(
         &self,
         store_id: &str,
@@ -373,7 +373,7 @@ impl WebhookStore {
         update_on(&self.lock(), store_id, id, update, now)
     }
 
-    /// Park or resume an endpoint. See [`set_active_on`].
+    /// Park or resume an endpoint. See `set_active_on`.
     pub fn set_active(
         &self,
         store_id: &str,
@@ -385,7 +385,7 @@ impl WebhookStore {
         set_active_on(&self.lock(), store_id, id, active, pause_reason, now)
     }
 
-    /// Rotate the signing secret. See [`rotate_on`].
+    /// Rotate the signing secret. See `rotate_on`.
     pub fn rotate(
         &self,
         store_id: &str,

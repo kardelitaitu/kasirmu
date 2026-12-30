@@ -84,10 +84,10 @@ mod doors {
     use tauri::Manager as _;
 
     /// The licence-server override every pairing case below points at
-    /// its mock server. Named once: a misspelled literal at one
-    /// set/remove pair would leak the override into the next case
-    /// instead of failing here.
-    const LICENSE_SERVER_URL_ENV: &str = "OZ_LICENSE_SERVER_URL";
+    /// its mock server. Aliases the production definition: a
+    /// misspelled literal at one set/remove pair would leak the
+    /// override into the next case instead of failing here.
+    const LICENSE_SERVER_URL_ENV: &str = kasirmu_core::server_origin::ORIGIN_ENV_OVERRIDE;
 
     /// Async because every caller holds the guard across the door
     /// calls' awaits: a std MutexGuard there is clippy's
@@ -512,7 +512,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -524,7 +524,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         for (label, reply) in [
             ("unknown", &replies[0]),
@@ -628,7 +628,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -640,7 +640,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         for ((label, _), reply) in cases.iter().zip(replies.iter()) {
             let err = reply.as_ref().expect_err(label);

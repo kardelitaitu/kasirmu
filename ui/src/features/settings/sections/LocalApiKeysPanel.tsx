@@ -16,6 +16,7 @@ import {
   localApiPresetByName,
   localApiPresetForPermissions,
 } from './localApiPresets';
+import { datePart } from './localApiShared';
 
 /**
  * A secret shown exactly once (created API key plaintext, minted
@@ -96,11 +97,6 @@ export function ShownOnceSecret({
       </span>
     </div>
   );
-}
-
-/** ISO timestamp → its calendar date (YYYY-MM-DD), as minted tokens show. */
-function datePart(iso: string): string {
-  return iso.slice(0, 10);
 }
 
 /**
