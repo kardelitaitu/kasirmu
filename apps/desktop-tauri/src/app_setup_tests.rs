@@ -178,3 +178,96 @@ fn every_notice_logs_without_panicking() {
     ));
     log_at_rest_key_notice(AtRestKeyNotice::Unrecognised);
 }
+
+// ── boot-time restore seam (round 384) ────────────────────────────────
+//
+// The restore decision runs before the database is opened, and until
+// this round it lived inside a helper that also needed a live tauri App
+// just to resolve the path — so the only tests that existed were
+// recovery's own, one layer below the shell. These drive the boot-time
+// caller itself: the logging wrapper must consume what recovery
+// produces, leave every refusal in place, and never fail the boot.
+
+use std::path::PathBuf;
+
+/// The request file name recovery reads beside a live database.
+const REQUEST_SUFFIX: &str = ".restore-request.json";
+
+fn restore_scratch(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("kasirmu_app_setup_{label}_"))
+        .tempdir()
+        .expect("create scratch dir")
+}
+
+fn request_path(db_path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}{REQUEST_SUFFIX}", db_path.display()))
+}
+
+#[test]
+fn booting_with_no_request_pending_is_a_quiet_no_op() {
+    let dir = restore_scratch("nothing_pending");
+    let db_path = dir.path().join("kasir.db");
+    std::fs::write(&db_path, b"").expect("create the live file");
+
+    consume_pending_restore_logged(&db_path);
+
+    assert!(
+        !request_path(&db_path).exists(),
+        "the boot must not invent a request file"
+    );
+    assert_eq!(
+        std::fs::read(&db_path).expect("live file survives"),
+        b"",
+        "nothing pending means the live database is untouched"
+    );
+}
+
+#[test]
+fn a_refused_request_is_left_in_place_for_the_operator() {
+    let dir = restore_scratch("refused");
+    let db_path = dir.path().join("kasir.db");
+    std::fs::write(&db_path, b"").expect("create the live file");
+    let request = serde_json::json!({
+        "candidate_path": "/tmp/../etc/passwd",
+        "requested_at": "2026-01-01T00:00:00.000Z",
+        "verdict": "Acceptable",
+        "candidate_schema": null,
+        "confirmed_store_name": "",
+        "candidate_sha256": "",
+    });
+    let request_file = request_path(&db_path);
+    std::fs::write(
+        &request_file,
+        serde_json::to_vec_pretty(&request).expect("encode request"),
+    )
+    .expect("write request");
+
+    consume_pending_restore_logged(&db_path);
+
+    assert!(
+        request_file.exists(),
+        "a refused request must survive the boot, or the operator loses the evidence"
+    );
+    assert_eq!(
+        std::fs::read(&db_path).expect("live file survives"),
+        b"",
+        "a refusal must not touch the live database"
+    );
+}
+
+#[test]
+fn an_unreadable_request_does_not_fail_the_boot() {
+    let dir = restore_scratch("garbage");
+    let db_path = dir.path().join("kasir.db");
+    std::fs::write(&db_path, b"").expect("create the live file");
+    let request_file = request_path(&db_path);
+    std::fs::write(&request_file, b"{ not json at all").expect("write garbage");
+
+    consume_pending_restore_logged(&db_path);
+
+    assert!(
+        request_file.exists(),
+        "an unreadable request is reported, not deleted"
+    );
+}

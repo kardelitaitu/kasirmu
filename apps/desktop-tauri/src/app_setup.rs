@@ -12,6 +12,7 @@ use crate::commands;
 use crate::recovery;
 use crate::state::{self, AppState};
 use crate::{setup_cloud, setup_daemons, setup_lan, setup_local_api};
+use std::path::Path;
 use tauri::{Emitter, Manager};
 
 /// Desktop setup orchestrator: each phase lives in its own
@@ -85,37 +86,47 @@ fn handle_pending_restore(app: &tauri::App) {
     // logged here, and a refusal leaves the request in place for an
     // operator while the app boots on the existing database.
     match state::resolve_db_path(app.handle()) {
-        Ok(db_path) => match recovery::consume_pending_restore(&db_path) {
-            recovery::Outcome::NothingPending => {}
-            recovery::Outcome::AlreadyClaimed => {
-                tracing::warn!(
-                    db = %db_path.display(),
-                    "a restore request is pending but another boot holds the lock; leaving it alone"
-                );
-            }
-            recovery::Outcome::Restored {
-                candidate,
-                snapshot,
-            } => {
-                tracing::info!(
-                    db = %db_path.display(),
-                    candidate = %candidate.display(),
-                    snapshot = %snapshot.display(),
-                    "pending restore request consumed — the database was replaced before it was opened"
-                );
-            }
-            recovery::Outcome::Refused { reason } => {
-                tracing::error!(
-                    db = %db_path.display(),
-                    reason = %reason,
-                    "a pending restore request was refused; booting on the existing database and leaving the request in place"
-                );
-            }
-        },
+        Ok(db_path) => consume_pending_restore_logged(&db_path),
         Err(error) => {
             tracing::error!(
                 error = %error,
                 "cannot resolve the database path to check for a pending restore request; booting normally"
+            );
+        }
+    }
+}
+
+/// Consume a pending restore request for an already-resolved database
+/// path, logging every outcome and never failing the boot.
+///
+/// Split out of the boot helper, which needed a live tauri App just to
+/// resolve the path: this half is a pure function of the path, so the
+/// boot-time restore decision can be driven by a test.
+pub(crate) fn consume_pending_restore_logged(db_path: &Path) {
+    match recovery::consume_pending_restore(db_path) {
+        recovery::Outcome::NothingPending => {}
+        recovery::Outcome::AlreadyClaimed => {
+            tracing::warn!(
+                db = %db_path.display(),
+                "a restore request is pending but another boot holds the lock; leaving it alone"
+            );
+        }
+        recovery::Outcome::Restored {
+            candidate,
+            snapshot,
+        } => {
+            tracing::info!(
+                db = %db_path.display(),
+                candidate = %candidate.display(),
+                snapshot = %snapshot.display(),
+                "pending restore request consumed — the database was replaced before it was opened"
+            );
+        }
+        recovery::Outcome::Refused { reason } => {
+            tracing::error!(
+                db = %db_path.display(),
+                reason = %reason,
+                "a pending restore request was refused; booting on the existing database and leaving the request in place"
             );
         }
     }
