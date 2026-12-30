@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 19959,
+   "lines": 19982,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16850,7 +16850,8 @@
     "Round 422 — 2026-12-30 · a flake repaired mid-pair, and the floor to 88.5",
     "Round 423 — 2026-12-30 · providers that lived inside the handshake get names",
     "Round 424 — 2026-12-30 · a pair at 90.74 %; the floor to 88.7",
-    "Round 425 — 2026-12-30 · the uplink handler becomes a function of its parts"
+    "Round 425 — 2026-12-30 · the uplink handler becomes a function of its parts",
+    "Round 426 — 2026-12-30 · what table discovery serves when a store is broken"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },

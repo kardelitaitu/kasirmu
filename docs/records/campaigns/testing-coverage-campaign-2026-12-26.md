@@ -19956,3 +19956,26 @@ directly:
 boot path (real listeners, identity, pins) and one arm that looks structurally unreachable: the KDS
 discovery serialisation fallback, because `KdsDiscoverResponse` is all plain types and `serde_json`
 cannot fail on it.
+
+## Round 426 — 2026-12-30 · what table discovery serves when a store is broken
+
+`collect_table_states` is what a discovering KDS peer receives: every open store's tables, minus any
+id read from two stores at once. Its three refusal arms had never run — a store that will not open, a
+store whose connection lock is poisoned, and the duplicate-id rule — because they only execute when a
+store is unhealthy.
+
+**Three tests** (`setup_lan_db_tests.rs`, 108 → 111 under the `setup_lan::` filter):
+
+- a store whose database path is occupied by a **directory** cannot open; the healthy store's table is
+  still served (a broken neighbour must not empty the answer);
+- a **poisoned** per-store guard is skipped the same way, and the healthy store is still served;
+- the same table id present in two stores publishes **neither** copy — the union rule that stops one
+  store's floor plan overwriting the other's on the peer, while unambiguous tables still publish.
+
+**Measured with the witnessed pair**: 108 tests / 930 of 988 → **111 tests / 933 of 988** (+3 covered;
+denominator unchanged — the arms already existed, they simply had no caller).
+
+**Fixture facts banked**: `kasirmu_core::Table` needs all fifteen fields, `pos_x`/`pos_y`/`width`/
+`height` are `f64` (integers are E0308), a table must be at least 2 % wide and tall, and `status` must
+come from `TableStatus`'s vocabulary — `"available"` works, `"free"` is refused with
+`invalid table status`.
