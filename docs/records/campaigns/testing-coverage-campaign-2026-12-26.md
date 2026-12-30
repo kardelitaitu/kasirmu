@@ -19500,3 +19500,43 @@ dark in `AppState::new` is the struct literal itself (lines 581-616) — `app: S
 the twenty field initialisers that can only run if the state is constructed for real — plus
 `resolve_db_path` and `tauri_logo_picker`, which take the handle by design. That is the wall, and it
 is now narrower than it was.
+
+## Round 410 — 2026-12-30 · the audit retention tick leaves its loop
+
+**The last timer-shaped logic.** The audit retention sweep was the biggest piece of real decision
+logic still inside a spawned loop: it resolves the tier once per tick (fail-closed), sweeps the
+global database, then every open store, and distinguishes a refusal from an empty sweep in each
+place. Its test coverage was limited to the two pure helpers underneath it, because the tick itself
+only ran every fifteen minutes behind a closure.
+
+**What moved.** `audit_retention_tick(db, db_manager, now) -> Option<(usize, usize)>` now owns the
+whole tick. The daemon keeps the cadence and nothing else:
+
+```
+loop { interval.tick().await; let now = ...; audit_retention_tick(&db, &db_manager, &now).await; }
+```
+
+`None` means the tick refused to run — no valid subscription row — which is the fail-closed rule
+made visible in the return type rather than buried in a `continue`.
+
+**Three tests** (`setup_daemons_tests.rs` 26 → 29):
+
+- no subscription row: the tick answers `None` and purges nothing;
+- a provisioned install with an expired and a fresh global row plus an open store holding an expired
+  row: both databases are swept and the counts come back (Free purges everything, so the fresh row
+  goes too — the schedule, not a bug, and the test says so);
+- a poisoned per-store guard: the tick warns, keeps the global sweep, and still returns normally
+  rather than abandoning the whole pass.
+
+**Measured** as an honest same-filter pair (working files swapped out and back around the "before"
+run, with the checkout inside the index-lock retry loop — the last three rounds all hit that lock):
+
+| | covered / total | % |
+|---|---|---|
+| before | 202 / 279 | 72.4 |
+| after | 234 / 294 | **79.6** |
+
+The denominator grew by fifteen lines: the extracted tick's signature, its two guards and the two
+count accumulators. What is still dark in this file is the four remaining timer bodies (session
+cleanup, KDS health, memo expiry, topology retention) and the topology retention loop's own arms —
+the same extraction would cover them, one round at a time.
