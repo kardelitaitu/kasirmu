@@ -74,7 +74,7 @@ impl DestinationClass {
 }
 
 /// A destination that passed registration shape validation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ValidatedDestination {
     /// Normalised URL as parsed; store this spelling, not the raw input.
     pub url: String,
@@ -84,6 +84,20 @@ pub struct ValidatedDestination {
     pub port: u16,
     /// Class the destination was validated against.
     pub class: DestinationClass,
+}
+
+impl fmt::Debug for ValidatedDestination {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual: `url` may carry a tokenised query — it must not
+        // reach a log line through a stray `{:?}`. `host` stays:
+        // it is the log-safe destination handle.
+        f.debug_struct("ValidatedDestination")
+            .field("url", &"<redacted>")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("class", &self.class)
+            .finish()
+    }
 }
 
 /// Why a destination was refused at registration.

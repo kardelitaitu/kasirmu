@@ -189,7 +189,7 @@ impl From<DestinationError> for WebhookError {
 /// [`create_on`] explicitly so the door layer owns the clock and
 /// tests are deterministic; `own_ports` are the desktop's own
 /// listener ports, refused as loopback destinations (ADR-89 D5).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NewWebhook {
     /// The one store this endpoint receives events for.
     pub store_id: String,
@@ -214,7 +214,7 @@ pub struct NewWebhook {
 /// The editable fields of an endpoint. An edit is a new consent
 /// act (ADR-89 D4): the destination is revalidated exactly as at
 /// creation, including a class change's explicit opt-in.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct UpdateWebhook {
     /// Display label; same rules as creation.
     pub name: String,
@@ -226,6 +226,36 @@ pub struct UpdateWebhook {
     pub event_types: Vec<String>,
     /// The desktop's own listener ports.
     pub own_ports: Vec<u16>,
+}
+
+impl fmt::Debug for NewWebhook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual: `url` may carry a tokenised query — it must not
+        // reach a log line through a stray `{:?}` (the
+        // `WebhookEndpoint` precedent).
+        f.debug_struct("NewWebhook")
+            .field("store_id", &self.store_id)
+            .field("name", &self.name)
+            .field("url", &"<redacted>")
+            .field("class", &self.class)
+            .field("event_types", &self.event_types)
+            .field("created_by", &self.created_by)
+            .field("own_ports", &self.own_ports)
+            .finish()
+    }
+}
+
+impl fmt::Debug for UpdateWebhook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual: same tokenised-query rule as `NewWebhook`.
+        f.debug_struct("UpdateWebhook")
+            .field("name", &self.name)
+            .field("url", &"<redacted>")
+            .field("class", &self.class)
+            .field("event_types", &self.event_types)
+            .field("own_ports", &self.own_ports)
+            .finish()
+    }
 }
 
 /// An endpoint's metadata — everything a list may show. By

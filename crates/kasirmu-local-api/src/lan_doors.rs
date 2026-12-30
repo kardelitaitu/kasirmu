@@ -18,6 +18,7 @@
 //! [`LanTierAccess::NoAccess`]: fail closed, never a grant.
 //! Pricing surfaces do not publish this split yet.
 
+use std::fmt;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -384,10 +385,24 @@ pub fn build_status(
 /// rollback: if the listener refuses to restart under the fresh
 /// identity, the previous rows go back so the old fingerprint —
 /// the one paired clients pin — serves again.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct IdentityRows {
     cert: Option<String>,
     key: Option<String>,
+}
+
+impl fmt::Debug for IdentityRows {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual: `key` is the sealed private-key row and `cert`
+        // the stored certificate row — neither may reach a log
+        // line through a stray `{:?}` (the `LanTlsIdentity`
+        // precedent: never key material, sealed or otherwise).
+        // Presence stays visible for rollback diagnostics.
+        f.debug_struct("IdentityRows")
+            .field("cert", &self.cert.as_ref().map(|_| "<redacted>"))
+            .field("key", &self.key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Read both identity rows verbatim (sealed key stays sealed).

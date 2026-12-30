@@ -31,6 +31,24 @@ fn destination_class_str_round_trips_and_rejects_unknown() {
 }
 
 #[test]
+fn validated_destination_debug_redacts_tokenised_url() {
+    let v = ok(
+        "https://example.com/hook?token=query-secret",
+        DestinationClass::PublicHttps,
+    );
+    let debug = format!("{v:?}");
+    assert!(
+        !debug.contains("query-secret"),
+        "ValidatedDestination Debug leaked URL query: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "{debug}");
+    assert!(
+        debug.contains("example.com"),
+        "host stays the log-safe handle: {debug}"
+    );
+}
+
+#[test]
 fn public_https_accepts_public_shapes_and_normalises() {
     let v = ok("https://example.com/hook", DestinationClass::PublicHttps);
     assert_eq!(v.url, "https://example.com/hook");
