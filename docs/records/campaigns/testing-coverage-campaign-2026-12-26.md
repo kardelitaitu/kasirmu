@@ -20400,3 +20400,27 @@ round 429 recorded.
 ratchet. Worth naming why the percentage fell from 91.33 to 91.27 while covered lines rose by 12: other
 lanes added 22 instrumented lines in the same window (mostly `setup_lan.rs`). The floor is a ratchet, not
 a target — it holds while the crate's real growth is measured again in a quieter window.
+
+## Round 443 — 2026-12-30 · the restore path refuses what it cannot open
+
+The restore queue's two "cannot open" arms were dark, and for an uninteresting reason: the fixtures
+always wrote files the process could read. `read_request`'s `File::open` error (`recovery.rs:191-196`) and
+the candidate's read-only open error (`:276-281`) only run when a file exists but is unopenable — the
+shape of an operator-locked or permission-broken recovery.
+
+**Two tests** (`recovery_tests.rs`):
+
+- `refuses_a_request_it_cannot_open` — a valid request file `chmod 000`: refused with the read failure
+  **named**, and the request is left on disk for the operator;
+- `refuses_a_candidate_it_cannot_open_read_only` — a valid candidate `chmod 000` behind a request that
+  carries a confirmed store name: refused with `cannot open candidate`, so an unreadable candidate is
+  neither promoted nor silently ignored.
+
+Both restore the permissions they change before the temp dir is dropped, so a failing assertion cannot
+leave a 000 file behind.
+
+**Measured**: `recovery.rs` 154 / 167 → **160 / 167** (+6 lines).
+
+**The one line left** (`:131`, `Outcome::NothingPending`) is racy by design: it fires only if the request
+file disappears between the `is_file()` check and the boot-lock acquisition. A test could only reach it
+by racing itself, so it stays dark deliberately rather than being forced.
