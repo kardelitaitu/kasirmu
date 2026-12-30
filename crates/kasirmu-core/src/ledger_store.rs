@@ -69,6 +69,18 @@ pub enum LedgerStoreError {
         /// Tenant that already owns the journal identifier.
         existing_tenant_id: String,
     },
+    /// A persisted journal header currency disagreed with its lines.
+    #[error(
+        "ledger journal {journal_id} header currency {header_currency} differs from line currency {line_currency}"
+    )]
+    JournalCurrencyMismatch {
+        /// Journal identifier with inconsistent currency metadata.
+        journal_id: String,
+        /// Currency stored on the journal header.
+        header_currency: String,
+        /// Currency stored on the first journal line.
+        line_currency: String,
+    },
     /// A retry reused a journal identity with different immutable content.
     #[error("ledger journal {journal_id} payload differs from the committed journal")]
     JournalPayloadMismatch {
@@ -124,11 +136,18 @@ pub fn load_journal(
     journal_id: &str,
 ) -> Result<Option<Journal>, LedgerStoreError> {
     let header = conn.query_row(
-        "SELECT id, tenant_id, source_type, source_id, description FROM ledger_journals WHERE id = ?1",
+        "SELECT id, tenant_id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1",
         [journal_id],
-        |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        |row| Ok((
+            row.get::<_, String>(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get::<_, String>(5)?,
+        )),
     ).optional()?;
-    let Some((id, tenant_id, source_type, source_id, description)) = header else {
+    let Some((id, tenant_id, source_type, source_id, description, header_currency)) = header else {
         return Ok(None);
     };
     let mut lines = Vec::new();
@@ -161,6 +180,14 @@ pub fn load_journal(
         lines,
     };
     journal.validate()?;
+    let line_currency = journal.lines[0].currency.trim();
+    if header_currency.trim() != line_currency {
+        return Err(LedgerStoreError::JournalCurrencyMismatch {
+            journal_id: journal.id,
+            header_currency,
+            line_currency: line_currency.to_owned(),
+        });
+    }
     Ok(Some(journal))
 }
 

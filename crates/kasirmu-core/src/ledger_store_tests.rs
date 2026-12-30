@@ -808,6 +808,44 @@ fn rejects_corrupt_persisted_journal_before_reversal() {
 }
 
 #[test]
+fn rejects_journal_header_currency_mismatch_before_reversal() {
+    let conn = connection();
+    post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
+    conn.execute(
+        "UPDATE ledger_journals SET currency = 'USD' WHERE id = 'journal-1'",
+        [],
+    )
+    .unwrap();
+
+    let error = load_journal(&conn, "journal-1").unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::JournalCurrencyMismatch {
+            journal_id,
+            header_currency,
+            line_currency
+        } if journal_id == "journal-1" && header_currency == "USD" && line_currency == "IDR"
+    ));
+    assert!(matches!(
+        post_reversal(
+            &conn,
+            "journal-1",
+            "reversal-1".into(),
+            "sale_reversal".into(),
+            "sale-1-reversal".into(),
+            "Reverse sale".into(),
+        ),
+        Err(LedgerStoreError::JournalCurrencyMismatch { .. })
+    ));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn trial_balance_is_tenant_and_currency_scoped_and_deterministic() {
     let conn = connection();
     post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
