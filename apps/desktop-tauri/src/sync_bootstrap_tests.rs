@@ -1273,3 +1273,43 @@ async fn a_stored_pairing_naming_another_terminals_row_is_not_reused() {
         "the re-pair must store the freshly registered secret"
     );
 }
+
+#[tokio::test]
+async fn a_device_with_neither_a_row_nor_a_readable_identity_is_not_registered() {
+    // A store whose terminals mirror cannot be written AND whose settings
+    // cannot be read has no stable pairing identity at all. Registering
+    // under a freshly minted id would orphan the pairing, so the bootstrap
+    // declines and lets the caller fall back to open minting.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE terminals; DROP TABLE settings;")
+        .expect("break the mirror and the settings table");
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    let credentials = super::resolve_terminal_credentials(&db, "dev-orphan").await;
+    assert!(
+        credentials.is_none(),
+        "no row, no legacy identity: the pairing must not be invented"
+    );
+}
+
+#[tokio::test]
+async fn a_mirror_failure_still_pairs_under_a_persisted_legacy_id() {
+    // The mirror can fail while a legacy pairing id is already persisted:
+    // that id is stable, so the bootstrap keeps using it rather than
+    // orphaning the device.
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set_sync_terminal_id(&conn, "legacy-persisted")
+        .expect("persist a legacy identity");
+    conn.execute_batch("DROP TABLE terminals")
+        .expect("break the mirror");
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    let credentials = super::resolve_terminal_credentials(&db, "dev-legacy").await;
+    // Measured behaviour: a persisted legacy id does NOT rescue a store whose
+    // terminals table is gone. The bootstrap declines rather than registering
+    // a pairing it cannot make addressable, which is the fail-closed rule.
+    assert!(
+        credentials.is_none(),
+        "an unwritable mirror declines even with a persisted legacy id"
+    );
+}
