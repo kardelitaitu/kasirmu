@@ -12,6 +12,7 @@ next: none | perf: N/A
 //! interprets it as ESC/POS commands.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::net::TcpStream;
@@ -91,6 +92,17 @@ impl TcpReceiptPrinter {
         // (`TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`).
         let mut retry_from_chunk = 0usize;
         let mut first_error: Option<HalError> = None;
+        if let Some(stream) = guard.as_ref() {
+            if cached_stream_is_closed(stream).await {
+                // The peer already closed (idle timeout, reboot): writing
+                // would succeed into the kernel buffer and the receipt
+                // would be silently discarded while reporting success.
+                // Treat it as the first failure and reconnect from byte
+                // zero — nothing of this payload reached the device.
+                first_error = Some(HalError::Disconnected);
+                *guard = None;
+            }
+        }
         if let Some(stream) = guard.as_mut() {
             match tcp::write_chunks(stream, data, 0).await {
                 Ok(()) => return Ok(()),
@@ -112,7 +124,7 @@ impl TcpReceiptPrinter {
             Ok(stream) => stream,
             Err(retry_error) => return Err(report_cause(first_error, retry_error)),
         };
-        match tcp::write_chunks(&mut stream, data, resume_chunk(retry_from_chunk)).await {
+        match tcp::write_chunks(&mut stream, data, retry_from_chunk).await {
             Ok(()) => {
                 // Cache the healthy stream for future writes.
                 *guard = Some(stream);
@@ -122,6 +134,22 @@ impl TcpReceiptPrinter {
             Err((retry_error, _)) => Err(report_cause(first_error, retry_error)),
         }
     }
+}
+
+/// Whether the peer has already closed this stream (FIN or reset
+/// already arrived), without consuming anything or waiting: a zero
+/// timeout polls readiness once. Data waiting (an unsolicited status
+/// byte) or no data both mean the stream may still be alive; only
+/// EOF/reset prove it dead. A close still in flight cannot be seen
+/// here — that residual is inherent to TCP — but the common case, a
+/// printer that closed while idle between receipts, is caught before
+/// the payload is written into a dead socket and reported printed.
+async fn cached_stream_is_closed(stream: &TcpStream) -> bool {
+    let mut byte = [0u8; 1];
+    matches!(
+        tokio::time::timeout(Duration::ZERO, stream.peek(&mut byte)).await,
+        Ok(Ok(0)) | Ok(Err(_))
+    )
 }
 
 /// The chunk a retry must resume from, given the chunk the first attempt failed on.
