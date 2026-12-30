@@ -714,35 +714,20 @@ async fn stripe_distinct_paid_events_for_one_sale_enqueue_one_finalize() {
 
 // ── Subscription lifecycle → tenant plan (ADR sync-plan-gating) ──
 
-/// Send a signed Stripe subscription event through the router.
+/// Send a signed Stripe subscription event through the router, stamped
+/// with a monotonically increasing `created` (Stripe stamps every real
+/// event; the handler refuses undated subscription events). The counter
+/// keeps successive events in one test in creation order, so the
+/// watermark guard sees the sequence the test intends.
 async fn post_stripe_subscription(
     state: &CloudServerState,
     event_type: &str,
     object: serde_json::Value,
 ) -> (StatusCode, serde_json::Value) {
-    let app = webhooks_router(state.clone());
-    let secret = state.stripe_webhook_secret.clone().unwrap();
-    let payload = serde_json::json!({
-        "id": format!("evt_test_{}", uuid::Uuid::now_v7()),
-        "type": event_type,
-        "data": { "object": object },
-    });
-    let bytes = serde_json::to_vec(&payload).unwrap();
-    let signature = stripe_signature(&bytes, &secret);
-
-    let req = Request::builder()
-        .method("POST")
-        .uri("/api/webhooks/stripe")
-        .header("Content-Type", "application/json")
-        .header("Stripe-Signature", &signature)
-        .body(Body::from(bytes))
-        .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
-    let status = resp.status();
-    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    let json: serde_json::Value =
-        serde_json::from_slice(&body_bytes).unwrap_or_else(|_| serde_json::json!({}));
-    (status, json)
+    static NEXT_CREATED: std::sync::atomic::AtomicI64 =
+        std::sync::atomic::AtomicI64::new(1_700_000_000);
+    let created = NEXT_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    post_stripe_subscription_at(state, event_type, created, object).await
 }
 
 /// Send a signed Stripe subscription event with an explicit event
@@ -754,14 +739,28 @@ async fn post_stripe_subscription_at(
     created: i64,
     object: serde_json::Value,
 ) -> (StatusCode, serde_json::Value) {
+    post_stripe_subscription_maybe_at(state, event_type, Some(created), object).await
+}
+
+/// Like [`post_stripe_subscription_at`], but `created: None` omits the
+/// field from the payload entirely, as a malformed/synthetic delivery
+/// would.
+async fn post_stripe_subscription_maybe_at(
+    state: &CloudServerState,
+    event_type: &str,
+    created: Option<i64>,
+    object: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
     let app = webhooks_router(state.clone());
     let secret = state.stripe_webhook_secret.clone().unwrap();
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "id": format!("evt_test_{}", uuid::Uuid::now_v7()),
         "type": event_type,
-        "created": created,
         "data": { "object": object },
     });
+    if let Some(created) = created {
+        payload["created"] = serde_json::json!(created);
+    }
     let bytes = serde_json::to_vec(&payload).unwrap();
     let signature = stripe_signature(&bytes, &secret);
     let req = Request::builder()
@@ -872,6 +871,134 @@ async fn stale_subscription_events_never_move_the_plan_backwards() {
         tenant_plan(&state, "tenant-a"),
         Some(kasirmu_core::TenantPlan::Pro),
         "a stale cancellation must not downgrade a resubscribed tenant"
+    );
+}
+
+#[tokio::test]
+async fn subscription_event_without_created_must_not_bypass_the_watermark() {
+    // Stripe stamps every real event with `created`; it is the ordering
+    // key the watermark guard compares. A delivery without it has no
+    // provable position in the lifecycle order, so applying it would
+    // let an undated grant resurrect a cancelled tenant (and an undated
+    // cancellation downgrade a resubscribed one) past the guard. The
+    // Square twin refuses a missing `created_at` outright; refuse here
+    // too, before any plan or mapping write.
+    let state = test_state_with_stripe("whsec_sub_test");
+    {
+        let conn = state.db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        store
+            .set_tenant_plan("tenant-a", kasirmu_core::TenantPlan::Pro)
+            .unwrap();
+        store.set_stripe_customer("cus_123", "tenant-a").unwrap();
+    }
+    // Cancellation created at t=2000 lands first and sets the watermark.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.deleted",
+        2000,
+        serde_json::json!({ "id": "sub_abc", "customer": "cus_123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "free");
+
+    // An undated active grant must not resurrect Pro.
+    let (status, _) = post_stripe_subscription_maybe_at(
+        &state,
+        "customer.subscription.updated",
+        None,
+        serde_json::json!({
+            "id": "sub_abc",
+            "customer": "cus_123",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a subscription event without created must be refused"
+    );
+    assert_eq!(
+        tenant_plan(&state, "tenant-a"),
+        Some(kasirmu_core::TenantPlan::Free),
+        "an undated grant must not resurrect a cancelled tenant"
+    );
+}
+
+#[tokio::test]
+async fn extreme_created_must_not_poison_the_watermark() {
+    // A plan-changing event stamped in the far future would advance the
+    // watermark past every genuine event that follows, freezing the
+    // tenant's plan forever (later grants and cancellations all read as
+    // stale). A non-positive stamp is equally impossible from Stripe.
+    // Both must refuse without touching the plan or the watermark.
+    let state = test_state_with_stripe("whsec_sub_test");
+    for created in [0, i64::MIN] {
+        let (status, _) = post_stripe_subscription_at(
+            &state,
+            "customer.subscription.created",
+            created,
+            serde_json::json!({
+                "id": "sub_early",
+                "customer": "cus_early",
+                "status": "active",
+                "metadata": { "tenant_id": "tenant-early" },
+                "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "created={created} must be refused"
+        );
+        assert_eq!(tenant_plan(&state, "tenant-early"), None);
+    }
+
+    {
+        let conn = state.db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        store
+            .set_tenant_plan("tenant-a", kasirmu_core::TenantPlan::Pro)
+            .unwrap();
+        store.set_stripe_customer("cus_123", "tenant-a").unwrap();
+    }
+    let (status, _) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.deleted",
+        i64::MAX,
+        serde_json::json!({ "id": "sub_abc", "customer": "cus_123" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a far-future created must be refused"
+    );
+    assert_eq!(
+        tenant_plan(&state, "tenant-a"),
+        Some(kasirmu_core::TenantPlan::Pro),
+        "the refused event must not move the plan"
+    );
+
+    // The genuine cancellation still lands: the watermark was not
+    // poisoned to i64::MAX.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.deleted",
+        2000,
+        serde_json::json!({ "id": "sub_abc", "customer": "cus_123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "free");
+    assert_eq!(
+        tenant_plan(&state, "tenant-a"),
+        Some(kasirmu_core::TenantPlan::Free)
     );
 }
 
@@ -1583,7 +1710,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
     let event = StripeEvent {
         id: format!("evt_upgrade_{}", uuid::Uuid::now_v7()),
         r#type: "customer.subscription.created".into(),
-        created: None,
+        created: Some(1_700_000_000),
         data: StripeEventData {
             object: serde_json::json!({
                 "id": "sub_pg",
@@ -1919,7 +2046,7 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
     // ── Proof 4: subscription event — resolve tenant, update plan, and
     //    record the stripe_customers mapping (all writes as oz_app) ──
     let sub_payload = format!(
-        r#"{{"id":"evt_sub_{ns}","type":"customer.subscription.created","data":{{"object":{{"id":"sub_{ns}","customer":"{customer}","status":"active","metadata":{{"tenant_id":"{tenant}"}},"items":{{"data":[{{"price":{{"id":"price_pro_test"}}}}]}}}}}}}}"#
+        r#"{{"id":"evt_sub_{ns}","type":"customer.subscription.created","created":1700000000,"data":{{"object":{{"id":"sub_{ns}","customer":"{customer}","status":"active","metadata":{{"tenant_id":"{tenant}"}},"items":{{"data":[{{"price":{{"id":"price_pro_test"}}}}]}}}}}}}}"#
     );
     let signature = stripe_signature(sub_payload.as_bytes(), secret);
     let req = Request::builder()
@@ -3026,7 +3153,7 @@ async fn subscription_plan_update_failure_sqlite_is_500() {
     let event = StripeEvent {
         id: "evt_sqlite_plan_fail".into(),
         r#type: "customer.subscription.created".into(),
-        created: None,
+        created: Some(1_700_000_000),
         data: StripeEventData {
             object: serde_json::json!({
                 "id": "sub_sqlite_plan_fail",
@@ -3177,7 +3304,7 @@ async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
     let event = StripeEvent {
         id: format!("evt_pg_fail_plan_{}", uuid::Uuid::now_v7()),
         r#type: "customer.subscription.created".into(),
-        created: None,
+        created: Some(1_700_000_000),
         data: StripeEventData {
             object: serde_json::json!({
                 "id": "sub_pg_fail",

@@ -151,8 +151,12 @@ struct StripeEvent {
     /// Event creation time, epoch seconds. Stripe stamps every real
     /// event; it is the ordering key for subscription lifecycle state,
     /// because delivery order is not guaranteed and failed deliveries
-    /// are retried for days. Absent only in synthetic payloads, which
-    /// keep the pre-ordering behaviour (apply, record no watermark).
+    /// are retried for days. A subscription event without a plausible
+    /// stamp is refused (see `handle_subscription_event`): it has no
+    /// provable position in the lifecycle order, and applying it would
+    /// bypass the watermark guard entirely. Payment events do not use
+    /// the stamp (dedup, the refund gate and enqueue-once order them),
+    /// so it stays optional at parse time.
     #[serde(default)]
     created: Option<i64>,
     /// Event data payload.
@@ -544,6 +548,35 @@ async fn handle_subscription_event(
     state: &CloudServerState,
     event: &StripeEvent,
 ) -> Result<axum::Json<serde_json::Value>, (StatusCode, String)> {
+    // Ordering key first, before any side effect: `created` is what the
+    // watermark guard compares, so a missing stamp must not apply
+    // unchecked (an undated grant would resurrect a cancelled tenant,
+    // an undated cancellation downgrade a resubscribed one — the Square
+    // twin refuses a missing `created_at` the same way), a non-positive
+    // stamp is impossible from Stripe, and a far-future stamp would
+    // advance the watermark past every genuine event that follows,
+    // freezing the plan. The future bound mirrors the signature
+    // freshness window: a genuine event is created before its delivery
+    // is signed, and that signature already had to land within five
+    // minutes of this server's clock. Old stamps stay legitimate —
+    // failed deliveries are retried for days, and the stale check below
+    // orders them.
+    let Some(created) = event.created else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "missing event created timestamp".into(),
+        ));
+    };
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    if created <= 0 || created > now_unix + 300 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "invalid event created timestamp".into(),
+        ));
+    }
+
     let (tenant_id, pending_mapping) =
         resolve_subscription_tenant(state, &event.data.object).await?;
     let tenant_id = match tenant_id {
@@ -570,14 +603,13 @@ async fn handle_subscription_event(
     // downgrade's tie semantics), because they carry a side effect of
     // their own — the customer mapping — and a stale one must not
     // remap a reassigned customer back to its previous tenant.
-    if let Some(created) = event.created
-        && subscription_event_is_stale(
-            state,
-            &tenant_id,
-            created,
-            plan.unwrap_or(kasirmu_core::TenantPlan::Free),
-        )
-        .await?
+    if subscription_event_is_stale(
+        state,
+        &tenant_id,
+        created,
+        plan.unwrap_or(kasirmu_core::TenantPlan::Free),
+    )
+    .await?
     {
         tracing::warn!(
             event_type = %event.r#type,
@@ -637,9 +669,7 @@ async fn handle_subscription_event(
         // The conn guard drops at the end of this block, before the log line below.
     }
 
-    if let Some(created) = event.created {
-        record_subscription_watermark(state, &tenant_id, created, plan).await?;
-    }
+    record_subscription_watermark(state, &tenant_id, created, plan).await?;
     tracing::info!(tenant_id, plan = plan.as_db_str(), event_type = %event.r#type, "stripe subscription updated tenant plan");
     record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
 
