@@ -44,6 +44,22 @@
 //! remote-wins-ties included), and each item must resolve against
 //! itself to itself (idempotence) for every non-stock strategy.
 //!
+//! Strengthened further 2026-12-30 (later run): stock dispatch was
+//! compared to the direct merge on payload/retry/`v` only, so a
+//! dispatch path laundering tenant/priority/origin/status would have
+//! passed; dispatch must now equal the direct merge in every field
+//! (fresh id aside). The merged winner must also absorb each
+//! constituent exactly — re-merging winner with local or remote
+//! reproduces the reference envelope and the winner metadata
+//! (CRDT absorption, the converged-replica re-presentation shape).
+//! Wire seeds pin that case/whitespace
+//! variants of known actions (`Sale.completed`, ` stock.adjusted`,
+//! `payment.recorded `) stay unknown and never win, while bare
+//! family prefixes (`stock.`, `settings.`) are known and dispatch;
+//! table seeds pin empty/residual-only envelopes, a case-variant
+//! `merge_type` staying a leaf, huge-u64/nested `version` counting
+//! absent, and a whitespace-padded sale status ranking unknown.
+//!
 //! Input grammar (structure-aware, so mutations stay inside the
 //! payload JSON instead of dying on an outer envelope):
 //!
@@ -608,6 +624,53 @@ fn check_pair_directed(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
         current = next;
     }
 
+    // Absorption: the merged winner re-presented with either
+    // constituent (a converged replica that kept its original row)
+    // must reproduce exactly the reference envelope of winner +
+    // constituent and the winner's metadata — the constituent's
+    // deltas are already in the winner, so no fact may be lost, and
+    // the maxima/local fields the winner already carries must not
+    // drift. No leaf-count ceiling here: in the float-drift corner
+    // (stock-float-drift) the winner's leaf has drifted an ulp from
+    // the constituent's original, so the two no longer dedupe and
+    // the count legitimately grows by the drifted duplicate —
+    // inside a bare-number shape the applier refuses, as the
+    // self-merge comment above records. The exact reference
+    // payload is the pin; it dedupes exactly as production must.
+    for constituent in [local, remote] {
+        let absorbed = resolve_stock_crdt(&stock.winner, constituent);
+        assert_eq!(
+            absorbed.local.as_ref(),
+            Some(&stock.winner),
+            "stock absorption: local echo"
+        );
+        assert_eq!(
+            absorbed.remote.as_ref(),
+            Some(constituent),
+            "stock absorption: remote echo"
+        );
+        assert_eq!(
+            absorbed.winner.payload,
+            expected_stock_payload(&stock.winner, constituent),
+            "stock absorption must reproduce the reference envelope"
+        );
+        let mut absorbed_winner = absorbed.winner.clone();
+        absorbed_winner.id = stock.winner.id.clone();
+        absorbed_winner.payload = stock.winner.payload.clone();
+        assert_eq!(
+            absorbed_winner, stock.winner,
+            "stock absorption metadata must equal the winner (fresh id and payload aside)"
+        );
+        assert_ne!(
+            absorbed.winner.id, stock.winner.id,
+            "stock absorption: winner id must be fresh"
+        );
+        assert_ne!(
+            absorbed.winner.id, constituent.id,
+            "stock absorption: winner id must not reuse the constituent row id"
+        );
+    }
+
     // Dispatch, exactly: tenant mismatch, cross-entity pairs, and
     // unknown actions on either side quarantine to the local item;
     // otherwise the local action's family strategy decides.
@@ -633,15 +696,15 @@ fn check_pair_directed(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
             Some(remote),
             "dispatch: remote echo"
         );
+        // Every field, not payload/retry/`v` only: a dispatch path
+        // laundering tenant/priority/origin/status/sale_id would
+        // otherwise pass while the direct merge stayed correct.
+        let mut dispatched = resolved.winner.clone();
+        dispatched.id = stock.winner.id.clone();
         assert_eq!(
-            resolved.winner.payload, stock.winner.payload,
-            "stock dispatch must produce the stock merge"
+            dispatched, stock.winner,
+            "stock dispatch must produce exactly the direct merge (fresh id aside)"
         );
-        assert_eq!(
-            resolved.winner.retry_count, stock.winner.retry_count,
-            "stock dispatch retry_count"
-        );
-        assert_eq!(resolved.winner.v, stock.winner.v, "stock dispatch v");
         assert_ne!(
             resolved.winner.id, local.id,
             "stock dispatch: winner id must not reuse the local row id"
