@@ -148,7 +148,8 @@ journals, reversals, trial balance, account balances, statements incl.
 opening balances, account hierarchy, and income statement / balance sheet /
 cash flow queries in `kasirmu-core`) has landed, but
 automated posting from sales/refunds and any merchant-facing
-accounting UI have not.
+accounting UI have not; persisted ledger account mappings and an atomic
+mapped-finalize door have landed in core, unwired into checkout.
 
 ### Transparent gap disclosure (v0.0.44 in development; v0.0.43 latest published)
 
