@@ -20163,3 +20163,32 @@ tests rather than by reading.
 
 **Lesson carried forward**: when a fixture does not reach the arm it was written for, the arm's own
 guard order is the thing to read, not the fixture to tweak.
+
+## Round 434 — 2026-12-30 · the floor to 89.3, and what is actually left
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 11059 / 12108 | 91.336 | 87 | 1115 passed / 1 skipped |
+| B | 11058 / 12108 | 91.328 | 87 | 1115 passed / 1 skipped |
+
+Denominators identical; one file differs by one line (`setup_cloud.rs` 42 vs 41, the attestation coroutine
+again). **Ratchet**: `kasirmu-app` 89.2 → **89.3** (91.328 − 2.0 = 89.328, truncated).
+
+**The fresh dark ranking at this pair**, which is the useful half of the round:
+
+| dark | covered / total | file |
+|---|---|---|
+| 136 | 478 / 614 | `state.rs` — `AppState::new` and its literal |
+| 120 | 42 / 162 | `app_setup.rs` — `configure` |
+| 45 | 943 / 988 | `setup_lan.rs` — boot path, tracing continuations |
+| 42 | 299 / 341 | `setup_daemons.rs` — spawn scaffolding, continuations |
+| 28 | 0 / 28 | `app_builder.rs` — `build_app` / `run` |
+| 25 | 398 / 423 | `commands/reports.rs` — decorators |
+
+Everything above the command shims is the **concrete-`AppHandle<Wry>` wall**, and the shims below it are
+at 94-97 % with decorator lines as their remainder. That is the honest shape of this crate at 91.3 %:
+the reachable arms have been paid for, and the next real gain is a boot-order change (`seam 3`) that
+splits `AppState::new` / `app_setup::configure` / `app_builder::run` into value-taking stages.
+
+The floor is now within 2 points of a crate whose remaining dark is one architectural seam; a future
+round can either take that seam (with approval) or move the campaign to a crate with headroom.
