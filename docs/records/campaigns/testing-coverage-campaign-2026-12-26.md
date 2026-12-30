@@ -19230,3 +19230,45 @@ this paragraph: open one store through `StoreDatabaseManager::open_store`, then 
 `apply_uplink_message` with a `kds.order_placed` frame. 94 of the 94 dark lines inside
 `apply_uplink_message` (196 dark remain in the file) are behind exactly that path, so the next
 slice should start by settling the hang rather than writing more assertions.
+
+## Round 402 — 2026-12-30 · the "KDS hang" was a cargo lock, and the open-store arms are driven
+
+**Correction first.** Round 401 recorded an open finding: a probe that opened `store-pos` and then fed
+a `kds.order_placed` frame appeared to hang past 60 s at 0 % CPU, read as a second `rotate_identity_door`
+deadlock. It is not one. Re-run as a plain ignored test against the built binary, the same probe
+returns in **0.67 s**: `broadcasts=1 announces=0`. What sat idle was the **cargo build-directory
+lock** — the job's stderr was piped through `tail`, so "Blocking waiting for file lock on build
+directory" never reached the transcript and the test had not started. The rule for next time: at
+0 % CPU, check the cargo lock before suspecting a deadlock; run the binary directly when the
+question is about runtime behaviour rather than the build.
+
+**Landed** (`test(coverage): drive the open-store KDS and foreign-tenant CRDT arms`), two tests in
+`apps/desktop-tauri/src/setup_lan_db_tests.rs` (21 → 23), and the round-401 probe promoted from
+`#[ignore]` to a real case:
+
+- `a_kds_frame_with_an_open_store_rebuilds_the_snapshot_without_announcing` — with a store open the
+  KDS arm runs its per-store loop and the snapshot rebuild, and still announces nothing: the
+  desktop is the ticket origin, so a placed echo is a no-op here (the doc comment on
+  `apply_uplink_kds_event` says so, and now a test does).
+- `a_foreign_tenant_crdt_batch_is_neither_applied_nor_announced` — a store stamped
+  `license.tenant_id = tenant-local` skips a batch naming `tenant-elsewhere` (no
+  `sync:crdt-delta-received`), then applies and announces its own; and in the same case the lease
+  rules: an acquire lands and announces once, a poaching terminal is refused without touching the
+  broadcast list, a foreign release is refused, and the holder's release lands exactly once.
+
+**Measured** (same-filter probe `cargo llvm-cov -p kasirmu-app --lib -- 'setup_lan::'`):
+
+| | covered / total | % | dark in `apply_uplink_message` |
+|---|---|---|---|
+| round 401 | 784 / 965 | 81.2 | 94 |
+| round 402 | 845 / 964 | **87.7** | 40 |
+
+**Fixture traps** worth the next reader's time: `TableSyncEvent::LockAcquired` from the SAME terminal
+is a **renewal** and is announced again, so a "second acquire is refused" assertion must change the
+terminal id, not repeat the frame; `OfflineQueueItem` has thirteen fields and its tenant rides in
+`tenant_id` (blank means unstamped, which the gate deliberately allows); the store's tenant is
+`license.tenant_id` in the store database, read through `kasirmu_core::Settings`.
+
+**Still dark in the function (40)**: the CRDT `ApplyFailed` arm, the KDS per-store failure arms, and
+the whole `StatusChanged` arm — the last needs a real `tables` row in the store (creation travels
+with the discovery handshake, so an unknown table is a no-op by design).
