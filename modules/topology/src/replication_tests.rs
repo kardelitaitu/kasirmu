@@ -1554,3 +1554,86 @@ fn same_revision_mutated_unsigned_attribution_is_refused_not_skipped_as_duplicat
         RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
     );
 }
+
+// ── First-apply unsigned-field validation ──────────────────────────────
+//
+// The canonical payload signs tenant/org/branch/revision/base/diagram
+// only; `actor`, `published_by`, `change_note`, and the workspace
+// counts are persisted verbatim into the immutable history. On a
+// duplicate the stored row catches divergence, but on FIRST apply
+// there is nothing to compare against: a mutated transport copy
+// (signature still valid) could poison the row -- negative counts,
+// an over-limit note the local publish door would refuse, blank or
+// padded attribution -- and the later legitimate replay would then
+// refuse as divergent forever. First apply must therefore refuse
+// unsigned values the producer could never have minted, whole,
+// leaving the watermark unmoved so the legitimate revision applies.
+#[test]
+fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_applies() {
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    type Mutate = fn(&mut RemoteTopologyRevision);
+    let poisons: &[(&str, Mutate)] = &[
+        ("negative workspace_creations", |r| {
+            r.workspace_creations = -1;
+        }),
+        ("negative workspace_updates", |r| {
+            r.workspace_updates = -2;
+        }),
+        ("negative workspace_archives", |r| {
+            r.workspace_archives = -3;
+        }),
+        ("change_note over the publish-door limit", |r| {
+            r.change_note = "x".repeat(501);
+        }),
+        ("change_note padded past canonical form", |r| {
+            r.change_note = format!("  {}  ", r.change_note);
+        }),
+        ("blank actor", |r| {
+            r.actor = String::new();
+        }),
+        ("padded actor", |r| {
+            r.actor = format!(" {} ", r.actor);
+        }),
+        ("control character in actor", |r| {
+            r.actor = "admin\nactor".to_string();
+        }),
+        ("blank published_by", |r| {
+            r.published_by = String::new();
+        }),
+        ("control character in published_by", |r| {
+            r.published_by = "admin\u{7}actor".to_string();
+        }),
+    ];
+
+    for (label, mutate) in poisons {
+        let mut conn = fresh_conn();
+        let mut poisoned = legitimate.clone();
+        mutate(&mut poisoned);
+
+        let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+            .expect_err(&format!("{label}: poisoned first apply must refuse"));
+        assert!(
+            matches!(err, TopologyReplicationError::InvalidTopology { .. }),
+            "{label}: expected InvalidTopology refusal, got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "{label}: refusal must not advance the watermark"
+        );
+
+        let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+            .unwrap_or_else(|e| panic!("{label}: legitimate revision must still apply: {e:?}"));
+        assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    }
+}

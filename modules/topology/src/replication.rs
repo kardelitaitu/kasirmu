@@ -31,7 +31,8 @@ use crate::error::TopologyError;
 use crate::persistence::topology_setting_key;
 use crate::revisions::{
     TopologyRevisionContext, TopologyRevisionGraph, canonical_topology_revision_payload,
-    insert_topology_revision_scoped, verify_topology_revision_signature,
+    insert_topology_revision_scoped, normalize_topology_change_note,
+    verify_topology_revision_signature,
 };
 
 // ── Replication Error Taxonomy ─────────────────────────────────────────
@@ -399,12 +400,61 @@ fn check_revision_containment(
     Ok(())
 }
 
+/// Unsigned-but-persisted field validation (I3): the canonical
+/// payload signs tenant/org/branch/revision/base/diagram only, yet
+/// the apply door stores `actor`, `published_by`, `change_note`,
+/// and the workspace counts verbatim into the immutable history.
+/// A duplicate is protected by the stored-row divergence check,
+/// but first apply has nothing to compare against, so a mutated
+/// transport copy (signature still valid) could poison the row --
+/// negative counts, a change note over the publish door limit,
+/// blank or padded attribution -- and the legitimate replay would
+/// then refuse as divergent forever. Refuse whole any unsigned
+/// value the producer could never have minted: counts are `usize`
+/// at the producer, the change note is stored in the publish
+/// door canonical (trimmed, length-capped) form, and attribution
+/// identities are non-blank, unpadded, and control-free. Reasons
+/// name the field, never the attacker-controlled value.
+fn check_unsigned_attribution_fields(
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    let refuse = |field: &str| TopologyReplicationError::InvalidTopology {
+        revision: item.revision,
+        reason: format!("unsigned field `{field}` is not in producer-canonical form"),
+    };
+    if item.workspace_creations < 0 {
+        return Err(refuse("workspace_creations"));
+    }
+    if item.workspace_updates < 0 {
+        return Err(refuse("workspace_updates"));
+    }
+    if item.workspace_archives < 0 {
+        return Err(refuse("workspace_archives"));
+    }
+    match normalize_topology_change_note(Some(&item.change_note)) {
+        Ok(canonical) if canonical == item.change_note => {}
+        _ => return Err(refuse("change_note")),
+    }
+    for (field, value) in [("actor", &item.actor), ("published_by", &item.published_by)] {
+        if value.is_empty() || value.trim() != value.as_str() || value.chars().any(char::is_control)
+        {
+            return Err(refuse(field));
+        }
+    }
+    Ok(())
+}
+
 /// Verify cryptographic signature, tenant containment, and semantic graph invariants.
 pub fn verify_remote_topology_revision<'a>(
     item: &'a RemoteTopologyRevision,
     config: &TopologyReplicationConfig,
 ) -> Result<(&'a str, Vec<Value>, Vec<Value>), TopologyReplicationError> {
     check_revision_containment(item, config)?;
+
+    // 3b. Unsigned-but-persisted fields must be producer-canonical
+    // before anything is stored (see the helper): first apply has
+    // no stored row for the divergence check to compare against.
+    check_unsigned_attribution_fields(item)?;
 
     // 4. Diagram presence (deflated revisions cannot be applied)
     let diagram = item
