@@ -70,17 +70,28 @@ pub(crate) async fn daemon_interval(
 /// One session-cleanup sweep over the in-memory session store.
 ///
 /// Drops every session whose TTL has passed and reports how many it pruned.
-/// A poisoned store lock is logged and treated as a skipped cycle (0 pruned),
-/// never a panic: the daemon must outlive one bad holder. Extracted from the
-/// daemon loop so the sweep is drivable without a Tauri app.
+/// A poisoned store lock is recovered, not skipped: pruning is a removal
+/// path, and removal recovers from poison (see
+/// `AppState::session_store_write_for_removal`) because skipping every
+/// cycle would leave expired sessions in the map for the life of the
+/// process -- nothing ever clears the poison. Recovery only drops expired
+/// entries, so it cannot grant access, and the poison is deliberately not
+/// cleared: `resolve_session` keeps failing closed on the same store.
+/// Extracted from the daemon loop so the sweep is drivable without a
+/// Tauri app.
 pub(crate) fn sweep_expired_sessions(
     session_store: &std::sync::RwLock<
         std::collections::HashMap<String, kasirmu_core::session::SessionContext>,
     >,
 ) -> usize {
-    let Ok(mut store) = session_store.write() else {
-        tracing::warn!("session store lock poisoned — skipping cleanup cycle");
-        return 0;
+    let mut store = match session_store.write() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            tracing::warn!(
+                "session store lock poisoned; recovering guard to prune expired sessions"
+            );
+            poisoned.into_inner()
+        }
     };
     let before = store.len();
     store.retain(|token, ctx| {

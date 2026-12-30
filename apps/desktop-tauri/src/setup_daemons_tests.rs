@@ -257,15 +257,22 @@ fn sweep_expired_sessions_prunes_only_the_expired_ones() {
 }
 
 #[test]
-fn sweep_expired_sessions_treats_a_poisoned_store_as_a_skipped_cycle() {
-    // The daemon outlives one bad holder: a panicking writer leaves the
-    // lock poisoned, and the next cycle must log and skip rather than
-    // panic the task (or unwrap the guard and take the shell's cleanup
-    // out for the life of the process).
+fn sweep_expired_sessions_recovers_a_poisoned_store_to_prune() {
+    // Pruning is a removal path, and removal recovers from poison
+    // (state.rs session_store_write_for_removal): skipping every cycle
+    // left expired sessions in the map for the life of the process
+    // after one panicking writer, because nothing ever clears the
+    // poison. Recovery cannot grant access -- it only drops expired
+    // entries -- and the poison itself must NOT be cleared, so
+    // resolve_session keeps failing closed on the same store.
     use std::sync::{Arc, RwLock};
+    let now = chrono::Utc::now().timestamp();
     let store: Arc<
         RwLock<std::collections::HashMap<String, kasirmu_core::session::SessionContext>>,
-    > = Arc::new(RwLock::new(std::collections::HashMap::new()));
+    > = Arc::new(RwLock::new(std::collections::HashMap::from([
+        ("expired".to_string(), session(Some(now - 5), now - 60)),
+        ("live".to_string(), session(Some(now + 60), now - 60)),
+    ])));
     let writer = store.clone();
     let handle = std::thread::spawn(move || {
         let _guard = writer.write().expect("a fresh lock is unpoisoned");
@@ -280,7 +287,25 @@ fn sweep_expired_sessions_treats_a_poisoned_store_as_a_skipped_cycle() {
         "a panic under the write guard must poison the lock"
     );
 
-    assert_eq!(sweep_expired_sessions(&store), 0);
+    assert_eq!(
+        sweep_expired_sessions(&store),
+        1,
+        "a poisoned store must still prune its expired sessions"
+    );
+    assert_eq!(
+        sweep_expired_sessions(&store),
+        0,
+        "the live session must survive the recovered sweep"
+    );
+    assert!(
+        store.read().is_err(),
+        "recovery must not clear the poison: resolution stays closed"
+    );
+    let guard = store
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(guard.len(), 1);
+    assert!(guard.contains_key("live"));
 }
 
 #[test]
