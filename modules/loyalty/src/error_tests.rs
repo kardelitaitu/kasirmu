@@ -59,3 +59,26 @@ fn loyalty_error_from_namespace_keeps_its_variant() {
         "Db variant must keep its own prefix, got: {err}"
     );
 }
+
+#[test]
+fn loyalty_error_validation_preserves_the_named_field() {
+    // Mutation pin: hardcoding the field to "card_number" in
+    // `LoyaltyError::validation` survived the whole suite, because the
+    // only existing caller in tests named that one field. The field is
+    // how a caller tells which input was refused, so a validation error
+    // for any other field must keep its own name and message.
+    for (field, message) in [
+        ("points", "must not be negative"),
+        ("customer_id", "must not be blank"),
+    ] {
+        let err = LoyaltyError::validation(field, message);
+        assert!(
+            matches!(
+                &err,
+                LoyaltyError::Validation { field: got_field, message: got_message }
+                    if *got_field == field && got_message == message
+            ),
+            "validation error must preserve field {field:?} and its message, got: {err:?}"
+        );
+    }
+}
