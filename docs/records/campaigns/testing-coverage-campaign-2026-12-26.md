@@ -20604,3 +20604,36 @@ attributed it to. `autostart_local_api_surfaces` calls
 persisted in settings is irrelevant to the boot and occupying it makes nothing
 fail at that step. The `is_enabled` read is the way to the `299-304` block:
 drop the settings table.
+
+## Round 444 — a revocation that outlives its audit row (2026-12-31)
+
+### What was paid
+
+- `a_revoke_survives_an_audit_write_that_cannot_land`
+  (apps/desktop-tauri/src/commands/local_api_command_tests.rs): mint a key,
+  then put a `BEFORE INSERT ON audit_log` abort trigger on the bound API
+  store. Revocation is the documented asymmetry — a compromised key must die
+  even when its audit trail cannot be written — so the door still answers
+  `true`, the failure is logged (`tracing::error!`), and the key reads back
+  `revoked_at: Some(_)`.
+
+### Evidence
+
+The before/after pair was ABORTED on request, so there is no percentage pair
+for this round. What was measured instead is line-level, from one filtered
+probe over `local_api::tests` (`/Volumes/External/kasirmu-tmp/la185c.json`):
+
+| line | before (round-181 sweep) | after |
+|---|---|---|
+| `commands/local_api.rs:804` | dark | count 6 |
+| `commands/local_api.rs:805` | dark | count 1 |
+| `commands/local_api.rs:800` | dark | **still dark — dead arm** |
+
+`local_api.rs` reads 579 / 592 under that filter.
+
+### Dead arm recorded
+
+`audit_key_best_effort`'s `(None, None) => Ok(())` at `:800` is unreachable
+from both call sites: `revoke_key_door` passes `(Some(&key), None)` and
+`revoke_all_keys_door` passes `(None, Some(count))`. It is a shape guard for a
+caller that does not exist; it should not be counted as headroom.

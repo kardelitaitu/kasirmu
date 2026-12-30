@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 20606,
+   "lines": 20639,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16874,9 +16874,10 @@
     "Round 446 — 2026-12-30 · a pair at 91.32-91.43, and the floor holds again",
     "Round 441 — the bind-failure arm and the tick log (2026-12-30)",
     "Round 442 — a rotation that cannot put its certificate back (2026-12-30)",
-    "Round 443 — two boot skips that must be loud and harmless (2026-12-31)"
+    "Round 443 — two boot skips that must be loud and harmless (2026-12-31)",
+    "Round 444 — a revocation that outlives its audit row (2026-12-31)"
    ],
-   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
+   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
