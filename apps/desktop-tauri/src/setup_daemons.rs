@@ -12,10 +12,9 @@ use crate::state::AppState;
 use kasirmu_security::mask::mask_token;
 use tauri::Manager;
 
-/// Decide whether the image-push scheduler may start, and with which
-/// cache directory. `None` means do not start it: the scheduler reads
-/// `<cache_dir>/images/<hash>.webp`, so a relative fallback would read
-/// from whatever directory the process was launched in.
+/// Decide whether image push may start, and with which cache dir.
+/// `None` means do not start: it reads `<cache_dir>/images/<hash>.webp`,
+/// so a relative fallback would read from the launch directory.
 fn resolve_image_push_cache_dir<E: std::fmt::Display>(
     resolved: Result<std::path::PathBuf, E>,
 ) -> Option<std::path::PathBuf> {
@@ -29,6 +28,19 @@ fn resolve_image_push_cache_dir<E: std::fmt::Display>(
             tracing::warn!(error = %e, "image push: no app cache dir; scheduler disabled");
             None
         }
+    }
+}
+
+/// Register image push only when it will run; a disable is not a death.
+fn start_image_push<E: std::fmt::Display>(
+    db: std::sync::Arc<tokio::sync::Mutex<rusqlite::Connection>>,
+    resolved: Result<std::path::PathBuf, E>,
+) {
+    if let Some(dir) = resolve_image_push_cache_dir(resolved) {
+        let scheduler = crate::image_push::ImagePushScheduler::new(db, dir);
+        platform_startup::spawn_daemon("image push", async move {
+            scheduler.run().await;
+        });
     }
 }
 
@@ -280,23 +292,11 @@ pub(crate) fn configure<R: tauri::Runtime>(
     });
 
     // ── Background image push daemon (spec 0046b §3.6) ───────
-    // Drains the local `image_push_queue` to the cloud batch
-    // endpoint on a jittered cadence (60–300 s). No-ops until sync
-    // is configured (SyncConfig::from_settings returns None) and
-    // while the queue is empty.
-    {
-        let push_db = app.state::<AppState>().db.clone();
-        let push_app_handle = app.handle().clone();
-        platform_startup::spawn_daemon("image push", async move {
-            if let Some(cache_dir) =
-                resolve_image_push_cache_dir(push_app_handle.path().app_cache_dir())
-            {
-                crate::image_push::ImagePushScheduler::new(push_db, cache_dir)
-                    .run()
-                    .await;
-            }
-        });
-    }
+    // Jittered 60-300 s drain; no-ops until sync configured/queue empty.
+    start_image_push(
+        app.state::<AppState>().db.clone(),
+        app.handle().path().app_cache_dir(),
+    );
 
     // ── Background email report scheduler ──────────────────
     let email_db = app.state::<AppState>().db.clone();
