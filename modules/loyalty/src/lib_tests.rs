@@ -42,6 +42,20 @@ fn loyalty_module_id() {
 }
 
 #[test]
+fn loyalty_module_default_matches_new() {
+    // Mutation pin: Default is a second construction path (kernel and
+    // startup code may use either); a Default that diverged from new()
+    // passed every test because nothing constructed through it.
+    let module = LoyaltyModule::default();
+    assert_eq!(module.id(), LoyaltyModule::new().id());
+    assert_eq!(module.dependencies(), LoyaltyModule::new().dependencies());
+    assert_eq!(
+        module.namespace_grants(),
+        LoyaltyModule::new().namespace_grants()
+    );
+}
+
+#[test]
 fn loyalty_module_declares_its_dependencies() {
     assert_eq!(LoyaltyModule::new().dependencies(), &["crm", "giftcards"]);
 }
@@ -57,6 +71,52 @@ fn loyalty_module_manifest_matches_declaration() {
         .map(|v| v.as_str().expect("dependency must be a string"))
         .collect();
     assert_eq!(declared, LoyaltyModule::new().dependencies().to_vec());
+
+    // The manifest id must name this module: governance and grant
+    // derivation key off it, so a drifted id orphans the declaration.
+    assert_eq!(
+        parsed["id"].as_str().expect("id must be a string"),
+        LoyaltyModule::new().id()
+    );
+
+    // Capabilities are the repository's runtime grant source
+    // (Grants::from_manifest_json): exactly own read/write plus one
+    // read per declared dependency, nothing wider. An extra
+    // read:<module> would let the loyalty store reach a foreign
+    // namespace the kernel declaration never granted.
+    let capabilities: Vec<&str> = parsed["capabilities"]
+        .as_array()
+        .expect("capabilities must be an array")
+        .iter()
+        .map(|v| v.as_str().expect("capability must be a string"))
+        .collect();
+    assert_eq!(
+        capabilities,
+        [
+            "read:crm",
+            "read:giftcards",
+            "read:loyalty",
+            "write:loyalty"
+        ]
+    );
+
+    // Permissions are the declared auth surface for earn/redeem: a
+    // silently dropped entry changes who may move points.
+    let permissions: Vec<&str> = parsed["permissions"]
+        .as_array()
+        .expect("permissions must be an array")
+        .iter()
+        .map(|v| v.as_str().expect("permission must be a string"))
+        .collect();
+    assert_eq!(
+        permissions,
+        [
+            "loyalty:view",
+            "loyalty:earn",
+            "loyalty:redeem",
+            "loyalty:manage"
+        ]
+    );
 }
 
 #[test]
