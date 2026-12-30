@@ -615,3 +615,40 @@ fn get_product_reads_a_padded_barcode_as_its_trimmed_identity() {
         Some("1234567890128")
     );
 }
+
+/// Twin of the DTO money-sign refusal: `products.cost_minor` has
+/// no CHECK and every write door refuses a negative cost
+/// (COST-SIGN-01), so a stored negative is corrupt data (pre-fix,
+/// restored, or imported row). This mapper already refuses corrupt
+/// currency/SKU/boolean spellings by field name; forwarding a
+/// negative cost would hand callers a product whose margin reads
+/// as inflated profit. Zero cost (unknown cost) stays legitimate.
+#[test]
+fn get_product_refuses_a_negative_stored_cost() {
+    let conn = fresh();
+    seed_product(&conn, "p-neg-cost", "NEG-COST-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET cost_minor = -500 WHERE id = 'p-neg-cost'",
+        [],
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+    let err = repo
+        .get_product("p-neg-cost")
+        .expect_err("a negative stored cost must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "cost_minor"),
+        "the refusal must be a typed Validation naming cost_minor, got: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE products SET cost_minor = 0 WHERE id = 'p-neg-cost'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-neg-cost")
+        .unwrap()
+        .expect("zero cost must still read back");
+    assert_eq!(p.cost_minor, 0);
+}
