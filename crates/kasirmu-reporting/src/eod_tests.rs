@@ -800,3 +800,75 @@ fn eod_exact_discount_receivable_hourly_and_mixed_figures() {
     );
     assert!(report.mixed_currency);
 }
+
+/// Mutation pin: equal tender totals order by method name ascending,
+/// so the sheet order is a function of the data alone (the fold
+/// comes out of a BTreeMap keyed by method, then sorts by total).
+#[test]
+fn eod_fold_orders_equal_tender_totals_by_method_name() {
+    let rows = fold_method_rows(
+        vec![
+            PaymentBreakdown {
+                method: "cash".into(),
+                count: 1,
+                total: 5_000,
+            },
+            PaymentBreakdown {
+                method: "card".into(),
+                count: 2,
+                total: 5_000,
+            },
+            PaymentBreakdown {
+                method: "qris".into(),
+                count: 1,
+                total: 9_000,
+            },
+        ],
+        "other",
+    )
+    .unwrap();
+    let order: Vec<(&str, i64, i64)> = rows
+        .iter()
+        .map(|r| (r.method.as_str(), r.count, r.total))
+        .collect();
+    assert_eq!(
+        order,
+        vec![("qris", 1, 9_000), ("card", 2, 5_000), ("cash", 1, 5_000)],
+        "largest total first, method name breaks the tie"
+    );
+}
+
+/// A zero-total completed sale (fully discounted / free items)
+/// carries no money, like a void-only slice: it must not headline
+/// over another currency's piutang collection and filter that
+/// collection off the sheet. A negative-total sale does carry
+/// money and keeps the headline.
+#[test]
+fn eod_zero_total_sale_does_not_headline_over_collections() {
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "free-1", "USD", 0, "completed", "cash", 100);
+    seed_collection(&conn, "coll-1", "IDR", 60_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(
+        report.currency, "IDR",
+        "the collection carries the day's money"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    assert_eq!(report.receivable_collections_total, 60_000);
+    assert!(report.mixed_currency);
+    let usd = report
+        .totals_by_currency
+        .iter()
+        .find(|t| t.currency == "USD")
+        .expect("the zero-total sale slice stays on the sheet");
+    assert_eq!((usd.sale_count, usd.total_minor), (1, 0));
+
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "neg-1", "USD", -5_000, "completed", "cash", 0);
+    seed_collection(&conn, "coll-2", "IDR", 60_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD", "a negative total is still money");
+    assert_eq!(report.total_revenue, -5_000);
+    assert_eq!(report.receivable_collections_total, 0);
+    assert!(report.mixed_currency);
+}

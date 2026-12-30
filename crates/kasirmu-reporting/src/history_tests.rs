@@ -245,6 +245,10 @@ fn make_sale() -> kasirmu_core::Sale {
     sale.tendered_minor = Some(12000);
     sale.user_id = Some("u-map".into());
     sale.created_at = "2026-12-28T00:00:00.000Z".into();
+    // Distinct subtotal/tax so a swapped mapping cannot hide behind
+    // total == subtotal and tax == 0.
+    sale.subtotal = price(9_259);
+    sale.tax_total = price(741);
     sale.discount_percent = 10;
     sale.discount_label = Some("Senior 10%".into());
     sale.tip_minor = 250;
@@ -284,9 +288,20 @@ fn map_sale_to_detail_carries_every_detail_field() {
     );
     assert_eq!(detail.id, "sale-map");
     assert_eq!(detail.total.minor_units, 10000);
+    assert_eq!(
+        detail.subtotal.minor_units, 9_259,
+        "subtotal is not the tax"
+    );
+    assert_eq!(detail.tax_total.minor_units, 741, "tax is not the subtotal");
+    assert_eq!(detail.line_count, 1);
     assert_eq!(detail.status, "Completed");
+    assert_eq!(detail.payment_method.as_deref(), Some("cash"));
+    assert_eq!(detail.user_id.as_deref(), Some("u-map"));
+    assert_eq!(detail.created_at, "2026-12-28T00:00:00.000Z");
     assert_eq!(detail.tendered_minor, Some(12000));
     assert_eq!(detail.lines.len(), 1);
+    assert_eq!(detail.lines[0].sku, "SKU-A");
+    assert_eq!(detail.lines[0].qty, 2);
     assert_eq!(detail.tax_estimate_note.as_deref(), Some("estimate-note"));
     assert_eq!(
         detail.display_code.as_deref(),

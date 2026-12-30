@@ -228,9 +228,12 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
             }
         })
         .map(|(currency, _)| currency);
+    // A zero-total sale slice (fully discounted / free items) carries
+    // no money either, so it does not headline over collections; a
+    // negative total does carry money and keeps the headline.
     let headline = slices
         .iter()
-        .find(|s| s.sale_count > 0)
+        .find(|s| s.sale_count > 0 && s.total_minor != 0)
         .cloned()
         .or_else(|| match &collection_currency {
             Some(currency) => slices.iter().find(|s| &s.currency == currency).cloned(),
