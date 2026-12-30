@@ -20103,3 +20103,34 @@ So `Ok(false)` is not what a same-status replay produces, and a failing write do
 transition the fixture has not found yet. **The tests were reverted unshipped** rather than committed
 asserting behaviour the code does not have, and the two measured results are recorded here so the next
 attempt starts from them instead of repeating them.
+
+## Round 432 — 2026-12-30 · the KDS refusal arm, found where the state machine puts it
+
+Round 431 ended with two measurements that contradicted my assumptions:
+a bump to the current status came back `Applied` (not a stale replay) and a trigger-blocked write came
+back `NotApplied` (not a failure). This round read `try_apply_remote_kds_line_bump` instead of guessing
+at it:
+
+```
+match self.update_kds_line_item_status(item_id, to_status) {
+    Ok(_) => Ok(true),
+    Err(CoreError::Validation { field: "item_status", .. }) => Ok(false),   // illegal TRANSITION
+    Err(other) => Err(other),
+}
+```
+
+So `Ok(false)` is exactly one thing: a **transition the state machine refuses**, surfacing as a
+`Validation` error on `item_status`. A same-status bump is not refused (it resolves `Ok`), which is why
+round 431 measured `Applied`.
+
+**One test** (`setup_lan_db_tests.rs`, 114 → 115 under the `setup_lan::` filter): a line seeded at
+`served` takes a bump to `preparing` — an illegal move — and the door answers `NotApplied`; the same
+line receives a bump **scoped to another ticket**, refused before any write; and the row is read back
+at `served` afterwards, so both refusals are proven to have changed nothing.
+
+**Measured with the witnessed pair**: 114 tests / 939 of 988 → **115 tests / 940 of 988**. One line —
+and it is the arm that four fixture attempts had failed to reach by guessing.
+
+**What this round is really about.** The line count moved by one; the understanding moved more. A
+fixture written from the code's actual contract beats three written from an intuition about what a
+"stale replay" must look like.
