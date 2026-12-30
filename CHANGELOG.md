@@ -52,6 +52,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Desktop restore follows a symlinked candidate to its `-wal` sidecar**: the unpinned-wal refusal now canonicalizes the candidate first, so an uncheckpointed wal beside the real database refuses the restore instead of hiding behind the link name while the main-file hash pin passes; checkpoint the candidate and re-prepare.
 - **Table move, merge and seating refuse an unreadable tab record**: a stored tab that cannot be parsed now refuses before any write (originals untouched) instead of holding an empty tab at the stored total and deleting the original lines.
 - **QRIS builder preserves the primary merchant slot tag** through a `from_payload` round-trip (51 aggregator / 26–45 acquirer) instead of renumbering it to 26; extra merchant accounts take a unique tag in 26–51 distinct from the primary.
 - **Locked Linux Secret Service items refuse as unavailable**, never absent: get/set/delete refuse `KeyUnavailable` until the keyring is unlocked, mutating nothing, so a locked install key is never re-minted over.
