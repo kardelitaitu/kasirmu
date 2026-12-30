@@ -24,7 +24,11 @@ use kasirmu_core::{KdsLineItem, KdsOrder, Table};
 /// The uplink frame for one committed KDS status transition, serialised
 /// ready for `send_lan_uplink`, or `None` when the resulting status
 /// publishes nothing. `terminal_id` is the bumping terminal (ready frames
-/// only; recalled frames carry no bumper on the wire) and `occurred_at`
+/// only; recalled frames carry no bumper on the wire), normalised like
+/// every cached terminal identity: the cache can hold a legacy
+/// provisioning row verbatim, and peers bind the claimed bumper
+/// exactly, so a padded spelling names no bound terminal while a
+/// blank/garbled one is absent (desktop parity). `occurred_at` is
 /// the transition instant, both supplied by the caller so the frame is
 /// deterministic under test.
 pub(crate) fn kds_status_uplink(
@@ -39,7 +43,7 @@ pub(crate) fn kds_status_uplink(
             stations: vec![],
             display_number: order.display_number,
             ready_at: order.ready_at.clone(),
-            bumped_by: terminal_id,
+            bumped_by: foundation::identity::trimmed_identity_strict_control(terminal_id),
             occurred_at,
         }),
         "preparing" | "pending" => {
@@ -65,7 +69,8 @@ pub(crate) fn kds_status_uplink(
 /// failed, and a blank value is the same unattributable bump (core
 /// refuses blank sale ids at ticket creation); a padded value is
 /// normalised through `foundation::identity`, as every other shell
-/// identity is. Either way nothing
+/// identity is; the bumper gets the same cached-terminal-identity
+/// normalisation as the ready frame. Either way nothing
 /// publishes — peers must never receive a bump they cannot attribute,
 /// which is the desktop producer's rule; this shell used to emit the
 /// frame with an empty `sale_id` instead. Stations stay empty
@@ -83,7 +88,7 @@ pub(crate) fn kds_line_bumped_uplink(
         line_item_id: item.id.clone(),
         stations: vec![],
         to_status: item.item_status.clone(),
-        bumped_by: terminal_id,
+        bumped_by: foundation::identity::trimmed_identity_strict_control(terminal_id),
         occurred_at,
     });
     serde_json::to_string(&event).ok()

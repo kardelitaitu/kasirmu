@@ -319,3 +319,51 @@ fn line_bump_without_terminal_publishes_null_bumper() {
     assert_eq!(v["bumped_by"], serde_json::Value::Null);
     assert_eq!(v["sale_id"], "sale-1");
 }
+
+/// The bumper is the cached terminal identity, which can hold a
+/// legacy provisioning row verbatim (padded, blank, or garbled):
+/// peers bind the claimed bumper exactly, so a padded spelling must
+/// travel trimmed and a blank/garbled one as absent — the same
+/// normalisation the desktop producer and the table-lease doors
+/// apply — while the ready frame itself still publishes.
+#[test]
+fn ready_bumper_is_normalised_terminal_identity() {
+    for (cached, expected) in [
+        ("  tablet-7  ", serde_json::json!("tablet-7")),
+        ("", serde_json::Value::Null),
+        ("   ", serde_json::Value::Null),
+        ("tablet-7\u{7}", serde_json::Value::Null),
+    ] {
+        let json = kds_status_uplink(
+            &order("ready"),
+            Some(cached.to_string()),
+            "2026-12-30T05:05:01Z".into(),
+        )
+        .expect("ready publishes regardless of bumper spelling");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["bumped_by"], expected, "cached {cached:?}");
+    }
+}
+
+/// Same cached-identity rule on the line-bump frame: padded bumper
+/// trimmed, blank/garbled absent, bump still publishes (the bumper
+/// is audit attribution, never a gate on the bump).
+#[test]
+fn line_bump_bumper_is_normalised_terminal_identity() {
+    for (cached, expected) in [
+        ("  tablet-7  ", serde_json::json!("tablet-7")),
+        ("", serde_json::Value::Null),
+        ("   ", serde_json::Value::Null),
+        ("tablet-7\u{7}", serde_json::Value::Null),
+    ] {
+        let json = kds_line_bumped_uplink(
+            &line_item(),
+            Some("sale-1".to_string()),
+            Some(cached.to_string()),
+            "2026-12-30T05:05:01Z".into(),
+        )
+        .expect("attributable line bump publishes regardless of bumper spelling");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["bumped_by"], expected, "cached {cached:?}");
+    }
+}
