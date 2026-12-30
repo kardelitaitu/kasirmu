@@ -143,6 +143,15 @@ fn journal_amount_totals_reject_integer_overflow() {
     .validate()
     .unwrap_err();
     assert_eq!(error, LedgerError::AmountOverflow { index: 1 });
+
+    let error = journal(vec![
+        line("cash", EntryDirection::Debit, i64::MAX),
+        line("sales", EntryDirection::Credit, i64::MAX),
+        line("tax", EntryDirection::Credit, 1),
+    ])
+    .validate()
+    .unwrap_err();
+    assert_eq!(error, LedgerError::AmountOverflow { index: 2 });
 }
 
 #[test]
