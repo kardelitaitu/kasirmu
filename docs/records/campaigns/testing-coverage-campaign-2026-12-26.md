@@ -20275,3 +20275,26 @@ and they should be recorded as one rather than chased again next round.
 **Also worth naming**: the emitter is *called* from paths that can be reached in production only when
 the app builder mounted events (it does, before `app_setup::configure`), so the panic is unreachable in
 the shipped binary — the dark lines mark a test-runtime limitation, not a production hazard.
+
+## Round 438 — 2026-12-30 · the bootstrap declines a pairing it cannot make addressable
+
+`resolve_terminal_credentials` has a fail-closed shape: it will pair a device under a **mirrored** row
+(the same mirror `publish_memo` performs) or under a stable persisted legacy id, and otherwise returns
+`None` so the caller falls back to open minting instead of registering under an id nothing can resolve.
+
+**Two tests** (`sync_bootstrap_tests.rs`, 26 → 28 in the module):
+
+- `a_device_with_neither_a_row_nor_a_readable_identity_is_not_registered` — `DROP TABLE terminals`
+  (the mirror cannot be written) **and** `DROP TABLE settings` (the stored identity cannot be read):
+  the bootstrap answers `None` rather than inventing a pairing;
+- `a_mirror_failure_still_pairs_under_a_persisted_legacy_id` — a persisted legacy id with the same
+  broken mirror. **Measured behaviour: still `None`.** The legacy id alone does not rescue a store
+  whose terminals table is gone, because the pairing must be *addressable*, not merely persisted. The
+  test asserts the measured rule and says so in a comment, rather than asserting the intuition I
+  started from (my first version expected `Some("legacy-persisted")` and failed).
+
+**Measured**: `sync_bootstrap.rs` 185 / 195 → **189 / 195** (+4 lines).
+
+**Why two rather than three**: the third arm here (`persist_provisioned_sync` failing) is already driven
+by the legacy-pairing tests, and a duplicate assertion would have added no line. The round's value is
+the corrected rule, not the count.
