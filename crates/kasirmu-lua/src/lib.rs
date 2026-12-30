@@ -54,8 +54,13 @@ next: none — crate stable | perf: N/A
 //!   around 40), freezing checkout despite the budgets above. The
 //!   guard also checks the invocation deadline before delegating,
 //!   so repeated admitted calls cannot outrun it between
-//!   counting-hook firings. Ordinary patterns (anchored prefixes,
-//!   captures, plain find) are unaffected.
+//!   counting-hook firings, and a non-Lua `gsub` replacement
+//!   function is wrapped with the same check per match (it runs
+//!   once per match inside the one C call, executing no Lua
+//!   instructions, so a host binding fed by captures would
+//!   otherwise fire unbounded by either budget). Ordinary
+//!   patterns (anchored prefixes, captures, plain find) are
+//!   unaffected.
 //! - **Sort work budget**: `table.sort` is likewise one C call
 //!   executing no Lua instructions, and its cost is comparisons
 //!   times a memcmp of the compared strings' common prefix — a
@@ -461,6 +466,7 @@ fn install_pattern_guards(
             .create_function(
                 move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
                     check_invocation_deadline(&state)?;
+                    let mut args: Vec<mlua::Value> = args.into_iter().collect();
                     // A metatable replacement table is looked up
                     // once per match in C: a deep `__index` table
                     // chain multiplies that lookup by the chain
@@ -479,6 +485,34 @@ fn install_pattern_guards(
                                 .to_string(),
                         ));
                     }
+                    // A non-Lua replacement function is called once
+                    // per match inside the one C call, executing no
+                    // Lua instructions: the entry deadline check
+                    // cannot interrupt it, and a host binding fed
+                    // by captures (a two-capture pattern into
+                    // `oz.log(level, message)`) would fire once per
+                    // match, far past the instruction budget that
+                    // caps a Lua loop calling the same binding and
+                    // far past the deadline. Wrap it with the
+                    // per-call deadline check the `gmatch` iterator
+                    // already gets; a Lua replacement is
+                    // instruction-counted and needs no wrap. This
+                    // is the `table.sort` comparator rule applied
+                    // by wrapping instead of refusing, so host
+                    // replacements inside budget keep working.
+                    if is_gsub
+                        && let Some(mlua::Value::Function(replacement)) = args.get(2).cloned()
+                        && replacement.info().what != "Lua"
+                    {
+                        let state = Arc::clone(&state);
+                        let guarded = lua.create_function(
+                            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                                check_invocation_deadline(&state)?;
+                                replacement.call(args)
+                            },
+                        )?;
+                        args[2] = mlua::Value::Function(guarded);
+                    }
                     if let (Some(subject_len), Some(pattern)) = (
                         args.first().and_then(|v| coercible_string_len(lua, v)),
                         args.get(1).and_then(|v| coercible_string_bytes(lua, v)),
@@ -491,8 +525,10 @@ fn install_pattern_guards(
                             });
                         check_pattern_budget(subject_len, &pattern, plain)?;
                     }
-                    let mut results: Vec<mlua::Value> =
-                        original.call::<mlua::Variadic<mlua::Value>>(args)?.into_iter().collect();
+                    let mut results: Vec<mlua::Value> = original
+                        .call::<mlua::Variadic<mlua::Value>>(mlua::Variadic::from(args))?
+                        .into_iter()
+                        .collect();
                     if is_gmatch
                         && let Some(mlua::Value::Function(iterator)) = results.first().cloned()
                     {

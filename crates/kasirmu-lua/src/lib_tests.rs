@@ -3842,3 +3842,158 @@ fn operator_coercion_loop_aborts_at_the_hook_deadline() {
         "legitimate operator coercion must work: {result:?}"
     );
 }
+
+/// Twin of the sort comparator refusal: a non-Lua `string.gsub`
+/// replacement function is called once per match inside one C
+/// call, executing no Lua instructions, so neither the counting
+/// hook nor the deadline door check at `gsub` entry can interrupt
+/// it. A plugin holding a host binding (e.g. a two-capture pattern
+/// feeding `oz.log(level, message)`) could therefore fire that
+/// binding once per match -- orders of magnitude past the
+/// per-invocation instruction budget that caps a Lua loop calling
+/// the same binding -- and run far past the hook deadline in a
+/// single call. The replacement must be deadline-checked per
+/// match, the same wrapping the `gmatch` iterator already gets.
+/// The host sink sleeps 1 ms per call so the overshoot is
+/// deterministic: 2 000 matches against a 50 ms budget.
+#[test]
+fn gsub_host_replacement_checks_the_hook_deadline_per_match() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = LuaRuntime::with_hook_budget(Duration::from_millis(50)).unwrap();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: (mlua::Value, mlua::Value)| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+            Ok(mlua::Value::Nil)
+        })
+        .unwrap();
+    lua.inner().globals().set("host_sink", sink).unwrap();
+    lua.load_str(
+        "subject = string.rep('ab', 2000) \
+         function validate_order(_, _, _) \
+           local out = string.gsub(subject, '(a)(b)', host_sink) \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = lua.validate_order(&[], 0, "USD");
+    let elapsed = started.elapsed();
+    assert!(
+        result.is_err(),
+        "gsub host replacement past the hook deadline must abort, got {result:?} \
+         after {} host calls",
+        calls.load(Ordering::SeqCst)
+    );
+    assert!(
+        calls.load(Ordering::SeqCst) < 500,
+        "host replacement must stop near the deadline, ran {} of 2000 matches",
+        calls.load(Ordering::SeqCst)
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "gsub host replacement must abort near the hook budget, took {elapsed:?}"
+    );
+
+    // A host replacement inside budget still runs per match, and
+    // its nil return keeps the original match text.
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: (mlua::Value, mlua::Value)| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(mlua::Value::Nil)
+        })
+        .unwrap();
+    lua.inner().globals().set("host_sink", sink).unwrap();
+    lua.load_str("assert(string.gsub('ababab', '(a)(b)', host_sink) == 'ababab')")
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+/// Invariant pin from the `gsub` replacement twin audit:
+/// `table.concat` must never call an element's `__tostring`
+/// metamethod per element inside its one C call (that would fire
+/// a host binding once per element with no instruction counting
+/// or deadline check between elements, the shape the sort guard
+/// refuses for a non-Lua element `__lt`). This Lua build refuses
+/// non-string/number elements outright; pin that the host sink
+/// is never called, so a future Lua/mlua change that starts
+/// honouring `__tostring` in concat fails here instead of
+/// silently opening the per-element host-call door.
+#[test]
+fn concat_never_calls_element_tostring_metamethod() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: mlua::Value| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok("x")
+        })
+        .unwrap();
+    lua.inner().globals().set("host_tostring", sink).unwrap();
+    lua.load_str(
+        "evil = setmetatable({}, {__tostring = host_tostring}) \
+         t = {} \
+         for i = 1, 2000 do t[i] = evil end \
+         function validate_order(_, _, _) \
+           local out = table.concat(t) \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "concat over non-string elements must refuse, got {result:?}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "concat must not call element __tostring metamethods"
+    );
+
+    // Ordinary string/number concat, including an explicit range,
+    // is unaffected.
+    lua.load_str(
+        "assert(table.concat({'a', 2, 'c'}, '-') == 'a-2-c') \
+         assert(table.concat({'a', 'b', 'c'}, '-', 2, 3) == 'b-c') \
+         assert(table.concat({}, '-') == '')",
+    )
+    .unwrap();
+}
+
+/// Mutation pin: `string.find(s, p, init, plain)` treats only a
+/// truthy fourth argument as a literal search. `plain = false`
+/// (and an absent/nil plain) is pattern mode and must pay the
+/// pattern work budget -- reading `false` as plain would charge
+/// the literal scan term for an exponential pattern and admit
+/// the backtracking call the budget exists to refuse. The
+/// subject/pattern pair estimates far over budget while its
+/// true matcher work is small, so a regression fails fast
+/// instead of hanging.
+#[test]
+fn plain_find_false_still_pays_the_pattern_budget() {
+    let lua = runtime();
+    lua.load_str(
+        "local s = string.rep('a', 20) \
+         local ok = pcall(string.find, s, '.*.*.*.*.*x', 1, false) \
+         assert(not ok, 'plain=false must budget the pattern') \
+         local ok_nil = pcall(string.find, s, '.*.*.*.*.*x', 1, nil) \
+         assert(not ok_nil, 'plain=nil must budget the pattern') \
+         assert(string.find(s, '.*.*.*.*.*x', 1, true) == nil) \
+         assert(string.find('xaab', 'a+', 1, false) == 2) \
+         assert(string.find('xa+b', 'a+', 1, 1) == 2)",
+    )
+    .unwrap();
+}
