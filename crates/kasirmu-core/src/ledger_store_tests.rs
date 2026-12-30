@@ -703,7 +703,11 @@ fn rejects_duplicate_account_code_without_partial_write() {
     };
     assert!(matches!(
         create_account(&conn, &account),
-        Err(LedgerStoreError::Database(_))
+        Err(LedgerStoreError::ConflictingAccountCode {
+            tenant_id,
+            code,
+            existing_id
+        }) if tenant_id == "tenant-1" && code == "1000" && existing_id == "cash"
     ));
     assert_eq!(
         conn.query_row(

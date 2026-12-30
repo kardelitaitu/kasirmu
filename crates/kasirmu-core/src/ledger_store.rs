@@ -39,6 +39,18 @@ pub enum LedgerStoreError {
         /// Currency required by the journal line.
         currency: String,
     },
+    /// An account code is already used by another account in the tenant.
+    #[error(
+        "ledger account code {code} already belongs to account {existing_id} for tenant {tenant_id}"
+    )]
+    ConflictingAccountCode {
+        /// Tenant that owns the code.
+        tenant_id: String,
+        /// Duplicate account code.
+        code: String,
+        /// Existing account identifier.
+        existing_id: String,
+    },
     /// A source key was already used by a different journal identifier.
     #[error("ledger source {source_type}/{source_id} already belongs to journal {existing_id}")]
     ConflictingSource {
@@ -94,6 +106,20 @@ pub enum LedgerStoreError {
 pub fn create_account(conn: &Connection, account: &Account) -> Result<(), LedgerStoreError> {
     validate_account(account).map_err(LedgerStoreError::InvalidJournal)?;
     let tx = conn.unchecked_transaction()?;
+    let existing_account: Option<String> = tx
+        .query_row(
+            "SELECT id FROM ledger_accounts WHERE tenant_id = ?1 AND code = ?2",
+            params![account.tenant_id, account.code],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(existing_id) = existing_account {
+        return Err(LedgerStoreError::ConflictingAccountCode {
+            tenant_id: account.tenant_id.clone(),
+            code: account.code.clone(),
+            existing_id,
+        });
+    }
     if let Some(parent_id) = &account.parent_id {
         let matches: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3)",
