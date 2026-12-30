@@ -7,7 +7,7 @@
 //! joins a daemon, and a panic inside one must never take the tablet shell
 //! down (Android would offer the user no recovery but a reinstall).
 
-use crate::SYNC_WAKEUP_HOOK;
+use crate::install_sync_wakeup_hook;
 use crate::state::AppState;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -286,7 +286,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // daemon's shared memory-pressure gate (threshold 40, halving
     // decay — see `commands::health::notify_memory_pressure`).
     let sync_db = app_handle.state::<AppState>().db.clone();
-    let _ = SYNC_WAKEUP_HOOK.set(app_handle.state::<AppState>().sync_daemon.wakeup_handle());
+    install_sync_wakeup_hook(app_handle.state::<AppState>().sync_daemon.wakeup_handle());
     platform_startup::spawn_daemon("tablet sync daemon", async move {
         let state = app_handle.state::<AppState>();
         state.sync_daemon.start(sync_db).await;

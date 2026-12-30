@@ -138,3 +138,38 @@ fn configure_starts_the_ledger_prune_loop_as_a_completed_one_shot() {
         "a healthy prune loop must not sit in the dead set"
     );
 }
+
+/// A second `configure` in the same process (in-process rebuild)
+/// installs a NEW sync daemon, so the WorkManager wakeup hook must
+/// follow it: with the old `OnceLock` the second install was
+/// silently dropped (`let _ = ...set(...)`) and every Android
+/// nudge kept firing the first daemon's `Notify` — the live
+/// daemon only ever woke on its own period. nextest process
+/// isolation keeps the process-global hook private to this test.
+#[tokio::test]
+async fn second_sync_wakeup_install_replaces_the_first() {
+    let first = std::sync::Arc::new(tokio::sync::Notify::new());
+    let second = std::sync::Arc::new(tokio::sync::Notify::new());
+    crate::install_sync_wakeup_hook(first.clone());
+    crate::install_sync_wakeup_hook(second.clone());
+
+    crate::nudge_sync_daemon();
+
+    tokio::time::timeout(Duration::from_millis(100), second.notified())
+        .await
+        .expect("the nudge must reach the most recently installed daemon");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), first.notified())
+            .await
+            .is_err(),
+        "the replaced daemon must not receive the nudge"
+    );
+}
+
+/// WorkManager can fire before setup installs the hook (or after a
+/// failed boot): nudging with nothing installed is a no-op, never
+/// a panic across the JNI boundary.
+#[test]
+fn nudge_sync_daemon_without_an_installed_hook_is_a_no_op() {
+    crate::nudge_sync_daemon();
+}
