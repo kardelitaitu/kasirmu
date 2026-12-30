@@ -52,6 +52,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Blank bound store names no branch on local-API key/webhook doors**: empty means primary only for a caller-supplied store target; a stored key or webhook endpoint whose bound store is blank (or padded) is refused to branch-scoped holders instead of authorizing as the primary store, while a global/legacy unrestricted holder can still revoke or clean up the corrupt row.
+- **Stale `-shm` cleanup follows a symlinked store database** to the real file's directory instead of cleaning a sidecar beside the link.
 - **Blank LAN identity rows regenerate instead of bricking LAN sync**: a blank/whitespace sealed LAN identity row (desktop loopback/noise-v2 material, tablet noise static) is treated as unset and a fresh identity is generated and persisted; padded rows still open, and non-blank unreadable rows still fail closed (desktop) or fall back to an ephemeral identity (tablet). A regenerated tablet key must be re-pinned under a closed pin list.
 - **Desktop re-pairs when the stored pairing names another terminal**: bootstrap reuse now requires the stored terminal id to equal this device's terminal row exactly, instead of resolving against any terminal row or device-id spelling in the tenant.
 - **Tablet image LRU seeding ignores symlinks**: a hash-named symlink in the image cache no longer enters the LRU at its target's size/mtime, so eviction cannot delete real cached images for bytes outside the cache.
