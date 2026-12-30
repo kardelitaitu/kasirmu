@@ -334,14 +334,29 @@ impl LruTracker {
     /// Evict least-recently-used files until the total is within budget.
     /// Returns the hashes that should be deleted from disk.
     pub fn evict(&mut self) -> Vec<String> {
+        self.evict_except(&std::collections::HashSet::new())
+    }
+
+    /// Like [`Self::evict`], but never evicts a protected hash: the
+    /// least-recently-used unprotected entry is the victim instead.
+    /// Stops when only protected entries remain, even if they alone
+    /// exceed the budget -- the caller decides when protection ends
+    /// (seed time protects referenced hashes until the present scan
+    /// has refreshed their recency; the cycle-end eviction then
+    /// enforces the budget without protection).
+    pub fn evict_except(&mut self, protected: &std::collections::HashSet<&str>) -> Vec<String> {
         let mut to_delete = Vec::new();
         while self.total_bytes > self.budget_bytes {
-            if let Some((hash, size)) = self.entries.pop_front() {
-                self.total_bytes = self.total_bytes.saturating_sub(size);
-                to_delete.push(hash);
-            } else {
+            let Some(index) = self
+                .entries
+                .iter()
+                .position(|(hash, _)| !protected.contains(hash.as_str()))
+            else {
                 break;
-            }
+            };
+            let (hash, size) = self.entries.remove(index).expect("index from position");
+            self.total_bytes = self.total_bytes.saturating_sub(size);
+            to_delete.push(hash);
         }
         to_delete
     }
@@ -550,9 +565,18 @@ impl ImageDownloadManager {
             return;
         }
 
+        // Referenced, grammar-valid hashes: the seed-time eviction
+        // below protects them, and the present scan diffs against
+        // them.
+        let referenced_valid: std::collections::HashSet<&str> = referenced
+            .iter()
+            .map(|(hash, _)| hash.as_str())
+            .filter(|hash| is_valid_hash16(hash))
+            .collect();
+
         // Seed the LRU from disk on first cycle.
         if !self.seeded {
-            self.seed_lru(cache_dir);
+            self.seed_lru(cache_dir, &referenced_valid);
             self.seeded = true;
         }
 
@@ -564,11 +588,6 @@ impl ImageDownloadManager {
         // verify (size cap, bounded WebP header, content hash): a zero-byte,
         // truncated, oversize or otherwise poisoned file is deleted and
         // re-downloaded instead of being counted present forever.
-        let referenced_valid: std::collections::HashSet<&str> = referenced
-            .iter()
-            .map(|(hash, _)| hash.as_str())
-            .filter(|hash| is_valid_hash16(hash))
-            .collect();
         let images_dir = cache_dir.join("images");
         let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Ok(mut dir) = tokio::fs::read_dir(&images_dir).await {
@@ -749,7 +768,20 @@ impl ImageDownloadManager {
     }
 
     /// Seed the LRU from the on-disk cache (mtime-order = age estimate).
-    fn seed_lru(&mut self, cache_dir: &std::path::Path) {
+    ///
+    /// `protected` names the hashes the catalog still references:
+    /// seed-time eviction must never delete one. It runs before the
+    /// present scan, so evicting by mtime alone deleted a referenced
+    /// primary with an old mtime while a newer unreferenced file
+    /// survived -- and with the server unreachable the tablet lost an
+    /// image it already held. The cycle-end eviction (after the
+    /// present scan refreshed referenced recency) enforces the
+    /// budget without protection.
+    fn seed_lru(
+        &mut self,
+        cache_dir: &std::path::Path,
+        protected: &std::collections::HashSet<&str>,
+    ) {
         let img_dir = cache_dir.join("images");
         let Ok(entries) = std::fs::read_dir(&img_dir) else {
             return;
@@ -812,8 +844,9 @@ impl ImageDownloadManager {
         for (_mtime, hash, size) in files {
             self.lru.touch(&hash, size);
         }
-        // Evict anything already over budget.
-        for hash in self.lru.evict() {
+        // Evict anything already over budget, sparing referenced
+        // hashes (see the fn doc).
+        for hash in self.lru.evict_except(protected) {
             let _ = std::fs::remove_file(img_dir.join(format!("{hash}.webp")));
         }
     }
