@@ -72,14 +72,11 @@ impl Store<'_> {
             // Phase 1 must answer allow-negative exactly as Phase 2's
             // canonical adjust does, including the terminal-less
             // location opt-in (STOCK-ALLOW-NEGATIVE-IGNORED-01).
-            let mut allow_negative = if terminal_id.is_none() {
-                crate::db::inventory_seam::location_opted_into_negative_in_tx(
+            let mut allow_negative = terminal_id.is_none()
+                && crate::db::inventory_seam::location_opted_into_negative_in_tx(
                     tx,
                     d.location_id.as_str(),
-                )?
-            } else {
-                false
-            };
+                )?;
             if let Some(t_id) = terminal_id
                 && let Ok(ws_id) = tx.query_row(
                     "SELECT workspace_instance_id FROM terminals WHERE id = ?1",
@@ -166,14 +163,27 @@ impl Store<'_> {
         source_terminal_id: Option<&str>,
         source_user_id: Option<&str>,
     ) -> Result<i64, CoreError> {
+        // IMMEDIATE, not the DEFERRED unchecked_transaction: this is a
+        // read-then-write (qty read, then movement/summary/inventory
+        // writes) on a file other connections write too — the local
+        // API audit writer commits on its own connection between
+        // requests. A deferred transaction that reads first and loses
+        // that race fails the upgrade with SQLITE_BUSY, which the busy
+        // handler cannot absorb (observed as a 500 internal-error on
+        // PATCH /products/{sku}/stock in the ADR-87 e2e); IMMEDIATE
+        // contends at BEGIN, where the 5000 ms busy_timeout applies,
+        // and the qty read below then sees the latest committed state.
+        // Same argument as sales_checkout.rs (ADR-19 section 5.2).
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let product_id = self
             .product_id_by_sku(sku)?
             .ok_or_else(|| CoreError::NotFound {
                 entity: "product",
                 id: sku.to_owned(),
             })?;
-
-        let tx = self.conn.unchecked_transaction()?;
 
         // Multi-location installs must not take the legacy stamp below: it
         // writes the cross-location aggregate over the canonical-default

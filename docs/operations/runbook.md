@@ -42,8 +42,8 @@ succeeds, `"degraded"` otherwise:
 polling `/health` (see §5). The field that tells you which backend the server is on
 (`sqlite` during the cutover window, `postgres` after) is **`db`** — *not* `db_kind`,
 which this page named until 2026-10-11 and which no response carries. The struct
-field is `db` (`apps/cloud-server/src/main.rs:676`, the `uptime_seconds` sibling); the two are easy to conflate
-because the *local variable* that feeds it is called `db_kind` (`:835`), and the
+field is `db` (`apps/cloud-server/src/main.rs:699`, the `uptime_seconds` sibling); the two are easy to conflate
+because the *local variable* that feeds it is called `db_kind` (`:858`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
@@ -338,11 +338,7 @@ Tenant isolation ships in two halves; both must be true before multi-tenant
 data is exposed:
 
 1. **Schema side (already shipped):** the generated PG migration enables RLS
-   + a `tenant_isolation` policy on **32** tenant tables (the curated
-   `ARRAY[...]` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`,
-   generated from `RLS_TABLES` in `scripts/db/generate-pg-migration.py`;
-   this line said 15 until 2026-10-11 and 29 until 2026-12-28), and the sync data
-   layer opens every transaction with `SET LOCAL oz.tenant_id`.
+   + a `tenant_isolation` policy on **32** tenant tables (the curated `ARRAY[...]` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`, generated from `RLS_TABLES` in `scripts/db/generate-pg-migration.py`; this line said 15 until 2026-10-11 and 29 until 2026-12-28), and the sync data layer opens every transaction with `SET LOCAL oz.tenant_id`.
 2. **Cutover (must be run):** as the DB owner, run
    `psql "$DATABASE_URL" -f scripts/db/rls-cutover.sql` — it creates the
    restricted `oz_app` role, grants DML (including the non-RLS webhook
@@ -803,9 +799,11 @@ guard that keeps this table honest.
 > >     mismatch should not hold a production deploy hostage.
 > >
 > > **So the two jobs' absence from `needs` is settled, and the residual risk is named
-> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 21 required
+> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 20 required
 > > contexts include both `CI Docs Drift` and `Release Readiness` (verified
-> > 2026-12-25), so a red either blocks merge. Neither fails the deploy path.
+> > 2026-12-25; count 21 → 20 by owner ruling on 2026-12-28 — the
+> > cli-build matrix is advisory with no aggregator after repeated macOS
+> > runner-queue abandonments), so a red either blocks merge. Neither fails the deploy path.
 > > That is a protection question, not a missing edge — and the push path is already
 > > armed (`:6-7`), so this paragraph describes a live state, not a hypothetical.
 > >
@@ -1244,7 +1242,7 @@ pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:428`; `set_pg_sync_pas
 `set_lan_server_psk` (`platform/core/src/settings/typed.rs:923`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
-`crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
+`crates/kasirmu-core/tests/integration/credential_storage_form.rs:291` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
 is `platform/core/src/settings/typed.rs:789` <!-- dead-ref: ok: verified 2026-12-29; :789 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
 `platform/core/src/settings/typed.rs:934`, inside setters nobody invokes, while both
@@ -1858,7 +1856,7 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
   WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:803-948`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:812-963`). Those are plain filesystem operations with
   **no retry and no wait**: a failure before the rename removes the staged candidate and
   leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
   read-only directory, a permissions problem — rolls the swap back from

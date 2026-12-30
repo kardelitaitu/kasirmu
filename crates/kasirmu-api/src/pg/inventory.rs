@@ -66,40 +66,10 @@ pub async fn stock_snapshot_pg(
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
-    let mut products: Vec<StockProductRow> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        // Which qty wins is decided ONCE, in `product_stock_qty`
-        // (shared with the product reads) — the row carries the
-        // two facts, not the merged answer.
-        let has_location_rows: Option<bool> = row
-            .try_get("stock_has_location_rows")
-            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-        let ss_qty: Option<i64> = row
-            .try_get("ss_qty")
-            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-        let stock_qty = product_stock_qty(match has_location_rows {
-            Some(true) => ProductStock::LocationRows(ss_qty.unwrap_or(0)),
-            _ => ProductStock::NoLocationRows(
-                row.try_get("stock_qty")
-                    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-            ),
-        });
-        products.push(StockProductRow {
-            id: row
-                .try_get("id")
-                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-            entry: StockSnapshotEntry {
-                sku: row
-                    .try_get("sku")
-                    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-                name: row
-                    .try_get("name")
-                    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-                stock_qty,
-                locations: Vec::new(),
-            },
-        });
-    }
+    let mut products: Vec<StockProductRow> = rows
+        .iter()
+        .map(stock_product_from_row)
+        .collect::<Result<_, _>>()?;
 
     // Breakdown for the served page only (never the limit+1 probe
     // row), tenant re-asserted through the product join.
@@ -120,31 +90,10 @@ pub async fn stock_snapshot_pg(
             )
             .await
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-        let mut locations: Vec<(String, StockLocationEntry)> = Vec::with_capacity(rows.len());
-        for row in &rows {
-            locations.push((
-                row.try_get("item_id")
-                    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-                StockLocationEntry {
-                    location_id: row
-                        .try_get("location_id")
-                        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-                    location_name: row
-                        .try_get("location_name")
-                        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-                    location_type: row
-                        .try_get("location_type")
-                        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-                    is_active: pg_bool(row, "is_active")?,
-                    qty: row
-                        .try_get("qty")
-                        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-                    updated_at: row
-                        .try_get("updated_at")
-                        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
-                },
-            ));
-        }
+        let locations: Vec<(String, StockLocationEntry)> = rows
+            .iter()
+            .map(stock_location_from_row)
+            .collect::<Result<_, _>>()?;
         attach_locations(&mut products[..page_len], locations);
     }
 
@@ -154,6 +103,67 @@ pub async fn stock_snapshot_pg(
     Ok(stock_envelope(
         products.into_iter().map(|p| p.entry).collect(),
         query.limit,
+    ))
+}
+
+fn stock_product_from_row(row: &tokio_postgres::Row) -> Result<StockProductRow, PgError> {
+    // Which qty wins is decided ONCE, in `product_stock_qty`
+    // (shared with the product reads) — the row carries the
+    // two facts, not the merged answer.
+    let has_location_rows: Option<bool> = row
+        .try_get("stock_has_location_rows")
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let ss_qty: Option<i64> = row
+        .try_get("ss_qty")
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let stock_qty = product_stock_qty(match has_location_rows {
+        Some(true) => ProductStock::LocationRows(ss_qty.unwrap_or(0)),
+        _ => ProductStock::NoLocationRows(
+            row.try_get("stock_qty")
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+        ),
+    });
+    Ok(StockProductRow {
+        id: row
+            .try_get("id")
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+        entry: StockSnapshotEntry {
+            sku: row
+                .try_get("sku")
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+            name: row
+                .try_get("name")
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+            stock_qty,
+            locations: Vec::new(),
+        },
+    })
+}
+
+fn stock_location_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<(String, StockLocationEntry), PgError> {
+    Ok((
+        row.try_get("item_id")
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+        StockLocationEntry {
+            location_id: row
+                .try_get("location_id")
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+            location_name: row
+                .try_get("location_name")
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+            location_type: row
+                .try_get("location_type")
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+            is_active: pg_bool(row, "is_active")?,
+            qty: row
+                .try_get("qty")
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+            updated_at: row
+                .try_get("updated_at")
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+        },
     ))
 }
 

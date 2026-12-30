@@ -242,6 +242,17 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	now := time.Now().UTC()
 	real := seedLifecycleTenant(t, app, "orphan-real@test.com", "active")
 	sliceMSeedSub(t, app, real.Id, "pro", "active", `{}`, "paddle", now, now.AddDate(1, 0, 0))
+	seedSliceMOrphanAndBlankRows(t, app, real, now)
+
+	body := fetchSliceMStats(t, mux)
+	assertSliceMStatsPanels(t, body, now)
+	assertSliceMAttention(t, body)
+}
+
+// seedSliceMOrphanAndBlankRows seeds expired/orphan/blank-date rows
+// that must not fabricate stats for the real tenant.
+func seedSliceMOrphanAndBlankRows(t *testing.T, app core.App, real *core.Record, now time.Time) {
+	t.Helper()
 	// Expired sub whose key is linked only by activated_by (fallback path),
 	// and one with no key at all.
 	sliceMSeedSub(t, app, real.Id, "plus", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, -1, 0))
@@ -290,34 +301,47 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 		"tenant_id": real.Id, "event_id": "evt-slicem-1", "provider": "paddle",
 		"amount_usd": 9.99, "currency": "USD", "tier_key": "pro",
 	})
+}
 
+// sliceMStatsBody is the admin stats response shape asserted below.
+type sliceMStatsBody struct {
+	TopSubscribers []struct {
+		Email string `json:"email"`
+	} `json:"topSubscribers"`
+	ExpiringSoon []struct {
+		Email string `json:"email"`
+	} `json:"expiringSoon"`
+	NeedsAttention []struct {
+		Type   string `json:"type"`
+		Email  string `json:"email"`
+		Detail string `json:"detail"`
+	} `json:"needsAttention"`
+	RecentRevenueEvents []struct {
+		Email string `json:"email"`
+	} `json:"recentRevenueEvents"`
+	TrialFunnel []struct {
+		Month  string `json:"month"`
+		Trials int    `json:"trials"`
+	} `json:"trialFunnel"`
+}
+
+// fetchSliceMStats requests the admin stats panel.
+func fetchSliceMStats(t *testing.T, mux http.Handler) sliceMStatsBody {
+	t.Helper()
 	rec := doJSON(mux, http.MethodGet, "/api/v1/admin/stats?refresh=1", sliceMAdmin, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stats: got %d (%s)", rec.Code, rec.Body.String())
 	}
-	var body struct {
-		TopSubscribers []struct {
-			Email string `json:"email"`
-		} `json:"topSubscribers"`
-		ExpiringSoon []struct {
-			Email string `json:"email"`
-		} `json:"expiringSoon"`
-		NeedsAttention []struct {
-			Type   string `json:"type"`
-			Email  string `json:"email"`
-			Detail string `json:"detail"`
-		} `json:"needsAttention"`
-		RecentRevenueEvents []struct {
-			Email string `json:"email"`
-		} `json:"recentRevenueEvents"`
-		TrialFunnel []struct {
-			Month  string `json:"month"`
-			Trials int    `json:"trials"`
-		} `json:"trialFunnel"`
-	}
+	var body sliceMStatsBody
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
+	return body
+}
+
+// assertSliceMStatsPanels pins top/expiring/revenue/funnel panels.
+func assertSliceMStatsPanels(t *testing.T, body sliceMStatsBody, now time.Time) {
+	t.Helper()
 	for _, ts := range body.TopSubscribers {
 		if ts.Email == "" {
 			t.Errorf("orphan subscription fabricated a top subscriber: %+v", body.TopSubscribers)
@@ -326,6 +350,20 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	if len(body.ExpiringSoon) != 0 {
 		t.Errorf("orphan expiring sub must be skipped, got %+v", body.ExpiringSoon)
 	}
+	if len(body.RecentRevenueEvents) != 1 || body.RecentRevenueEvents[0].Email != "orphan-real@test.com" {
+		t.Errorf("revenue feed = %+v, want the real tenant's event with email", body.RecentRevenueEvents)
+	}
+	cur := now.Format("2006-01")
+	for _, f := range body.TrialFunnel {
+		if f.Month == cur && f.Trials != 0 {
+			t.Errorf("blank first_seen_at counted as a trial in %s: %+v", cur, f)
+		}
+	}
+}
+
+// assertSliceMAttention pins the needs-attention panel.
+func assertSliceMAttention(t *testing.T, body sliceMStatsBody) {
+	t.Helper()
 	var expiredActive, refundItem bool
 	for _, it := range body.NeedsAttention {
 		if it.Email == "" {
@@ -343,15 +381,6 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	}
 	if !refundItem {
 		t.Error("blank-kind adjustment must surface as a generic adjustment item")
-	}
-	if len(body.RecentRevenueEvents) != 1 || body.RecentRevenueEvents[0].Email != "orphan-real@test.com" {
-		t.Errorf("revenue feed = %+v, want the real tenant's event with email", body.RecentRevenueEvents)
-	}
-	cur := now.Format("2006-01")
-	for _, f := range body.TrialFunnel {
-		if f.Month == cur && f.Trials != 0 {
-			t.Errorf("blank first_seen_at counted as a trial in %s: %+v", cur, f)
-		}
 	}
 }
 

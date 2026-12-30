@@ -186,7 +186,7 @@ impl From<DestinationError> for WebhookError {
 }
 
 /// Everything needed to register an endpoint. `now` is passed to
-/// [`create_on`] explicitly so the door layer owns the clock and
+/// `create_on` explicitly so the door layer owns the clock and
 /// tests are deterministic; `own_ports` are the desktop's own
 /// listener ports, refused as loopback destinations (ADR-89 D5).
 #[derive(Debug, Clone)]
@@ -232,7 +232,7 @@ pub struct UpdateWebhook {
 /// construction it cannot carry the secret or its ciphertext:
 /// neither field exists here. `destination_class` is the stored
 /// spelling (`public_https` / `private`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct WebhookEndpoint {
     /// Endpoint id (UUID v4); the audit handle for lifecycle acts.
     pub id: String,
@@ -265,6 +265,32 @@ pub struct WebhookEndpoint {
     pub last_failure_at: Option<String>,
     /// Consecutive dead-lettered deliveries (auto-pause input).
     pub consecutive_dead_letters: i64,
+}
+
+/// Manual `Debug`: `url` may carry a tokenised query and
+/// `secret_prefix` is the first characters of the signing secret,
+/// so neither may reach a log line through a stray `{:?}` (the
+/// secret-debug gate, Wave 5 precedent).
+impl fmt::Debug for WebhookEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebhookEndpoint")
+            .field("id", &self.id)
+            .field("store_id", &self.store_id)
+            .field("name", &self.name)
+            .field("url", &"<redacted>")
+            .field("destination_class", &self.destination_class)
+            .field("event_types", &self.event_types)
+            .field("secret_prefix", &"<redacted>")
+            .field("active", &self.active)
+            .field("pause_reason", &self.pause_reason)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("created_by", &self.created_by)
+            .field("last_success_at", &self.last_success_at)
+            .field("last_failure_at", &self.last_failure_at)
+            .field("consecutive_dead_letters", &self.consecutive_dead_letters)
+            .finish()
+    }
 }
 
 /// The result of creating or rotating: metadata plus the secret,
@@ -327,7 +353,7 @@ impl WebhookStore {
         }
     }
 
-    /// Register an endpoint. See [`create_on`].
+    /// Register an endpoint. See `create_on`.
     pub fn create(
         &self,
         req: NewWebhook,
@@ -347,7 +373,7 @@ impl WebhookStore {
         get_on(&self.lock(), store_id, id)
     }
 
-    /// Edit an endpoint. See [`update_on`].
+    /// Edit an endpoint. See `update_on`.
     pub fn update(
         &self,
         store_id: &str,
@@ -358,7 +384,7 @@ impl WebhookStore {
         update_on(&self.lock(), store_id, id, update, now)
     }
 
-    /// Park or resume an endpoint. See [`set_active_on`].
+    /// Park or resume an endpoint. See `set_active_on`.
     pub fn set_active(
         &self,
         store_id: &str,
@@ -370,7 +396,7 @@ impl WebhookStore {
         set_active_on(&self.lock(), store_id, id, active, pause_reason, now)
     }
 
-    /// Rotate the signing secret. See [`rotate_on`].
+    /// Rotate the signing secret. See `rotate_on`.
     pub fn rotate(
         &self,
         store_id: &str,

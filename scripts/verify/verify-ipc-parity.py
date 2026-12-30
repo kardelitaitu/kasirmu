@@ -1543,7 +1543,7 @@ class AllowlistBusyError(AllowlistUnusable):
 
 
 # Every reader of this file opens it bare, and the list is who a busy-target refusal has to
-# name: .github/workflows/dev-ci.yml:590, scripts/check.sh:56 and scripts/run-pre-push.py:107
+# name: .github/workflows/dev-ci.yml:2644, scripts/check.sh:257 and scripts/run-pre-push.py:569
 # are this gate's own readers, reached through load_allowlist, so the retry below covers them.
 # The fourth is a DIFFERENT gate, scripts/verify/verify-scoped-reads.py:218, the io.open at the top of
 # its audit(); it was omitted until 2026-09-13 12:36 because this file only ever thought of

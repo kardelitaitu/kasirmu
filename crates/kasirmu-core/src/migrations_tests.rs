@@ -1610,7 +1610,8 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
     // from 20261003, plus midtrans_transactions from 20261004, plus
     // kds_routing_rules from 20261005, plus entity_index_cursors,
     // entity_index_tombstones and receipt_number_counters from
-    // 20261006, plus provisioning from 20261007 — each recorded once,
+    // 20261006, plus provisioning from 20261007, plus receivables and
+    // receivable_payments from 20261021 — each recorded once,
     // idempotently). Since that pin was last measured:
     // boolean_repair_log from 20261229_boolean_check_constraints,
     // api_keys from 20261229_api_keys (ADR-87 D4) and
@@ -2803,17 +2804,29 @@ fn pg_init_declares_same_table_surface_as_sqlite() {
     /// `DEFAULT '--'` would truncate *before* a declaration and hide it,
     /// turning a real drift into a pass.
     fn table_count(sql: &str) -> usize {
-        // `boolean_repair_log` is the one deliberate exception to the
-        // IF NOT EXISTS spelling: 20261229_boolean_check_constraints
-        // creates it one-shot (DB-03) so a drift re-apply fails
-        // closed, while the PG generator re-emits it IF NOT EXISTS.
-        // Counting only the idempotent spelling undercounts the
-        // SQLite surface by exactly that table (measured at the
-        // ADR-89 registry slice: 131 declarations vs 132 PG tables,
-        // the gap pre-existing at HEAD, not the new table).
-        let ddl = strip_sql_comments(sql);
-        ddl.matches("CREATE TABLE IF NOT EXISTS").count()
-            + ddl.matches("CREATE TABLE boolean_repair_log (").count()
+        // Distinct declared table names, not declaration spellings:
+        // boolean_repair_log is created WITHOUT IF NOT EXISTS (one-shot,
+        // DB-03) in SQLite but WITH it in the PG twin, and the boolean
+        // rebuilds stage 21 `<table>_new` tables that are renamed over
+        // their originals. Counting the IF NOT EXISTS substring read
+        // that as PG 130 vs SQLite 129; counting every CREATE TABLE
+        // would count the staging tables. Names, deduplicated, with
+        // staging excluded, is the surface both sides must agree on.
+        let stripped = strip_sql_comments(sql);
+        let mut names = std::collections::BTreeSet::new();
+        for (at, _) in stripped.match_indices("CREATE TABLE ") {
+            let rest = &stripped[at + "CREATE TABLE ".len()..];
+            let rest = rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest);
+            let rest = rest.strip_prefix('"').unwrap_or(rest);
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() && !name.ends_with("_new") {
+                names.insert(name);
+            }
+        }
+        names.len()
     }
     let sqlite_surface: String = ALL.iter().map(|m| m.sql).collect::<Vec<_>>().join("\n");
     assert_eq!(
@@ -5559,19 +5572,25 @@ fn boolean_check_migration_fresh_install_constrains_all_29_columns() {
 #[test]
 fn boolean_check_migration_repairs_planted_corrupt_rows_fail_closed() {
     use rusqlite::types::Value;
-    // Split at the boolean migration itself, wherever it sits:
-    // later migrations append after it (the ADR-87 sales/refunds
-    // indexes and api_keys already have), so a registry-tail
-    // assumption breaks on every append. The prefix is the
-    // pre-boolean schema the corrupt rows are planted into; the
-    // full run below then applies the boolean rebuild and
-    // everything after it, as an upgrade would.
-    let split = ALL
+    // Prefix proof: apply everything BEFORE the boolean CHECK migration
+    // (wherever it now sits -- later migrations may follow it: the ADR-87
+    // sales/refunds indexes and api_keys already do, so a registry-tail
+    // assumption breaks on every append), plant the corrupt rows into
+    // that pre-boolean schema, then run the full registry so the repair
+    // and everything after it apply as an upgrade would.
+    let boolean_at = ALL
         .iter()
         .position(|m| m.id == "20261229_boolean_check_constraints.sql")
-        .expect("boolean CHECK migration registered");
+        .expect("the boolean CHECK migration must be registered");
+    assert_eq!(
+        ALL.iter()
+            .filter(|m| m.id == "20261229_boolean_check_constraints.sql")
+            .count(),
+        1,
+        "the boolean CHECK migration must be registered exactly once"
+    );
     let mut conn = fresh();
-    platform_core::database::run(&mut conn, &ALL[..split]).unwrap();
+    platform_core::database::run(&mut conn, &ALL[..boolean_at]).unwrap();
 
     // One corrupt row per (table, column), alternating 2 / -1. Tables
     // with several pending columns get one row per column so each

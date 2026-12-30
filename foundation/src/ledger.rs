@@ -1,5 +1,10 @@
 //! Pure general-ledger posting contracts and double-entry invariants.
 //! Journal validation runs before persistence; amounts are positive integer minor units.
+//!
+//! Moved here from `kasirmu-core` on 2026-12-30 (core-ceiling extraction,
+//! no behaviour change): pure domain types with no database access, so
+//! they belong in this tier; `kasirmu_core::ledger` paths are unchanged
+//! via re-export.
 
 use thiserror::Error;
 

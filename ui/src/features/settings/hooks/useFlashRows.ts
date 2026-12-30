@@ -5,13 +5,13 @@
 //! timeout registry, and the unmount cleanup. Moved out verbatim - no signature
 //! and no timing changed - so the screen can read as a coordinator.
 //!
-//! Deliberately NOT hoisted above this feature. triggerFlash is owned per screen,
-//! not shared: LicenseSettings.tsx:108 holds its own (key: string) copy and
-//! FeatureToggleScreen.tsx:132 a differently-typed
-//! (key: string, kind: enabled | disabled) one, so a third caller would have to
-//! widen the parameter before reusing this - that is a change to two sibling
-//! screens, not a move. The consumers this hook does serve are the two wizard
-//! hooks, which already take triggerFlash as a prop (hooks/useExportWizard.ts:27,
+//! Deliberately NOT hoisted above this feature. LicenseSettings shares this
+//! hook (its inline copy was identical, (key: string) and all); the remaining
+//! sibling, FeatureToggleScreen.tsx, holds a differently-typed
+//! (key: string, kind: enabled | disabled) copy, so it would have to widen
+//! the parameter before reusing this - that is a change to that screen, not
+//! a move. The other consumers this hook serves are the two wizard hooks,
+//! which already take triggerFlash as a prop (hooks/useExportWizard.ts:27,
 //! hooks/useImportWizard.ts:27).
 
 import { useCallback, useEffect, useRef, useState } from 'react';

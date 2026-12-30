@@ -320,7 +320,7 @@ impl Store<'_> {
         // wrapper. The charge fields are ADDED to the total before the payment
         // coverage check, so a negative tip or service charge is a client-
         // authored undercharge (measured: a 1000 cart settled at 200).
-        crate::db::sales::validate_sale_charges(sale)?;
+        crate::validate_sale_charges(sale)?;
 
         // MONEY-03 follow-up: a negative line qty would record a negative
         // ledger total AND credit stock (the deduction delta is `-qty`, which

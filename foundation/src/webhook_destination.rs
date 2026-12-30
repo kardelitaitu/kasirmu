@@ -155,20 +155,17 @@ fn v6_always_blocked_prefix(s: &[u16; 8]) -> bool {
 /// in the last 32 bits).
 fn v6_embedded_v4(s: &[u16; 8]) -> Option<Ipv4Addr> {
     if s[0] == 0x2002 {
-        return Some(Ipv4Addr::new(
-            (s[1] >> 8) as u8,
-            s[1] as u8,
-            (s[2] >> 8) as u8,
-            s[2] as u8,
-        ));
+        // Big-endian segment bytes ARE the embedded octets, in order:
+        // extracting them as bytes is exact, where a `u16 as u8` cast
+        // would silently truncate the high octet away.
+        let [first, second] = s[1].to_be_bytes();
+        let [third, fourth] = s[2].to_be_bytes();
+        return Some(Ipv4Addr::new(first, second, third, fourth));
     }
     if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
-        return Some(Ipv4Addr::new(
-            (s[6] >> 8) as u8,
-            s[6] as u8,
-            (s[7] >> 8) as u8,
-            s[7] as u8,
-        ));
+        let [first, second] = s[6].to_be_bytes();
+        let [third, fourth] = s[7].to_be_bytes();
+        return Some(Ipv4Addr::new(first, second, third, fourth));
     }
     None
 }

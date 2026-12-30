@@ -168,7 +168,7 @@ async fn reads_and_non_api_paths_are_silent() {
 
 /// AUDIT-CREATED-TARGET-01: a CREATION carries its id in the RESPONSE, not the
 /// path. The sink derived `target_id` from the path segments
-/// (`crates/kasirmu-local-api/src/audit.rs:337-340`), so `POST /api/v1/sales`
+/// (`crates/kasirmu-local-api/src/audit.rs:414-418`), so `POST /api/v1/sales`
 /// recorded `target_id: None` and a fabricated sale could not be traced back to
 /// the sale it created. The middleware now hands the created id to the sink.
 #[tokio::test]

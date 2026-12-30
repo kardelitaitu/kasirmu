@@ -541,7 +541,7 @@ fn a_partial_tender_conversion_triple_is_refused() {
         version: 1,
         lines: vec![],
     };
-    let err = validate_tender_currency_metadata(&sale)
+    let err = foundation::sales::validate_tender_currency_metadata(&sale)
         .expect_err("a base total without its rate must not be accepted");
     assert!(
         err.to_string().contains("all three"),
@@ -702,8 +702,8 @@ fn create_sale_refuses_a_negative_unit_price_and_stores_nothing() {
 
     // The settlement doors call only `validate_sale_charges`, so the guard
     // must live where they pass too, not only behind `create_sale`.
-    let err =
-        validate_sale_charges(&sale).expect_err("the shared charge validation must refuse it too");
+    let err = crate::validate_sale_charges(&sale)
+        .expect_err("the shared charge validation must refuse it too");
     assert!(
         matches!(
             err,

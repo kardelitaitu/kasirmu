@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use foundation::identity::{classify_identity, trimmed_identity_ref};
+use foundation::identity::classify_identity;
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::tax::TaxRateWindow;
@@ -231,27 +231,21 @@ fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
 /// Shared with the bridge authorize gate, which must refuse the
 /// both-set combination with this exact message after its permission
 /// check — one definition, so the two refusal shapes cannot drift.
+///
+/// A garbled single id is refused FIRST, naming its own field:
+/// `TaxRateScope::classify` answers `None` for a blank id exactly as it
+/// does for the both-set combination, so classifying first reported a
+/// blank `location_id` as a `legal_entity_id` mutual-exclusion fault —
+/// a refusal that named the wrong field and the wrong mistake.
 pub fn scoped_scope(
     legal_entity_id: Option<&str>,
     location_id: Option<&str>,
 ) -> Result<kasirmu_core::db::tax::TaxRateScope, CoreError> {
-    // classify answers None for two different mistakes: both targets
-    // set, and a single present-but-blank target (NULL means unscoped,
-    // so a blank id names no tier). Name the actual one: a blank
-    // location_id reported as a mutual-exclusion fault on
-    // legal_entity_id sends the operator to a field they never set.
-    if legal_entity_id.is_none() || location_id.is_none() {
-        for (field, value) in [
-            ("legal_entity_id", legal_entity_id),
-            ("location_id", location_id),
-        ] {
-            if value.is_some() && trimmed_identity_ref(value).is_none() {
-                return Err(CoreError::Validation {
-                    field,
-                    message: format!("{field} must not be empty; NULL means unscoped"),
-                });
-            }
-        }
+    if let Some(id) = legal_entity_id {
+        refuse_garbled_id("legal_entity_id", id)?;
+    }
+    if let Some(id) = location_id {
+        refuse_garbled_id("location_id", id)?;
     }
     kasirmu_core::db::tax::TaxRateScope::classify(legal_entity_id, location_id).ok_or_else(|| {
         CoreError::Validation {

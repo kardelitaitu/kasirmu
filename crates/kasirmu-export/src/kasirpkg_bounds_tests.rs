@@ -110,9 +110,9 @@ fn archive_with_compressed(password: &str, version: u32, compressed: &[u8]) -> V
 /// Assert the error is the typed refusal for `name_fragment` at `cap`.
 ///
 /// Returns `(actual, cap)` so the caller can pin what was measured.
-fn expect_limit(err: CoreError, name_fragment: &str, cap: u64) -> (u64, u64) {
+fn expect_limit(err: ExportError, name_fragment: &str, cap: u64) -> (u64, u64) {
     match err {
-        CoreError::PackageLimitExceeded {
+        ExportError::PackageLimitExceeded {
             limit,
             actual,
             cap: got,
@@ -270,17 +270,17 @@ fn a_truncated_archive_is_a_typed_error_not_a_panic() {
     // Header intact, ciphertext cut to a few bytes: AES-GCM cannot verify.
     let err = import_kasirpkg(&archive[..HEADER_LEN + 8], "password")
         .expect_err("a truncated ciphertext must not import");
-    assert!(matches!(err, CoreError::Internal(_)), "got {err:?}");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
 
     // No ciphertext at all.
     let err = import_kasirpkg(&archive[..HEADER_LEN], "password")
         .expect_err("a header-only file must not import");
-    assert!(matches!(err, CoreError::Internal(_)), "got {err:?}");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
 
     // Shorter than the header block.
     let err = import_kasirpkg(&archive[..100], "password")
         .expect_err("a file shorter than the header must not import");
-    assert!(matches!(err, CoreError::Internal(_)), "got {err:?}");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
 
     // Flipped byte inside the ciphertext: valid length, failed tag.
     let mut corrupt = archive.clone();
@@ -296,10 +296,10 @@ fn a_package_whose_payload_is_not_zstd_is_a_typed_error_not_a_panic() {
     let archive = archive_with_compressed("password", FORMAT_VERSION, b"this is not a zstd frame");
     let err = import_kasirpkg(&archive, "password").expect_err("garbage payload must not import");
     match err {
-        CoreError::Internal(msg) => {
+        ExportError::Internal(msg) => {
             assert!(msg.contains("zstd"), "the error should name zstd: {msg}");
         }
-        other => panic!("expected CoreError::Internal, got {other:?}"),
+        other => panic!("expected ExportError::Internal, got {other:?}"),
     }
 }
 

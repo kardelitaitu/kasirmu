@@ -108,7 +108,7 @@ impl Store<'_> {
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                let field = if e.extended_code == SQLITE_CONSTRAINT_PRIMARYKEY {
+                let field = if e.extended_code.get() == SQLITE_CONSTRAINT_PRIMARYKEY {
                     "id"
                 } else {
                     "name"
