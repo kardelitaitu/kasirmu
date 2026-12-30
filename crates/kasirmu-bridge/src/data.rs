@@ -1012,6 +1012,11 @@ fn preflight_import_package(
                 ("loyalty points", l),
                 ("total spent", t),
             )?;
+            // CLI-KASIRPKG-CUSTOMER-CURRENCY-01 bridge twin: refuse an
+            // unparseable carried code in the shared preflight, so the
+            // preview cannot report clean a package the import refuses.
+            modules_currency::customer_currency_code(&cust.id, &cust.currency)
+                .map_err(BridgeError::Invalid)?;
         }
     }
     for (row, val) in payload.products.iter().enumerate() {
@@ -1285,7 +1290,10 @@ pub async fn import_data(
     let mut lines_without_tax_rate = 0usize;
     let existing_tax_rates =
         load_existing_import_keys(&tx, "SELECT id FROM tax_rates", "tax rates", "tax rate id")?;
-    let existing_customers =
+    // Loaded once for both arms: the sales arm only reads it (FK
+    // reconciliation), the customers arm below inserts into it as rows
+    // land; no customer row is written between the two.
+    let mut existing_customers =
         load_existing_import_keys(&tx, "SELECT id FROM customers", "customers", "customer id")?;
     if let Some(sales) = payload.sales {
         let mut existing_sales =
@@ -1324,8 +1332,13 @@ pub async fn import_data(
 
     let mut customers_imported = 0;
     if let Some(customers) = payload.customers {
-        let mut existing_customers =
-            load_existing_import_keys(&tx, "SELECT id FROM customers", "customers", "customer id")?;
+        // CLI-KASIRPKG-CUSTOMER-CURRENCY-01 bridge twin: a blank package
+        // currency resolves from THIS store's `currency.default`, not the
+        // schema's hardcoded USD. Unset/unparseable default falls back to
+        // USD, exactly like the CLI door and core `create_customer`.
+        let blank_currency = Settings::get_default_currency(&tx)?
+            .and_then(|code| code.trim().parse::<foundation::Currency>().ok())
+            .map_or_else(|| "USD".to_owned(), |parsed| parsed.to_string());
         for (row, val) in customers.into_iter().enumerate() {
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
             let exists = existing_customers.contains(&cust.id);
@@ -1346,11 +1359,14 @@ pub async fn import_data(
                 // balance USD. Mirror the CLI: INSERT carries the package
                 // values; the UPDATE arm above still leaves a live customer's
                 // balance alone.
-                let currency = if cust.currency.trim().is_empty() {
-                    "USD".to_owned()
-                } else {
-                    cust.currency
-                };
+                // A carried code lands canonical (trimmed, uppercased)
+                // through the typed door; a blank one resolves from the
+                // store default above. Invalid codes already refused in
+                // the shared preflight; this call keeps the arm honest
+                // on its own.
+                let currency = modules_currency::customer_currency_code(&cust.id, &cust.currency)
+                    .map_err(BridgeError::Invalid)?
+                    .unwrap_or_else(|| blank_currency.clone());
                 tx.execute(
                     "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",

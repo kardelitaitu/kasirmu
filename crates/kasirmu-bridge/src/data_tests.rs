@@ -3128,6 +3128,165 @@ async fn import_data_fresh_customer_carries_the_package_balance() {
     );
 }
 
+/// CLI-KASIRPKG-CUSTOMER-CURRENCY-01 bridge twin: `currency` labels the
+/// carried `total_spent_minor`, so a blank package code must resolve from
+/// THIS store's `currency.default` (mirroring core `create_customer` and
+/// the CLI import door), not the schema's hardcoded USD, which
+/// re-denominated an IDR store's imported balances. A carried code is
+/// canonicalised through the typed `Currency` door, never stored verbatim.
+#[tokio::test]
+async fn import_data_blank_customer_currency_uses_the_store_default() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        Settings::set_default_currency(&conn, "IDR").expect("set store default currency");
+    }
+
+    let mut blank = kasirmu_core::Customer::new("Blank");
+    blank.id = "cust-blank-bridge".to_owned();
+    blank.currency = "  ".to_owned();
+    blank.total_spent_minor = 150_000;
+    let mut carried = kasirmu_core::Customer::new("Carried");
+    carried.id = "cust-eur-bridge".to_owned();
+    carried.currency = " eur ".to_owned();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![
+            serde_json::to_value(&blank).expect("customer serializes"),
+            serde_json::to_value(&carried).expect("customer serializes"),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-customer-currency", &payload);
+
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".to_owned(),
+        },
+    )
+    .await
+    .expect("blank and carried customer currencies must import");
+    assert_eq!(result.customers_imported, 2);
+
+    let conn = ctx.db.lock().await;
+    let (blank_currency, blank_spent): (String, i64) = conn
+        .query_row(
+            "SELECT currency, total_spent_minor FROM customers WHERE id = 'cust-blank-bridge'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("read back the blank-currency customer");
+    assert_eq!(
+        (blank_currency.as_str(), blank_spent),
+        ("IDR", 150_000),
+        "a blank package currency resolves from the store default, not USD"
+    );
+    let carried_currency: String = conn
+        .query_row(
+            "SELECT currency FROM customers WHERE id = 'cust-eur-bridge'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read back the carried-currency customer");
+    assert_eq!(
+        carried_currency, "EUR",
+        "a carried currency is stored canonical, not verbatim"
+    );
+}
+
+/// CLI-KASIRPKG-CUSTOMER-CURRENCY-01 bridge twin, refusal arm: a non-blank
+/// code no reader can parse must refuse the whole import (and its preview,
+/// via the shared preflight) like the negative-balance gates, never land
+/// verbatim labelling `total_spent_minor` in a non-currency.
+#[tokio::test]
+async fn import_data_refuses_an_invalid_customer_currency_atomically() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut bad = kasirmu_core::Customer::new("Bad");
+    bad.id = "cust-bad-cur-bridge".to_owned();
+    bad.currency = "U1D".to_owned();
+    bad.total_spent_minor = 500;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![
+            serde_json::to_value(kasirmu_core::Category::new(
+                "cat-cur-bridge",
+                "Drinks",
+                "#ff0000",
+                "",
+            ))
+            .expect("category serializes"),
+        ],
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![
+            serde_json::to_value(&bad).expect("customer serializes"),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-bad-currency", &payload);
+    let ctx = bridge.ctx();
+
+    let preview_err = super::import_preview(
+        &ctx,
+        &token,
+        ImportPreviewArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".to_owned(),
+        },
+    )
+    .await
+    .expect_err("an invalid customer currency must not preview as clean");
+    assert!(
+        matches!(preview_err, BridgeError::Invalid(_)),
+        "preview refusal is an Invalid error, got: {preview_err:?}"
+    );
+
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".to_owned(),
+        },
+    )
+    .await
+    .expect_err("an invalid customer currency must not import");
+    assert!(
+        matches!(err, BridgeError::Invalid(_)),
+        "import refusal is an Invalid error, got: {err:?}"
+    );
+
+    let conn = ctx.db.lock().await;
+    let customers: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM customers WHERE id = 'cust-bad-cur-bridge'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count refused customer");
+    assert_eq!(customers, 0, "the refused customer is not written");
+    let categories: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM categories WHERE id = 'cat-cur-bridge'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count category from refused package");
+    assert_eq!(categories, 0, "the whole import is refused atomically");
+}
+
 // ── IMPORT-05: a package user's role that this install does not have ──
 //
 // Roles are not an exported arm of the package (`KasirpkgPayload` carries no
