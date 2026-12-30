@@ -3341,9 +3341,10 @@ fn kasirpkg_import_refuses_a_user_row_without_role_id_atomically() {
 fn kasirpkg_import_defaults_a_blank_customer_currency_to_usd() {
     // A package customer whose currency is blank (older export, hand
     // edit) must not land with an empty currency code — the balance
-    // columns beside it would be denominated in nothing. The import
-    // normalises blank to the schema default, USD, while a carried
-    // code is preserved.
+    // columns beside it would be denominated in nothing. With no
+    // store default configured the import falls back to USD (the
+    // store-default arm is pinned below), while a carried code is
+    // preserved.
     let mut blank = customer_fixture("cust-blank", "Blank", None);
     blank.currency = "  ".to_owned();
     let mut carried = customer_fixture("cust-idr", "Carried", None);
@@ -3379,6 +3380,103 @@ fn kasirpkg_import_defaults_a_blank_customer_currency_to_usd() {
         ),
         vec!["IDR".to_owned()],
         "a carried currency is preserved"
+    );
+}
+
+#[test]
+fn kasirpkg_import_blank_customer_currency_uses_the_store_default() {
+    // Twin of CLI-CUSTOMER-CURRENCY-DEFAULT-01 (core create_customer):
+    // a blank package currency labels the carried total_spent_minor,
+    // so it must resolve from THIS store's currency.default, not the
+    // schema's hardcoded USD — an IDR store importing a blank-currency
+    // customer otherwise re-denominates the balance as USD. A carried
+    // code is canonicalised (trimmed, uppercased) like every typed
+    // Currency door, never stored verbatim.
+    let mut blank = customer_fixture("cust-blank-idr", "Blank", None);
+    blank.currency = "  ".to_owned();
+    blank.total_spent_minor = 150_000;
+    let mut carried = customer_fixture("cust-eur", "Carried", None);
+    carried.currency = " eur ".to_owned();
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![
+            serde_json::to_value(&blank).unwrap(),
+            serde_json::to_value(&carried).unwrap(),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+    Settings::set_default_currency(&conn, "IDR").unwrap();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT currency, total_spent_minor FROM customers WHERE id = 'cust-blank-idr'"
+        ),
+        vec!["IDR".to_owned(), "150000".to_owned()],
+        "a blank package currency resolves from the store default"
+    );
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT currency FROM customers WHERE id = 'cust-eur'"
+        ),
+        vec!["EUR".to_owned()],
+        "a carried currency is stored canonical, not verbatim"
+    );
+}
+
+#[test]
+fn kasirpkg_import_refuses_an_invalid_customer_currency_atomically() {
+    // A non-blank code that is not a valid currency (digit, wrong
+    // length) must refuse the whole import like the negative-balance
+    // gates beside it, never land verbatim labelling total_spent_minor
+    // in a currency no reader can parse.
+    let mut bad = customer_fixture("cust-bad-cur", "Bad", None);
+    bad.currency = "U1D".to_owned();
+    bad.total_spent_minor = 500;
+    let payload = KasirpkgPayload {
+        categories: vec![
+            serde_json::to_value(kasirmu_core::Category::new(
+                "cat-cur", "Drinks", "#ff0000", "",
+            ))
+            .unwrap(),
+        ],
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![serde_json::to_value(&bad).unwrap()]),
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    let result = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false);
+    assert!(
+        result.is_err(),
+        "an invalid customer currency must not import"
+    );
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT COUNT(*) FROM customers WHERE id = 'cust-bad-cur'"
+        ),
+        vec!["0".to_owned()],
+        "the refused customer is not written"
+    );
+    assert_eq!(
+        read_row(
+            &conn,
+            "SELECT COUNT(*) FROM categories WHERE id = 'cat-cur'"
+        ),
+        vec!["0".to_owned()],
+        "the whole import rolls back"
     );
 }
 
