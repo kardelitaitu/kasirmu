@@ -226,7 +226,7 @@ signature only, no bearer token and no admin key), 4 `admin-key`, and
 | GET | `/api/sync/snapshot` | `tenant-bearer` | full snapshot pull (ETag/304, 15-min per-tenant cache) |
 | GET | `/api/sync/conflicts` | `tenant-bearer` | list sync conflicts |
 | POST | `/api/sync/conflicts/{id}/resolve` | `tenant-bearer` | resolve a sync conflict |
-| POST | `/api/payment/midtrans/qris` | `tenant-bearer` | create a Midtrans QRIS charge |
+| POST | `/api/payment/midtrans/qris` | `tenant-bearer` | create a Midtrans QRIS charge; amount outside `1..=1_000_000_000_000` minor units refused locally as `400`, other processor errors `502` |
 | GET | `/api/payment/midtrans/{order_id}/status` | `tenant-bearer` | Midtrans charge status |
 | POST | `/api/webhooks/stripe` | `provider-signature` (HMAC) | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
 | POST | `/api/webhooks/square` | `provider-signature` (HMAC) | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |

@@ -86,7 +86,7 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   released, but still whenever a key was minted, even if the subscription save
   then fails.
 - **Tenant creation adopts a race winner.** If a concurrent first purchase, trial claim, self-signup, or activation commits the tenant row between lookup and insert, the unique-email rejection adopts the winner — in webhook upsert and in activation alike — instead of failing a paid flow; a save failure with no winner row stays an honest error. The activation loser discards its never-stored minted `api_key`, re-locks tenant→key, and passes the same existing-tenant gates, so the race cannot bypass the `api_key` requirement.
-- **Revenue amounts are bounded before booking.** Revenue events and adjustments refuse amounts outside `1..=1_000_000_000_000` minor units before booking and before consuming the `event_id` dedup key. The webhook callers are best-effort and discard that refusal, so it books nothing and triggers no provider retry by itself — do not read it as a webhook error response.
+- **Revenue amounts are bounded before booking.** Revenue events and adjustments refuse amounts outside `1..=1_000_000_000_000` minor units before booking and before consuming the `event_id` dedup key. The webhook callers are best-effort: a refused capture books nothing, triggers no provider retry by itself, and is not a webhook error response — but it is no longer silent; every capture site (Midtrans/Paddle, revenue and adjustment) logs the refusal with the provider transaction/event id, so an over-ceiling amount is operator-visible in the server log.
 - **Field names on the wire are frozen.** A rename is a client break, not a
   cleanup.
 - **No secrets in the repository.** Keys come from the environment.

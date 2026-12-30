@@ -30,6 +30,7 @@ number: an unset recipient skips its handler rather than messaging a placeholder
 ## Invariants
 
 - **Credential-bearing clients refuse redirects and proxies.** WhatsApp sends do not follow redirects or honour environment/system proxies.
+- **Local validation refuses before any network call.** Recipients must be strict E.164 (`+`, non-zero country code, 7-15 digits); template text parameters must be non-empty; currency parameters need an uppercase ISO-4217 code and a non-negative `amount_1000`; text bodies cap at 4096 characters (not bytes).
 - **No recipient, no message.** A handler with an unset phone number skips.
 - **Dedupe claims release unless the provider accepted.** A handler panic, cancellation, or dropped send task releases its dedupe claim, so a retry is not suppressed by a send that never landed; only provider acceptance keeps the claim.
 - **WhatsApp `Retry-After` HTTP-dates need a four-digit year.** A date with any other year shape is malformed and the caller default applies, rather than an unbounded year being parsed.
