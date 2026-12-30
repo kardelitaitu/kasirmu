@@ -155,13 +155,26 @@ fn decode_stored_key(entry: &str, stored: &str) -> Result<[u8; 32], SecurityErro
              replacing it would orphan them"
         ))
     })?;
-    bytes.try_into().map_err(|v: Vec<u8>| {
+    let key: [u8; 32] = bytes.try_into().map_err(|v: Vec<u8>| {
         SecurityError::KeyUnavailable(format!(
             "the {entry} entry is {} bytes, not 32; refusing to regenerate it \
              for the same reason",
             v.len()
         ))
-    })
+    })?;
+    // All-zero is publicly known key material — the hex twin of a blank
+    // entry. Honest generation produces it with probability 2^-256, so
+    // its presence means a placeholder or a zeroed buffer persisted by
+    // another writer; loading it would derive at-rest encryption from a
+    // key anyone can guess. Refuse like a malformed entry: never load,
+    // never regenerate over it.
+    if key == [0u8; 32] {
+        return Err(SecurityError::KeyUnavailable(format!(
+            "the {entry} entry is the all-zero key; refusing to load publicly \
+             known key material or regenerate over it"
+        )));
+    }
+    Ok(key)
 }
 
 /// The keychain entry holding the **outgoing** at-rest key while a rotation is in
@@ -246,6 +259,8 @@ impl std::fmt::Debug for InstallKeyRotation {
 ///
 /// # Refusals, and the one non-error
 ///
+/// - the keyring is **non-durable** → [`SecurityError::KeyUnavailable`],
+///   before any write (C1 hazard H3; see the guard in the body).
 /// - a parked key **already exists** → [`SecurityError::KeyUnavailable`]. A prior
 ///   rotation did not complete; overwriting the parked key would orphan every row
 ///   still under it, so this refuses rather than silently restarting.
@@ -261,6 +276,21 @@ impl std::fmt::Debug for InstallKeyRotation {
 pub fn begin_install_key_rotation(
     keyring: &dyn Keyring,
 ) -> Result<InstallKeyRotation, SecurityError> {
+    // Minting into a non-durable store is C1 hazard H3 in its worst
+    // form: the caller re-encrypts every at-rest row under the fresh
+    // key, and a volatile store loses that key at the next boot,
+    // orphaning every swept row. `resolve_install_key` refuses
+    // generation on such a store; rotation must refuse identically,
+    // before any read or write, so no caller can rotate into a
+    // volatile store by omitting its own check.
+    if !keyring.is_durable() {
+        return Err(SecurityError::KeyUnavailable(
+            "refusing to begin an install-key rotation on a non-durable \
+             keyring: the fresh key would not survive a restart and every \
+             row re-encrypted under it would be orphaned"
+                .to_string(),
+        ));
+    }
     // A half-finished rotation must not be silently restarted: the parked key may
     // still be the only way to read rows the sweep has not reached.
     if keyring.get_secret(INSTALL_KEY_PREV_ENTRY)?.is_some() {

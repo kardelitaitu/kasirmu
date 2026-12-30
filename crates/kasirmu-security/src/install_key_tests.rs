@@ -888,3 +888,96 @@ fn resume_read_failure_on_current_slot_changes_nothing() {
     assert_eq!(keyring.peek(INSTALL_KEY_ENTRY), Some(current));
     assert_eq!(keyring.peek(INSTALL_KEY_PREV_ENTRY), Some(parked));
 }
+
+/// An all-zero stored key is publicly known key material, the hex twin
+/// of a blank entry: no honest generation produces it (2^-256), so its
+/// presence means a placeholder, a zeroed buffer persisted by another
+/// writer, or tampering. Loading it would derive at-rest encryption
+/// from a key anyone can guess. It must refuse like a malformed entry
+/// — never regenerate, never overwrite — on the current slot, the
+/// parked slot, and as a rotation's outgoing key. A near-zero key is
+/// a real key and loads.
+#[test]
+fn all_zero_stored_install_key_is_refused_never_loaded_or_regenerated() {
+    let zero = "00".repeat(32);
+
+    let keyring = DurableStubKeyring::new();
+    keyring.seed(INSTALL_KEY_ENTRY, &zero);
+    let err = resolve_install_key(&keyring).expect_err("all-zero key must refuse");
+    assert!(matches!(err, SecurityError::KeyUnavailable(_)), "{err}");
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_ENTRY).as_deref(),
+        Some(zero.as_str()),
+        "the refused entry is never regenerated or overwritten"
+    );
+
+    let keyring = DurableStubKeyring::new();
+    keyring.seed(INSTALL_KEY_PREV_ENTRY, &zero);
+    assert!(matches!(
+        resolve_previous_install_key(&keyring),
+        Err(SecurityError::KeyUnavailable(_))
+    ));
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_PREV_ENTRY).as_deref(),
+        Some(zero.as_str())
+    );
+
+    // Rotation must not park/promote past a zero outgoing key either.
+    let keyring = DurableStubKeyring::new();
+    keyring.seed(INSTALL_KEY_ENTRY, &zero);
+    assert!(matches!(
+        begin_install_key_rotation(&keyring),
+        Err(SecurityError::KeyUnavailable(_))
+    ));
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_ENTRY).as_deref(),
+        Some(zero.as_str())
+    );
+    assert_eq!(keyring.peek(INSTALL_KEY_PREV_ENTRY), None);
+
+    // Near-zero is not zero.
+    let mut near = [0u8; 32];
+    near[31] = 1;
+    let keyring = DurableStubKeyring::new();
+    keyring.seed(INSTALL_KEY_ENTRY, &hex::encode(near));
+    match resolve_install_key(&keyring).expect("near-zero key loads") {
+        InstallKeyResolution::Ready { secret, source } => {
+            assert_eq!(secret, near);
+            assert_eq!(source, InstallKeySource::Loaded);
+        }
+        other => panic!("expected Ready, got {other:?}"),
+    }
+}
+
+/// `begin_install_key_rotation` mints a fresh key and the caller then
+/// re-encrypts every at-rest row under it. On a non-durable store that
+/// key is gone at the next boot and every swept row is orphaned — the
+/// same C1 hazard H3 `resolve_install_key` refuses generation for.
+/// The sole production caller checks durability first, but the guard
+/// belongs in the minting function itself so no future caller can
+/// rotate into a volatile store by omission. Refusal must precede
+/// every write, whether or not a current key exists.
+#[test]
+fn begin_rotation_refuses_non_durable_keyring_before_any_write() {
+    // No current key: first adoption must not mint into volatile store.
+    let keyring = InMemoryKeyring::new();
+    let err = begin_install_key_rotation(&keyring)
+        .expect_err("rotation into a non-durable store must refuse");
+    assert!(matches!(err, SecurityError::KeyUnavailable(_)), "{err}");
+    assert_eq!(keyring.get_secret(INSTALL_KEY_ENTRY).unwrap(), None);
+    assert_eq!(keyring.get_secret(INSTALL_KEY_PREV_ENTRY).unwrap(), None);
+
+    // Existing current key: neither slot may change.
+    let keyring = InMemoryKeyring::new();
+    let old = hex::encode([0xabu8; 32]);
+    keyring.set_secret(INSTALL_KEY_ENTRY, &old).unwrap();
+    assert!(matches!(
+        begin_install_key_rotation(&keyring),
+        Err(SecurityError::KeyUnavailable(_))
+    ));
+    assert_eq!(
+        keyring.get_secret(INSTALL_KEY_ENTRY).unwrap().as_deref(),
+        Some(old.as_str())
+    );
+    assert_eq!(keyring.get_secret(INSTALL_KEY_PREV_ENTRY).unwrap(), None);
+}
