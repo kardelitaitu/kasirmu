@@ -975,14 +975,16 @@ back through the scoped API.
 `ping` has `entity_id` = endpoint id and
 `data: {"endpoint_id": "…"}`. The v1.1 payloads are latest-state
 summaries, not change records: `stock.changed` has
-`entity_id` = `product_id:location_id` and data carrying the
-absolute `qty` for that product at that location, plus `sku`,
-`delta`, and `reason` — apply `qty`, do not sum deltas.
-`stock.low` is its threshold-crossing twin for the same entity:
-it fires only when a stock threshold is configured for the
-product (location-specific, else global; no threshold row, no
-event — there is no invented default), once when quantity crosses
-down to at or below the threshold, and re-arms only after rising
+`entity_id` = `product_id:location_id` and data
+`{"sku","product_id","location_id","qty","delta","reason"}`,
+where `qty` is the absolute quantity for that product at that
+location — apply `qty`, do not sum deltas. `stock.low` is its
+threshold-crossing twin for the same entity, with data
+`{"sku","product_id","location_id","qty","threshold"}`: it fires
+only when a stock threshold is configured for the product
+(location-specific, else global; no threshold row, no event —
+there is no invented default), once when quantity crosses down
+to at or below the threshold, and re-arms only after rising
 above it. `product.updated` data is `{"id","sku","version",
 "changed_fields"}` — field **names** only, never values, and
 local-only fields (cost, default supplier, notes) are excluded
@@ -994,7 +996,9 @@ change emits no event in v1.1 — that gap is a known residual, so
 reconcile tax assignments by polling if you depend on them.
 `product.deleted` is its own type, never a flag on
 `product.updated`: read-back returns 404 after a delete, so its
-data is self-contained (product id and sku). Repeatable v1.1
+data is self-contained — the same `{"id","sku","version",
+"changed_fields"}` shape, with `version` the tombstone version
+and `changed_fields` empty. Repeatable v1.1
 events **coalesce**: while a captured event has not fanned out to
 any endpoint yet, a newer capture for the same type and entity
 rewrites it in place (same event id, latest body and
