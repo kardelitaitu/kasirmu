@@ -52,6 +52,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Arrange drag/resize refusal no longer rolls back over a newer landed edit**: if an inspector edit saved while a drag or resize write was in flight (its whole-row write carrying the dropped geometry), the late refusal keeps the landed edit instead of resurrecting the pre-drag/pre-resize row; with no newer edit, the previous position/size is restored as before.
 - **API identity claims judged exact at validation**: a present `tenant_id`/`terminal_id` or `jti` that is empty, whitespace/control-carrying, or (for `jti`) over 128 bytes, and a blank `sub`, refuse as `invalid_token`; mint refuses a blank `label` (400 `invalid_label`) and terminal mint against an inexact stored registration answers `invalid_credentials`.
 - **Stripe/Square refunds refuse uncaptured originals; non-success ops are `Issued`**: refunds proceed only from a captured original (Stripe `succeeded`, Square `COMPLETED`) and refuse locally otherwise, and non-success authorize/capture/void report phase `Issued`, never `Confirmed`.
 - **QRIS parse refuses empty known optional sub-tags**: a zero-length merchant PAN/criteria or known additional-data label refuses as `InvalidTagValue` at parse, matching validate/builder; unknown sub-tags are unaffected.
