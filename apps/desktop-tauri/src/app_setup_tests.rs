@@ -271,3 +271,33 @@ fn an_unreadable_request_does_not_fail_the_boot() {
         "an unreadable request is reported, not deleted"
     );
 }
+
+/// A second process that already holds the boot lock means "somebody else
+/// is consuming this request", not "the request is broken": the boot must
+/// leave it alone and carry on. The lock is the same advisory file lock
+/// recovery::consume_pending_restore takes, so holding it here stands in
+/// for the other process without needing one.
+#[test]
+fn a_request_another_boot_holds_is_left_alone() {
+    let dir = restore_scratch("already_claimed");
+    let db_path = dir.path().join("kasir.db");
+    std::fs::write(&db_path, b"").expect("create the live file");
+    let request_file = request_path(&db_path);
+    std::fs::write(&request_file, b"{}").expect("write request");
+
+    let lock_path = std::path::PathBuf::from(format!("{}.restore-boot.lock", db_path.display()));
+    let _held =
+        platform_instance_guard::try_lock_exclusive(&lock_path).expect("hold the boot lock");
+
+    consume_pending_restore_logged(&db_path);
+
+    assert!(
+        request_file.exists(),
+        "a request another boot holds must survive for that boot to consume"
+    );
+    assert_eq!(
+        std::fs::read(&db_path).expect("live file survives"),
+        b"",
+        "holding the lock must not touch the live database"
+    );
+}

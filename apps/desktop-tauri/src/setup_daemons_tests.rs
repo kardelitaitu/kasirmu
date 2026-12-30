@@ -532,3 +532,28 @@ fn kds_health_skips_a_store_whose_connection_lock_is_poisoned() {
         "the poisoned store must not stop the sweep"
     );
 }
+
+/// The image-push scheduler reads <cache_dir>/images/<hash>.webp, so the
+/// directory it is handed must be absolute: a relative fallback would
+/// read from whatever directory the process happened to be launched in.
+/// All three arms are decision points at boot, and the two refusals are
+/// what keep the scheduler off rather than pointed at the wrong place.
+#[test]
+fn image_push_starts_only_on_an_absolute_cache_dir() {
+    let absolute = std::path::PathBuf::from("/var/cache/kasirmu");
+    assert_eq!(
+        resolve_image_push_cache_dir(Ok::<_, &str>(absolute.clone())),
+        Some(absolute),
+        "an absolute app cache dir starts the scheduler"
+    );
+    assert_eq!(
+        resolve_image_push_cache_dir(Ok::<_, &str>(std::path::PathBuf::from("relative/cache"))),
+        None,
+        "a relative dir must disable the scheduler, not point it at the launch directory"
+    );
+    assert_eq!(
+        resolve_image_push_cache_dir(Err::<std::path::PathBuf, _>("no app cache dir")),
+        None,
+        "an unresolvable cache dir disables the scheduler"
+    );
+}
