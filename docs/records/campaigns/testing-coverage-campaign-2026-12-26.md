@@ -19114,3 +19114,12 @@ The webhook daemon's loop body cannot be tested where it lives: it runs inside `
 **Two cases** (`11dc33966`): a stopped shell contributes nothing; a running loopback server contributes its bound port (started on port 0, so the number provably differs from the setting).
 
 Measured on a same-filter pair (`-- 'setup_local_api'`): `setup_local_api.rs` **59/165 = 35.8% -> 69/169 = 40.8%** (+10 lines). The remainder of the file is the spawn scaffolding itself — the interval, the match arms that only log, and the two `Err` arms — which the round-386 measurement already showed llvm does not count.
+### Round 396 — three announce rules pinned, and why they move the number so little (2026-12-30)
+
+The `setup_lan` receive path decides whether a replicated frame may be **announced** to the UI. Those decisions are pure functions and they were dark: `crdt_delta_should_announce`, `table_status_should_announce`, `kds_event_should_announce` (announce only if at least one store actually applied), `table_claim_should_announce` (producer identity shape plus a parseable stamp), and the two live projections `kds_queue_snapshot` / `active_table_leases`.
+
+**Three cases** (`d1acab703`): all three announce rules across the empty / none-applied / one-applied grid; the claim gate against blank, padded, empty-terminal and bad-stamp shapes; and both projections answering from an unpoisoned guard (the poisoned halves were already pinned in round 93).
+
+Measured on a same-filter pair (`-- 'setup_lan'`): `setup_lan.rs` **744/937 = 79.4% -> 746/937 = 79.6%** — **+2 lines** for three contracts. That is the honest number, and the reason is structural rather than mysterious: each of these helpers is 3-5 lines whose only countable statements are the `any(...)` closure and the `match`, and llvm attributes the closure to the caller; the surrounding doc comments and signatures are never counted. A function can be entirely untested and still show almost no dark lines when it is this small.
+
+Which is the useful conclusion to take into the next round: the crate's remaining dark is not made of many small untested helpers — those have now been swept in both files — but of **bodies that only run after a timer or a real listener exists**. The count cannot be moved by more of this, only by fixtures that can make those bodies run, or by the split that changes boot order.
