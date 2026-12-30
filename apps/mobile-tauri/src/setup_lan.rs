@@ -101,6 +101,10 @@ pub(crate) fn configure<R: tauri::Runtime>(
         // it sits the pass out like an unconfigured pairing, but
         // must not look like one in the log.
         let mut unreadable_config_logged = false;
+        // Same log-once discipline for an unavailable Noise identity:
+        // the loader runs on every config recheck, so a corrupt sealed
+        // row must not error-log every 15 s for the life of the process.
+        let mut noise_identity_unavailable_logged = false;
         // Replica of the store's table-lease tracker, carried across
         // reconnects and reconciled from each discovery snapshot. The
         // desktop server re-broadcasts raw uplink frames to peers before
@@ -120,6 +124,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 &lan_terminal_id,
                 &mut unreadable_psk_logged,
                 &mut unreadable_config_logged,
+                &mut noise_identity_unavailable_logged,
             )
             .await;
 
@@ -144,6 +149,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                 &lan_terminal_id,
                                 &mut unreadable_psk_logged,
                                 &mut unreadable_config_logged,
+                                &mut noise_identity_unavailable_logged,
                             )
                             .await;
                             if lan_config_changed(&config, current.as_ref()) {
@@ -486,6 +492,7 @@ async fn read_lan_config(
     terminal_id: &std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
     unreadable_psk_logged: &mut bool,
     unreadable_config_logged: &mut bool,
+    noise_identity_unavailable_logged: &mut bool,
 ) -> Option<kasirmu_lan::LanClientConfig> {
     let db = db.lock().await;
     // Trim before dialling: a pasted address with surrounding
@@ -524,17 +531,36 @@ async fn read_lan_config(
     // rest, presented on every handshake so the desktop can pin
     // this tablet — is passed as a loader: the decision invokes
     // it only on a pass that dials, so an unpaired or refused
-    // pass neither mints a sealed identity nor error-logs a
-    // corrupt one every pass. The store salt is announced by
+    // pass neither mints a sealed identity nor judges a corrupt
+    // one. A dialling pass that finds the identity unavailable
+    // logs once per streak (the loader decides, `lan_identity`),
+    // not once per 15 s recheck. The store salt is announced by
     // the responder, so no pairing step provisions it.
+    let mut identity_load = None;
     let decision = crate::lan_dial::decide_lan_dial(
         server_addr,
         psk,
         terminal_id,
-        || load_or_create_noise_static(&db),
+        || {
+            let mut load = load_or_create_noise_static(&db, *noise_identity_unavailable_logged);
+            let secret = load.secret.take();
+            identity_load = Some(load);
+            secret
+        },
         *unreadable_psk_logged,
     );
     drop(db);
+    if let Some(load) = identity_load {
+        *noise_identity_unavailable_logged = load.unavailable_logged;
+        if load.log_unavailable {
+            tracing::error!(
+                reason = load.unavailable_reason.as_deref().unwrap_or("unknown"),
+                "lan_client: LAN noise identity unavailable -- using an \
+                 ephemeral LAN identity, which the desktop cannot pin, \
+                 until the stored identity loads again"
+            );
+        }
+    }
     *unreadable_psk_logged = decision.unreadable_psk_logged;
     if decision.log_unreadable_psk {
         tracing::error!(

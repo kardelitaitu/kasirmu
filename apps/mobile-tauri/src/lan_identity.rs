@@ -1,50 +1,94 @@
 //! The tablet LAN client identity loader.
 //!
-//! `setup_lan.rs` is compiled only for the real app (`#[cfg(not(test))]`), so
-//! the one security decision its daemon makes before dialling — which Noise
-//! static secret to present, and when to fall back to an ephemeral identity —
-//! lived where no test could reach it. It now lives here, and the daemon
-//! reads it (same extraction as `lan_backoff`). Identity normalisation
-//! and the CRDT tenant gate the daemon also decides on live in
-//! `foundation::identity`, shared with every other shell.
+//! The one security decision the LAN daemon makes before dialling —
+//! which Noise static secret to present, and when to fall back to an
+//! ephemeral identity — lives here, where tests can reach it, and the
+//! daemon in `setup_lan.rs` reads it (same extraction as `lan_backoff`
+//! and `lan_dial`). Identity normalisation and the CRDT tenant gate
+//! the daemon also decides on live in `foundation::identity`, shared
+//! with every other shell.
+//!
+//! An unavailable identity (corrupt sealed row, unreadable settings,
+//! unpersistable mint) falls back to ephemeral and is loud — but once
+//! per unavailable streak, not once per pass. The daemon re-reads its
+//! configuration every 15 s in-session and on every reconnect pass,
+//! invoking this loader each time, so an unconditional error line
+//! repeated for the life of the process: the alert-muting spam the
+//! PSK and server-address log-once flags in `lan_dial` exist to
+//! prevent, on the one loader that had no such discipline. The
+//! decision therefore returns whether to log, mirroring `lan_dial`;
+//! a successful load ends the streak and re-arms the log.
 
 /// Sealed per-device Noise static secret for the LAN client identity.
 const NOISE_STATIC_SETTING: &str = "lan_client.noise_static";
 
-/// Load the persisted static secret, generating and sealing one on
-/// first use. `None` (unreadable/unpersistable) falls back to an
-/// ephemeral identity in the client — connectivity over pinnability,
-/// logged loudly.
-pub(crate) fn load_or_create_noise_static(db: &rusqlite::Connection) -> Option<String> {
-    match kasirmu_core::Settings::get(db, NOISE_STATIC_SETTING) {
-        // A blank row is unset (LAN-PSK-BLANK-01), not corrupt: it carries
-        // no identity to recover, so it regenerates below instead of
-        // demoting the tablet to ephemeral forever; a padded sealed row
-        // still opens (trim before decrypting).
-        Ok(Some(sealed)) if !sealed.trim().is_empty() => decode_sealed(&sealed),
-        Ok(Some(_)) | Ok(None) => create_noise_static(db),
-        Err(e) => {
-            tracing::error!(error = %e, "could not read LAN noise static secret; using an ephemeral LAN identity");
-            None
+/// What one identity load decided, and how the log-once state moves.
+pub(crate) struct NoiseStaticLoad {
+    /// The persisted static secret, or `None` to fall back to an
+    /// ephemeral identity in the client.
+    pub(crate) secret: Option<String>,
+    /// Log the unavailable identity on this pass. True only on the
+    /// first failed load of an unavailable streak.
+    pub(crate) log_unavailable: bool,
+    /// The log-once flag to carry into the next pass.
+    pub(crate) unavailable_logged: bool,
+    /// Why the identity is unavailable, for the one loud log line.
+    pub(crate) unavailable_reason: Option<String>,
+}
+
+impl NoiseStaticLoad {
+    fn loaded(secret: String) -> Self {
+        Self {
+            secret: Some(secret),
+            log_unavailable: false,
+            unavailable_logged: false,
+            unavailable_reason: None,
+        }
+    }
+
+    fn unavailable(reason: String, unavailable_logged: bool) -> Self {
+        Self {
+            secret: None,
+            log_unavailable: !unavailable_logged,
+            unavailable_logged: true,
+            unavailable_reason: Some(reason),
         }
     }
 }
 
+/// Load the persisted static secret, generating and sealing one on
+/// first use. Unavailable (unreadable/corrupt/unpersistable) falls
+/// back to an ephemeral identity in the client — connectivity over
+/// pinnability, logged loudly once per streak by the caller.
+pub(crate) fn load_or_create_noise_static(
+    db: &rusqlite::Connection,
+    unavailable_logged: bool,
+) -> NoiseStaticLoad {
+    let loaded = match kasirmu_core::Settings::get(db, NOISE_STATIC_SETTING) {
+        // A blank row is unset (LAN-PSK-BLANK-01), not corrupt: it carries
+        // no identity to protect or recover, so it regenerates below instead of
+        // demoting the tablet to ephemeral forever; a padded sealed row
+        // still opens (trim before decrypting).
+        Ok(Some(sealed)) if !sealed.trim().is_empty() => decode_sealed(&sealed),
+        Ok(Some(_)) | Ok(None) => create_noise_static(db),
+        Err(e) => Err(format!("could not read LAN noise static secret: {e}")),
+    };
+    match loaded {
+        Ok(secret) => NoiseStaticLoad::loaded(secret),
+        Err(reason) => NoiseStaticLoad::unavailable(reason, unavailable_logged),
+    }
+}
+
 /// Open a sealed row, refusing material that is not a usable secret.
-fn decode_sealed(sealed: &str) -> Option<String> {
+fn decode_sealed(sealed: &str) -> Result<String, String> {
     match kasirmu_core::crypto::decrypt_lan_psk(sealed.trim()) {
         // Opening is not enough: the plaintext must be a 32-byte hex
         // secret. Wrong material sealed into the slot would otherwise
         // be presented verbatim and fail every handshake with
         // StaticKeyLength, bricking LAN sync instead of falling back
-        // to the ephemeral identity below.
-        Ok(secret) if is_static_secret_hex(secret.trim()) => Some(secret.trim().to_string()),
-        _ => {
-            tracing::error!(
-                "sealed LAN noise static secret could not be opened; using an ephemeral LAN identity this session"
-            );
-            None
-        }
+        // to the ephemeral identity.
+        Ok(secret) if is_static_secret_hex(secret.trim()) => Ok(secret.trim().to_string()),
+        _ => Err("sealed LAN noise static secret could not be opened".to_string()),
     }
 }
 
@@ -64,12 +108,13 @@ fn decode_sealed(sealed: &str) -> Option<String> {
 /// overwritten: it may be recoverable material, unlike a blank row.
 ///
 /// Failing to take the lock — including a caller already inside a
-/// transaction, where `BEGIN` is refused — returns `None`
+/// transaction, where `BEGIN` is refused — is unavailable
 /// (ephemeral this pass) rather than minting unserialised.
-fn create_noise_static(db: &rusqlite::Connection) -> Option<String> {
+fn create_noise_static(db: &rusqlite::Connection) -> Result<String, String> {
     if let Err(e) = db.execute_batch("BEGIN IMMEDIATE") {
-        tracing::error!(error = %e, "could not lock LAN noise static secret for first use; using an ephemeral LAN identity");
-        return None;
+        return Err(format!(
+            "could not lock LAN noise static secret for first use: {e}"
+        ));
     }
     // (secret, minted_here): the log line must not claim generation
     // for an adopted winner, and neither may be presented until the
@@ -85,30 +130,30 @@ fn create_noise_static(db: &rusqlite::Connection) -> Option<String> {
                 kasirmu_core::Settings::set(db, NOISE_STATIC_SETTING, &sealed).ok()?;
                 Some(secret)
             })();
-            minted.map(|secret| (secret, true))
+            minted
+                .map(|secret| (secret, true))
+                .ok_or_else(|| "could not mint and seal a LAN noise static secret".to_string())
         }
-        Err(e) => {
-            tracing::error!(error = %e, "could not re-read LAN noise static secret under lock; using an ephemeral LAN identity");
-            None
-        }
+        Err(e) => Err(format!(
+            "could not re-read LAN noise static secret under lock: {e}"
+        )),
     };
     match outcome {
-        Some((secret, minted)) => match db.execute_batch("COMMIT") {
+        Ok((secret, minted)) => match db.execute_batch("COMMIT") {
             Ok(()) => {
                 if minted {
                     tracing::info!("generated LAN noise static identity (sealed)");
                 }
-                Some(secret)
+                Ok(secret)
             }
             Err(e) => {
-                tracing::error!(error = %e, "could not persist LAN noise static secret; using an ephemeral LAN identity");
                 let _ = db.execute_batch("ROLLBACK");
-                None
+                Err(format!("could not persist LAN noise static secret: {e}"))
             }
         },
-        None => {
+        Err(reason) => {
             let _ = db.execute_batch("ROLLBACK");
-            None
+            Err(reason)
         }
     }
 }
