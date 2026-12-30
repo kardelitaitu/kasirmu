@@ -20134,3 +20134,32 @@ and it is the arm that four fixture attempts had failed to reach by guessing.
 **What this round is really about.** The line count moved by one; the understanding moved more. A
 fixture written from the code's actual contract beats three written from an intuition about what a
 "stale replay" must look like.
+
+## Round 433 — 2026-12-30 · the failure arm survives once the move is legal
+
+Round 432 established the contract: `NotApplied` means an **illegal transition**, so a same-status or
+blocked-transition fixture will always be absorbed there and never reach `ApplyFailed`. Round 431's
+trigger test failed for exactly that reason — it bumped a line whose move was not legal, so the state
+machine answered first and the store was never asked.
+
+**The fixture that works**: seed the line at `pending`, bump it to `preparing` (a *legal* move) with a
+`BEFORE UPDATE ... RAISE(ABORT)` trigger on `kds_line_items`. Now the state machine accepts the move and
+the write is what fails, so the door reports `ApplyFailed` and logs it — the one outcome that must not
+be swallowed, because it is the only signal that a replicated bump was LOST rather than absorbed.
+
+**Two tests** (`setup_lan_db_tests.rs`, 115 → 117 under the `setup_lan::` filter):
+
+- `a_kds_bump_the_store_cannot_write_is_reported_as_a_failure` — legal transition, blocked write →
+  `ApplyFailed`;
+- `a_kds_bump_for_an_unknown_line_is_refused_before_any_write` — a bump naming a line the ticket does
+  not have → `NotApplied`, with no write attempted.
+
+**Measured with the witnessed pair**: 115 tests / 940 of 988 → **117 tests / 943 of 988**.
+
+Together with round 432 these cover all three outcomes of the KDS door: `Applied` (a legal move that
+lands), `NotApplied` (illegal transition, a foreign ticket, an unknown line) and `ApplyFailed` (a legal
+move the store could not write). The distinction that matters — absorbed versus lost — is now pinned by
+tests rather than by reading.
+
+**Lesson carried forward**: when a fixture does not reach the arm it was written for, the arm's own
+guard order is the thing to read, not the fixture to tweak.
