@@ -9,36 +9,16 @@
 //!
 //! Invariants: SKU uniqueness per tenant; money fields are i64 minor
 //! units; writes run inside transactions; version CAS returns Conflict.
+use super::products_capture::{
+    capture_initial_stock_in_tx, capture_product_attributes_in_tx, capture_product_deleted_in_tx,
+    capture_product_update_in_tx, normalise_barcode, product_id_for_sku,
+    read_product_attribute_pre_image, read_product_pre_image,
+};
 use super::*;
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 use crate::downgrade::QuotaDimension;
 use crate::subscription::SubscriptionTier;
-
-/// Normalise an optional barcode to what the API reports (MSL-45).
-///
-/// `Barcode::new` rejects only empty/whitespace, and until this helper the
-/// write path bound the caller's raw string while the return/read paths applied
-/// `Barcode::new(..).ok()`. A whitespace-only barcode therefore landed in the
-/// column (trimmed by nothing), was reported as `None` by every surface, and —
-/// because `uq_products_barcode` is UNIQUE — consumed the one NULL-free slot,
-/// so the NEXT blank-barcode product was refused with
-/// `Conflict { field: "sku or barcode" }` even when its SKU was unique.
-///
-/// Reachable from the product screen (its variant-management view binds the
-/// raw field and passes `form.barcode || null`, where a spaces-only string is
-/// truthy) and unvalidated by the bridge's write path.
-///
-/// Returning `None` for a blank value makes the column agree with the API and
-/// releases the unique slot; a real barcode still stores trimmed, which is the
-/// same normalisation `Barcode::new` performs internally.
-fn normalise_barcode(barcode: Option<&str>) -> Option<String> {
-    let trimmed = barcode?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.to_owned())
-}
 
 // ── Product CRUD ─────────────────────────────────────────────────────
 
@@ -382,6 +362,65 @@ impl Store<'_> {
         product_type: Option<&str>,
         attrs: &CreateProductAttributes,
     ) -> Result<Product, CoreError> {
+        // ADR-89 section 9: the originator door. Positive opening
+        // stock announces `stock.changed` (there is no
+        // `product.created` webhook in v1.1).
+        self.create_product_with_attributes_origin(
+            sku,
+            name,
+            price,
+            category_id,
+            barcode,
+            initial_stock,
+            product_type,
+            attrs,
+            true,
+        )
+    }
+
+    /// [`Self::create_product`] for a sync applier: identical write,
+    /// but capture-suppressed (ADR-89 section 9) — a product created
+    /// on another terminal must not re-announce its opening stock
+    /// from this one. The atomic applier already has its own
+    /// suppressed door (`create_product_if_absent_with_tx`); this is
+    /// the legacy dispatcher's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_product_suppressed(
+        &self,
+        sku: &str,
+        name: &str,
+        price: Money,
+        category_id: Option<&str>,
+        barcode: Option<&str>,
+        initial_stock: i64,
+        product_type: Option<&str>,
+    ) -> Result<Product, CoreError> {
+        self.create_product_with_attributes_origin(
+            sku,
+            name,
+            price,
+            category_id,
+            barcode,
+            initial_stock,
+            product_type,
+            &CreateProductAttributes::default(),
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_product_with_attributes_origin(
+        &self,
+        sku: &str,
+        name: &str,
+        price: Money,
+        category_id: Option<&str>,
+        barcode: Option<&str>,
+        initial_stock: i64,
+        product_type: Option<&str>,
+        attrs: &CreateProductAttributes,
+        capture_initial_stock: bool,
+    ) -> Result<Product, CoreError> {
         if sku.trim().is_empty() {
             return Err(CoreError::Validation {
                 field: "sku",
@@ -558,6 +597,13 @@ impl Store<'_> {
                 initial_stock,
                 &now,
             )?;
+            capture_initial_stock_in_tx(
+                &tx,
+                &id,
+                sku.trim(),
+                initial_stock,
+                capture_initial_stock,
+            )?;
         }
 
         // Audit log entry (P1.2).
@@ -672,7 +718,11 @@ impl Store<'_> {
         }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let tx = self.conn.unchecked_transaction()?;
+        // ADR-89 section 9: Immediate so the pre-read below, the
+        // UPDATE and the capture are one unit — the diff must
+        // describe the row this call actually replaced.
+        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
+        let pre = read_product_attribute_pre_image(&tx, sku)?;
 
         sets.push("updated_at = ?".into());
         values.push(Box::new(now.clone()));
@@ -709,6 +759,8 @@ impl Store<'_> {
             "success",
         );
         Self::log_audit_in_tx(&tx, &audit)?;
+
+        capture_product_attributes_in_tx(&tx, sku, &pre, attrs)?;
 
         tx.commit()?;
 
@@ -823,25 +875,12 @@ impl Store<'_> {
         // retail product always has a stock row, even at zero. Read the
         // current type and id inside the same transaction so the check, the
         // UPDATE and the row moves are one unit.
-        let (current_type_str, product_id): (String, String) = match tx.query_row(
-            "SELECT product_type, id FROM products WHERE sku = ?1",
-            params![sku],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ) {
-            Ok(row) => row,
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                // Rollback belongs to whoever opened the transaction: this helper
-                // runs inside the sync applier's receipt transaction as often as it
-                // runs inside its own.
-                return Err(CoreError::NotFound {
-                    entity: "product",
-                    id: sku.to_owned(),
-                });
-            }
-            Err(e) => return Err(e.into()),
-        };
+        // ADR-89 section 9: the pre-image for the `changed_fields`
+        // diff, read inside the same Immediate transaction.
+        let pre = read_product_pre_image(&tx, sku)?;
+        let product_id = pre.product_id.clone();
         let current_type = crate::ProductType::parse_stored_or_default(
-            Some(current_type_str.as_str()),
+            Some(pre.product_type.as_str()),
             sku,
             "Store::update_product:current_type",
         );
@@ -1065,6 +1104,20 @@ impl Store<'_> {
         );
         Self::log_audit_in_tx(&tx, &audit)?;
 
+        // ADR-89 section 9: captured last, after every refusal
+        // above, inside the mutation transaction.
+        capture_product_update_in_tx(
+            &tx,
+            sku,
+            &pre,
+            &product,
+            &cur_str,
+            category_id,
+            barcode.as_deref(),
+            current_type,
+            new_type,
+        )?;
+
         tx.commit()?;
 
         if let Some(cache) = &self.cache {
@@ -1250,8 +1303,24 @@ impl Store<'_> {
     /// Returns [`CoreError::NotFound`] if no product has `sku`, and
     /// [`CoreError::Db`] on database failure.
     pub fn delete_product_versioned(&self, sku: &str) -> Result<i64, CoreError> {
+        self.delete_product_versioned_origin(sku, true)
+    }
+
+    /// [`Self::delete_product_versioned`] for a sync applier:
+    /// identical write, but capture-suppressed (ADR-89 section 9) —
+    /// a product deleted on another terminal must not re-announce
+    /// `product.deleted` from this one. The atomic applier already
+    /// routes through the suppressed [`Self::delete_product_in_tx`];
+    /// this is the legacy dispatcher's door.
+    pub fn delete_product_suppressed(&self, sku: &str) -> Result<i64, CoreError> {
+        self.delete_product_versioned_origin(sku, false)
+    }
+
+    fn delete_product_versioned_origin(&self, sku: &str, capture: bool) -> Result<i64, CoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        let product_id = product_id_for_sku(&tx, sku)?;
         let delete_version = self.delete_product_in_tx(&tx, sku)?;
+        capture_product_deleted_in_tx(&tx, sku, product_id, delete_version, capture)?;
         tx.commit()?;
 
         if let Some(cache) = &self.cache {

@@ -17,7 +17,7 @@
 //! to the stock writers: every production call site of a capturing
 //! or suppressed `adjust_stock*` door is classified by file and
 //! kind, and `capture_stock_in_tx` may only be called from the
-//! three stock-writer seats. A new stock door, a sync applier
+//! classified capture seats. A new stock door, a sync applier
 //! drifting back to a capturing signature, or a capture call
 //! appearing at a new seat fails here until a human classifies it.
 
@@ -421,11 +421,17 @@ fn every_stock_writer_is_classified() {
          suppressed sync door) before landing it"
     );
 
-    // `capture_stock_in_tx` is called from exactly the three
-    // stock-writer seats: the canonical writer and the two legacy
-    // arms. A fourth seat (for example product-create opening
-    // stock) must be classified here deliberately when it lands.
+    // `capture_stock_in_tx` is called from exactly four seats:
+    // the canonical stock writer, its two legacy arms, and the
+    // product-create opening-stock seat (ADR-89 v1.1 slice C,
+    // origin-gated: suppressed sync creates capture nothing). A
+    // fifth seat must be classified here deliberately when it
+    // lands.
     let expected_seats: BTreeMap<String, usize> = BTreeMap::from([
+        (
+            "crates/kasirmu-core/src/db/products_capture.rs".to_owned(),
+            1,
+        ),
         (
             "crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs".to_owned(),
             1,

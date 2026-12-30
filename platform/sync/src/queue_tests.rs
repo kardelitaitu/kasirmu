@@ -10605,3 +10605,47 @@ fn receipted_customer_erasure_still_scrubs_a_row_that_landed_later() {
         "the original stamp stands"
     );
 }
+
+/// ADR-89 section 9: the legacy dispatcher's product arms are
+/// capture-suppressed. A product created or deleted on another
+/// terminal must not re-announce `stock.changed` / `product.deleted`
+/// from this one — the originator terminal already did.
+#[test]
+fn adr89_legacy_product_arms_capture_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let webhook_count = |conn: &Connection| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM webhook_events", [], |r| r.get(0))
+            .unwrap()
+    };
+
+    let payload = serde_json::json!({
+        "sku": "TEA",
+        "name": "Tea",
+        "price_minor": 500,
+        "currency": "USD",
+        "category_id": serde_json::Value::Null,
+        "barcode": serde_json::Value::Null,
+        "initial_stock": 5,
+        "product_type": "retail"
+    })
+    .to_string();
+    let created = OfflineQueueItem::new("product.created", &payload);
+    queue.apply_remote(&store, &created).unwrap();
+    assert!(store.get_product("TEA").unwrap().is_some());
+    assert_eq!(
+        webhook_count(&store_conn),
+        0,
+        "legacy sync create must not capture opening stock"
+    );
+
+    let deleted = OfflineQueueItem::new("product.deleted", r#"{"sku":"TEA"}"#);
+    queue.apply_remote(&store, &deleted).unwrap();
+    assert!(store.get_product("TEA").unwrap().is_none());
+    assert_eq!(
+        webhook_count(&store_conn),
+        0,
+        "legacy sync delete must not capture product.deleted"
+    );
+}

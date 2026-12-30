@@ -373,3 +373,90 @@ fn set_image_refuses_hash_outside_the_hash16_grammar() {
         "a refused set must not bump version"
     );
 }
+
+// ── ADR-89 v1.1 slice C: image capture seat ──────────────────────────
+
+fn adr89_image_events(conn: &rusqlite::Connection) -> Vec<serde_json::Value> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT body FROM webhook_events WHERE type = 'product.updated' ORDER BY entity_id",
+        )
+        .unwrap();
+    stmt.query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|body| serde_json::from_str(&body.unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn adr89_image_capture_only_on_a_real_hash_change() {
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    let pid = seed_product(&conn, "A", "retail");
+
+    store
+        .set_product_image(&pid, 1, "1111111111111111")
+        .unwrap();
+    let events = adr89_image_events(&conn);
+    assert_eq!(events.len(), 1, "got {events:?}");
+    assert_eq!(events[0]["data"]["sku"], "A");
+    assert_eq!(events[0]["data"]["id"], pid);
+    assert_eq!(events[0]["data"]["version"], 2, "version after the bump");
+    assert_eq!(
+        events[0]["data"]["changed_fields"],
+        serde_json::json!(["image_hash"])
+    );
+
+    // Re-setting the identical hash bumps the version (existing
+    // contract) but is not a real change: the coalesced event must
+    // keep the earlier version.
+    store
+        .set_product_image(&pid, 1, "1111111111111111")
+        .unwrap();
+    assert_eq!(version(&conn, &pid), 3);
+    assert_eq!(adr89_image_events(&conn)[0]["data"]["version"], 2);
+
+    // A different alternative slot is a real assignment change.
+    store
+        .set_product_image(&pid, 2, "2222222222222222")
+        .unwrap();
+    assert_eq!(adr89_image_events(&conn)[0]["data"]["version"], 4);
+
+    // Clearing it is a change; clearing the now-absent slot is not.
+    store.clear_product_image(&pid, 2).unwrap();
+    assert_eq!(adr89_image_events(&conn)[0]["data"]["version"], 5);
+    store.clear_product_image(&pid, 2).unwrap();
+    assert_eq!(version(&conn, &pid), 6);
+    assert_eq!(adr89_image_events(&conn)[0]["data"]["version"], 5);
+
+    // Clearing the primary with no alternative changes the mirror;
+    // clearing it again does not.
+    store.clear_product_image(&pid, 1).unwrap();
+    assert_eq!(adr89_image_events(&conn)[0]["data"]["version"], 7);
+    store.clear_product_image(&pid, 1).unwrap();
+    assert_eq!(version(&conn, &pid), 8);
+    assert_eq!(adr89_image_events(&conn)[0]["data"]["version"], 7);
+    assert_eq!(adr89_image_events(&conn).len(), 1, "one coalesced event");
+}
+
+#[test]
+fn adr89_clear_primary_promoting_an_alternative_captures() {
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    let pid = seed_product(&conn, "A", "retail");
+    store
+        .set_product_image(&pid, 1, "1111111111111111")
+        .unwrap();
+    store
+        .set_product_image(&pid, 2, "2222222222222222")
+        .unwrap();
+    store.clear_product_image(&pid, 1).unwrap();
+    assert_eq!(image_hash(&conn, &pid), Some("2222222222222222".into()));
+    let events = adr89_image_events(&conn);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["data"]["version"], 4);
+    assert_eq!(
+        events[0]["data"]["changed_fields"],
+        serde_json::json!(["image_hash"])
+    );
+}

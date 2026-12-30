@@ -32,6 +32,9 @@ use super::{Store, exact_stored_is_active, exact_stored_product, row_to_product}
 #[path = "products_crud.rs"]
 mod products_crud;
 
+#[path = "products_capture.rs"]
+mod products_capture;
+
 #[path = "products_categories.rs"]
 mod products_categories;
 
