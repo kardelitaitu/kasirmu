@@ -280,10 +280,10 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 ### `commands::currencies` (5)
 
 - **`currency_info`** [D+T] — Currency info. Session-free pure lookup: the code parse is shape-only (three ASCII letters, upper-normalized — a well-formed unknown code is accepted, a malformed one refuses `Invalid`); exponents are table values (IDR 0, USD 2).
-- **`get_default_currency`** [D+T] — Get default currency.
+- **`get_default_currency`** [D+T] — Get default currency. A legacy padded/lowercase stored code reads back canonicalised (trimmed, uppercased); a malformed stored value is returned verbatim.
 - **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7. Requires `settings:read`; an unset store default reads `None` (the unscoped `get_default_currency` reads the global database instead).
 - **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7. Requires `sales:process` or `settings:read` on both shells (every preset holds at least one).
-- **`set_default_currency_scoped`** [D+T] — Set the default currency in the store resolved from a session token. ADR #7. Requires `settings:edit`; the shape-only code validation runs before the permission gate and refuses `Invalid`.
+- **`set_default_currency_scoped`** [D+T] — Set the default currency in the store resolved from a session token. ADR #7. Requires `settings:edit`; the shape-only code validation runs before the permission gate and refuses `Invalid`; the code is stored canonicalised (trimmed, uppercased), and the repository refuses a non-three-letter code with `Validation` on `code` as a backstop, previous value untouched.
 
 ### `commands::customers` (7)
 
@@ -329,7 +329,7 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 
 - **`get_report_schedule_scoped`** [D] — Get the current report schedule configuration (session-scoped). Requires `reports:schedule` — deliberately not the `settings:edit` its save/send siblings require; an unknown token refuses `InvalidSession`, an ungranted or trashed holder `PermissionDenied`.
 - **`save_report_schedule`** [D] — Save the report schedule configuration. Requires `settings:edit`; a refused save persists nothing.
-- **`send_test_report`** [D] — Send a test report email using the currently configured SMTP. Blank or whitespace-only stored SMTP credentials read absent at every door (configured-boolean, keep-on-blank merge, config read, transport builder): a blank password sent on save is the documented clear, a blank stored username/password is no credential, and a padded real value is exact material presented verbatim, never trimmed. Requires `settings:edit`; with no SMTP configured an authorized send refuses before any transport is built.
+- **`send_test_report`** [D] — Send a test report email using the currently configured SMTP. Blank or whitespace-only stored SMTP credentials read absent at every door (configured-boolean, keep-on-blank merge, config read, transport builder): a blank password sent on save is the documented clear, a blank stored username/password is no credential, and a padded real value is exact material presented verbatim, never trimmed. Requires `settings:edit`; with no SMTP configured an authorized send refuses before any transport is built. Transport TLS follows port + `use_tls`: 465 implicit, `use_tls` elsewhere required STARTTLS, otherwise plaintext (unauthenticated relay only).
 
 ### `commands::exchange_rates` (5)
 
