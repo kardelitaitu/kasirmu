@@ -19540,3 +19540,41 @@ The denominator grew by fifteen lines: the extracted tick's signature, its two g
 count accumulators. What is still dark in this file is the four remaining timer bodies (session
 cleanup, KDS health, memo expiry, topology retention) and the topology retention loop's own arms —
 the same extraction would cover them, one round at a time.
+
+## Round 411 — 2026-12-30 · the audit chain verification tick leaves its loop
+
+**The largest remaining timer body.** The hash-chain verifier is the daemon nobody watches: it walks
+the global audit log and then every open store, and the only outward sign of tampering is a
+`tracing::error!`. Behind a one-hour interval and a spawn closure, none of its branches had a test.
+
+**What moved.** `audit_chain_verify_tick(db, db_manager) -> (usize, usize)` now owns the tick and
+returns how many rows the global chain walked and how many open stores answered with a BROKEN chain.
+That return type is the point: a tick that verified nothing is distinguishable from one that verified
+and found the chain sound, which the old `()` could not express. The daemon keeps the cadence:
+
+```
+loop { interval.tick().await; audit_chain_verify_tick(&chain_db, &chain_db_manager).await; }
+```
+
+**Two tests** (`setup_daemons_tests.rs` 29 → 31):
+
+- an empty install answers `(0, 0)` — nothing walked, nothing broken;
+- a global database holding a row whose stored hash cannot match the recomputed canonical hash, plus
+  one open store with the same shape and one store whose database path is occupied by a directory:
+  the global walk stops at the tampered head (zero walked rows, an INVALID verdict logged), the store
+  with the broken chain is **counted**, and the unopenable store is skipped rather than counted.
+
+**Measured** (same filtered command on both sides, `setup_daemons::`):
+
+| | covered / total | % |
+|---|---|---|
+| before | 234 / 294 | 79.6 |
+| after | 254 / 306 | **83.0** |
+
+**What the tampered-global case taught, and why it is written down.** A malformed head yields
+`total_checked = 0` with `is_valid = false` — the verifier reports the *verdict* without naming a
+row, so a test cannot distinguish "walked nothing" from "walked nothing because the head was
+unverifiable". The assertion now states the honest reading instead of asserting a count the type
+does not carry. A deeper fixture — a properly chained pair of rows, then a tamper in the middle —
+would pin the count; it is worth doing when this file is next touched, and it is noted here rather
+than left as an unexplained `0`.

@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 19543,
+   "lines": 19581,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16835,7 +16835,8 @@
     "Round 407 — 2026-12-30 · the uplink failure arms, and why appbuilder cannot follow them",
     "Round 408 — 2026-12-30 · a pair whose denominators agree, and the floor follows to 88.0",
     "Round 409 — 2026-12-30 · AppState::new gives up its terminal decision",
-    "Round 410 — 2026-12-30 · the audit retention tick leaves its loop"
+    "Round 410 — 2026-12-30 · the audit retention tick leaves its loop",
+    "Round 411 — 2026-12-30 · the audit chain verification tick leaves its loop"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk tauri tmp toko v1"
   },
