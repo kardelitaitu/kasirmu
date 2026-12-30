@@ -4,7 +4,8 @@
 //! Key items: build_image_query (product name + optional brand), urlencoding
 //! (the percent-encoder for the query component) and product_image_search_url,
 //! which resolves the session's store, reads the product row and returns the
-//! finished https-only URL.
+//! finished https-only URL. It also owns `pairing_qr_url_ok`, the
+//! single pairing-QR gate both shells delegate to (ADR #56).
 //!
 //! The actual open does NOT live here: `open_in_browser` shells out to the platform
 //! opener through `tauri-plugin-opener`, a Tauri plugin dependency the bridge is
@@ -93,6 +94,40 @@ pub async fn product_image_search_url(
     );
 
     Ok(url)
+}
+
+/// True when a pairing session's QR URL is exactly the shape the
+/// licence server mints: https on a kasir.mu/ozpos.my.id host, no
+/// credentials or non-default port, path `/pair`, no fragment, and
+/// the session's own code as the only query value.
+///
+/// Judged with a real parser, not by splitting on '/': a fragment,
+/// query or backslash ends the authority, so
+/// `https://evil.example#.kasir.mu/pair?code=...` puts the
+/// allowlisted name between the first two slashes while every
+/// browser dials evil.example -- and the QR is rendered for the
+/// operator's phone to claim the session on, so a smuggled host
+/// sends the phone to a foreign origin. Whitespace/control
+/// characters are refused outright rather than left for the parser
+/// to strip into a different string than the QR carries. Both
+/// shells delegate here; there is no second copy to drift.
+pub fn pairing_qr_url_ok(qr_url: &str, code: &str) -> bool {
+    let query = format!("code={code}");
+    !qr_url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && reqwest::Url::parse(qr_url).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.port().is_none()
+                && u.path() == "/pair"
+                && u.fragment().is_none()
+                && u.query() == Some(query.as_str())
+                && u.host_str().is_some_and(|h| {
+                    ["kasir.mu", "ozpos.my.id"].contains(&h)
+                        || h.ends_with(".kasir.mu")
+                        || h.ends_with(".ozpos.my.id")
+                })
+        })
 }
 
 #[cfg(test)]

@@ -201,31 +201,9 @@ pub async fn start_device_pairing(
     let token_ok =
         session.poll_token.len() == 64 && session.poll_token.bytes().all(|b| b.is_ascii_hexdigit());
     let expiry_ok = chrono::DateTime::parse_from_rfc3339(&session.expires_at).is_ok();
-    // Judged with a real parser, not by splitting on '/': a fragment,
-    // query or backslash ends the authority, so
-    // `https://evil.example#.kasir.mu/pair?code=...` puts the
-    // allowlisted name between the first two slashes while the
-    // operator's phone dials evil.example. No credentials, port,
-    // fragment or extra query terms; whitespace/control characters
-    // are refused outright rather than left for the parser to strip.
-    let qr = &session.qr_url;
-    let qr_query = format!("code={}", session.code);
-    let qr_clean = !qr.chars().any(|c| c.is_whitespace() || c.is_control());
-    let qr_ok = qr_clean
-        && reqwest::Url::parse(qr).is_ok_and(|u| {
-            u.scheme() == "https"
-                && u.username().is_empty()
-                && u.password().is_none()
-                && u.port().is_none()
-                && u.path() == "/pair"
-                && u.fragment().is_none()
-                && u.query() == Some(qr_query.as_str())
-                && u.host_str().is_some_and(|h| {
-                    ["kasir.mu", "ozpos.my.id"].contains(&h)
-                        || h.ends_with(".kasir.mu")
-                        || h.ends_with(".ozpos.my.id")
-                })
-        });
+    // The QR gate is the bridge's single implementation, shared
+    // with the desktop shell; see kasirmu_bridge::browser.
+    let qr_ok = kasirmu_bridge::browser::pairing_qr_url_ok(&session.qr_url, &session.code);
     if !(code_ok && token_ok && expiry_ok && qr_ok) {
         return Err(AppError::Internal(
             "pairing start returned a malformed session".into(),
