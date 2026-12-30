@@ -242,3 +242,83 @@ async fn webhook_tick_skips_an_unopenable_store_and_drains_the_rest() {
     assert_eq!(reports[0].0, "store-1");
     assert!(reports[0].1.is_ok());
 }
+
+// ── LAN boot image-dir failure surfacing ──
+
+#[test]
+fn lan_boot_error_is_not_surfaced_for_a_disabled_lan() {
+    // The boot task also spawns for a loopback-only enable, and a
+    // disable queued behind the op lock must win: neither may leave
+    // a LAN failure in Settings for a surface that is off, mirroring
+    // `boot_start_lan`'s silent SkipDisabled.
+    assert_eq!(
+        lan_boot_error_to_surface(Some(false), false, "cache".into()),
+        None
+    );
+}
+
+#[test]
+fn lan_boot_error_is_not_surfaced_for_a_running_lan() {
+    // A concurrent Settings enable already bound LAN and cleared
+    // last_error; the boot task must not overwrite that healthy
+    // state with its own image-dir failure (SkipRunning parity),
+    // whatever the settings read says.
+    assert_eq!(
+        lan_boot_error_to_surface(Some(true), true, "cache".into()),
+        None
+    );
+    assert_eq!(lan_boot_error_to_surface(None, true, "cache".into()), None);
+}
+
+#[test]
+fn lan_boot_error_is_surfaced_when_lan_should_have_started() {
+    // Enabled and not running: the merchant asked for LAN and it is
+    // down, so Settings must carry the reason. Unreadable settings
+    // (None) surface too — LAN may be enabled, and boot_start_lan
+    // likewise records an unreadable settings row.
+    assert_eq!(
+        lan_boot_error_to_surface(Some(true), false, "cache".into()),
+        Some("cache".to_string())
+    );
+    assert_eq!(
+        lan_boot_error_to_surface(None, false, "cache".into()),
+        Some("cache".to_string())
+    );
+}
+
+/// The boot auto-start for the LAN server runs even when the server was
+/// not asked to start (a loopback-only boot spawns the same task), so a
+/// failure that bypasses boot_start_lan must be filtered through the
+/// same rules that door silently skips: a disabled LAN and a LAN that a
+/// concurrent Settings enable already started surface NOTHING, while an
+/// unreadable settings row (None intent) still surfaces, because the
+/// server may well have been enabled.
+#[test]
+fn lan_boot_failures_surface_only_when_the_server_was_meant_to_run() {
+    // The boot task runs for a loopback-only boot too: a LAN that is
+    // switched off must not paint an error over a healthy install.
+    assert_eq!(
+        lan_boot_error_to_surface(Some(false), false, "bind refused".into()),
+        None,
+        "a disabled LAN surfaces nothing"
+    );
+    // A Settings toggle won the race and the server is up; the spawn's
+    // own failure is stale news.
+    assert_eq!(
+        lan_boot_error_to_surface(Some(true), true, "bind refused".into()),
+        None,
+        "an already-running LAN surfaces nothing"
+    );
+    // The settings read failed, so the server MAY have been enabled --
+    // surfacing is the fail-visible choice, mirroring boot_start_lan.
+    assert_eq!(
+        lan_boot_error_to_surface(None, false, "bind refused".into()),
+        Some("bind refused".to_string()),
+        "an unreadable intent still surfaces the failure"
+    );
+    // The ordinary failure: enabled, not running.
+    assert_eq!(
+        lan_boot_error_to_surface(Some(true), false, "identity unreadable".into()),
+        Some("identity unreadable".to_string())
+    );
+}
