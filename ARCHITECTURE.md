@@ -430,6 +430,7 @@ kasir.mu/
 │   ├─ kasirmu-bridge/      Headless command middleware (BridgeCtx, BridgeError) shared by the desktop and tablet IPC shims
 │   ├─ kasirmu-cli/         Internal CLI tool (ADR-79 G7.4 + D-CLI: not published, internal workflow artifact only) for data import/export and maintenance
 │   ├─ kasirmu-crypto/      Cryptographic primitives (key generation, hashing, encryption)
+│   ├─ kasirmu-export/      Analytics export (bundle types, CSV writer, report email, SMTP scheduling, cloud warehouse destinations)
 │   ├─ kasirmu-hal/         Hardware abstraction layer (printers, scanners, cash drawers, customer displays, scales, EDC payment terminals)
 │   ├─ kasirmu-lan/         Headless LAN event forwarder to KDS tablet peers (noise-psk-v2 only; v1 removed 2026-12-26)
 │   ├─ kasirmu-local-api/   Loopback REST API server for the register (embeds the kasirmu-api router on 127.0.0.1)
@@ -582,7 +583,7 @@ All 6 restructuring phases have been completed.
   sentence. The 44 → 59 → 67 → 69 → 74 → 76 → 84 series is that history in one line.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
-  `apps/desktop-tauri/src/state.rs:419` (`migrations::run`), `apps/mobile-tauri/src/state.rs:502` (`migrations::run`, inside `open_store_db`, called from `AppState::new`),
+  `apps/desktop-tauri/src/state.rs:655` (`migrations::run`), `apps/mobile-tauri/src/state.rs:502` (`migrations::run`, inside `open_store_db`, called from `AppState::new`),
   `migrations::run` at `apps/cloud-server/src/db.rs:147` and `:156` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:916`
   (inside `build_serve_state`, called by `serve()`) and `crates/kasirmu-cli`. The `:212`/`:117`/`:134`/`:457` citations this line carried were
   correct when written and have drifted with the files they name — re-derive with
@@ -723,7 +724,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
 
 ## Extensibility
 - New device drivers can be added under `crates/kasirmu-hal/src/drivers/` by implementing the relevant trait.
-- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`resolve_plugins_dir` at `apps/desktop-tauri/src/state.rs:1466`).
+- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`resolve_plugins_dir` at `apps/desktop-tauri/src/state.rs:1496`).
 - Payment gateway integrations can be introduced as separate crates linked to `kasirmu-core`.
 - New REST endpoints go in `crates/kasirmu-api/src/routes/` and are registered in `lib.rs`.
 - See [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed execution roadmaps covering dynamic module lifecycle hot-reloading (`platform/kernel`), LAN peer-to-peer KDS sync, and Docker containerized cloud server deployments (`apps/cloud-server`).

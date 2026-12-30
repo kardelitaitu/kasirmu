@@ -244,7 +244,6 @@ For a faster area-scoped pass, `bash scripts/dev/ci-fast.sh [base-ref]` mirrors 
 > same trap costing two agents, in two opposite-looking ways (a silent hang,
 > or a red i18n gate that is not the repo's fault, because WSL runs the Linux node against
 > a Windows-built `ui/node_modules`).
-```
 
 For the full sub-step list and what each gate catches, see `.agents/skills/onboarding-guide/SKILL.md#first-time-setup` (canonical verbose source). Use the one-liner before opening a PR to catch 90% of issues locally before CI.
 
@@ -255,7 +254,7 @@ If you only want the i18n quality gate as a quick pre-flight, run `bash scripts/
 ```
 kasirmu/
 ├── Cargo.toml                  # workspace root
-├── crates/                     # 18 Rust workspace members (mostly one per kasirmu-* responsibility; the extra is kasirmu-test-support)
+├── crates/                     # 20 Rust workspace members (mostly one per kasirmu-* responsibility; the extra is kasirmu-test-support)
 │   ├── kasirmu-core/                # money, currency, cart, sale, inventory
 │   ├── kasirmu-crypto/              # cryptographic primitives (secret encryption at rest)
 │   ├── kasirmu-lua/                 # mlua runtime + script bindings
@@ -272,6 +271,9 @@ kasirmu/
 │   ├── kasirmu-bridge/              # shell-agnostic command bodies both Tauri apps share
 │   ├── kasirmu-lan/                 # LAN sync (CRDT replication, table/KDS sync, noise)
 │   ├── kasirmu-local-api/           # loopback HTTP API for local integrations
+│   ├── kasirmu-export/              # analytics export, report email, SMTP scheduling
+│   ├── kasirmu-license/             # licence verification, CRL, desktop device-link
+│   ├── kasirmu-test-support/        # shared test fixtures
 │   └── qris-core/                   # QRIS payload codec (kept unprefixed on purpose)
 ├── apps/desktop-tauri/        # the desktop Tauri shell
 │   └── src/commands/           # Tauri commands (one folder per feature)

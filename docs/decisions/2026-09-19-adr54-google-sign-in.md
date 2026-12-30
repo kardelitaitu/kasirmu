@@ -18,6 +18,7 @@ and §1.7 remains upstream constraint.
 **What is still NOT implemented is the web half** — §2.4's server-side redirect. `website/worker.ts`
 has no Google path (its only `google` hit is a `fonts.googleapis.com` CSP entry). So read this ADR's
 status as "desktop linked, web pending" rather than "nothing below is implemented".
+**Amended 2026-12-30:** the desktop device-link client now lives in `crates/kasirmu-license/src/desktop_link.rs`, extracted from `kasirmu-core`; `kasirmu-core` re-exports it as `kasirmu_core::desktop_link`, and the bridge matches `kasirmu_license::LicenseError::Validation` for the terminal consume refusal. The dated path references below record where the code lived when each step shipped.
 **Date:** 2026-09-19
 **Recorded against:** branch `0.0.39` @ `1569a67ad`
 **Tags:** auth, oauth, google, identity, website, desktop-tauri, setup-wizard, security
