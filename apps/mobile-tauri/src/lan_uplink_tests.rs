@@ -108,3 +108,102 @@ fn other_statuses_publish_nothing() {
         );
     }
 }
+
+fn table() -> Table {
+    Table {
+        id: "table-1".to_string(),
+        name: "Table 7".to_string(),
+        capacity: 4,
+        pos_x: 10.0,
+        pos_y: 20.0,
+        shape: "circle".to_string(),
+        width: 10.0,
+        height: 10.0,
+        status: "occupied".to_string(),
+        active_sale_id: Some("sale-42".to_string()),
+        section: "Main".to_string(),
+        active: true,
+        sort_order: 3,
+        created_at: "2026-12-30T04:00:00Z".to_string(),
+        updated_at: "2026-12-30T05:00:00Z".to_string(),
+    }
+}
+
+/// A committed status change publishes `table.status_changed` carrying
+/// the whole row peers substitute into their floor plan, stamped with
+/// the transition instant.
+#[test]
+fn table_status_publishes_status_changed_frame() {
+    let json = table_status_uplink(&table(), "2026-12-30T05:05:01Z".to_string())
+        .expect("status change publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["type"], "table.status_changed");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    assert_eq!(v["table"]["id"], "table-1");
+    assert_eq!(v["table"]["name"], "Table 7");
+    assert_eq!(v["table"]["status"], "occupied");
+    assert_eq!(v["table"]["active_sale_id"], "sale-42");
+    assert_eq!(v["table"]["section"], "Main");
+    assert_eq!(v["table"]["capacity"], 4);
+}
+
+/// A claim naming a table publishes `table.lock_acquired` keyed by
+/// that table (the key peers match), with the tab as held cart, this
+/// terminal as holder and label, and the default lease TTL — and the
+/// returned key is the one the release must publish under.
+#[test]
+fn lease_claim_with_table_number_publishes_lock_acquired_frame() {
+    let (key, frame) = table_lease_claim_uplink(
+        "sale-42",
+        Some("Table 7"),
+        "tablet-7",
+        "2026-12-30T05:05:01.000Z".to_string(),
+    );
+    assert_eq!(key, "Table 7");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["type"], "table.lock_acquired");
+    assert_eq!(v["table_id"], "Table 7");
+    assert_eq!(v["terminal_id"], "tablet-7");
+    assert_eq!(v["terminal_label"], "tablet-7");
+    assert_eq!(v["held_cart_id"], "sale-42");
+    assert_eq!(
+        v["lease_ttl_ms"],
+        kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS
+    );
+    assert_eq!(v["acquired_at"], "2026-12-30T05:05:01.000Z");
+}
+
+/// Without a table number the claim keys on the tab itself, so the
+/// release door's tab-only key still matches the peer lease.
+#[test]
+fn lease_claim_without_table_number_keys_on_tab() {
+    let (key, frame) = table_lease_claim_uplink(
+        "sale-42",
+        None,
+        "tablet-7",
+        "2026-12-30T05:05:01.000Z".to_string(),
+    );
+    assert_eq!(key, "sale-42");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["type"], "table.lock_acquired");
+    assert_eq!(v["table_id"], "sale-42");
+    assert_eq!(v["held_cart_id"], "sale-42");
+}
+
+/// A release publishes `table.lock_released` under the claimed key
+/// and holding terminal — the pair a peer tracker matches before
+/// clearing the lease.
+#[test]
+fn lease_release_publishes_lock_released_frame() {
+    let json = table_lease_release_uplink(
+        "Table 7",
+        "tablet-7",
+        "2026-12-30T05:10:01.000Z".to_string(),
+    )
+    .expect("release publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["type"], "table.lock_released");
+    assert_eq!(v["table_id"], "Table 7");
+    assert_eq!(v["terminal_id"], "tablet-7");
+    assert_eq!(v["released_at"], "2026-12-30T05:10:01.000Z");
+}

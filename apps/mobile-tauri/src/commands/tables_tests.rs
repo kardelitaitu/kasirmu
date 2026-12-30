@@ -588,3 +588,47 @@ async fn lease_release_resolves_claimed_table_and_recovers_poison() {
         .await
         .expect("release must recover a poisoned lease key map");
 }
+
+/// The cached terminal identity can hold a legacy provisioning row
+/// verbatim after boot (`state::normalize_terminal_id` documents the
+/// health flow adopting one untrimmed), while every peer's lease
+/// tracker refuses a blank/padded `terminal_id` outright. A claim
+/// published under the verbatim cache therefore raises no conflict
+/// warning anywhere yet answers Ok — the lease silently does not
+/// exist. The doors must publish (and remember) under the normalised
+/// identity, falling back to `local-terminal` when the cache is blank.
+#[tokio::test]
+async fn lease_doors_normalise_cached_terminal_identity() {
+    let (app, _temp) = tables_app(&[("owner-token", "user-owner")]);
+    let cached = app.state::<AppState>().terminal_id.clone();
+
+    *cached.lock().await = Some("  tablet-7  ".to_string());
+    claim_table_lease_scoped(
+        "owner-token".into(),
+        "sale-lease-norm-1".into(),
+        Some("Table 12".into()),
+        app.state(),
+    )
+    .await
+    .expect("claim with padded cached identity");
+    assert_eq!(
+        take_lease_table("tablet-7", "sale-lease-norm-1").as_deref(),
+        Some("Table 12"),
+        "claim must be remembered under the trimmed terminal identity peers accept"
+    );
+
+    *cached.lock().await = Some("   ".to_string());
+    claim_table_lease_scoped(
+        "owner-token".into(),
+        "sale-lease-norm-2".into(),
+        Some("Table 13".into()),
+        app.state(),
+    )
+    .await
+    .expect("claim with blank cached identity");
+    assert_eq!(
+        take_lease_table("local-terminal", "sale-lease-norm-2").as_deref(),
+        Some("Table 13"),
+        "a blank cached identity is absent, so the fallback identity must publish"
+    );
+}

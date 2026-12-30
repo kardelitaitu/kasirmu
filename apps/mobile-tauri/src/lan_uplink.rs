@@ -1,4 +1,5 @@
-//! LAN uplink event construction for tablet-originated KDS transitions.
+//! LAN uplink event construction for tablet-originated KDS and table
+//! transitions.
 //!
 //! The tablet is a LAN client: a status change committed here reaches the
 //! desktop and peer tablets only as a raw JSON frame handed to
@@ -16,7 +17,7 @@
 //! empty (broadcast to every peer): tablet tickets are untargeted, the
 //! same legacy path `create_kds_order_from_sale_scoped` documents.
 
-use kasirmu_core::KdsOrder;
+use kasirmu_core::{KdsOrder, Table};
 
 /// The uplink frame for one committed KDS status transition, serialised
 /// ready for `send_lan_uplink`, or `None` when the resulting status
@@ -52,6 +53,60 @@ pub(crate) fn kds_status_uplink(
         }
         _ => return None,
     };
+    serde_json::to_string(&event).ok()
+}
+
+/// The uplink frame for one committed table status change, serialised
+/// ready for `send_lan_uplink`. Peers replace their floor-plan row with
+/// the carried table verbatim, so the whole row travels, not a delta.
+pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
+    let event = kasirmu_lan::TableSyncEvent::StatusChanged(kasirmu_lan::TableStatusChanged {
+        table: table.clone(),
+        occurred_at,
+    });
+    serde_json::to_string(&event).ok()
+}
+
+/// The uplink frame for a table-lease claim, plus the table key the
+/// claim broadcasts under. The lease is keyed by the table number when
+/// the UI names one (peers match it against their floor plan) and by
+/// the tab id otherwise; `held_cart_id` always carries the tab so a
+/// peer can raise its conflict warning against the open bill. The
+/// caller remembers the returned key so the release door, which only
+/// carries the tab id, can publish under the same key.
+pub(crate) fn table_lease_claim_uplink(
+    tab_id: &str,
+    table_number: Option<&str>,
+    terminal_id: &str,
+    acquired_at: String,
+) -> (String, Option<String>) {
+    let table_id = table_number.unwrap_or(tab_id).to_string();
+    let event = kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
+        table_id: table_id.clone(),
+        terminal_id: terminal_id.to_string(),
+        terminal_label: Some(terminal_id.to_string()),
+        held_cart_id: Some(tab_id.to_string()),
+        lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+        acquired_at,
+    });
+    (table_id, serde_json::to_string(&event).ok())
+}
+
+/// The uplink frame releasing a table lease. `table_id` must be the
+/// key the claim broadcast under (see `table_lease_claim_uplink`): a
+/// peer tracker clears only a lease whose table and terminal both
+/// match, so publishing the tab id for a table-number claim would
+/// leave the lease standing until its TTL.
+pub(crate) fn table_lease_release_uplink(
+    table_id: &str,
+    terminal_id: &str,
+    released_at: String,
+) -> Option<String> {
+    let event = kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
+        table_id: table_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        released_at,
+    });
     serde_json::to_string(&event).ok()
 }
 
