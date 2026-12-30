@@ -117,3 +117,92 @@ fn browser_url_refuses_non_public_hosts() {
         "https://8.8.4.4/auth"
     );
 }
+
+/// The licence server mints exactly one QR shape (apps/license-server/
+/// pairing.go): https on a kasir.mu / ozpos.my.id host, path `/pair`,
+/// and the session's own Crockford code as the only query value. The
+/// subdomains are real -- staging and the app host both appear -- so
+/// an allowlisted suffix must stay accepted.
+#[test]
+fn pairing_qr_accepts_the_minted_shape() {
+    for (url, code) in [
+        ("https://app.kasir.mu/pair?code=ABCD-1234", "ABCD-1234"),
+        ("https://kasir.mu/pair?code=ZZZZ-9999", "ZZZZ-9999"),
+        (
+            "https://staging.ozpos.my.id/pair?code=ABCD-1234",
+            "ABCD-1234",
+        ),
+        ("https://ozpos.my.id/pair?code=0000-0000", "0000-0000"),
+    ] {
+        assert!(
+            pairing_qr_url_ok(url, code),
+            "the minted shape must pass: {url}"
+        );
+    }
+}
+
+/// A QR is rendered for the operator's PHONE to claim the session on, so
+/// a smuggled host sends the phone to a foreign origin. Judged with a
+/// real parser: a fragment, a backslash or userinfo ends the authority,
+/// which puts the allowlisted name into the text while the phone dials
+/// the attacker's host.
+#[test]
+fn pairing_qr_refuses_a_smuggled_host() {
+    for url in [
+        "https://evil.example/pair?code=ABCD-1234",
+        "https://evil.example#.kasir.mu/pair?code=ABCD-1234",
+        "https://evil.example\\.kasir.mu/pair?code=ABCD-1234",
+        "https://app.kasir.mu@evil.example/pair?code=ABCD-1234",
+        "https://kasir.mu.evil.example/pair?code=ABCD-1234",
+        "https://evil.example/?next=https://kasir.mu/pair?code=ABCD-1234",
+    ] {
+        assert!(
+            !pairing_qr_url_ok(url, "ABCD-1234"),
+            "a smuggled host must be refused: {url}"
+        );
+    }
+}
+
+/// Everything else the allowlist does not spell is refused: another
+/// scheme, a non-standard port, extra query terms, another path, and a
+/// QR carrying a different code than the session (which would hand the
+/// phone to somebody else's pairing).
+#[test]
+fn pairing_qr_refuses_off_shape_urls_and_a_code_mismatch() {
+    for (url, code) in [
+        ("http://app.kasir.mu/pair?code=ABCD-1234", "ABCD-1234"),
+        ("https://app.kasir.mu:8443/pair?code=ABCD-1234", "ABCD-1234"),
+        (
+            "https://app.kasir.mu/pair?code=ABCD-1234&next=evil",
+            "ABCD-1234",
+        ),
+        ("https://app.kasir.mu/pair", "ABCD-1234"),
+        ("https://app.kasir.mu/pair?code=", "ABCD-1234"),
+        ("https://app.kasir.mu/pair?code=ZZZZ-9999", "ABCD-1234"),
+        ("https://app.kasir.mu/claim?code=ABCD-1234", "ABCD-1234"),
+        ("", "ABCD-1234"),
+    ] {
+        assert!(
+            !pairing_qr_url_ok(url, code),
+            "off-shape URL must be refused: {url:?}"
+        );
+    }
+}
+
+/// Whitespace and control characters are refused outright rather than
+/// left for the URL parser to strip into a string the operator's phone
+/// would never dial.
+#[test]
+fn pairing_qr_refuses_whitespace_and_control_characters() {
+    for url in [
+        " https://app.kasir.mu/pair?code=ABCD-1234",
+        "https://app.kasir.mu/pair?code=ABCD-1234 ",
+        "https://app.kasir.mu/pair?code=ABCD\t-1234",
+        "https://app.kasir.mu/pair?code=ABCD-1234\n",
+    ] {
+        assert!(
+            !pairing_qr_url_ok(url, "ABCD-1234"),
+            "whitespace/control must be refused: {url:?}"
+        );
+    }
+}
