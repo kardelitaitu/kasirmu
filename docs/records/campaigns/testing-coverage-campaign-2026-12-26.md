@@ -20298,3 +20298,24 @@ the shipped binary — the dark lines mark a test-runtime limitation, not a prod
 **Why two rather than three**: the third arm here (`persist_provisioned_sync` failing) is already driven
 by the legacy-pairing tests, and a duplicate assertion would have added no line. The round's value is
 the corrected rule, not the count.
+
+## Round 439 — 2026-12-30 · a blocked round: the shared tree would not compile
+
+No test landed this round, and the reason is a real shared-tree condition rather than a coverage
+finding.
+
+**What was attempted.** Two `local_api_lan` arms that the statement scan still lists as dark:
+`a_rotation_of_an_enabled_but_stopped_lan_that_can_start` (rotate a down-but-enabled LAN and assert the
+recorded reason is cleared — `local_api_lan.rs:582`) and `a_restart_without_an_image_root_refuses`
+(`restart_lan_for_served_change` with `local_api_image_dir = Err(...)` — the `Err(e) => Err(e)` arm at
+`:239`). Both fixtures were written; together they target 4 of the 10 real dark statements in that file.
+
+**Why nothing was committed.** `cargo check -p kasirmu-app --lib --tests` fails on a foreign in-flight
+edit: `apps/desktop-tauri/src/setup_lan_tests.rs` calls `crdt_batch_belongs_or_refuse` at lines 287-294,
+and that function does not exist in the tree yet (`E0425`, pointing at `foundation/src/identity.rs:237`).
+Ten polling attempts over roughly seven minutes never found a green tree. The two fixtures were reverted
+rather than left in an unverified state or committed on a compile that never ran.
+
+**What this round establishes** — the same rule as the round-145 measurement trap: *a test that has not
+compiled has not been written.* The fixtures are ready to re-apply in one piece (they are a two-function
+append to `local_api_lan_tests.rs`) as soon as the tree builds again.
