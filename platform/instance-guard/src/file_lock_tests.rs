@@ -604,3 +604,88 @@ fn concurrent_acquires_have_exactly_one_winner() {
     let after = try_lock_exclusive(&path).expect("lock once the winner releases");
     drop(after); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
+
+/// Helper process body for the crash-release test below: when the parent
+/// test re-executes this test binary with the holder environment set, this
+/// test takes the lock, signals readiness through a file, and parks until
+/// the parent kills the process. In a normal run the environment is absent
+/// and it returns at once; the behaviour it exists for is asserted by the
+/// parent, not here.
+#[test]
+fn lock_holder_child_helper() {
+    let Ok(lock_path) = std::env::var("KASIRMU_FILE_LOCK_HOLDER_PATH") else {
+        return;
+    };
+    let ready_path = std::env::var("KASIRMU_FILE_LOCK_HOLDER_READY")
+        .expect("holder ready path must accompany the holder lock path");
+    let _held = try_lock_exclusive(Path::new(&lock_path)).expect("child takes the lock");
+    std::fs::write(&ready_path, b"held").expect("child signals readiness");
+    loop {
+        std::thread::park_timeout(std::time::Duration::from_secs(60));
+    }
+}
+
+/// A lock held by another PROCESS reports Held here, and when that process
+/// is killed outright -- no destructor runs, the crash shape -- the kernel
+/// releases the lock and the next acquire succeeds on the leftover file.
+/// The same-process tests above cannot pin either half: a marker-file
+/// implementation passes every one of them (drop removes the marker) yet
+/// wedges the boot-time restore claim forever after a crash, which is the
+/// exact failure the advisory lock replaced. Readiness is signalled
+/// through a file and waited for with a generous bound, so the verdict
+/// does not depend on scheduling; the child is killed on drop so a failed
+/// assertion cannot leak a holder process.
+#[test]
+fn killed_holder_process_releases_the_lock() {
+    struct HolderChild(std::process::Child);
+
+    impl Drop for HolderChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+    let ready = dir.path().join("holder.ready");
+
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut child = HolderChild(
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "file_lock::tests::lock_holder_child_helper",
+                "--nocapture",
+            ])
+            .env("KASIRMU_FILE_LOCK_HOLDER_PATH", &path)
+            .env("KASIRMU_FILE_LOCK_HOLDER_READY", &ready)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn holder child"),
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !ready.exists() {
+        if let Some(status) = child.0.try_wait().expect("poll holder child") {
+            panic!("holder child exited before signalling readiness: {status}");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "holder child did not signal readiness within 30s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert!(
+        matches!(try_lock_exclusive(&path), Err(FileLockError::Held)),
+        "a lock held by a live other process must report Held"
+    );
+
+    child.0.kill().expect("kill holder child");
+    child.0.wait().expect("reap holder child");
+
+    let after = try_lock_exclusive(&path)
+        .expect("the kernel must release a killed holder lock for the next acquire");
+    drop(after); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
