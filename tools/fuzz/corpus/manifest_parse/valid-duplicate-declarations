@@ -1,0 +1,8 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+
+[capabilities]
+scripts = ["main.lua", "main.lua"]
+drivers = ["d.so", "d.so"]
+hooks = ["apply_discount", "apply_discount"]

@@ -1,0 +1,7 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+
+[capabilities]
+scripts = ["../evil.lua", "/abs.lua"]
+drivers = ["../evil.so"]

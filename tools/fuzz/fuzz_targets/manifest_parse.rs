@@ -42,6 +42,17 @@
 //! every typed field plausible and raw-vs-typed fidelity comparing
 //! `None` to `None`).
 //!
+//! The serde spelling is a twin surface the manifest path itself
+//! never exercises: `deserialize_permissions` goes through
+//! `permission_from_str`, so a `#[serde(alias = "cart-read")]` (or a
+//! rename) on a variant would leave manifest parsing, `Display`, and
+//! the reference all green while a second accepted spelling existed
+//! for any other serde consumer. The completeness check therefore
+//! also pins each variant's serde serialisation to its canonical
+//! name, its serde deserialisation back, and refusal of the
+//! kebab-case alias by both serde and `permission_from_str`, for
+//! every allowlisted name (the corpus seed only spells one alias).
+//!
 //! The permission allowlist is also checked for completeness, not
 //! only for the spellings an input happens to declare: five of the
 //! nine canonical permissions appeared in no corpus seed, so a
@@ -77,7 +88,9 @@ use libfuzzer_sys::fuzz_target;
 // When kasirmu-plugin-fuzz feature is not enabled, compile a no-op stub so the
 // binary still links cleanly without pulling in kasirmu-plugin's C deps.
 #[cfg(feature = "kasirmu-plugin-fuzz")]
-use kasirmu_plugin::manifest::{ALL_PERMISSION_NAMES, PluginManifest, permission_from_str};
+use kasirmu_plugin::manifest::{
+    ALL_PERMISSION_NAMES, Permission, PluginManifest, permission_from_str,
+};
 
 /// Strict SemVer shape, mirroring what `semver::Version::parse` accepts:
 /// three numeric core components without leading zeros, optional
@@ -355,6 +368,29 @@ fn assert_permission_allowlist_complete() {
             permission.to_string(),
             *name,
             "allowlisted permission Display diverged: {name:?}"
+        );
+        // Serde twin (see module docs): canonical spelling only, in
+        // both directions, and the kebab-case alias refused by serde
+        // and by permission_from_str alike.
+        assert_eq!(
+            serde_json::to_string(&permission).expect("permission serialises"),
+            format!("{name:?}"),
+            "allowlisted permission serde spelling diverged: {name:?}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Permission>(&format!("{name:?}"))
+                .unwrap_or_else(|error| panic!("canonical permission {name:?} refused: {error}")),
+            permission,
+            "allowlisted permission serde round-trip diverged: {name:?}"
+        );
+        let alias = name.replace(':', "-");
+        assert!(
+            permission_from_str(&alias).is_none(),
+            "kebab-case permission alias accepted: {alias:?}"
+        );
+        assert!(
+            serde_json::from_str::<Permission>(&format!("{alias:?}")).is_err(),
+            "kebab-case permission alias accepted by serde: {alias:?}"
         );
         let single = format!(
             "[plugin]\nname = \"x\"\nversion = \"1.0.0\"\n[permissions]\nrequired_permissions = {name:?}\n"
