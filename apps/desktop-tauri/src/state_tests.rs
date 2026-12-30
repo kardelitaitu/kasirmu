@@ -1645,3 +1645,67 @@ fn an_unpreparable_path_reports_the_failure_instead_of_panicking() {
         "the failure must name what it could not open: {message}"
     );
 }
+
+// ── runtime settings seam (round 385) ─────────────────────────────────
+//
+// These three settings are read once at boot, before the connection is
+// moved into the mutex. They used to be inline in AppState::new, which
+// needs a live AppHandle; the seam makes the read a function of the
+// connection, so the fallbacks and the TTL clamp can be pinned.
+
+#[test]
+fn a_fresh_database_seeds_the_documented_runtime_defaults() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let runtime = resolve_runtime_settings(&conn);
+    assert_eq!(
+        runtime.redis_url, "redis://localhost:6379",
+        "a fresh install carries the platform's seeded redis URL"
+    );
+    assert_eq!(runtime.cache_ttl, 300);
+    assert_eq!(runtime.session_ttl_seconds, DEFAULT_SESSION_TTL_SECONDS);
+}
+
+#[test]
+fn written_runtime_settings_are_read_back_verbatim() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set_redis_url(&conn, "redis://10.0.0.9:6380/2").expect("set url");
+    kasirmu_core::Settings::set_redis_cache_ttl(&conn, 45).expect("set ttl");
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "120").expect("set session ttl");
+
+    let runtime = resolve_runtime_settings(&conn);
+    assert_eq!(runtime.redis_url, "redis://10.0.0.9:6380/2");
+    assert_eq!(runtime.cache_ttl, 45);
+    assert_eq!(runtime.session_ttl_seconds, 120);
+}
+
+#[test]
+fn a_bad_session_ttl_falls_back_and_an_absurd_one_is_clamped() {
+    for (raw, expected) in [
+        ("0", DEFAULT_SESSION_TTL_SECONDS),
+        ("-5", DEFAULT_SESSION_TTL_SECONDS),
+        ("not-a-number", DEFAULT_SESSION_TTL_SECONDS),
+        ("999999999", MAX_SESSION_TTL_SECONDS),
+    ] {
+        let conn = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(&conn, "session.ttl_seconds", raw).expect("set session ttl");
+        assert_eq!(
+            resolve_runtime_settings(&conn).session_ttl_seconds,
+            expected,
+            "session.ttl_seconds = {raw:?} must resolve to {expected}"
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_settings_table_falls_back_to_local_defaults() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    let runtime = resolve_runtime_settings(&conn);
+    assert_eq!(
+        runtime.redis_url, "redis://127.0.0.1/",
+        "an unreadable table must degrade to the localhost fallback, not fail the boot"
+    );
+    assert_eq!(runtime.cache_ttl, 300);
+    assert_eq!(runtime.session_ttl_seconds, DEFAULT_SESSION_TTL_SECONDS);
+}

@@ -389,6 +389,51 @@ pub struct AppState {
     pub(crate) test_scratch: Option<TestScratch>,
 }
 
+/// The three settings AppState::new reads out of the freshly opened
+/// database before it hands the connection to the rest of the app.
+///
+/// Split out as a value-taking seam: reading them needs nothing but the
+/// connection, while AppState::new itself needs a live AppHandle and
+/// therefore cannot be driven from a test. Each field carries the same
+/// fallback the inline code used, so this is a move rather than a
+/// redesign.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuntimeSettings {
+    /// Redis URL for the cache layer; localhost when unreadable.
+    pub redis_url: String,
+    /// Cache entry TTL in seconds; 300 when unreadable.
+    pub cache_ttl: u64,
+    /// Session lifetime in seconds (see parse_session_ttl_seconds).
+    pub session_ttl_seconds: i64,
+}
+
+/// Read RuntimeSettings from an open database.
+///
+/// Every read falls back rather than failing the boot: a cache layer
+/// pointing at localhost is a degraded install, not a broken one, and
+/// the session TTL has its own clamp.
+pub(crate) fn resolve_runtime_settings(conn: &rusqlite::Connection) -> RuntimeSettings {
+    let redis_url = kasirmu_core::Settings::get_redis_url(conn).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "failed to read redis_url setting, falling back to localhost");
+        "redis://127.0.0.1/".into()
+    });
+    let cache_ttl = kasirmu_core::Settings::get_redis_cache_ttl(conn).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "failed to read cache_ttl setting, falling back to 300s");
+        300u64
+    });
+    let session_ttl_seconds = parse_session_ttl_seconds(
+        kasirmu_core::Settings::get(conn, "session.ttl_seconds")
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
+    RuntimeSettings {
+        redis_url,
+        cache_ttl,
+        session_ttl_seconds,
+    }
+}
+
 impl AppState {
     /// True when the running local API server serves `store_id`.
     /// Keyed on the serving store recorded on the handle, never the
@@ -430,27 +475,12 @@ impl AppState {
         let db_dir = store_db_dir(&db_path)?;
         let conn = open_prepared_db(&db_path)?;
 
-        // ── Cache layer initialisation (read settings BEFORE moving conn) ──
-        let redis_url = kasirmu_core::Settings::get_redis_url(&conn).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "failed to read redis_url setting, falling back to localhost");
-            "redis://127.0.0.1/".into()
-        });
-        let cache_ttl = kasirmu_core::Settings::get_redis_cache_ttl(&conn).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "failed to read cache_ttl setting, falling back to 300s");
-            300u64
-        });
-        let cache = platform_startup::init_cache(&redis_url, cache_ttl);
-
-        // ── Session TTL ──────────────────────────────────────────────
-        // Read from settings; missing/unparseable/negative = 24h
-        // (fail closed), only an explicit 0 disables expiry.
-        // MUST be read before `conn` is moved into `Arc::new(Mutex::new(conn))`.
-        let session_ttl_seconds = parse_session_ttl_seconds(
-            kasirmu_core::Settings::get(&conn, "session.ttl_seconds")
-                .ok()
-                .flatten()
-                .as_deref(),
-        );
+        // ── Cache layer and session TTL (read BEFORE moving conn) ──
+        // One seam for all three settings; resolve_runtime_settings
+        // documents the fallback each field carries.
+        let runtime = resolve_runtime_settings(&conn);
+        let cache = platform_startup::init_cache(&runtime.redis_url, runtime.cache_ttl);
+        let session_ttl_seconds = runtime.session_ttl_seconds;
 
         // ── OZ_TERMINAL_ID for multi-terminal support ───────────────
         // On subsequent launches where MultiTerminal is already enabled,
