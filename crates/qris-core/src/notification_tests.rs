@@ -893,6 +893,62 @@ fn test_outgoing_subject_and_direction_never_parse_as_payment() {
 }
 
 #[test]
+fn test_passive_outgoing_ke_direction_never_parses_as_payment() {
+    // Twin parity with the Kotlin parser (410c534dd): the
+    // direction verbs listed dibayarkan/terkirim but not the
+    // passive dibayar/dikirim forms, so "Dana Rp 50.000 berhasil
+    // dikirim ke BUDI" and "Rp 50.000 berhasil dibayar ke TOKO
+    // MAJU" matched only the payment keywords and read as money
+    // arriving -- the owner paying out could auto-confirm a
+    // pending sale of the same amount. The destination still
+    // decides: dibayar oleh <payer> (paid BY the customer) and
+    // dikirim ke rekening kamu (sent to the owner's own account)
+    // are settled-incoming phrasing and still parse.
+    for (pkg, text) in [
+        (
+            "com.bca",
+            "Dana Rp 50.000 berhasil dikirim ke BUDI SANTOSO, transaksi berhasil",
+        ),
+        (
+            "id.dana",
+            "Rp 50.000 berhasil dibayar ke TOKO MAJU, pembayaran berhasil",
+        ),
+        (
+            "com.bca",
+            "Uang Rp 50.000 dikirimkan ke BUDI, transaksi berhasil",
+        ),
+        (
+            "com.bca",
+            "Rp 50.000 telah dikirim ke rekening BUDI, pembayaran berhasil",
+        ),
+        (
+            "id.dana",
+            "Pembayaran QRIS Rp 50.000 dibayarkan ke TOKO MAJU berhasil",
+        ),
+    ] {
+        assert!(
+            parse_notification(pkg, None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    for (pkg, text) in [
+        (
+            "id.dana",
+            "Pembayaran QRIS Rp 50.000 dibayar oleh BUDI, berhasil diterima",
+        ),
+        (
+            "com.bca",
+            "Dana Rp 50.000 dikirim ke rekening kamu, transaksi berhasil",
+        ),
+        ("com.bca", "QRIS masuk Rp 50.000 dari BUDI"),
+    ] {
+        let settled = parse_notification(pkg, None, text, 1726400000000)
+            .expect("settled incoming text parses");
+        assert_eq!(settled.amount_minor, 50_000, "{text}");
+    }
+}
+
+#[test]
 fn test_outgoing_owner_payer_forms_never_parse_as_payment() {
     // Twin parity with the Kotlin parser (eb0dfbb69): owner-as-payer
     // phrasing with no ke/to destination -- the English you/your

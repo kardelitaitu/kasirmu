@@ -251,8 +251,10 @@ fn is_outgoing_payment(lower_text: &str) -> bool {
     }
 
     // Subject + auxiliary chain + outgoing verb. Passive forms
-    // (dibayar/dikirim) are excluded: they describe money
-    // arriving. "anda transfer masuk" is incoming, not outgoing.
+    // (dibayar/dikirim) are excluded here: with no ke destination
+    // they describe money arriving, and the direction check
+    // below refuses them when a ke destination names another
+    // party. "anda transfer masuk" is incoming, not outgoing.
     let subject_re = match Regex::new(
         r"\b(?:anda|kamu) (?:(?:telah|sudah|baru saja|berhasil) ){0,2}(melakukan (?:pembayaran|transfer|pengiriman)|membayar(?:kan)?|bayar|mengirim(?:kan)?|kirim(?:kan)?|mentransfer|transfer)\b",
     ) {
@@ -271,7 +273,7 @@ fn is_outgoing_payment(lower_text: &str) -> bool {
     // clause (the window may cross figure-internal dots, "50.000",
     // but not a sentence stop or ";"), naming a non-owner party.
     let verb_re = match Regex::new(
-        r"\b(?:transfer|ditransfer|mentransfer|pembayaran|bayar(?:kan)?|membayar(?:kan)?|dibayarkan|kirim(?:kan)?|mengirim(?:kan)?|terkirim|payment|paid|sent|send|pay)\b",
+        r"\b(?:transfer|ditransfer|mentransfer|pembayaran|bayar(?:kan)?|membayar(?:kan)?|dibayar|dibayarkan|kirim(?:kan)?|mengirim(?:kan)?|dikirim(?:kan)?|terkirim|payment|paid|sent|send|pay)\b",
     ) {
         Ok(re) => re,
         Err(_) => return true,
