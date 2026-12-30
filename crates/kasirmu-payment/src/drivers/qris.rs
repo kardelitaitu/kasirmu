@@ -1116,13 +1116,18 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 )));
             }
         }
-        if let Some(expected) = expected_amount {
-            let original_minor = Self::parse_amount(&original.gross_amount)?;
-            if expected > original_minor {
-                return Err(PaymentError::InvalidAmount(format!(
-                    "refund amount {expected} exceeds the original charge amount {original_minor}"
-                )));
-            }
+        // The original gross amount bounds every refund shape: a
+        // stated amount above it is refused before submitting, and
+        // a full refund (no stated amount) is checked against it
+        // when the gateway echoes what it returned, below.
+        let original_minor =
+            Self::require_gateway_amount(Self::parse_amount(&original.gross_amount)?, "original")?;
+        if let Some(expected) = expected_amount
+            && expected > original_minor
+        {
+            return Err(PaymentError::InvalidAmount(format!(
+                "refund amount {expected} exceeds the original charge amount {original_minor}"
+            )));
         }
         // PAY-2: honor the caller-supplied idempotency key so a retried
         // refund resolves to the same Midtrans refund instead of refunding
@@ -1206,6 +1211,14 @@ impl PaymentProcessor for QrisPaymentProcessor {
         {
             return Err(PaymentError::InvalidResponse(format!(
                 "refund amount {refunded_minor} differs from requested {expected} for {transaction_id}"
+            )));
+        }
+        // A full refund states no amount, so the echo is the booked
+        // figure: above the original gross amount it records money
+        // returned that was never taken.
+        if refunded_minor > original_minor {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {refunded_minor} exceeds the original charge amount {original_minor} for {transaction_id}"
             )));
         }
 

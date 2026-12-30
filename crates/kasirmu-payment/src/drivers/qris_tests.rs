@@ -918,6 +918,40 @@ async fn qris_refund_against_unsettled_or_foreign_original_is_refused() {
 }
 
 #[tokio::test]
+async fn qris_full_refund_echo_above_original_is_invalid_response() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // A full refund (amount: None) states no amount to echo, but the
+    // original gross amount was already fetched for the ceiling
+    // check: a refund body echoing MORE than the original charge
+    // must not book as a Confirmed refund of money never taken.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-full-over/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-full-over","order_id":"order-full-over","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-full-over/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-full-over","order_id":"order-full-over","refund_amount":"60000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let err = processor
+        .refund("order-full-over", None, None)
+        .await
+        .expect_err("full refund echo above the original charge must refuse");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_duplicate_sale_in_a_terminal_state_reports_that_state() {
     // The landed transaction is this sale, but it already died at the
     // gateway: resolving the duplicate must surface Declined/Expired, not
