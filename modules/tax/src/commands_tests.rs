@@ -1917,3 +1917,55 @@ fn category_assignment_dedupes_and_clear_omits_the_row() {
         "a cleared category is omitted, not listed with empty ids"
     );
 }
+
+/// A scoped update forwards the requested rate exactly: the DTO and
+/// the stored row carry the new bps, not a neighbour. Mutation
+/// round 2026-12-31 (agent3 slice B): forwarding `rate_bps - 1` on
+/// the scoped-update arm survived — scoped fixtures asserted
+/// scope/window/flags/name, never the rate value, so a one-bps
+/// understatement of a location tier's tax would have shipped.
+#[test]
+fn scoped_update_forwards_rate_bps_exactly() {
+    let conn = temp_conn();
+    let mut create = create_args("Scoped rate", 700);
+    create.location_id = Some("default".into());
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+
+    let mut update = update_args(&created.id, "Scoped rate", 801);
+    update.location_id = Some("default".into());
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    assert_eq!(updated.rate_bps, 801);
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    let row = rows.iter().find(|r| r.id == created.id).unwrap();
+    assert_eq!(row.rate_bps, 801);
+}
+
+/// The preserve arm (all-absent scope args on a stored scoped row)
+/// forwards the requested name and rate exactly while keeping the
+/// stored tier. Mutation round 2026-12-31 (agent3 slice B):
+/// substituting a constant name and forwarding `rate_bps + 1` on
+/// this arm both survived — preserve fixtures asserted the tier
+/// and flags, so a legacy-shaped edit could have renamed the rate
+/// and overstated its bps by one with no test noticing.
+#[test]
+fn legacy_update_of_scoped_rate_forwards_name_and_rate_exactly() {
+    let conn = temp_conn();
+    let mut create = create_args("Preserve before", 700);
+    create.location_id = Some("default".into());
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+
+    let update = update_args(&created.id, "Preserve after rename", 901);
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    assert_eq!(updated.name, "Preserve after rename");
+    assert_eq!(updated.rate_bps, 901);
+    assert_eq!(
+        updated.scope.as_ref().unwrap().location_id.as_deref(),
+        Some("default")
+    );
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    let row = rows.iter().find(|r| r.id == created.id).unwrap();
+    assert_eq!(row.name, "Preserve after rename");
+    assert_eq!(row.rate_bps, 901);
+}

@@ -296,3 +296,20 @@ fn out_of_bound_stored_rate_bps_refuses_on_get_and_list() {
         assert_eq!(repo.list_tax_rates().unwrap()[0].rate_bps, legal);
     }
 }
+
+/// The repository resolves a rate id exactly, like the core store
+/// door it mirrors: a padded spelling of a real id is a different
+/// identity and reads as missing, never trimmed into the row it
+/// almost names (resolving it would hand a caller a tax rate under
+/// an identity nobody authored). Mutation round 2026-12-31
+/// (agent3 slice B): trimming the id before the lookup survived.
+#[test]
+fn get_tax_rate_does_not_trim_a_padded_id_into_the_row() {
+    let conn = fresh();
+    seed_tax_rate(&conn, "t-1", "VAT", 1100, true, true);
+    let repo = TaxRepository::new(&conn);
+
+    assert!(repo.get_tax_rate("t-1").unwrap().is_some());
+    assert!(repo.get_tax_rate(" t-1").unwrap().is_none());
+    assert!(repo.get_tax_rate("t-1 ").unwrap().is_none());
+}
