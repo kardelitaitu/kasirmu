@@ -133,7 +133,24 @@ pub(crate) const PLAIN_MAX_LINE: usize = 65535;
 pub(crate) async fn read_bounded_line(
     reader: &mut BufReader<TcpStream>,
 ) -> std::io::Result<Option<String>> {
-    let mut bytes: Vec<u8> = Vec::new();
+    read_bounded_line_partial(reader, &mut Vec::new()).await
+}
+
+/// [`read_bounded_line`] with the partial line retained by the caller.
+///
+/// Cancellation-safe: the peer phase-3 loop races this read against
+/// broadcast/heartbeat in one `select!`, phase 1 races it against the
+/// discovery deadline, and the client loop races it against uplink —
+/// a cancelled read that already consumed a line prefix must resume
+/// the same line, not hand the handler the suffix alone (and the cap
+/// accounting must survive cancellation too, or a drip-fed line could
+/// reset it). Bytes move into `partial` synchronously after each
+/// `fill_buf`, so cancelling at the await loses nothing.
+pub(crate) async fn read_bounded_line_partial(
+    reader: &mut BufReader<TcpStream>,
+    partial: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    let bytes = partial;
     loop {
         let available = match reader.fill_buf().await {
             Ok(b) => b,
@@ -144,7 +161,9 @@ pub(crate) async fn read_bounded_line(
             return if bytes.is_empty() {
                 Ok(None)
             } else {
-                Ok(Some(String::from_utf8_lossy(bytes.as_slice()).into_owned()))
+                Ok(Some(
+                    String::from_utf8_lossy(std::mem::take(bytes).as_slice()).into_owned(),
+                ))
             };
         }
         let (done, used) = match available.iter().position(|&b| b == b'\n') {
@@ -160,7 +179,9 @@ pub(crate) async fn read_bounded_line(
         bytes.extend_from_slice(&available[..used]);
         reader.consume(used);
         if done {
-            return Ok(Some(String::from_utf8_lossy(bytes.as_slice()).into_owned()));
+            return Ok(Some(
+                String::from_utf8_lossy(std::mem::take(bytes).as_slice()).into_owned(),
+            ));
         }
     }
 }
@@ -593,10 +614,52 @@ pub(crate) async fn read_frame<R>(stream: &mut R) -> std::io::Result<Vec<u8>>
 where
     R: AsyncRead + Unpin,
 {
-    let mut len_buf = [0u8; 4];
-    let mut filled = 0;
-    while filled < len_buf.len() {
-        match stream.read(&mut len_buf[filled..]).await {
+    read_frame_resumable(stream, &mut FrameReadState::default()).await
+}
+
+/// Partial-frame state retained across cancelled [`read_frame_resumable`]
+/// calls: header bytes and payload bytes consumed so far.
+#[derive(Default)]
+pub(crate) struct FrameReadState {
+    header: [u8; 4],
+    header_filled: usize,
+    payload: Vec<u8>,
+    payload_filled: usize,
+    payload_started: bool,
+}
+
+/// [`read_frame`] with the partial frame retained by the caller.
+///
+/// Cancellation-safe for the same `select!`/deadline races as
+/// [`read_bounded_line_partial`]: progress is recorded in `state`
+/// after every chunk read, so cancelling mid-header or mid-payload
+/// resumes the same frame instead of interpreting payload bytes as
+/// the next length prefix and desyncing the connection. Errors are
+/// terminal (the caller drops the peer) and reset the state.
+pub(crate) async fn read_frame_resumable<R>(
+    stream: &mut R,
+    state: &mut FrameReadState,
+) -> std::io::Result<Vec<u8>>
+where
+    R: AsyncRead + Unpin,
+{
+    while !state.payload_started {
+        if state.header_filled == state.header.len() {
+            let len = u32::from_be_bytes(state.header) as usize;
+            if len > NOISE_MAX_FRAME {
+                *state = FrameReadState::default();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("frame too large: {len} > {NOISE_MAX_FRAME}"),
+                ));
+            }
+            state.payload = vec![0u8; len];
+            state.payload_filled = 0;
+            state.payload_started = true;
+            break;
+        }
+        let filled = state.header_filled;
+        match stream.read(&mut state.header[filled..]).await {
             Ok(0) if filled == 0 => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -604,35 +667,36 @@ where
                 ));
             }
             Ok(0) => {
+                *state = FrameReadState::default();
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     format!("truncated frame header: {filled} of 4 length bytes"),
                 ));
             }
-            Ok(n) => filled += n,
+            Ok(n) => state.header_filled += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
     }
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len > NOISE_MAX_FRAME {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("frame too large: {len} > {NOISE_MAX_FRAME}"),
-        ));
-    }
-    let mut buf = vec![0u8; len];
-    stream.read_exact(&mut buf).await.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::UnexpectedEof {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("truncated frame payload: expected {len} bytes"),
-            )
-        } else {
-            e
+    while state.payload_filled < state.payload.len() {
+        let filled = state.payload_filled;
+        match stream.read(&mut state.payload[filled..]).await {
+            Ok(0) => {
+                let len = state.payload.len();
+                *state = FrameReadState::default();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("truncated frame payload: expected {len} bytes"),
+                ));
+            }
+            Ok(n) => state.payload_filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
         }
-    })?;
-    Ok(buf)
+    }
+    let payload = std::mem::take(&mut state.payload);
+    *state = FrameReadState::default();
+    Ok(payload)
 }
 
 /// Write one length-prefixed frame (4-byte big-endian length + payload).
@@ -1196,14 +1260,32 @@ where
 /// `BufReader` does not buffer writes; `get_mut()` just makes the
 /// bypass explicit).
 pub(crate) enum PeerTx {
-    Plain(BufReader<TcpStream>),
-    Noise(BufReader<TcpStream>, snow::TransportState, Vec<u8>),
+    /// Plain reader plus the partial line a cancelled read consumed.
+    Plain(BufReader<TcpStream>, Vec<u8>),
+    /// Noise reader, transport state, write buffer, and the partial
+    /// frame a cancelled read consumed.
+    Noise(
+        BufReader<TcpStream>,
+        snow::TransportState,
+        Vec<u8>,
+        FrameReadState,
+    ),
 }
 
 impl PeerTx {
     /// Create a new `Noise` peer transmitter with a pre-allocated reusable buffer (O-L19).
     pub(crate) fn new_noise(stream: BufReader<TcpStream>, state: snow::TransportState) -> Self {
-        PeerTx::Noise(stream, state, Vec::with_capacity(1024))
+        PeerTx::Noise(
+            stream,
+            state,
+            Vec::with_capacity(1024),
+            FrameReadState::default(),
+        )
+    }
+
+    /// Create a new `Plain` peer transmitter with no partial line.
+    pub(crate) fn new_plain(stream: BufReader<TcpStream>) -> Self {
+        PeerTx::Plain(stream, Vec::new())
     }
 
     /// Whether `line` fits this transport at all (see the type
@@ -1212,7 +1294,7 @@ impl PeerTx {
         match self {
             // The newline send_line appends counts against the cap
             // the bounded reader enforces.
-            PeerTx::Plain(_) => line.len() < PLAIN_MAX_LINE,
+            PeerTx::Plain(..) => line.len() < PLAIN_MAX_LINE,
             PeerTx::Noise(..) => line.len() <= NOISE_MAX_FRAME - 16,
         }
     }
@@ -1221,12 +1303,12 @@ impl PeerTx {
     /// encrypted frame for noise peers.
     pub(crate) async fn send_line(&mut self, line: &str) -> std::io::Result<()> {
         match self {
-            PeerTx::Plain(stream) => {
+            PeerTx::Plain(stream, _) => {
                 let sock = stream.get_mut();
                 sock.write_all(line.as_bytes()).await?;
                 sock.write_all(b"\n").await
             }
-            PeerTx::Noise(stream, state, write_buf) => {
+            PeerTx::Noise(stream, state, write_buf, _) => {
                 let needed = line.len() + 32;
                 if write_buf.len() < needed {
                     write_buf.resize(needed, 0);
@@ -1246,11 +1328,17 @@ impl PeerTx {
 
     /// Read one incoming message from the peer: a newline-delimited JSON line
     /// for plain peers, or one decrypted frame for noise peers. Returns `None` on EOF.
+    ///
+    /// Cancellation-safe: partial line/frame progress is retained in
+    /// `self`, so the phase-3 `select!` (broadcast/heartbeat winning
+    /// over a half-arrived uplink) and the phase-1 discovery deadline
+    /// resume the same message on the next call instead of losing its
+    /// prefix or desyncing framing.
     pub(crate) async fn read_line(&mut self) -> std::io::Result<Option<String>> {
         match self {
-            PeerTx::Plain(reader) => read_bounded_line(reader).await,
-            PeerTx::Noise(reader, state, _) => {
-                let frame = match read_frame(reader).await {
+            PeerTx::Plain(reader, partial) => read_bounded_line_partial(reader, partial).await,
+            PeerTx::Noise(reader, state, _, frame_state) => {
+                let frame = match read_frame_resumable(reader, frame_state).await {
                     Ok(f) => f,
                     Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
                     Err(e) => return Err(e),

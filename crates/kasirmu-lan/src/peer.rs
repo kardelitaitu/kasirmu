@@ -534,7 +534,7 @@ pub(crate) async fn handle_peer_with_auth(
             }
         }
     } else {
-        PeerTx::Plain(reader)
+        PeerTx::new_plain(reader)
     };
 
     // Authentication is done (or this is a plain loopback session, which
@@ -550,13 +550,21 @@ pub(crate) async fn handle_peer_with_auth(
     // peers read/write encrypted frames.
     if let Some(ref payload) = discovery_payload {
         match &mut conn {
-            PeerTx::Noise(stream, state, _) => {
+            PeerTx::Noise(stream, state, _, frame_state) => {
                 // Frames are read through the same connection-level
                 // reader that consumed the selector byte and the
                 // handshake frames, so a discover frame the client
                 // wrote back-to-back with message 3 (buffered during
                 // the handshake) is read in exact order.
-                match tokio::time::timeout(timeout_dur, read_frame(stream)).await {
+                // Resumable: if the deadline cancels a half-arrived
+                // discover frame, its bytes stay in frame_state and
+                // phase 3 resumes the same frame instead of desyncing.
+                match tokio::time::timeout(
+                    timeout_dur,
+                    crate::noise::read_frame_resumable(stream, frame_state),
+                )
+                .await
+                {
                     Ok(Ok(ct)) => {
                         let mut pt = vec![0u8; ct.len()];
                         let mut answered = false;
@@ -680,7 +688,7 @@ pub(crate) async fn handle_peer_with_auth(
                     }
                 }
             }
-            PeerTx::Plain(stream) => {
+            PeerTx::Plain(stream, partial) => {
                 // Reads go through the phase-0 reader: a discover line
                 // that arrived in the same TCP segment as the hello is
                 // already sitting in its buffer. Writes bypass the
@@ -690,9 +698,14 @@ pub(crate) async fn handle_peer_with_auth(
                 // `read_line` grows until a newline, so an unbounded first line
                 // here made the "no plain line grows without bound" claim false
                 // for exactly the read that happens before streaming starts.
-                let read_result =
-                    tokio::time::timeout(timeout_dur, crate::noise::read_bounded_line(stream))
-                        .await;
+                // Resumable for the same reason as the noise arm: a
+                // deadline-cancelled partial discover line is resumed
+                // by phase 3, not truncated to its suffix.
+                let read_result = tokio::time::timeout(
+                    timeout_dur,
+                    crate::noise::read_bounded_line_partial(stream, partial),
+                )
+                .await;
                 match read_result {
                     Ok(Ok(Some(line))) => {
                         if let Ok(d) = serde_json::from_str::<DiscoverMsg>(line.trim())

@@ -173,13 +173,13 @@ use replay::{OfflineReplayBuffer, ReplayKey};
 
 pub(crate) use noise::{
     NOISE_MAGIC_BYTE, PeerTx, PskVersion, negotiate_version, noise_handshake_responder_v2,
-    read_frame, write_frame,
+    write_frame,
 };
 // Re-exported only for the reference noise initiator sequence in
 // `lib_tests.rs` (the module doc points at it).
 #[cfg(test)]
 pub(crate) use noise::{
-    NOISE_MAX_FRAME, NOISE_V2_MAGIC_BYTE, noise_handshake_initiator_v2_passphrase,
+    NOISE_MAX_FRAME, NOISE_V2_MAGIC_BYTE, noise_handshake_initiator_v2_passphrase, read_frame,
     v2_initiator_state,
 };
 

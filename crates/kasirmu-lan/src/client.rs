@@ -15,8 +15,9 @@ use crate::KdsDiscoverResponse;
 use crate::crdt_sync::{CRDT_EVENT_TAG_PREFIX, CrdtSyncEvent};
 use crate::kds_sync::{KDS_EVENT_TAG_PREFIX, KdsSyncEvent};
 use crate::noise::{
-    NOISE_MAX_FRAME, PLAIN_MAX_LINE, PskV2Config, V2InitiatorCache,
-    noise_handshake_initiator_v2_passphrase, read_bounded_line, read_frame, write_frame,
+    FrameReadState, NOISE_MAX_FRAME, PLAIN_MAX_LINE, PskV2Config, V2InitiatorCache,
+    noise_handshake_initiator_v2_passphrase, read_bounded_line, read_bounded_line_partial,
+    read_frame, read_frame_resumable, write_frame,
 };
 use crate::table_sync::{TABLE_EVENT_TAG_PREFIX, TableSyncEvent};
 
@@ -392,7 +393,11 @@ async fn handle_connection(
             let _ = event_tx.send(event);
         }
 
-        // Continuous read and uplink loop
+        // Continuous read and uplink loop. The partial-frame state
+        // outlives each select! iteration: an uplink or shutdown
+        // winning over a half-arrived frame cancels the read, and the
+        // next iteration must resume that frame, not desync.
+        let mut frame_state = FrameReadState::default();
         loop {
             tokio::select! {
                 biased;
@@ -430,7 +435,7 @@ async fn handle_connection(
                     .await?;
                 }
 
-                frame_res = read_frame(&mut reader) => {
+                frame_res = read_frame_resumable(&mut reader, &mut frame_state) => {
                     let frame = frame_res?;
                     let mut pt = vec![0u8; frame.len()];
                     let n = transport
@@ -477,6 +482,9 @@ async fn handle_connection(
             let _ = event_tx.send(event);
         }
 
+        // Same cancellation rule as the noise arm: retain the
+        // partial line across select! iterations.
+        let mut partial_line: Vec<u8> = Vec::new();
         loop {
             tokio::select! {
                 biased;
@@ -511,7 +519,9 @@ async fn handle_connection(
                 }
 
                 line_res = async {
-                    read_bounded_line(&mut reader).await?.ok_or_else(|| {
+                    read_bounded_line_partial(&mut reader, &mut partial_line)
+                        .await?
+                        .ok_or_else(|| {
                         std::io::Error::new(
                             std::io::ErrorKind::UnexpectedEof,
                             "server closed connection",

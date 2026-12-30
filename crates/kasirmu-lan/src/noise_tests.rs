@@ -666,7 +666,7 @@ async fn peer_tx_can_carry_boundaries_match_each_transport_cap() {
     assert!(peer.can_carry(&"x".repeat(NOISE_MAX_FRAME - 16)));
     assert!(!peer.can_carry(&"x".repeat(NOISE_MAX_FRAME - 15)));
     let (server, _client) = tcp_pair().await;
-    let plain = PeerTx::Plain(BufReader::new(server));
+    let plain = PeerTx::new_plain(BufReader::new(server));
     assert!(plain.can_carry(&"x".repeat(PLAIN_MAX_LINE - 1)));
     assert!(!plain.can_carry(&"x".repeat(PLAIN_MAX_LINE)));
 }
@@ -761,7 +761,7 @@ async fn noise_peer_tx_non_utf8_plaintext_is_refused() {
 #[tokio::test]
 async fn noise_peer_tx_plain_round_trip_and_eof() {
     let (server, mut client) = tcp_pair().await;
-    let mut peer = PeerTx::Plain(BufReader::new(server));
+    let mut peer = PeerTx::new_plain(BufReader::new(server));
     peer.send_line("{\"event\":\"plain\"}").await.unwrap();
     let mut got = [0u8; 18];
     client.read_exact(&mut got).await.unwrap();
@@ -773,6 +773,72 @@ async fn noise_peer_tx_plain_round_trip_and_eof() {
     );
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_eq!(peer.read_line().await.unwrap(), None);
+}
+
+// ── Cancellation safety: phase-3 select! / phase-1 timeout ──────────
+//
+// handle_peer phase 3 races conn.read_line() against broadcast and
+// heartbeat in one select!, and phase 1 races it against the
+// discovery deadline; the client loop races its read against uplink
+// and shutdown. Cancelling a read that already consumed part of a
+// line/frame must not lose those bytes: the next read resumes the
+// same line/frame. A split uplink (large line, slow segment) that
+// straddles a heartbeat otherwise loses its prefix (plain) or
+// desyncs framing and drops the peer (noise).
+
+#[tokio::test]
+async fn plain_peer_tx_cancelled_read_keeps_partial_line() {
+    let (server, mut client) = tcp_pair().await;
+    let mut peer = PeerTx::new_plain(BufReader::new(server));
+    client
+        .write_all(b"{\"op\":\"uplink\",\"id\":")
+        .await
+        .unwrap();
+    // The read consumes the partial line, then the deadline (standing
+    // in for a winning select! branch) cancels it.
+    let cancelled =
+        tokio::time::timeout(std::time::Duration::from_millis(100), peer.read_line()).await;
+    assert!(cancelled.is_err(), "partial line must not complete a read");
+    client.write_all(b"7}\n").await.unwrap();
+    assert_eq!(
+        peer.read_line().await.unwrap().as_deref(),
+        Some("{\"op\":\"uplink\",\"id\":7}\n"),
+        "cancelled read must resume the same line, prefix intact"
+    );
+}
+
+#[tokio::test]
+async fn noise_peer_tx_cancelled_read_keeps_partial_frame() {
+    let (mut peer, mut client, mut client_state) = noise_peer_pair().await;
+    let mut out = vec![0u8; 128];
+    let n = client_state
+        .write_message(b"{\"op\":\"uplink\",\"id\":7}", &mut out)
+        .unwrap();
+    let mut frame = (n as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(&out[..n]);
+    // Split inside the header first, cancel, then split inside the
+    // payload and cancel again: both resumes must keep framing.
+    client.write_all(&frame[..2]).await.unwrap();
+    let cancelled =
+        tokio::time::timeout(std::time::Duration::from_millis(100), peer.read_line()).await;
+    assert!(
+        cancelled.is_err(),
+        "partial header must not complete a read"
+    );
+    let split = frame.len() - 3;
+    client.write_all(&frame[2..split]).await.unwrap();
+    let cancelled =
+        tokio::time::timeout(std::time::Duration::from_millis(100), peer.read_line()).await;
+    assert!(
+        cancelled.is_err(),
+        "partial payload must not complete a read"
+    );
+    client.write_all(&frame[split..]).await.unwrap();
+    assert_eq!(
+        peer.read_line().await.unwrap().as_deref(),
+        Some("{\"op\":\"uplink\",\"id\":7}"),
+        "cancelled reads must resume the same frame, framing intact"
+    );
 }
 
 // ── M6: noise-psk-v2 - Argon2id PSK, per-device keys, v1 read-only ───
