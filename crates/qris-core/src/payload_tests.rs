@@ -886,3 +886,60 @@ fn empty_known_optional_sub_tags_refuse_at_parse_like_validate_and_builder() {
         );
     }
 }
+
+#[test]
+fn empty_additional_data_container_refuses_at_parse_like_empty_sub_tags() {
+    // Twin parity, one level up from the empty known sub-tag fix: an
+    // empty tag-62 template ("6200") is a present container carrying
+    // no label at all. The parser used to accept it as
+    // Some(AdditionalData::default()) while validate() blessed that
+    // same value, yet the builder normalised it to None and the
+    // serialiser silently dropped it -- so the payload the POS
+    // accepted differed from the payload it re-emitted (dynamic
+    // stamp / render), and a payer app that refuses an empty
+    // template would reject a QR this crate called valid. The
+    // merchant-slot twin already refuses: an empty slot ("2600")
+    // has no provider GUID. A tag 62 carrying only an unknown
+    // sub-tag stays legitimate and round-trips.
+    let s = minimal_payload();
+    let without_crc = &s[..s.len() - 8];
+    let forged = crc::append_crc(format!("{without_crc}6200"));
+    let err = QrisPayload::parse(&forged).expect_err("empty tag 62 must refuse at parse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_ADDITIONAL_DATA,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let forged = crc::append_crc(
+        "00020101021126005204581253033605802ID5913Test Merchant6007Jakarta".to_string(),
+    );
+    let err = QrisPayload::parse(&forged).expect_err("empty merchant slot must refuse at parse");
+    assert!(
+        matches!(err, QrisError::InvalidTagValue { tag: 26, .. }),
+        "got {err:?}"
+    );
+
+    let with_unknown = crc::append_crc(format!("{without_crc}62059901x"));
+    let parsed = QrisPayload::parse(&with_unknown).unwrap();
+    assert_eq!(
+        parsed.additional_data.as_ref().map(|ad| &ad.extra),
+        Some(&vec![(99, "x".to_string())])
+    );
+    assert_eq!(parsed.to_qris_string().unwrap(), with_unknown);
+
+    // The emitting doors never produce "6200": a constructed
+    // Some(empty) serialises exactly as the payload without tag 62,
+    // and the builder normalises it to None.
+    let mut constructed = QrisPayload::parse(&s).unwrap();
+    constructed.additional_data = Some(AdditionalData::default());
+    assert_eq!(constructed.to_qris_string().unwrap(), s);
+    let rebuilt = QrisBuilder::from_payload(constructed).build().unwrap();
+    assert!(rebuilt.additional_data.is_none());
+    assert_eq!(rebuilt.to_qris_string().unwrap(), s);
+}

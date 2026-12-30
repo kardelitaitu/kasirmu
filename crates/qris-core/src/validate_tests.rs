@@ -720,3 +720,34 @@ fn display_control_characters_fail_validation() {
         );
     }
 }
+
+#[test]
+fn empty_additional_data_container_fails_validation_like_the_parser() {
+    // Constructed twin of the wire "6200": Some(AdditionalData::default())
+    // is a present template carrying nothing. validate() applies the
+    // parser's rules to constructed payloads, so it must refuse the
+    // empty container instead of blessing a value the serialiser
+    // silently drops and the builder normalises to None. A container
+    // carrying only an unknown sub-tag is not empty and stays valid.
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData::default());
+    let errors = validate_all(&p);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        matches!(
+            errors[0],
+            QrisError::InvalidTagValue {
+                tag: TAG_ADDITIONAL_DATA,
+                ..
+            }
+        ),
+        "got {:?}",
+        errors[0]
+    );
+
+    let mut p = valid();
+    let mut ad = crate::AdditionalData::default();
+    ad.extra.push((99, "x".to_string()));
+    p.additional_data = Some(ad);
+    assert!(validate(&p).is_ok(), "unknown-only tag 62 is not empty");
+}
