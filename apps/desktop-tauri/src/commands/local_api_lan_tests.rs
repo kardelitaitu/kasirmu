@@ -1416,3 +1416,109 @@ fn same_as_running_compares_the_parsed_bind_not_its_spelling() {
         None
     ));
 }
+
+/// Rotation is also the remedy when the LAN is enabled but down: the door
+/// attempts the start, and a successful start clears the recorded error.
+#[tokio::test]
+async fn a_rotation_of_an_enabled_but_stopped_lan_that_can_start_clears_the_error() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping enabled-but-down success arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        None,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    {
+        let _op = state.local_api_op.lock().await;
+        stop_lan(&state, false).await;
+    }
+    // A stale reason from an earlier failure must not survive a recovery.
+    set_last_error(
+        &state,
+        Some("stale reason from an earlier boot".to_string()),
+    )
+    .await;
+
+    let status = rotate_identity_door(&state, "editor-token").await.unwrap();
+    assert!(
+        status.running,
+        "the rotation must bring the LAN back up: {status:?}"
+    );
+    assert!(
+        status.last_error.is_none(),
+        "a successful start clears the recorded reason: {status:?}"
+    );
+    let _op = state.local_api_op.lock().await;
+    stop_lan(&state, false).await;
+}
+
+/// The registered rotate and export wrappers carry their own gate and then
+/// delegate: driving them proves the command surface (not only the doors)
+/// behaves, including the permission refusal in front of each.
+#[tokio::test]
+async fn registered_rotate_and_export_wrappers_gate_then_delegate() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping wrapper arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        None,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+
+    // A reader lacks settings:edit and must be refused BEFORE the door runs.
+    let refused_rotate =
+        local_api_lan_rotate_identity_scoped("reader-token".to_string(), state.clone())
+            .await
+            .unwrap_err();
+    assert!(
+        refused_rotate.to_string().contains("permission"),
+        "{refused_rotate}"
+    );
+    let refused_export =
+        local_api_lan_export_cert_scoped("reader-token".to_string(), state.clone())
+            .await
+            .unwrap_err();
+    assert!(
+        refused_export.to_string().contains("permission"),
+        "{refused_export}"
+    );
+
+    // The editor may export the certificate the enable minted.
+    let cert = local_api_lan_export_cert_scoped("editor-token".to_string(), state.clone())
+        .await
+        .unwrap();
+    assert!(
+        !cert.cert_pem.is_empty(),
+        "the wrapper must answer the certificate"
+    );
+    assert!(!cert.fingerprint.is_empty(), "and its fingerprint");
+
+    // And may rotate it.
+    let status = local_api_lan_rotate_identity_scoped("editor-token".to_string(), state.clone())
+        .await
+        .unwrap();
+    assert!(status.running, "{status:?}");
+
+    let _op = state.local_api_op.lock().await;
+    stop_lan(&state, false).await;
+}
