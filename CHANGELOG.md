@@ -52,6 +52,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before tagging).
 
+- **Table sections ignore superseded loads**: a sections load finishing after a session/store switch no longer resurrects the previous store's section chips — or persists them into the new store's table-sections setting when a section is added — and a superseded failure no longer collapses the list to Main.
 - **Tablet terminal identity is judged strictly everywhere**: the cached identity and the boot-seeded identity now go through the same strict-control classifier as the stored id — padding is repaired, a blank/control-carrying value falls through or seeds as absent instead of being trusted verbatim.
 - **Image cache seeding retries after a failed scan**: a non-NotFound LRU seed scan error now leaves the cache unseeded and retries next cycle (with a warning log) instead of marking seeding done on an empty index; a missing cache directory still counts as a fresh install.
 - **Android QRIS sender matching is Unicode-whitespace aware**: sender extraction and dedupe identity treat NBSP/NEL and kin as separators and compare the sender case- and Unicode-whitespace-insensitively, matching the Rust parser, so a re-delivered notification with respaced sender dedupes instead of double-confirming.
