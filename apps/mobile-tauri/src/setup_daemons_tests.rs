@@ -214,3 +214,19 @@ async fn second_sync_wakeup_install_replaces_the_first() {
 fn nudge_sync_daemon_without_an_installed_hook_is_a_no_op() {
     crate::nudge_sync_daemon();
 }
+
+/// Every daemon captures the handle it needs (session store, db)
+/// at configure time via `state()`, per the module invariant.
+/// If setup ordering ever regresses so state is not yet managed,
+/// configure must fail loudly at boot — the old per-tick
+/// `try_state()` sweeps instead skipped silently every cycle,
+/// leaving memo/audit/trash/chain daemons dead for the process
+/// life with no log line.
+#[test]
+#[should_panic]
+fn configure_without_managed_state_fails_loudly_at_boot() {
+    let mut app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    let _ = configure(&mut app);
+}
