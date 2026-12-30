@@ -3676,3 +3676,229 @@ fn failed_load_rollback_is_prompt_with_many_existing_keys() {
         "table-keyed entry restored"
     );
 }
+
+// ── Non-string rollback keys, poisoned-guard retry, frontier ──────
+
+/// Rollback identity for the key types a plugin env can hold beyond
+/// strings: integer and function keys are reachable from Lua itself,
+/// and thread/userdata/light-userdata keys can be planted by the
+/// host. A failed load that overwrites, deletes and adds such keys
+/// must restore the env exactly — keying any of these by value
+/// instead of identity (or not at all) would delete a pre-existing
+/// entry or leave the failed load's entry live.
+#[test]
+fn failed_load_rollback_restores_non_string_keys() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    let inner = lua.inner();
+    let key_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let added_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let key_thread = inner.create_thread(key_fn.clone()).unwrap();
+    let key_userdata = inner.create_any_userdata(7_i64).unwrap();
+    env.raw_set(42_i64, "integer").unwrap();
+    env.raw_set(key_fn.clone(), "function").unwrap();
+    env.raw_set(key_thread.clone(), "thread").unwrap();
+    env.raw_set(key_userdata.clone(), "userdata").unwrap();
+    env.raw_set(mlua::Value::NULL, "light-userdata").unwrap();
+    // Reachable from the script so it can delete/add function keys.
+    env.raw_set("key_fn", key_fn.clone()).unwrap();
+    env.raw_set("added_fn", added_fn.clone()).unwrap();
+
+    let result = lua.load_str_in_env(
+        "_ENV[42] = 'overwritten' _ENV[99] = 'added' \
+         _ENV[key_fn] = nil _ENV[added_fn] = 'added' \
+         error('boom')",
+        &env,
+    );
+    assert!(result.is_err(), "the load must fail: {result:?}");
+    assert_eq!(
+        env.raw_get::<String>(42_i64).unwrap(),
+        "integer",
+        "overwritten integer-keyed entry restored"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>(99_i64).unwrap(),
+            mlua::Value::Nil
+        ),
+        "integer key added by the failed load must not stay live"
+    );
+    assert_eq!(
+        env.raw_get::<String>(key_fn).unwrap(),
+        "function",
+        "deleted function-keyed entry restored"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>(added_fn).unwrap(),
+            mlua::Value::Nil
+        ),
+        "function key added by the failed load must not stay live"
+    );
+    assert_eq!(env.raw_get::<String>(key_thread).unwrap(), "thread");
+    assert_eq!(env.raw_get::<String>(key_userdata).unwrap(), "userdata");
+    assert_eq!(
+        env.raw_get::<String>(mlua::Value::NULL).unwrap(),
+        "light-userdata"
+    );
+}
+
+/// The `snapshot_key` identity contract behind that rollback:
+/// integers key by value (and stay distinct from the float spelling),
+/// reference types key by object identity under distinct type tags
+/// (so same-address objects of different types cannot collide in the
+/// rollback set), and values that cannot be table keys yield `None`
+/// for the caller's linear fallback.
+#[test]
+fn snapshot_key_distinguishes_key_types_by_identity() {
+    let lua = runtime();
+    let inner = lua.inner();
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) == snapshot_key(&mlua::Value::Integer(42)),
+        "integer keys compare by value"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) != snapshot_key(&mlua::Value::Integer(43)),
+        "distinct integers are distinct keys"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) != snapshot_key(&mlua::Value::Number(42.0)),
+        "the integer and float spellings are distinct snapshot keys"
+    );
+
+    let first_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let second_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    assert!(
+        snapshot_key(&mlua::Value::Function(first_fn.clone()))
+            == snapshot_key(&mlua::Value::Function(first_fn.clone())),
+        "the same function object is the same key"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Function(first_fn.clone()))
+            != snapshot_key(&mlua::Value::Function(second_fn.clone())),
+        "distinct function objects are distinct keys, whatever their bodies"
+    );
+
+    let thread = inner.create_thread(second_fn).unwrap();
+    let userdata = inner.create_any_userdata(1_i64).unwrap();
+    for (value, tag) in [
+        (mlua::Value::NULL, 1_u8),
+        (mlua::Value::Function(first_fn), 3),
+        (mlua::Value::Thread(thread), 4),
+        (mlua::Value::UserData(userdata), 5),
+    ] {
+        assert!(
+            matches!(
+                snapshot_key(&value),
+                Some(SnapshotKey::Reference(actual, _)) if actual == tag
+            ),
+            "reference key must carry its type tag {tag}"
+        );
+    }
+
+    assert!(
+        snapshot_key(&mlua::Value::Nil).is_none(),
+        "nil cannot be a table key and must take the fallback"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Error(Box::new(mlua::Error::RuntimeError(
+            "boom".to_string()
+        ))))
+        .is_none(),
+        "a Rust-side error value has no key identity"
+    );
+}
+
+/// A deadline breach detected by a stdlib guard (not the counting
+/// hook) poisons the invocation: catching that error with `pcall`
+/// must not buy a fresh budget — the next guarded call refuses as
+/// budget-exceeded, even though too few instructions ran for the
+/// counting hook to fire. Without the poison check, a `pcall` retry
+/// loop of guarded calls would run past the deadline indefinitely
+/// in sub-hook-interval slices.
+#[test]
+fn guarded_call_after_caught_deadline_breach_stays_poisoned() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order() \
+           local _, err1 = pcall(string.match, 'CIG-001', '^CIG') \
+           local _, err2 = pcall(string.match, 'CIG-001', '^CIG') \
+           return { tostring(err1), tostring(err2) } \
+         end",
+    )
+    .unwrap();
+    let errors = lua.validate_order(&[], 0, "USD").unwrap();
+    assert_eq!(
+        errors.len(),
+        2,
+        "both guarded calls must refuse: {errors:?}"
+    );
+    assert!(
+        errors[0].contains("deadline exceeded"),
+        "the first guarded call names the deadline: {}",
+        errors[0]
+    );
+    assert!(
+        errors[1].contains("invocation budget exceeded"),
+        "a retry after the caught breach must stay poisoned: {}",
+        errors[1]
+    );
+    // The runtime stays usable once the guard drops.
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+/// The same guard-detected poison, through the other door: after a
+/// caught breach, plain Lua work must still abort at the next
+/// counting-hook interval with the budget message — the poison flag
+/// is what the hook reads, since the guard itself installs no
+/// poison hook.
+#[test]
+fn hook_aborts_after_caught_guard_deadline_breach() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order() \
+           pcall(string.match, 'CIG-001', '^CIG') \
+           local s = 0 for i = 1, 100000 do s = s + i end \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("work after a caught guard breach must abort at the hook");
+    assert!(
+        err.to_string().contains("invocation budget exceeded"),
+        "the hook must report the poisoned budget, got: {err}"
+    );
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+/// A frontier pattern with no following set (`%f` at the end of the
+/// pattern, or before a non-set byte) must estimate without
+/// consuming the next byte, then delegate to the real matcher,
+/// which refuses it as malformed — catchably, with the runtime
+/// usable afterwards.
+#[test]
+fn malformed_frontier_pattern_estimates_and_refuses_catchably() {
+    // One quantified item, unanchored: (20 + 1)^2 plus the scan term.
+    assert_eq!(pattern_work_estimate(20, br"%f", false), 21 * 21 + 40);
+    assert_eq!(pattern_work_estimate(20, br"%fx", false), 21 * 21 + 60);
+    // Anchored, the same malformed frontier pays one subject factor.
+    assert_eq!(pattern_work_estimate(20, br"^%f", false), 21 + 3);
+
+    let lua = runtime();
+    let result = lua.load_str(
+        "local ok, err = pcall(string.match, 'x', '%f') \
+         assert(not ok) \
+         assert(tostring(err):find('%f', 1, true)) \
+         assert(('CIG-001'):match('^CIG') == 'CIG')",
+    );
+    assert!(
+        result.is_ok(),
+        "a malformed frontier pattern must refuse catchably: {result:?}"
+    );
+}
