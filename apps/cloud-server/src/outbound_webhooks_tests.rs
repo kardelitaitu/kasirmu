@@ -1491,6 +1491,60 @@ async fn empty_dns_answer_is_unresolvable_not_a_send() {
     );
 }
 
+/// A resolver that never answers must not stall delivery: DNS runs
+/// BEFORE the reqwest client exists, so the client's 10s timeout does
+/// not cover it, and the outbox drainer delivers sequentially -- one
+/// hanging lookup would hold its claim and starve every entry behind
+/// it until lease expiry. The lookup itself must be bounded and fail
+/// with the same classification as any other resolution failure.
+#[tokio::test(start_paused = true)]
+async fn hanging_dns_resolution_is_bounded_and_refused_as_unresolvable() {
+    let hanging = |_host: &str, _port: u16| -> ResolveFuture {
+        Box::pin(async move { std::future::pending::<std::io::Result<Vec<IpAddr>>>().await })
+    };
+    let task =
+        tokio::spawn(
+            async move { validate_destination("https://slow.example/hook", hanging).await },
+        );
+    // Let the spawned task register its DNS timer before advancing
+    // paused time, or the bound starts after the advance.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    // Past the 10s HTTP client timeout: DNS must give up no later.
+    tokio::time::advance(std::time::Duration::from_secs(11)).await;
+    let got = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .expect("validate_destination must give up on hanging DNS within its bound")
+        .expect("validation task panicked");
+    assert_eq!(got.unwrap_err(), BlockedDestination::Unresolvable);
+}
+
+/// The paired half: a slow resolver that answers inside the bound
+/// still resolves -- the fix must bound hanging DNS, not refuse
+/// merely slow DNS.
+#[tokio::test(start_paused = true)]
+async fn slow_dns_within_the_bound_still_resolves() {
+    let slow = |_host: &str, _port: u16| -> ResolveFuture {
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            Ok(vec![ip("93.184.216.34")])
+        })
+    };
+    let task =
+        tokio::spawn(async move { validate_destination("https://slow.example/hook", slow).await });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(std::time::Duration::from_secs(3)).await;
+    let got = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .expect("slow-but-answering DNS must complete")
+        .expect("validation task panicked")
+        .expect("slow DNS inside the bound must be accepted");
+    assert_eq!(got.addrs, vec![SocketAddr::new(ip("93.184.216.34"), 443)]);
+}
+
 #[tokio::test]
 async fn system_resolver_resolves_a_literal_without_dns() {
     let addrs = resolve_system("127.0.0.1", 8443).await.unwrap();

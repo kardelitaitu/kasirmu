@@ -771,6 +771,21 @@ fn plan_delivery(payload: &str) -> Result<DeliveryPlan, String> {
 /// tenant-chosen endpoint it is at best an oracle and may carry internal data.
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
+/// Bound on one DNS lookup during destination validation.
+///
+/// Resolution runs BEFORE the reqwest client exists, so the client's
+/// 10s timeout never covers it: an authoritative server that simply
+/// never answers would otherwise stall the sequential outbox drainer
+/// (and every entry claimed behind this one) until lease expiry.
+/// Five seconds is generous for a healthy resolver and keeps the
+/// whole delivery attempt (DNS + POST) well inside the outbox lease.
+/// A lookup that exceeds it fails as `Unresolvable` -- the same
+/// classification as any other resolution failure, so the outbox
+/// retry/backoff path is unchanged. Dropping the lookup future does
+/// not cancel the underlying getaddrinfo; it only stops delivery
+/// waiting on it.
+const DNS_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A fresh resolution of host:port into raw addresses.
 type ResolveFuture =
     Pin<Box<dyn std::future::Future<Output = std::io::Result<Vec<IpAddr>>> + Send>>;
@@ -899,8 +914,9 @@ where
         .ok();
     let ips: Vec<IpAddr> = match literal {
         Some(ip) => vec![ip],
-        None => resolve(&host, port)
+        None => tokio::time::timeout(DNS_RESOLVE_TIMEOUT, resolve(&host, port))
             .await
+            .map_err(|_| BlockedDestination::Unresolvable)?
             .map_err(|_| BlockedDestination::Unresolvable)?,
     };
     if ips.is_empty() {
