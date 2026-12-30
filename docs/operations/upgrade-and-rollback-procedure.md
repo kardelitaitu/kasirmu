@@ -53,7 +53,7 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 ### Step 1: Pre-Upgrade State & Database Snapshot
 1. Locate the active store database:
    - **Windows Desktop:** `%APPDATA%\mu.kasir.app\kasir.db` (or custom path set via `--db`) —
-     resolved by `apps/desktop-tauri/src/state.rs:1154-1179` (`resolve_db_path` =
+     resolved by `apps/desktop-tauri/src/state.rs:1177-1202` (`resolve_db_path` =
      Tauri `app_data_dir()` + `kasir.db`; `app_data_dir()` is `data_dir()`, which on
      Windows is the ROAMING AppData folder). The one directory migration is from the
      pre-identifier-change `%APPDATA%\com.ozpos.app\oz-pos.db`, copied to the new

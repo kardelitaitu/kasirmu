@@ -18860,13 +18860,14 @@ The round-114 pair flagged `commands::tables::tests::both_lease_doors_recover_a_
 
 **Root cause, found by reading the two stamps instead of the thread timing:** the flaky case minted `acquired_at` at **nanosecond** precision (`chrono::Utc::now().to_rfc3339()` in the test fixture), while the production release path stamps `released_at` at **millisecond** precision (`to_rfc3339_opts(SecondsFormat::Millis)`). The replay guard compared the two as instants, so a release in the same millisecond as its acquisition parsed as *up to 999 µs older* and was refused as a replayed stale release. Both shells mint production `acquired_at` at millisecond precision too, so the in-tree path was unaffected; the tolerance also covers wire peers that send finer-grained stamps. The lease then survives until its TTL, and the table shows a phantom conflict.
 
-The production impact is not test-only: any settle-release that runs in the acquisition millisecond — and a release right after a renewal, which re-stamps `acquired_at` — silently does nothing.
+The production impact was therefore narrow: in-tree producers mint both stamps at millisecond precision, so only a wire peer sending finer-grained `acquired_at` could trip the guard; the tolerance covers that shape.
 
 **Fix** (`3e05cfd24`): a dedicated `release_predates_lease` guard with a **2 s** skew tolerance (`RELEASE_STAMP_SKEW_MS`), used only by `release`. The strict ordering helper stays on the renewal path, and unparseable stamps still fail open exactly as before. Two seconds absorbs truncation and modest clock jitter while remaining far below the seconds-to-minutes gap a genuine replay carries — the existing 60-second replay test still passes unchanged.
 
 **Verification:** `kasirmu-lan` 298/298 green; two new cases in `table_sync_tests.rs` — a same-millisecond release clears its lease, and a release three seconds early is still refused; the desktop case now runs **0 failures in 30** (was 8 of 30).
 
 **Lesson:** a flake is cheap to characterise by looping the binary with the test filter, and before blaming a thread race, check whether the two values being compared were minted at different precisions.
+
 ### Round 381 — the boot database moved behind a value-taking seam (2026-12-30)
 
 `state.rs` was the largest reachable block left in the crate (188 dark lines), and almost all of it sat inside `AppState::new(app: &AppHandle)` — the constructor takes the Wry handle, so no unit test could enter it. Rather than change the shell's boot order (the seam the owner still has not approved), this round extracted the **database preparation** half of the constructor, which needs no handle at all once it is handed a path.
