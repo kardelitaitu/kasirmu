@@ -19383,3 +19383,32 @@ an app.
 
 The remaining 49 dark lines are the webhook daemon's spawn body (`&tauri::App`, Wry only) and the
 `configure` wrapper — the part this seam deliberately left alone.
+
+## Round 406 — 2026-12-30 · the cloud boot phases run on a mock runtime
+
+**The file.** `setup_cloud.rs` was the worst ratio left in the crate: 9/52 = 17.3 %, because its one
+public body — `configure` — took `&mut tauri::App` (the untouched `Wry` alias) and could therefore
+only ever run inside a real window.
+
+**The seam is a type parameter, not a refactor.** `configure<R: tauri::Runtime>(app: &mut tauri::App<R>)`
+is the only change: the body already used nothing but `state::<AppState>()`, `handle()` and the
+startup spawners, all of which are runtime-generic. Boot order, the debug-only auto-provision, the
+attestation cascade, the sync-URL derivation and both sync daemons are untouched.
+
+**The test** (`configure_wires_the_cloud_phases_over_a_mock_runtime`) builds a mock runtime app with
+an in-memory database and calls the real boot phase. That is the whole value here: the phase is
+spawn-and-return by design — auto-provision, attestation and both daemons are handed to the startup
+runtime and the boot thread never waits — so a mock runtime reaches every line without a window, and
+the spawned tasks are cancelled when the test runtime drops (the test asserts the state is still
+managed rather than pretending the async work finished).
+
+**Measured** (same-filter probe `setup_cloud::`):
+
+| | covered / total | % |
+|---|---|---|
+| before | 9 / 52 | 17.3 |
+| after | 42 / 54 | **77.8** |
+
+The denominator grew by two lines from the generic signature. The twelve lines still dark are the
+log-argument continuations of the two attestation branches and the auto-provision block's own spawn
+line — `tracing!` payload formatting, which llvm attributes to the macro's opening line.
