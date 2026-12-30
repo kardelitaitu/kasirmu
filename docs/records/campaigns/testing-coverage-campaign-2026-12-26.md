@@ -19609,3 +19609,31 @@ greens cannot be trusted at the margins. The trigger was not established this ro
 premise (a device id from the environment, a second terminal row, a stored pairing naming that other
 row) is the place to look, and the honest next step is to run that module under a serial harness to
 see whether it is intra-module or cross-module contamination.
+
+## Round 413 — 2026-12-30 · the flake narrowed to load, and the chain tick's own arms closed
+
+**The flake from round 412, chased as far as a harness can take it.** The failing test was
+`sync_bootstrap::tests::a_stored_pairing_naming_another_terminals_row_is_not_reused`, seen once in a
+1085-test sweep. Sixteen direct runs of the built binary:
+
+| harness | runs | result |
+|---|---|---|
+| `sync_bootstrap::` with `--test-threads=1` | 8 | 26 passed each time |
+| `sync_bootstrap::` with default threads | 8 | 26 passed each time |
+
+So it is **not** intra-module ordering and **not** intra-module parallelism. It only appears inside a
+full sweep, which means the contaminator is another module in the same process (or resource pressure
+that only a full run produces: a bound port, a temp path, a shared HTTP client). Two mechanisms were
+ruled out earlier: nothing in this crate mutates `COMPUTERNAME`/`HOSTNAME` (so the device id cannot
+flip), and the surviving `OZ_LICENSE_SERVER_URL` writers in `desktop_link_tests.rs`/`license_tests.rs`
+serve an unrelated path. Recording the negative result is the point — "16 clean runs, both harness
+shapes" is evidence, and it moves the next investigator past the module.
+
+**Two tests** (`setup_daemons_tests.rs` 31 → 32) closing the chain tick's remaining arms:
+
+- a healthy open store answers with a valid chain, walks it and counts nothing broken — the arm that
+  says "verified and fine", as opposed to the tampered store which is counted;
+- a **poisoned** per-store guard is skipped with a warning rather than aborting the sweep, so one bad
+  store cannot hide every other store's verdict.
+
+**Measured** (same filtered command, `setup_daemons::`): 254/306 = 83.0 % → **258/306 = 84.3 %**.
