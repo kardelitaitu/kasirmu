@@ -142,6 +142,19 @@ pub(crate) fn sweep_kds_health(db_manager: &platform_core::StoreDatabaseManager)
 /// and App::handle, both of which every runtime provides, so the concrete
 /// Wry type was an accident of the call site rather than a requirement.
 /// Boot order and behaviour are unchanged.
+/// Phase 2 of the memo daemon: the outbound push.
+///
+/// Lifted out of the spawned loop for the same reason phase 1 was: the
+/// acknowledgement handling only runs after a timer, and the rule it
+/// enforces -- an empty ack is not news, a non-empty one is -- is worth a
+/// test against a loopback server rather than a read of the match arms.
+pub(crate) async fn memo_push_phase_two(
+    config: &kasirmu_core::sync_client::SyncConfig,
+    rows: &[kasirmu_core::sync_client::MemoPushRow],
+) -> Result<kasirmu_core::sync_client::MemoSyncAck, kasirmu_core::sync_client::SyncHttpError> {
+    kasirmu_core::sync_client::push_memos_to_server(config, rows).await
+}
+
 /// Phase 1 of the memo daemon: the three local sweeps plus the outbound
 /// snapshot, under ONE lock acquisition and with no `await` inside the
 /// guarded block.
@@ -296,9 +309,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 let push_state = memo_sweep_phase_one(&db, &now).await;
                 // Phase 2 — HTTP push, no lock or borrow held.
                 if let Some((config, snapshot)) = push_state {
-                    let ack =
-                        kasirmu_core::sync_client::push_memos_to_server(&config, &snapshot).await;
-                    match ack {
+                    match memo_push_phase_two(&config, &snapshot).await {
                         Ok(ack) if ack.upserted > 0 || ack.deleted > 0 => {
                             tracing::info!(
                                 "memo cloud push: {} upserted, {} deleted",

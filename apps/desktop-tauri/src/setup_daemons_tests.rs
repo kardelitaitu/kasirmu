@@ -702,3 +702,77 @@ fn audit_sweep_reports_an_unreadable_table_instead_of_panicking() {
         "the daemon reports the failure and keeps ticking"
     );
 }
+
+// ── memo push phase two (round 399) ────────────────────────────────────
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// Answer exactly one HTTP request, then close.
+async fn one_shot_http(status: &str, body: &str) -> (String, tokio::task::JoinHandle<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("addr");
+    let status = status.to_string();
+    let body = body.to_string();
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = vec![0u8; 16 * 1024];
+        let read = socket.read(&mut buf).await.expect("read request");
+        let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .expect("write response");
+        request
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test]
+async fn memo_phase_two_returns_the_servers_acknowledgement() {
+    let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
+    let (url, server) = one_shot_http("200 OK", r#"{"upserted":2,"deleted":1}"#).await;
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+    }
+    let (config, rows) = memo_sweep_phase_one(&db, NOW).await.expect("snapshot");
+    let ack = memo_push_phase_two(&config, &rows)
+        .await
+        .expect("the loopback server acknowledges");
+    assert_eq!(ack.upserted, 2);
+    assert_eq!(ack.deleted, 1);
+
+    let request = server.await.expect("server task");
+    assert!(
+        request.contains("POST /api/v1/memos/sync"),
+        "the push must target the memo sync endpoint: {request}"
+    );
+    assert!(
+        request.contains("memo-push"),
+        "the request body must carry the row it is pushing"
+    );
+}
+
+#[tokio::test]
+async fn memo_phase_two_surfaces_a_rejected_push() {
+    let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
+    let (url, server) = one_shot_http("500 Internal Server Error", r#"{"error":"boom"}"#).await;
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+    }
+    let (config, rows) = memo_sweep_phase_one(&db, NOW).await.expect("snapshot");
+    assert!(
+        memo_push_phase_two(&config, &rows).await.is_err(),
+        "a rejected push must be reported, not swallowed"
+    );
+    let _ = server.await;
+}
