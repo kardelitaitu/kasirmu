@@ -821,9 +821,11 @@ func TestPaddleWebhook_SubscriptionResumed_BackToActive(t *testing.T) {
 		t.Errorf("resumed subscription must be re-signed as active, got: %s", subRec.GetString("signed_payload"))
 	}
 
-	// Resume starts a fresh billing period (no period in the test payload →
-	// calculateExpiry from now), so the record's grace_until must be
-	// refreshed and the license key's expiry re-synced — otherwise /me shows
+	// The test payload carries no billing period, so the persisted
+	// period stands (no invented expiry — see
+	// TestPaddleWebhook_ResumePeriodLessDoesNotInventExpiry); the
+	// record's grace_until must still be refreshed from that expiry
+	// and the license key's expiry re-synced — otherwise /me shows
 	// a stale grace date and the key expires at the old date while the
 	// subscription says otherwise.
 	wantGrace := calculateGraceUntil("pro", subRec.GetDateTime("expires_at").Time())
@@ -1889,6 +1891,56 @@ func TestPaddleWebhook_ResumeCanceledStatusDoesNotReactivate(t *testing.T) {
 	// Unknown status on resume fails closed.
 	if rec := sendPaddleEvent(t, se, subEventBody("subscription.resumed", "evt_rescx_003", "sub_rescx_001", "mystery")); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("resume unknown status: expected 500, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// subscription.resumed carrying no current_billing_period must not
+// invent a fresh expiry from now: subscriptionTimes falls back to the
+// billing cycle / tier default, so a period-less resume of a lapsed
+// subscription would resurrect a full unpaid cycle (the update arm
+// already keeps the persisted period for exactly this reason, and
+// provisioning refuses invented grace). The persisted period stands;
+// only a snapshot that actually carries a billing period moves it.
+func TestPaddleWebhook_ResumePeriodLessDoesNotInventExpiry(t *testing.T) {
+	resetPaddleDedup()
+	setPaddleEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	restore := stubReceiptEmail(t, new(string))
+	defer restore()
+
+	provisionForEvents(t, app, se, "sub_respl_001")
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.paused", "evt_respl_001", "sub_respl_001", "paused")); rec.Code != http.StatusOK {
+		t.Fatalf("pause: %d %s", rec.Code, rec.Body.String())
+	}
+	// The paid period lapsed while paused/canceled.
+	subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_respl_001")
+	if err != nil {
+		t.Fatalf("subscription: %v", err)
+	}
+	lapsedExpiry := time.Now().UTC().AddDate(0, 0, -40).Truncate(time.Second)
+	knownStarts := subRec.GetDateTime("starts_at").Time()
+	subRec.Set("expires_at", lapsedExpiry.Format(time.RFC3339))
+	if err := app.Save(subRec); err != nil {
+		t.Fatalf("lapse expiry: %v", err)
+	}
+
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.resumed", "evt_respl_002", "sub_respl_001", "active")); rec.Code != http.StatusOK {
+		t.Fatalf("period-less resume: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_respl_001")
+	if got := subRec.GetDateTime("expires_at").Time(); !got.Equal(lapsedExpiry) {
+		t.Errorf("period-less resume invented expiry %v -> %v; persisted period must stand", lapsedExpiry, got)
+	}
+	if got := subRec.GetDateTime("starts_at").Time(); !got.Equal(knownStarts) {
+		t.Errorf("period-less resume moved starts_at %v -> %v", knownStarts, got)
+	}
+	keyRec, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", "sub_respl_001")
+	if err != nil {
+		t.Fatalf("license key: %v", err)
+	}
+	if got := keyRec.GetDateTime("expires_at").Time(); !got.Equal(lapsedExpiry) {
+		t.Errorf("key expiry = %v, want persisted %v (no invented credit)", got, lapsedExpiry)
 	}
 }
 

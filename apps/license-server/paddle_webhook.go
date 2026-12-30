@@ -1898,9 +1898,23 @@ func paddleResume(app core.App, ev paddleEvent) error {
 	}
 	subRecord.Set("status", "active")
 	startsAt, expiresAt := subscriptionTimes(sub, subRecord.GetString("tier_key"))
+	if sub.CurrentBillingPeriod == nil {
+		// No period in the snapshot: subscriptionTimes invented an
+		// expiry from now (billing cycle / tier default), so a
+		// period-less resume would resurrect a lapsed subscription
+		// for a full unpaid cycle. Keep the persisted period
+		// instead, mirroring paddleUpdate; only a snapshot carrying
+		// an actual billing period moves the window.
+		if existing := subRecord.GetDateTime("expires_at").Time(); !existing.IsZero() {
+			expiresAt = existing.Format(time.RFC3339)
+		}
+		if existing := subRecord.GetDateTime("starts_at").Time(); !existing.IsZero() {
+			startsAt = existing.Format(time.RFC3339)
+		}
+	}
 	subRecord.Set("starts_at", startsAt)
 	subRecord.Set("expires_at", expiresAt)
-	// Resume starts a fresh billing period — persist the refreshed grace
+	// Resume restores the billing period — persist the refreshed grace
 	// window on the record AND re-sync the license key's expiry, or /me and
 	// the POS would keep the canceled-era dates while the signed payload
 	// says otherwise.
