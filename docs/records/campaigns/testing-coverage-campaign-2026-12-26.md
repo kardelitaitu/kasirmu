@@ -19578,3 +19578,34 @@ unverifiable". The assertion now states the honest reading instead of asserting 
 does not carry. A deeper fixture — a properly chained pair of rows, then a tamper in the middle —
 would pin the count; it is worth doing when this file is next touched, and it is noted here rather
 than left as an unexplained `0`.
+
+## Round 412 — 2026-12-30 · a pair at 90.35 %, and a flake named rather than retried away
+
+Rounds 409-411 added roughly 55 covered lines; this round re-measured the crate and moved the floor
+on the result.
+
+**The pair.** Two full sweeps, `clean --profraw-only` before each:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10876 / 12038 | 90.35 | 87 | 1085 passed / 1 skipped |
+| B | 10875 / 12038 | 90.34 | 87 | 1085 passed / 1 skipped |
+
+Denominators identical; covered differs by one line again, and again in a spawned task:
+`setup_cloud.rs` (42 vs 41), the attestation coroutine's log line, which runs before the sweep ends
+only on some schedules. It joins `setup_daemons.rs:481` as the second known schedule-dependent line —
+both are coverage-probe races, never red tests.
+
+**Ratchet**: `kasirmu-app` 88.0 → **88.3** (block `_ratchet_app_2026_12_30j`). A small step because
+the measurement moved 0.35 points; the protocol bounds the floor to measured minus two, not to the
+last round's number.
+
+**A flake met on the way, and what was done about it.** The first sweep of this pair died with ONE
+failing test out of 1085: `sync_bootstrap::tests::a_stored_pairing_naming_another_terminals_row_is_not_reused`,
+which nextest retried three times. Run alone it passes. Run again as a full sweep it passes. So it is
+an order- or concurrency-dependent failure, not a broken test — and it is recorded here as such
+rather than being dismissed, because a suite that fails one test in fifty sweeps is a suite whose
+greens cannot be trusted at the margins. The trigger was not established this round; the test's
+premise (a device id from the environment, a second terminal row, a stored pairing naming that other
+row) is the place to look, and the honest next step is to run that module under a serial harness to
+see whether it is intra-module or cross-module contamination.
