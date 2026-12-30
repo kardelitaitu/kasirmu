@@ -34,6 +34,46 @@ fn journal(id: &str, source_id: &str) -> Journal {
 }
 
 #[test]
+fn post_sale_journal_from_payments_in_tx_loads_sale_and_tenders() {
+    let conn = connection();
+    conn.execute_batch(
+        "CREATE TABLE sales (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, total_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         CREATE TABLE payments (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, method TEXT NOT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+         INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('card', 'tenant-1', '1100', 'Card', 'asset', 'IDR');
+         INSERT INTO sales (id, tenant_id, total_minor, currency) VALUES ('sale-payments', 'tenant-1', 1000, 'IDR');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency) VALUES ('p1', 'sale-payments', 'cash', 600, 'IDR'), ('p2', 'sale-payments', 'card', 400, 'IDR');"
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let accounts = std::collections::BTreeMap::from([
+        ("cash".into(), "cash".into()),
+        ("card".into(), "card".into()),
+    ]);
+    let status =
+        post_sale_journal_from_payments_in_tx(&tx, "sale-payments", "sales", &accounts).unwrap();
+    assert_eq!(status, PostStatus::Posted);
+    tx.commit().unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_lines WHERE direction = 'debit'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT SUM(amount_minor) FROM ledger_lines WHERE direction = 'debit'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1000
+    );
+}
+
+#[test]
 fn post_sale_journal_in_tx_composes_builder_and_caller_transaction() {
     let conn = connection();
     let tx = conn.unchecked_transaction().unwrap();

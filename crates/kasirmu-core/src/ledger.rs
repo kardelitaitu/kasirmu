@@ -196,6 +196,14 @@ pub enum LedgerError {
         /// Normalized tender method.
         method: String,
     },
+    /// A persisted payment used a different currency than its sale.
+    #[error("sale payment currency {currency} differs from sale currency {expected}")]
+    TenderCurrencyMismatch {
+        /// Payment currency read from persistence.
+        currency: String,
+        /// Sale currency read from persistence.
+        expected: String,
+    },
     /// Tender amounts did not equal the persisted sale total.
     #[error("sale total {expected} differs from tender total {tendered}")]
     SaleTotalMismatch {

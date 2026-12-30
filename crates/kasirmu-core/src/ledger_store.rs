@@ -1375,6 +1375,66 @@ pub fn post_sale_journal_in_tx(
     post_journal_in_tx(tx, &journal)
 }
 
+/// Load persisted sale payments and post their balanced journal in a caller-owned transaction.
+///
+/// The sale tenant, total, and currency are read from the sales row. Every payment
+/// row must use that currency; tender-to-account and revenue mappings remain explicit
+/// caller inputs, so this boundary never infers account identifiers from tender names.
+///
+/// Missing sales or payment rows are surfaced as database errors, while invalid
+/// currencies or totals are returned as [`LedgerStoreError::InvalidJournal`].
+pub fn post_sale_journal_from_payments_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+    revenue_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+) -> Result<PostStatus, LedgerStoreError> {
+    let (tenant_id, sale_total_minor, sale_currency): (String, i64, String) = tx.query_row(
+        "SELECT tenant_id, total_minor, currency FROM sales WHERE id = ?1",
+        [sale_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let tenders = {
+        let mut statement = tx.prepare(
+            "SELECT method, amount_minor, currency FROM payments WHERE sale_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map([sale_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut tenders = Vec::new();
+        for row in rows {
+            let (method, amount_minor, currency) = row?;
+            if currency.trim() != sale_currency.trim() {
+                return Err(LedgerStoreError::InvalidJournal(
+                    LedgerError::TenderCurrencyMismatch {
+                        currency,
+                        expected: sale_currency.clone(),
+                    },
+                ));
+            }
+            tenders.push(SaleTender {
+                method,
+                amount_minor,
+            });
+        }
+        tenders
+    };
+    post_sale_journal_in_tx(
+        tx,
+        &tenant_id,
+        sale_id,
+        &sale_currency,
+        sale_total_minor,
+        &tenders,
+        revenue_account_id,
+        tender_accounts,
+    )
+}
+
 /// Validate and atomically persist one general-ledger journal.
 /// Account checks and all inserts share one transaction; source keys are idempotent.
 pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {
