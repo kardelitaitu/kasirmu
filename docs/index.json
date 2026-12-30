@@ -1993,7 +1993,7 @@
    "path": "docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
    "class": "claims",
    "title": "ADR #57: Client Tamper Resistance Without Play Integrity",
-   "lines": 1216,
+   "lines": 1219,
    "headings": [
     "ADR #57: Client Tamper Resistance Without Play Integrity",
     "1. Context",
@@ -2032,7 +2032,7 @@
     "Q-D — Must the renewal-refusal response body be opaque? [deferrable] — DECIDED",
     "6. Non-Goals"
    ],
-   "keywords": "above admin against alert android any api apk apps both bridge cannot carries change channel check core count device email evidence fail failure gate hold human kasirmu key kuota langganan legitimate licence license lisensi makes mobile never nothing operator option path pin products produk quota rather read reason recorded refund reporting retur returns row run section security ships sideload sideloading signal signature signed sinkronisasi src status still subscription tauri terminal test v1 why work",
+   "keywords": "above admin against alert android any api apk apps both bridge cannot carries change channel check core count device email evidence exactly fail failure gate hold human kasirmu key kuota langganan legitimate licence license lisensi makes mobile never nothing operator option path pin products produk quota rather read recorded refund reporting retur returns row run section security ships sideload sideloading signal signature signed sinkronisasi src status still subscription tauri terminal test v1 why work",
    "audited": "2026-10-11"
   },
   {

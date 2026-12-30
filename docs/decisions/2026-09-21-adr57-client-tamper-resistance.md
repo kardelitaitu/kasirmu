@@ -239,7 +239,10 @@ spelling: offset, `Z`, SQLite space, and bare-date spellings parse through
 `foundation::ledger_stamp`, because string order understates the floor by
 hours. An unparseable newest-spelled stamp surfaces raw and fails closed;
 garbage below the string maximum neither raises the floor nor is forgiven
-into it). The ledger is a **floor, not a freeze**: rolling the OS
+into it). A non-canonical-width field date (`2026-9-05 …`) counts as
+garbage for this purpose — it sorts after later canonical stamps yet yields
+no window threshold — and the winning instant is rendered exactly, never
+truncated to milliseconds below the true maximum. The ledger is a **floor, not a freeze**: rolling the OS
 clock back cannot go below it (and trips `validate_clock_rollback`), while an
 idle till cannot stay in grace past the deadline on a stale ledger. An
 unreadable or unparseable ledger fails closed — no grace, Free tier, read-only.
