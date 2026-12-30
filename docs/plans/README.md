@@ -59,7 +59,7 @@ Two consequences worth knowing:
 plan docs — every token-bearing `todo-`/`plan-`/`done-` file plus the manager review set — moved
 into `_active/` and `_done/` with their tokens intact (`81b39e07d`, `1683395f3`; plan and
 rationale in `_active/plan-docs-system-and-budget.md`, P2). Root regrowth is now *gated*:
-`scripts/verify-root-policy.py`'s allowlist had the moved names **removed** on purpose, so a plan
+`scripts/verify/verify-root-policy.py`'s allowlist had the moved names **removed** on purpose, so a plan
 file dropped back at the root fails the gate instead of joining the pile.
 
 The earlier state — live plans at the root, only completed ones collected here — is kept as the dated
@@ -87,7 +87,7 @@ todo, stays at the root deliberately (allowlisted 2026-11-09).
      `_backlog/` 7, `_done/` 61 (`ls docs/plans/{_active,_backlog,_done}/*.md | wc -l`). The
      "39 root-level plan docs" moved on 2026-12-07 is exact too — `81b39e07d` moved 16 files and
      `1683395f3` moved 23, 16+23=39, and `ded55d5a3` is the reference repoint, all three dated
-     2026-12-07 as claimed. `_active/plan-docs-system-and-budget.md` exists. `scripts/
+     2026-12-07 as claimed. `_active/plan-docs-system-and-budget.md` exists. `scripts/verify/
      verify-root-policy.py` runs clean ("allowlist holds, no empty directories") and contains ZERO
      of the moved names, so the regrowth gate is real. `todo.md` is still the only plan-ish file at
      the root.
