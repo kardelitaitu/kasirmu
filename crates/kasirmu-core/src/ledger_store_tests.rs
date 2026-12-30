@@ -187,6 +187,42 @@ fn account_balances_use_normal_direction_and_include_zero_accounts() {
 }
 
 #[test]
+fn account_balances_rejects_balance_overflow() {
+    let conn = connection();
+    let second_cash = Account {
+        id: "cash-2".into(),
+        tenant_id: "tenant-1".into(),
+        code: "1001".into(),
+        name: "Second cash".into(),
+        account_type: crate::ledger::AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    create_account(&conn, &second_cash).unwrap();
+
+    let mut first = journal("balance-max-1", "balance-max-1");
+    first.lines[0].amount_minor = i64::MAX;
+    first.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &first).unwrap();
+
+    let mut second = journal("balance-max-2", "balance-max-2");
+    second.lines[0].account_id = "cash".into();
+    second.lines[0].amount_minor = i64::MAX;
+    second.lines[1].account_id = "cash-2".into();
+    second.lines[1].direction = EntryDirection::Credit;
+    second.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &second).unwrap();
+
+    let error = account_balances(&conn, "tenant-1", "IDR").unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::ReportOverflow { report, field }
+            if report == "account_balances" && field == "balance_minor"
+    ));
+}
+
+#[test]
 fn income_statement_scopes_period_and_computes_net_income() {
     let conn = connection();
     let cogs = Account {
