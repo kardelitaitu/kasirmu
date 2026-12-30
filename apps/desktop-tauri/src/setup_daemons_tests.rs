@@ -801,3 +801,80 @@ async fn memo_phase_two_surfaces_a_rejected_push() {
     );
     let _ = server.await;
 }
+
+#[tokio::test]
+async fn audit_retention_tick_skips_every_tier_decision_it_cannot_trust() {
+    // No subscription row at all: the tick must purge nothing.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let (manager, _dir) = daemon_store_manager("audit-tick");
+
+    assert_eq!(
+        audit_retention_tick(&db, &manager, NOW).await,
+        None,
+        "an untrusted tier must skip the tick entirely"
+    );
+}
+
+#[tokio::test]
+async fn audit_retention_tick_sweeps_the_global_db_and_every_open_store() {
+    let db = tokio::sync::Mutex::new(provisioned_db());
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["a-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired audit row");
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["a-new", "u-1", "sale.void", NOW],
+        )
+        .expect("a fresh audit row");
+    }
+
+    let (manager, _dir) = daemon_store_manager("audit-tick-2");
+    let store_conn = manager.open_store("store-audit").expect("open a store");
+    {
+        let conn = store_conn.lock().expect("lock the store");
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["s-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired store audit row");
+    }
+
+    let (global, stores) = audit_retention_tick(&db, &manager, NOW)
+        .await
+        .expect("a trusted tier sweeps");
+    // The provisioned baseline carries a signed active Free row, and Free
+    // purges everything: both rows go, which is the schedule, not a bug.
+    assert_eq!(global, 2, "Free purges every global audit row");
+    assert_eq!(stores, 1, "the open store is swept too");
+
+    let conn = db.lock().await;
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(remaining, 0, "Free leaves nothing behind");
+}
+
+#[tokio::test]
+async fn audit_retention_tick_survives_a_poisoned_store_lock() {
+    let db = tokio::sync::Mutex::new(provisioned_db());
+    let (manager, _dir) = daemon_store_manager("audit-tick-3");
+    let store_conn = manager.open_store("store-audit").expect("open a store");
+
+    // Poison the per-store guard: the tick must warn and carry on with the
+    // global database rather than skipping the whole sweep.
+    let poisoned = std::sync::Arc::clone(&store_conn);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock");
+        panic!("poison the store lock");
+    })
+    .join();
+
+    let (global, stores) = audit_retention_tick(&db, &manager, NOW)
+        .await
+        .expect("the sweep still runs");
+    assert_eq!((global, stores), (0, 0));
+}

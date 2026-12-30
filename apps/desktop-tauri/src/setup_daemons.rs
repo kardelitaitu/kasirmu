@@ -401,61 +401,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
             loop {
                 interval.tick().await;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                // Resolve the tier ONCE per tick from the global DB,
-                // the same read model the caps command projects from.
-                // `audit_retention_tier` owns the inverted
-                // fail-closed rule: no valid row, no sweep.
-                let tier = {
-                    let conn = db.lock().await;
-                    audit_retention_tier_for(&conn)
-                };
-                let Some(tier) = tier else {
-                    tracing::warn!(
-                        "audit retention sweep: no valid subscription row — skipping tick (fail-closed)"
-                    );
-                    continue;
-                };
-                // Global DB first…
-                {
-                    let conn = db.lock().await;
-                    match audit_sweep_with_tier(&conn, &tier, &now) {
-                        Ok(n) if n > 0 => tracing::info!(
-                            "audit retention sweep (global): deleted {n} expired audit row(s) (tier: {})",
-                            tier.name()
-                        ),
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            error = %e,
-                            "audit retention sweep (global) failed"
-                        ),
-                    }
-                }
-                // …then every open per-store DB (the audit screen's
-                // rows live there; closed stores are swept on open by
-                // the next tick after re-open).
-                for store_id in db_manager.open_store_ids() {
-                    let Ok(conn) = db_manager.open_store(&store_id) else {
-                        tracing::warn!(store_id, "audit retention sweep: store db unavailable");
-                        continue;
-                    };
-                    let Ok(db) = conn.lock() else {
-                        tracing::warn!(store_id, "audit retention sweep: store db lock poisoned");
-                        continue;
-                    };
-                    let store = kasirmu_core::db::Store::new(&db);
-                    match store.sweep_audit_retention(&tier, &now) {
-                        Ok(n) if n > 0 => tracing::info!(
-                            store_id,
-                            "audit retention sweep: deleted {n} expired audit row(s) (tier: {})",
-                            tier.name()
-                        ),
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            error = %e, store_id,
-                            "audit retention sweep failed"
-                        ),
-                    }
-                }
+                audit_retention_tick(&db, &db_manager, &now).await;
             }
         });
     }
@@ -586,6 +532,76 @@ pub(crate) fn configure<R: tauri::Runtime>(
     }
 
     Ok(())
+}
+
+/// One audit-retention tick across the global database and every open store.
+///
+/// Split out of the daemon loop so the fail-closed decision and the two sweep
+/// arms are reachable without waiting fifteen minutes: the caller owns the
+/// cadence, this owns the rule. Returns `None` when no valid subscription row
+/// could be read — a tick that must not purge anything — and otherwise the
+/// rows deleted from the global database and from every open store.
+pub(crate) async fn audit_retention_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    db_manager: &platform_core::StoreDatabaseManager,
+    now: &str,
+) -> Option<(usize, usize)> {
+    let tier = {
+        let conn = db.lock().await;
+        audit_retention_tier_for(&conn)
+    };
+    let Some(tier) = tier else {
+        tracing::warn!(
+            "audit retention sweep: no valid subscription row -- skipping tick (fail-closed)"
+        );
+        return None;
+    };
+    let mut global_deleted = 0;
+    {
+        let conn = db.lock().await;
+        match audit_sweep_with_tier(&conn, &tier, now) {
+            Ok(n) if n > 0 => {
+                tracing::info!(
+                    "audit retention sweep (global): deleted {n} expired audit row(s) (tier: {})",
+                    tier.name()
+                );
+                global_deleted = n;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                error = %e,
+                "audit retention sweep (global) failed"
+            ),
+        }
+    }
+    let mut store_deleted = 0;
+    for store_id in db_manager.open_store_ids() {
+        let Ok(conn) = db_manager.open_store(&store_id) else {
+            tracing::warn!(store_id, "audit retention sweep: store db unavailable");
+            continue;
+        };
+        let Ok(guard) = conn.lock() else {
+            tracing::warn!(store_id, "audit retention sweep: store db lock poisoned");
+            continue;
+        };
+        let store = kasirmu_core::db::Store::new(&guard);
+        match store.sweep_audit_retention(&tier, now) {
+            Ok(n) if n > 0 => {
+                tracing::info!(
+                    store_id,
+                    "audit retention sweep: deleted {n} expired audit row(s) (tier: {})",
+                    tier.name()
+                );
+                store_deleted += n;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                error = %e, store_id,
+                "audit retention sweep failed"
+            ),
+        }
+    }
+    Some((global_deleted, store_deleted))
 }
 
 /// Resolve the tier the audit retention sweep may purge under, or
