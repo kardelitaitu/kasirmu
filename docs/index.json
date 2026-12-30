@@ -360,7 +360,7 @@
     "Mitigations",
     "Related"
    ],
-   "keywords": "already apps architecture behavior bound broadcast cashier client commands core coursefired crates desktop emit existing filter kasir kasirmu kds modules multi none order penjualan pos sale salecompleted server src still string tablet tauri terminal test toko",
+   "keywords": "already apps architecture cashier clean client commands core coursefired crates desktop emits existing filter kasir kasirmu kds modules multi none order payload penjualan pos sale salecompleted server src still string tablet tag tauri terminal test toko",
    "audited": "2026-10-11"
   },
   {

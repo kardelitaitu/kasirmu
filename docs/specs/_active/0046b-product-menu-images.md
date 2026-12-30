@@ -210,7 +210,7 @@ mandates against it):
   file type cannot be read, or a referenced cached file that cannot be read (metadata/open/read
   error other than NotFound) — the whole cycle aborts with a warning and retries next cycle,
   downloading and evicting nothing on partial proof of presence; only NotFound counts as an empty
-  cache. Unreadable is not corrupt: such a file is left in place, never deleted as poisoned. Only a
+  cache. A cached file with a readable pre-epoch mtime ranks oldest in the seed LRU (clamped to 0) and counts toward the budget; only an unreadable mtime leaves a file out of the seed LRU. Unreadable is not corrupt: such a file is left in place, never deleted as poisoned. Only a
   file proven not to verify — absent, non-regular, out of the size cap, or failing hash/WebP
   verification — is removed and re-downloaded. Offline-first holds: missing image degrades to the
   existing colored-initial tile. POS tiles only ever need slot 1; the
