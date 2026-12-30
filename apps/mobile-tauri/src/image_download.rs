@@ -592,8 +592,40 @@ impl ImageDownloadManager {
         // re-downloaded instead of being counted present forever.
         let images_dir = cache_dir.join("images");
         let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
-        if let Ok(mut dir) = tokio::fs::read_dir(&images_dir).await {
-            while let Ok(Some(entry)) = dir.next_entry().await {
+        // A scan that cannot run proves nothing about what is
+        // present -- only NotFound proves an empty cache (the seed
+        // scan's rule, above). Reading any other failure as "nothing
+        // present" made every referenced image look missing: the
+        // cycle re-downloaded images it already held and reached the
+        // unprotected cycle-end eviction without the hit-refresh
+        // that protection relies on, evicting still-referenced
+        // images ahead of newer unreferenced ones. Abort and retry
+        // next cycle instead, downloading and evicting nothing; a
+        // mid-scan entry error is the same partial proof.
+        let mut dir = match tokio::fs::read_dir(&images_dir).await {
+            Ok(dir) => Some(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "image download: present scan failed, retrying next cycle"
+                );
+                return;
+            }
+        };
+        if let Some(dir) = dir.as_mut() {
+            loop {
+                let entry = match dir.next_entry().await {
+                    Ok(Some(entry)) => entry,
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "image download: present scan failed mid-scan, retrying next cycle"
+                        );
+                        return;
+                    }
+                };
                 let Ok(ft) = entry.file_type().await else {
                     continue;
                 };

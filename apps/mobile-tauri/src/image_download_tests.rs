@@ -1327,3 +1327,80 @@ async fn run_cycle_missing_images_dir_seeds_as_empty_cache() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn run_cycle_present_scan_failure_neither_downloads_nor_evicts() {
+    // The present scan swallowed every `read_dir` error as "nothing
+    // present": `if let Ok(dir) = read_dir(..)` left `present` empty,
+    // so every referenced image looked missing. The cycle then
+    // re-downloaded images it already held and, worse, reached the
+    // cycle-end eviction -- which is unprotected precisely because
+    // the present scan is supposed to have refreshed referenced
+    // recency first -- with no refresh having happened, so a
+    // still-referenced image at the LRU front was evicted while a
+    // newer unreferenced entry survived. A scan that cannot run
+    // proves nothing about what is present (only NotFound proves an
+    // empty cache, as in the seed scan): the cycle must abort and
+    // retry next cycle, downloading and evicting nothing.
+    let hit_body = valid_webp_body();
+    let hit_hash = hash16_of(&hit_body);
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    // `images` as a regular file: read_dir fails NotADirectory, which
+    // is not proof that nothing is present.
+    std::fs::write(tmp.join("images"), b"not a directory").unwrap();
+    // Dead server: nothing can be re-downloaded this cycle either.
+    configure_sync_and_image(&db, "http://127.0.0.1:1", &hit_hash).await;
+
+    // Already seeded, over budget, referenced image least-recently
+    // used: only the present scan's hit-refresh (or aborting the
+    // cycle) can save it from the cycle-end eviction.
+    let untouched_hash = "aaaaaaaaaaaaaaaa";
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(hit_body.len() as u64);
+    mgr.lru.touch(&hit_hash, hit_body.len() as u64);
+    mgr.lru.touch(untouched_hash, hit_body.len() as u64);
+    mgr.seeded = true;
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert_eq!(
+        mgr.lru.len(),
+        2,
+        "a failed present scan must not evict: it proved nothing present or missing"
+    );
+    assert_eq!(
+        mgr.lru.total_bytes(),
+        2 * hit_body.len() as u64,
+        "both entries stay tracked until a scan actually runs"
+    );
+
+    // Repair the path and plant both files: the retried cycle's scan
+    // refreshes the referenced image, so the budget is then enforced
+    // against the unreferenced entry instead.
+    std::fs::remove_file(tmp.join("images")).unwrap();
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let hit_path = tmp.join("images").join(format!("{hit_hash}.webp"));
+    std::fs::write(&hit_path, &hit_body).unwrap();
+    let untouched_path = tmp.join("images").join(format!("{untouched_hash}.webp"));
+    std::fs::write(&untouched_path, vec![0u8; hit_body.len()]).unwrap();
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert_eq!(
+        std::fs::read(&hit_path).unwrap(),
+        hit_body,
+        "the referenced image survives once the scan can run"
+    );
+    assert!(
+        !untouched_path.exists(),
+        "the unreferenced entry is the eviction victim after the retry"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        1,
+        "only the referenced image remains tracked"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
