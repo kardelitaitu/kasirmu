@@ -3008,3 +3008,57 @@ async fn key_create_revokes_the_minted_key_when_its_store_audit_fails() {
     };
     assert_eq!(live, 0, "the unauditable key must be revoked");
 }
+
+/// Revocation is the deliberate asymmetry: a key that must die cannot be
+/// kept alive by a broken audit trail. The failure is logged, the key stays
+/// revoked, and the door still answers success.
+#[tokio::test]
+async fn a_revoke_survives_an_audit_write_that_cannot_land() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let created = local_api_create_key_scoped(
+        "local-api-token".into(),
+        "survivor".into(),
+        "store-1".into(),
+        Some("audit".into()),
+        None,
+        false,
+        None,
+        state.clone(),
+    )
+    .await
+    .expect("the owner wrapper must mint");
+
+    {
+        let (conn, _path) =
+            kasirmu_local_api::open_api_store_connection(&state.db_manager, "store-1")
+                .expect("the bound api store opens");
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER block_key_audit BEFORE INSERT ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'audit blocked for test'); END;",
+        )
+        .unwrap();
+    }
+
+    assert!(
+        local_api_revoke_key_scoped(
+            "local-api-token".into(),
+            created.key.id.clone(),
+            state.clone()
+        )
+        .await
+        .expect("a broken audit trail must not block revocation"),
+        "the revoke still transitions the key"
+    );
+
+    let listed =
+        local_api_list_keys_scoped("local-api-token".into(), "store-1".into(), state.clone())
+            .await
+            .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].revoked_at.is_some(),
+        "the key must be dead even though its audit row is missing"
+    );
+}
