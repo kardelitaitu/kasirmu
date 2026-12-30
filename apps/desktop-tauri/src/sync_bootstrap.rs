@@ -457,22 +457,21 @@ async fn resolve_terminal_credentials(
     Some((paired_id, device_secret))
 }
 
-/// The legacy pairing id: a random UUID, kept stable across launches by
-/// persisting it on first use. A device whose pairing cannot name a terminal
-/// row still needs a stable client_id for the client-credentials mint path —
-/// the claim it produces simply identifies no recipient row, which is the
-/// pre-row-id behaviour this module is migrating away from.
+/// The legacy pairing id: a random UUID persisted on first use, for a
+/// device whose pairing cannot name a terminal row; its claim identifies
+/// no recipient row (the pre-row-id behaviour being migrated away from).
 ///
-/// `None` when no stable id can be had: a stored id that cannot be READ is
-/// not an absent one (minting over it would destroy the stored pairing
-/// before the server accepts a new one, leaving the old secret beside an
-/// unregistered id if registration then fails), and a minted id that cannot
-/// be PERSISTED is not stable (the next launch would mint another and
-/// orphan this registration). The caller falls back to admin-key / open
-/// minting in both cases, as it does for a rejected registration.
+/// A whitespace/control-bearing stored id is unpresentable as a client_id
+/// and is replaced like an absent one. `None` when no stable id can be
+/// had: an unreadable stored id is not absent — minting over it would
+/// destroy the pairing before the server accepts a replacement — and an
+/// unpersistable minted id is not stable. The caller then falls back to
+/// admin-key / open minting, as for a rejected registration.
 async fn legacy_pairing_id(db: &Arc<Mutex<Connection>>) -> Option<String> {
     let conn = db.lock().await;
-    match Settings::get_sync_terminal_id(&conn) {
+    match Settings::get_sync_terminal_id(&conn)
+        .map(|id| id.filter(|id| !id.chars().any(|c| c.is_whitespace() || c.is_control())))
+    {
         Ok(Some(id)) => Some(id),
         Ok(None) => {
             let id = uuid::Uuid::new_v4().simple().to_string();

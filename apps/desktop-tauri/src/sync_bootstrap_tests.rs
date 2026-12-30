@@ -540,6 +540,44 @@ async fn the_legacy_pairing_id_is_a_uuid_persisted_once() {
 }
 
 #[tokio::test]
+async fn a_whitespace_or_control_bearing_legacy_id_is_replaced_not_reused() {
+    // The settings getter trims the ends and reads an all-blank id as
+    // absent, but an id with INTERNAL whitespace/control reads back
+    // verbatim. Handing it out as the legacy pairing identity registers
+    // a client_id no minted-credential door can present: the server
+    // refuses or trims it (the non-echo guard then declines the whole
+    // pairing), so this device falls back to label minting on every
+    // launch and the stored value is never repaired. Like the padded
+    // stored secret in the reuse arm, an unpresentable stored id is
+    // replaced by a fresh persisted UUID instead of being reused.
+    for stored in ["leg acy-id", "leg\tacy-id"] {
+        let conn = migrations::fresh_db();
+        Settings::set_sync_terminal_id(&conn, stored).unwrap();
+        assert_eq!(
+            Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+            Some(stored),
+            "premise: an internally whitespace/control-bearing id reads verbatim"
+        );
+        let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+        let minted = legacy_pairing_id(&db).await.unwrap();
+        assert_eq!(minted.len(), 32, "replacement is a simple UUID: {minted}");
+        assert!(minted.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(
+            legacy_pairing_id(&db).await.unwrap(),
+            minted,
+            "the replacement is persisted and stable on the next launch"
+        );
+        let conn = db.lock().await;
+        assert_eq!(
+            Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+            Some(minted.as_str()),
+            "the unpresentable stored id must not survive"
+        );
+    }
+}
+
+#[tokio::test]
 async fn legacy_pairing_id_read_error_does_not_mint_and_overwrite() {
     // A stored id that cannot be read (here: a BLOB where text belongs, so
     // the typed read fails) is not an absent id. Minting a replacement and
