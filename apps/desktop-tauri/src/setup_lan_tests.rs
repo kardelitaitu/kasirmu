@@ -1515,3 +1515,92 @@ fn configure_over_a_mock_runtime_answers_ok_with_no_lan_configured() {
         "the connection is untouched by a disabled LAN"
     );
 }
+
+#[test]
+fn a_replicated_batch_is_announced_only_when_one_store_applied_it() {
+    // Empty outcomes mean nothing was even attempted (no store open, or
+    // the lock was unavailable); a batch every store skipped must not be
+    // announced as replicated, or the UI claims a change nobody made.
+    assert!(!crdt_delta_should_announce(Vec::<CrdtStoreOutcome>::new()));
+    assert!(!crdt_delta_should_announce([
+        CrdtStoreOutcome::ForeignTenant,
+        CrdtStoreOutcome::ApplyFailed,
+    ]));
+    assert!(crdt_delta_should_announce([
+        CrdtStoreOutcome::ForeignTenant,
+        CrdtStoreOutcome::Applied,
+    ]));
+
+    assert!(!table_status_should_announce(
+        Vec::<TableStatusStoreOutcome>::new()
+    ));
+    assert!(!table_status_should_announce([
+        TableStatusStoreOutcome::NotApplied,
+        TableStatusStoreOutcome::ApplyFailed,
+    ]));
+    assert!(table_status_should_announce([
+        TableStatusStoreOutcome::NotApplied,
+        TableStatusStoreOutcome::Applied,
+    ]));
+
+    assert!(!kds_event_should_announce(Vec::<KdsStoreOutcome>::new()));
+    assert!(!kds_event_should_announce([
+        KdsStoreOutcome::NotApplied,
+        KdsStoreOutcome::ApplyFailed,
+    ]));
+    assert!(kds_event_should_announce([
+        KdsStoreOutcome::NotApplied,
+        KdsStoreOutcome::Applied,
+    ]));
+}
+
+#[test]
+fn a_claim_is_announced_only_in_the_producer_identity_shape() {
+    let good = crate::lan_server::TableClaimRequested {
+        table_id: "tbl-7".into(),
+        requester_terminal_id: "term-b".into(),
+        requested_at: "2026-12-30T03:00:00.000Z".into(),
+    };
+    assert!(table_claim_should_announce(&good));
+
+    for (table, terminal, stamp) in [
+        (
+            "   ".to_string(),
+            "term-b".to_string(),
+            "2026-12-30T03:00:00.000Z",
+        ),
+        (
+            " tbl-7".to_string(),
+            "term-b".to_string(),
+            "2026-12-30T03:00:00.000Z",
+        ),
+        (
+            "tbl-7".to_string(),
+            "".to_string(),
+            "2026-12-30T03:00:00.000Z",
+        ),
+        ("tbl-7".to_string(), "term-b".to_string(), "not-a-stamp"),
+    ] {
+        let claim = crate::lan_server::TableClaimRequested {
+            table_id: table,
+            requester_terminal_id: terminal,
+            requested_at: stamp.into(),
+        };
+        assert!(
+            !table_claim_should_announce(&claim),
+            "an implausible claim must announce nothing: {claim:?}"
+        );
+    }
+}
+
+#[test]
+fn the_live_queue_and_lease_projections_answer_from_an_unpoisoned_guard() {
+    let cache = std::sync::RwLock::new(crate::lan_server::KdsQueueSnapshot::default());
+    assert!(kds_queue_snapshot(&cache).tickets.is_empty());
+
+    let tracker = std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new());
+    assert!(
+        active_table_leases(&tracker, 1_000).is_empty(),
+        "no lease held means an empty list, readable as genuinely empty"
+    );
+}
