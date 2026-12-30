@@ -19998,3 +19998,28 @@ not taking a conservative side here — it is simply what the measurement suppor
 remaining statement-dark lines are the concrete-`AppHandle<Wry>` wall (`AppState::new`,
 `app_setup::configure`, `app_builder::run`, the enabled-LAN boot path) and a handful of error branches
 that need specific broken states to reach.
+
+## Round 428 — 2026-12-30 · the LAN identity refuses a store it cannot read
+
+Three failure arms in the LAN identity path had no test, all of them the same shape: the store's
+`settings` table cannot be read, and the code must refuse rather than provision.
+
+**Three tests** (`setup_lan_db_tests.rs`, 111 → 114 under the `setup_lan::` filter), each dropping the
+settings table to make `Settings::get` fail:
+
+- `the_loopback_passphrase_refuses_when_the_settings_table_cannot_be_read` — no auto-provisioned
+  loopback passphrase over a store whose settings cannot be read;
+- `psk_v2_material_refuses_when_the_sealed_setting_cannot_be_read` — no fresh Noise material either;
+- `the_pin_list_refuses_when_the_settings_table_cannot_be_read` — an unreadable pin list refuses the
+  identity instead of being ignored, because ignoring it would silently reopen enrolment to any
+  passphrase holder.
+
+**Measured with the witnessed pair** (test count 111 → 114 AND covered 933 → 939 of 988): +6 covered.
+
+**Why these three are one decision.** Each is the same rule seen from a different door: a credential
+or a security control must never be created or silently dropped because the store could not be
+inspected. Writing them together is what makes that legible — three tests that read as one sentence.
+
+**Fixture note**: `PskV2Config::from_stored` validates the salt/secret lengths, and
+`fresh_static_secret_hex` is not a salt — deriving a config that way fails with `Salt`. The working
+path is `load_or_create_psk_v2_material` on a readable store first, then drop the table.
