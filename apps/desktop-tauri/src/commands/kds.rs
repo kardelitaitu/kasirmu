@@ -242,6 +242,11 @@ pub async fn get_kds_queue_scoped(
 }
 
 /// Update the items on a KDS order in the store resolved from a session token. ADR #7.
+///
+/// kds-sync: the replacement refreshes the queue cache with this order
+/// dirty, like every other committed kitchen transition here — without
+/// it a reconnecting peer was served the pre-replacement summary, count
+/// and line rows until some later transition happened to refresh.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_kds_order_items_scoped(
@@ -249,10 +254,12 @@ pub async fn update_kds_order_items_scoped(
     args: kasirmu_core::UpdateKdsOrderItemsInput,
     state: State<'_, AppState>,
 ) -> Result<KdsOrder, AppError> {
+    let cache = state.kds_queue_cache.clone();
     let ctx = state.bridge_ctx();
-    kasirmu_bridge::kds::update_kds_order_items_scoped(&ctx, &session_token, args)
-        .await
-        .map_err(Into::into)
+    let order =
+        kasirmu_bridge::kds::update_kds_order_items_scoped(&ctx, &session_token, args).await?;
+    refresh_kds_queue_cache(&ctx, &session_token, &cache, Some(&order.id)).await;
+    Ok(order)
 }
 
 /// Update a KDS order's status in the store resolved from a session token. ADR #7.
