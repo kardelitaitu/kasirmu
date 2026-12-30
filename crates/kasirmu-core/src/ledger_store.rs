@@ -133,6 +133,53 @@ pub fn post_reversal(
     post_journal(conn, &reversal)
 }
 
+/// Per-account debit and credit totals for one tenant and currency.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrialBalanceRow {
+    /// Account identifier.
+    pub account_id: String,
+    /// Human-facing account code.
+    pub account_code: String,
+    /// Account display name.
+    pub account_name: String,
+    /// Currency of the totals.
+    pub currency: String,
+    /// Total debit amount in minor units.
+    pub debit_minor: i64,
+    /// Total credit amount in minor units.
+    pub credit_minor: i64,
+}
+
+/// Query deterministic per-account debit and credit totals.
+pub fn trial_balance(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+) -> Result<Vec<TrialBalanceRow>, LedgerStoreError> {
+    let mut statement = conn.prepare(
+        "SELECT a.id, a.code, a.name, l.currency,
+                SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE 0 END),
+                SUM(CASE WHEN l.direction = 'credit' THEN l.amount_minor ELSE 0 END)
+         FROM ledger_lines l
+         JOIN ledger_journals j ON j.id = l.journal_id
+         JOIN ledger_accounts a ON a.id = l.account_id AND a.tenant_id = j.tenant_id
+         WHERE j.tenant_id = ?1 AND j.currency = ?2 AND l.currency = ?2
+         GROUP BY a.id, a.code, a.name, l.currency
+         ORDER BY a.code, a.id",
+    )?;
+    let rows = statement.query_map(params![tenant_id, currency.trim()], |row| {
+        Ok(TrialBalanceRow {
+            account_id: row.get(0)?,
+            account_code: row.get(1)?,
+            account_name: row.get(2)?,
+            currency: row.get(3)?,
+            debit_minor: row.get(4)?,
+            credit_minor: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// Validate and atomically persist one general-ledger journal.
 /// Account checks and all inserts share one transaction; source keys are idempotent.
 pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {

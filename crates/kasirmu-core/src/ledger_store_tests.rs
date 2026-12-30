@@ -248,3 +248,43 @@ fn reversal_of_missing_journal_is_rejected_without_rows() {
         0
     );
 }
+
+#[test]
+fn trial_balance_is_tenant_and_currency_scoped_and_deterministic() {
+    let conn = connection();
+    post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
+    let mut other = journal("journal-2", "sale-2");
+    other.tenant_id = "tenant-2".into();
+    other
+        .lines
+        .iter_mut()
+        .for_each(|line| line.currency = "USD".into());
+    assert!(matches!(
+        post_journal(&conn, &other),
+        Err(LedgerStoreError::MissingAccount { .. })
+    ));
+    let rows = trial_balance(&conn, "tenant-1", "IDR").unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            TrialBalanceRow {
+                account_id: "cash".into(),
+                account_code: "1000".into(),
+                account_name: "Cash".into(),
+                currency: "IDR".into(),
+                debit_minor: 10_000,
+                credit_minor: 0
+            },
+            TrialBalanceRow {
+                account_id: "sales".into(),
+                account_code: "4000".into(),
+                account_name: "Sales".into(),
+                currency: "IDR".into(),
+                debit_minor: 0,
+                credit_minor: 10_000
+            },
+        ]
+    );
+    assert!(trial_balance(&conn, "tenant-1", "USD").unwrap().is_empty());
+    assert!(trial_balance(&conn, "tenant-2", "IDR").unwrap().is_empty());
+}
