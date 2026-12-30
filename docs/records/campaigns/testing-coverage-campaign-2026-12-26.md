@@ -20249,3 +20249,29 @@ this file, so the filtered reading is comparable to the full sweep).
 failure, and the same filter passed immediately afterwards (23/23) — a listener-bind race under
 coverage load rather than a broken assertion. The measurement was re-run rather than trusted, and the
 two new listener tests take care to `stop()` the handle they start.
+
+## Round 437 — 2026-12-30 · the KDS emitter cannot be driven from a mock runtime, and it panics instead of failing
+
+The scan listed `ipc_specta::emit_kds_orders_changed` (4 lines) as real dark. Two fixtures were written
+and both **reverted unshipped**; what they proved is worth more than the lines:
+
+1. Emitting on a plain mock app **panics**: `EventRegistry not found in Tauri state - Did you forget to
+   call Builder::mount_events?`. The function's `let _ = event.emit(handle)` discards an error result,
+   but the missing-registry case is a **panic inside tauri-specta**, not an `Err` — so the emitter is not
+   safe to call on any builder that skipped `mount_events`.
+2. Mounting a default registry does not help: `Event kds:orders-changed not found in registry!`. The
+   event must be registered by **this shell's** builder.
+
+So the only way to reach the function is `ipc_specta::builder()` + `mount_events` on a real app **of the
+same runtime type** — and `builder()` is typed for `tauri::Wry`, which `tauri::test::MockRuntime` cannot
+satisfy. That is the same wall as `AppState::new`, from a different direction: the event registry is a
+Wry artefact.
+
+**What this means for the rest of the suite.** Every test that reaches the LAN uplink handler or a KDS
+door stops short of the emit. That is not an accident of the fixtures — it is the only safe place to
+stop on a mock runtime, because stepping further panics. The 4 dark lines are therefore a **boundary**,
+and they should be recorded as one rather than chased again next round.
+
+**Also worth naming**: the emitter is *called* from paths that can be reached in production only when
+the app builder mounted events (it does, before `app_setup::configure`), so the panic is unreachable in
+the shipped binary — the dark lines mark a test-runtime limitation, not a production hazard.

@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 20252,
+   "lines": 20278,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16861,7 +16861,8 @@
     "Round 433 — 2026-12-30 · the failure arm survives once the move is legal",
     "Round 434 — 2026-12-30 · the floor to 89.3, and what is actually left",
     "Round 435 — 2026-12-30 · two instrument questions answered: nothing hidden, nothing raisable",
-    "Round 436 — 2026-12-30 · the boot surface starts when the image dir resolves"
+    "Round 436 — 2026-12-30 · the boot surface starts when the image dir resolves",
+    "Round 437 — 2026-12-30 · the KDS emitter cannot be driven from a mock runtime, and it panics instead of failing"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },
