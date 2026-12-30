@@ -18883,3 +18883,19 @@ The production impact is not test-only: any settle-release that runs in the acqu
 Measured on a same-filter pair (`-- 'state::tests::'`): `state.rs` **371/581 = 63.9% -> 394/587 = 67.1%** (+23 lines, denominator +6 from the moved signature and doc block). The full-sweep reading after the seam is 418/1025 = 40.8%, but that denominator is not comparable to the previous full sweep's 581 — the two runs disagree on what the file contains, so the same-filter pair is the evidence, not the full sweep.
 
 **Next reachable block:** `app_setup.rs` (117 dark) and `setup_cloud.rs` (39) are the same shape — handle-taking bodies with a value-taking core — but `setup_lan.rs` and `setup_daemons.rs` are currently owned by an in-flight foreign lane, so they are not mine to touch this round.
+### Round 382 — the pairing QR gate had no tests at all (2026-12-30)
+
+`browser_url.rs` held two gates behind two producers: the browser-opener URL gate (well tested since round 109) and `pairing_qr_url_ok`, the guard that decides whether a licence server's pairing QR is safe for the operator's phone to scan. The first had five cases; the **second had none** — 21 of the file's 35 counted lines were unreachable by any test.
+
+That is a security surface, not a coverage line: the QR is rendered for the phone to claim a session on, and the URL is server-supplied text. The gate itself was already well built (a real parser, not string splitting, because a fragment or backslash ends the authority and puts an allowlisted name into the text while the phone dials the attacker's host). What was missing was proof.
+
+**Four cases** (`27d093598`):
+
+* the minted shape passes — `https://app.kasir.mu/pair?code=ABCD-1234`, the bare hosts, and a `staging.ozpos.my.id` subdomain;
+* smuggled hosts are refused — a foreign host, a fragment `#.kasir.mu`, a backslash, userinfo, a lookalike suffix (`kasir.mu.evil.example`), and a redirect carrier;
+* off-shape URLs are refused — `http`, a non-standard port, an extra query term, a missing/empty/other code (which would hand the phone to a different pairing), another path, and the empty string;
+* whitespace and control characters are refused outright rather than left for the parser to strip.
+
+Measured on a same-filter pair (`-- 'browser_url::tests::'`): **35/56 = 62.5% -> 56/56 = 100.0%** (+21 lines, the whole file).
+
+**A measurement lesson worth repeating:** the dark-line table said `payables.rs` was uncovered when it measured 55/60 = 91.7% — the ranking had been read from an older sweep whose denominator for the same file differed. Always re-measure a target before writing tests for it; a stale dark count costs a round.
