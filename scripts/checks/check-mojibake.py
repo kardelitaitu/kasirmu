@@ -124,7 +124,16 @@ OPAQUE = {
     "tools/fuzz/corpus/money_parse/short-15": (
         "fuzz corpus seed: deliberate binary input for the money parser"
     ),
+    "tools/fuzz/corpus/percentage_parse/money-exact-max": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
     "tools/fuzz/corpus/percentage_parse/money-max": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
+    "tools/fuzz/corpus/percentage_parse/money-neg-199": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
+    "tools/fuzz/corpus/percentage_parse/money-neg-one": (
         "fuzz corpus seed: deliberate binary input for the percentage parser"
     ),
     "tools/fuzz/corpus/percentage_parse/pct-255": (
