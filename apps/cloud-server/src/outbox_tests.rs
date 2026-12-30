@@ -735,6 +735,75 @@ async fn a_stale_delivery_outcome_must_not_clobber_the_newer_claim() {
     assert_eq!(dead.last_error.as_deref(), Some("newer claim exhausted"));
 }
 
+/// Failure injection: recording one entry's outcome fails (disk full,
+/// locked DB) after its delivery already happened. The rest of the
+/// claimed batch was never attempted, so it must go back to `pending`
+/// for the next cycle instead of sitting in `delivering` until the
+/// 600s lease expires -- a persistently failing head row would
+/// otherwise starve every later entry cycle after cycle while its
+/// own event is re-delivered on each reclaim. The head row itself
+/// stays `delivering`: its outcome is genuinely unknown, so the
+/// lease (and receiver dedupe on the stable event id) governs it.
+#[tokio::test]
+async fn a_failed_outcome_write_releases_the_unattempted_batch() {
+    let conn = shared_conn();
+    let (head_id, tail_id) = {
+        let db = conn.lock().await;
+        let head_id = enqueue_sqlite(&db, "webhook", "head", 5, 1).unwrap();
+        let tail_id = enqueue_sqlite(&db, "webhook", "tail", 5, 0).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_head_outcome BEFORE UPDATE OF status ON outbox \
+             WHEN NEW.status = 'delivered' AND OLD.payload = 'head' \
+             BEGIN SELECT RAISE(ABORT, 'outcome write refused'); END;",
+        )
+        .unwrap();
+        (head_id, tail_id)
+    };
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
+    let deliver = move |_c: SharedSqliteConn, _t: &str, payload: &str| {
+        let seen = seen.clone();
+        let payload = payload.to_string();
+        Box::pin(async move {
+            seen.lock().unwrap().push(payload);
+            Ok(())
+        }) as DeliverFuture
+    };
+
+    assert!(
+        drain_sqlite(&conn, &deliver).await.is_err(),
+        "the failed outcome write must stay loud"
+    );
+    {
+        let db = conn.lock().await;
+        assert_eq!(
+            get_entry(&db, &head_id).status,
+            "delivering",
+            "the attempted row's outcome is unknown; the lease governs it"
+        );
+        let tail = get_entry(&db, &tail_id);
+        assert_eq!(
+            tail.status, "pending",
+            "an unattempted claimed row must be released, not stranded until lease expiry"
+        );
+        assert_eq!(tail.attempts, 0, "release must not consume an attempt");
+    }
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        ["head"],
+        "the tail must not be delivered in the failed cycle"
+    );
+
+    // Next cycle: the head is still under its lease, the released
+    // tail is due immediately and delivers exactly once.
+    assert_eq!(drain_sqlite(&conn, &deliver).await.unwrap(), 1);
+    assert_eq!(calls.lock().unwrap().as_slice(), ["head", "tail"]);
+    let db = conn.lock().await;
+    let tail = get_entry(&db, &tail_id);
+    assert_eq!(tail.status, "delivered");
+    assert_eq!(tail.attempts, 1);
+}
+
 /// A success after earlier failures clears last_error and counts the
 /// successful attempt; a stale error on a delivered row would read
 /// as a live problem to anyone inspecting the table.
