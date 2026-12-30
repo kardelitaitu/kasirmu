@@ -132,7 +132,7 @@ Nothing on this page had drifted; every method it lists still exists where it sa
 
 One thing this page does not claim, and should not be read as claiming: the thousands-separator
 setter (`set_currency_thousands_separator`)
-performs no validation of its own (`platform/core/src/settings/typed.rs:856`) — the `comma|dot|space|none` vocabulary is enforced
+performs no validation of its own (`platform/core/src/settings/typed.rs:888`) — the `comma|dot|space|none` vocabulary is enforced
 on the UI side. That is a code observation, not a documentation defect.
 
 > last audited 09-12-26 by docs-auditor
