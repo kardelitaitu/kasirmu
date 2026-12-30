@@ -95,3 +95,40 @@ fn validation_error_carries_field_and_message() {
     assert!(err.to_string().contains("discount_bps"));
     assert!(err.to_string().contains("10000"));
 }
+
+/// The manifest is the boot-time capability source for this module, so its
+/// permission/capability surface is pinned exactly, as in the purchasing
+/// and reporting stubs: widening it (for example adding `write:sales`,
+/// which would hand this lifecycle stub a write grant over the sales
+/// namespace its discounts are evaluated against, or a `promotions:delete`
+/// permission no handler enforces) must fail here rather than silently
+/// expand the declared surface before any promotions logic exists in this
+/// crate to justify it. The working engine lives in kasirmu-core; this
+/// crate owns no handlers yet.
+#[test]
+fn manifest_permissions_and_capabilities_are_exactly_the_declared_surface() {
+    let manifest = include_str!("../manifest.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(manifest).expect("manifest.json must be valid JSON");
+
+    let strings = |key: &str| -> Vec<&str> {
+        parsed[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key} must be an array"))
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .unwrap_or_else(|| panic!("{key} entries must be strings"))
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        strings("permissions"),
+        ["promotions:view", "promotions:apply", "promotions:manage"]
+    );
+    assert_eq!(
+        strings("capabilities"),
+        ["read:promotions", "read:sales", "write:promotions"]
+    );
+}
