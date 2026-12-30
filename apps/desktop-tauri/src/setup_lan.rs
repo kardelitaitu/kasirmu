@@ -967,16 +967,19 @@ const LOOPBACK_NOISE_V2_SETTING: &str = "lan_server.loopback_noise_v2";
 /// identity does. Any failure returns None and the forwarder fails closed.
 fn load_or_create_loopback_psk_v2(db: &rusqlite::Connection) -> Option<kasirmu_lan::PskV2Config> {
     let passphrase = match kasirmu_core::Settings::get(db, LOOPBACK_PSK_SETTING) {
-        Ok(Some(sealed)) => match kasirmu_core::crypto::decrypt_lan_psk(&sealed) {
-            Ok(passphrase) if !passphrase.trim().is_empty() => passphrase,
-            _ => {
-                tracing::error!(
-                    "sealed loopback LAN passphrase could not be opened; refusing LAN peers"
-                );
-                return None;
+        // Blank sealed row = unset (regenerates below); padded row trims open.
+        Ok(Some(sealed)) if !sealed.trim().is_empty() => {
+            match kasirmu_core::crypto::decrypt_lan_psk(sealed.trim()) {
+                Ok(passphrase) if !passphrase.trim().is_empty() => passphrase,
+                _ => {
+                    tracing::error!(
+                        "sealed loopback LAN passphrase could not be opened; refusing LAN peers"
+                    );
+                    return None;
+                }
             }
-        },
-        Ok(None) => {
+        }
+        Ok(Some(_)) | Ok(None) => {
             // 32 random bytes as hex: a passphrase no human types, so
             // entropy is the whole credential.
             let passphrase = kasirmu_lan::PskV2Config::fresh_static_secret_hex().ok()?;
@@ -1056,23 +1059,26 @@ fn load_or_create_psk_v2_material(
     setting: &str,
 ) -> Option<kasirmu_lan::PskV2Config> {
     match kasirmu_core::Settings::get(db, setting) {
-        Ok(Some(sealed)) => match kasirmu_lan::PskV2Config::unseal(passphrase, &sealed) {
-            Ok(config) => {
-                tracing::info!(
-                    salt = %config.salt_hex(),
-                    "LAN noise-psk-v2 material loaded (per-store salt reused)"
-                );
-                Some(config)
+        // Blank sealed row = unset (generates below); padded row trims open.
+        Ok(Some(sealed)) if !sealed.trim().is_empty() => {
+            match kasirmu_lan::PskV2Config::unseal(passphrase, sealed.trim()) {
+                Ok(config) => {
+                    tracing::info!(
+                        salt = %config.salt_hex(),
+                        "LAN noise-psk-v2 material loaded (per-store salt reused)"
+                    );
+                    Some(config)
+                }
+                Err(e) => {
+                    tracing::error!(
+                        error = %e,
+                        "sealed LAN noise-psk-v2 material could not be opened; this terminal will                      refuse LAN peers (fail closed, no plain/v1 fallback) until it is re-provisioned"
+                    );
+                    None
+                }
             }
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    "sealed LAN noise-psk-v2 material could not be opened; this terminal will                      refuse LAN peers (fail closed, no plain/v1 fallback) until it is re-provisioned"
-                );
-                None
-            }
-        },
-        Ok(None) => match kasirmu_lan::PskV2Config::generate(passphrase) {
+        }
+        Ok(Some(_)) | Ok(None) => match kasirmu_lan::PskV2Config::generate(passphrase) {
             Ok((config, public_hex)) => {
                 let sealed = match config.seal() {
                     Ok(sealed) => sealed,
