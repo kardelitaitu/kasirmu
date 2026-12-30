@@ -5,8 +5,8 @@
   "limit": 1000,
   "files": {
     "crates/kasirmu-core/src/ledger_store.rs": {
-      "limit": 1271,
-      "reason": "DEBT, NOT ACCEPTANCE (2026-12-30): the general-ledger slice (e9981cb85 and predecessors) landed this file above the 1000-line section 6.2 limit, and the composable sale posting boundary added 24 production lines for the caller-owned transaction helper. The exception exists only to keep this verified slice from blocking the tree while extraction remains owed; the ledger lane must split this file into account/journals/lines modules and lower this exception plus the raised whole-crate ceilings in that extraction commit. The persisted payment adapter added 51 measured lines and remains part of the same debt exception."
+      "limit": 1294,
+      "reason": "DEBT, NOT ACCEPTANCE (2026-12-30): the general-ledger slice (e9981cb85 and predecessors) landed this file above the 1000-line section 6.2 limit, and the composable sale posting boundary added 24 production lines for the caller-owned transaction helper. The exception exists only to keep this verified slice from blocking the tree while extraction remains owed; the ledger lane must split this file into account/journals/lines modules and lower this exception plus the raised whole-crate ceilings in that extraction commit. The persisted payment adapter added 51 measured lines and the caller-owned refund posting helper added 23 measured lines; both remain part of the same debt exception."
     }
   }
 }

@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 use crate::ledger::{
-    Account, EntryDirection, Journal, JournalLine, LedgerError, SaleTender, sale_journal,
-    validate_account,
+    Account, EntryDirection, Journal, JournalLine, LedgerError, SaleTender, refund_journal,
+    sale_journal, validate_account,
 };
 
 /// Outcome of attempting to post a source journal.
@@ -1370,6 +1370,34 @@ pub fn post_sale_journal_in_tx(
         sale_total_minor,
         tenders,
         revenue_account_id,
+        tender_accounts,
+    )?;
+    post_journal_in_tx(tx, &journal)
+}
+
+/// Build and persist a refund journal inside a caller-owned SQLite transaction.
+///
+/// The returns account and tender mappings are explicit inputs. The caller controls
+/// commit or rollback so the posting can share the refund mutation transaction.
+pub fn post_refund_journal_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    refund_id: &str,
+    sale_id: &str,
+    currency: &str,
+    refund_total_minor: i64,
+    tenders: &[SaleTender],
+    returns_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+) -> Result<PostStatus, LedgerStoreError> {
+    let journal = refund_journal(
+        tenant_id,
+        refund_id,
+        sale_id,
+        currency,
+        refund_total_minor,
+        tenders,
+        returns_account_id,
         tender_accounts,
     )?;
     post_journal_in_tx(tx, &journal)

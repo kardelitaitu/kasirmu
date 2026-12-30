@@ -174,6 +174,39 @@ fn post_sale_journal_in_tx_composes_builder_and_caller_transaction() {
 }
 
 #[test]
+fn post_refund_journal_in_tx_composes_builder_and_caller_transaction() {
+    let conn = connection();
+    let tx = conn.unchecked_transaction().unwrap();
+    let tenders = vec![SaleTender {
+        method: "cash".into(),
+        amount_minor: 1_000,
+    }];
+    let accounts = std::collections::BTreeMap::from([("cash".into(), "cash".into())]);
+    let status = post_refund_journal_in_tx(
+        &tx, "tenant-1", "refund-1", "sale-1", "IDR", 1_000, &tenders, "sales", &accounts,
+    )
+    .unwrap();
+    assert_eq!(status, PostStatus::Posted);
+    tx.commit().unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT source_type, source_id FROM ledger_journals",
+            [],
+            |row| { Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)) }
+        )
+        .unwrap(),
+        ("refund".to_owned(), "refund-1".to_owned())
+    );
+    assert_eq!(
+        conn.query_row("SELECT account_id, direction, amount_minor FROM ledger_lines WHERE direction = 'credit'", [], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+        })
+        .unwrap(),
+        ("cash".to_owned(), "credit".to_owned(), 1_000)
+    );
+}
+
+#[test]
 fn post_journal_in_tx_commits_with_caller_transaction() {
     let conn = connection();
     let tx = conn.unchecked_transaction().unwrap();
