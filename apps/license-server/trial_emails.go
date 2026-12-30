@@ -261,7 +261,7 @@ func runTrialEmailScanner(app core.App) {
 			// Send the email.
 			if err := sendTrialEmail(toEmail, subject, body); err != nil {
 				log.Printf("trial-email-scanner: failed to send email to %s for sub %s day %d: %v",
-					toEmail, sub.Id, milestone.DayOffset, err)
+					maskEmail(toEmail), sub.Id, milestone.DayOffset, err)
 				continue
 			}
 
@@ -272,7 +272,7 @@ func runTrialEmailScanner(app core.App) {
 			}
 
 			sent++
-			log.Printf("trial-email-scanner: sent %s day-%d email to %s", segment, milestone.DayOffset, toEmail)
+			log.Printf("trial-email-scanner: sent %s day-%d email to %s", segment, milestone.DayOffset, maskEmail(toEmail))
 		}
 	}
 
@@ -365,7 +365,7 @@ func sendTrialEmail(to, subject, body string) error {
 	// primary defense, this is defense in depth).
 	addr, err := netmail.ParseAddress(to)
 	if err != nil || addr.Address != to {
-		return fmt.Errorf("invalid recipient address %q", to)
+		return fmt.Errorf("invalid recipient address %q", maskEmail(to))
 	}
 
 	host := strings.TrimSpace(os.Getenv("OZ_SMTP_HOST"))
@@ -548,7 +548,7 @@ func runWinBackScanner(app core.App) {
 
 			if err := sendTrialEmail(toEmail, subject, body); err != nil {
 				log.Printf("winback-scanner: failed to send to %s for sub %s day %d: %v",
-					toEmail, sub.Id, milestone.DayOffset, err)
+					maskEmail(toEmail), sub.Id, milestone.DayOffset, err)
 				continue
 			}
 
@@ -559,7 +559,7 @@ func runWinBackScanner(app core.App) {
 			}
 
 			sent++
-			log.Printf("winback-scanner: sent %s to %s", milestone.LogKey, toEmail)
+			log.Printf("winback-scanner: sent %s to %s", milestone.LogKey, maskEmail(toEmail))
 		}
 	}
 

@@ -307,11 +307,11 @@ func recordTrialClaim(app core.App, email, deviceID, tenantID, key string) (int,
 			}
 		}
 		if saveErr := app.Save(existing); saveErr != nil {
-			log.Printf("trial claim: failed to update repeat row for %q: %v", email, saveErr)
+			log.Printf("trial claim: failed to update repeat row for %q: %v", maskEmail(email), saveErr)
 			return count, existing.GetDateTime("first_claimed_at").Time().UTC().Format(time.RFC3339)
 		}
 		if count > 1 {
-			log.Printf("trial claim repeat detected: email=%q device=%q count=%d (full trial-lock gate not involved)", email, deviceID, count)
+			log.Printf("trial claim repeat detected: email=%q device=%q count=%d (full trial-lock gate not involved)", maskEmail(email), deviceID, count)
 		}
 		return count, existing.GetDateTime("first_claimed_at").Time().UTC().Format(time.RFC3339)
 	}
@@ -340,7 +340,7 @@ func recordTrialClaim(app core.App, email, deviceID, tenantID, key string) (int,
 		}
 	}
 	if saveErr := app.Save(rec); saveErr != nil {
-		log.Printf("trial claim: failed to record first claim for %q: %v", email, saveErr)
+		log.Printf("trial claim: failed to record first claim for %q: %v", maskEmail(email), saveErr)
 		return 1, now.Format(time.RFC3339)
 	}
 	return 1, now.Format(time.RFC3339)
