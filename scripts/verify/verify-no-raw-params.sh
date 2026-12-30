@@ -52,7 +52,10 @@ classify_param() {
         echo covered; return
     fi
     local scoped_name="${func_name}_scoped"
-    if [ -n "$func_name" ] && printf "%s\n" "$scoped_funcs" | grep -qF "$scoped_name"; then
+    # Whole-line (-x): an unanchored -F match lets another fn's twin cover
+    # this one whenever the twin name is a substring of it (products vs
+    # list_products_scoped), silently passing a raw parameter.
+    if [ -n "$func_name" ] && printf "%s\n" "$scoped_funcs" | grep -qxF "$scoped_name"; then
         echo covered; return
     fi
     echo violation
@@ -79,6 +82,14 @@ self_test() {
     # A DIFFERENT fn own twin must not cover this one: the match is exact,
     # not a prefix/substring. This is the silent over-match worth pinning.
     check "a different fn twin does not cover it" violation list_product "list_products_scoped"
+    # The same over-match in the SUFFIX direction, which the case above cannot
+    # see: "products_scoped" is a substring of "list_products_scoped", so an
+    # unanchored -F lookup lets a DIFFERENT fn's twin cover a bare "products"
+    # command that has no twin of its own. Measured 2026-12-30 before the fix:
+    # classify_param products "list_products_scoped" printed covered.
+    check "a suffix of another fn twin does not cover it" violation products "list_products_scoped"
+    # And a longer name merely CONTAINING the twin text is not the twin.
+    check "a longer name containing the twin does not cover it" violation list_products "xlist_products_scoped"
     # An empty scoped set covers nothing.
     check "an empty scoped set covers nothing" violation anything ""
     # An unknown caller (empty name) is a violation, never silently covered.
