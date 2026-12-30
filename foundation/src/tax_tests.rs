@@ -647,3 +647,87 @@ fn halfup_huge_divisor_negative_numerator_rounds_without_doubling() {
         Some(0)
     );
 }
+
+#[test]
+fn divide_refuses_nonpositive_divisor_at_range_ends() {
+    // A divisor is a tax denominator (10_000, or 10_000 + bps for an
+    // inclusive rate): zero or negative can only be a corrupt rate
+    // reaching this seam. The `Option` contract already refuses an
+    // overflowing quotient as `None`; a non-positive divisor must
+    // refuse the same way instead of panicking on division by zero
+    // (or, for a negative divisor, returning a HalfUp quotient that
+    // is not the nearest integer). `i64::MIN / -1` is the overflow
+    // shape hiding inside the negative arm.
+    for mode in [RoundingMode::HalfUp, RoundingMode::Truncate] {
+        for numerator in [i64::MIN, -5, 0, 5, i64::MAX] {
+            for divisor in [i64::MIN, -10_000, -2, -1, 0] {
+                assert_eq!(
+                    mode.divide(numerator, divisor),
+                    None,
+                    "{mode:?} divide({numerator}, {divisor}) must refuse"
+                );
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Full-domain rounding invariant: for ANY numerator and ANY
+    /// divisor, `divide` either refuses (`None`) or returns the
+    /// exact rounded quotient computed independently in `i128`.
+    /// Refusal is allowed in exactly two shapes: a non-positive
+    /// divisor (a corrupt tax denominator — never a panic, never a
+    /// plausible quotient), and the historical HalfUp overflow
+    /// boundary (a non-exact numerator past `MAX - divisor / 2`).
+    /// Truncate never refuses a positive divisor, and HalfUp is
+    /// nearest with ties toward positive infinity, so a per-line
+    /// tax allocation can neither invent nor lose more than the
+    /// documented half-unit rounding on any line.
+    #[test]
+    fn divide_full_domain_matches_i128_oracle_or_refuses_exactly(
+        numerator in prop_oneof![
+            3 => any::<i64>(),
+            1 => (i64::MAX - 20_000)..=i64::MAX,
+            1 => i64::MIN..=(i64::MIN + 20_000),
+        ],
+        divisor in prop_oneof![
+            2 => -20_000_i64..=20_000,
+            1 => any::<i64>(),
+            1 => 1_i64..=20_000,
+        ],
+    ) {
+        if divisor <= 0 {
+            prop_assert_eq!(RoundingMode::HalfUp.divide(numerator, divisor), None);
+            prop_assert_eq!(RoundingMode::Truncate.divide(numerator, divisor), None);
+            return Ok(());
+        }
+        let n = i128::from(numerator);
+        let d = i128::from(divisor);
+        prop_assert_eq!(
+            RoundingMode::Truncate.divide(numerator, divisor).map(i128::from),
+            Some(n / d),
+            "Truncate divide({}, {})",
+            numerator,
+            divisor
+        );
+        let half_up = RoundingMode::HalfUp.divide(numerator, divisor);
+        if numerator % divisor != 0 && numerator > i64::MAX - divisor / 2 {
+            prop_assert_eq!(
+                half_up, None,
+                "HalfUp overflow boundary divide({}, {})",
+                numerator,
+                divisor
+            );
+        } else {
+            prop_assert_eq!(
+                half_up.map(i128::from),
+                Some((2 * n + d).div_euclid(2 * d)),
+                "HalfUp divide({}, {})",
+                numerator,
+                divisor
+            );
+        }
+    }
+}
