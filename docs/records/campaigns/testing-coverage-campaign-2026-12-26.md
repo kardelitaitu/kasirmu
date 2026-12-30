@@ -20501,7 +20501,7 @@ unopenable store must not stop the sweep). It compiled and passed, but the filte
 as an unproven claim, per the standard this campaign has held since round 145: a test that cannot be shown
 to move the metric is not evidence, whatever else it may be worth.
 
-## Round 441 — the bind-failure arm and the tick log (2026-12-30)
+## Round 447 — the bind-failure arm and the tick log (2026-12-30)
 
 ### What was paid
 
@@ -20529,7 +20529,7 @@ Filtered pair on `apps/desktop-tauri/src/setup_local_api.rs`:
   `webhooks::drain` is not a module — that cost three compile rounds.
 - `DeliveryError::Invalid` takes `&str`, not `String`.
 
-## Round 442 — a rotation that cannot put its certificate back (2026-12-30)
+## Round 448 — a rotation that cannot put its certificate back (2026-12-30)
 
 ### What was paid
 
@@ -20574,7 +20574,7 @@ The four closed lines are exactly :568-:573.
 - The PEM values carry newlines and quotes; they must be embedded with
   single quotes doubled rather than parameterised.
 
-## Round 443 — two boot skips that must be loud and harmless (2026-12-31)
+## Round 449 — two boot skips that must be loud and harmless (2026-12-31)
 
 ### What was paid
 
@@ -20596,7 +20596,7 @@ The four closed lines are exactly :568-:573.
 | setup_lan.rs | 959 / 1010 | **961 / 1010** | 115 -> 116 |
 | setup_local_api.rs | 179 / 187 | **183 / 187** | 10 -> 11 |
 
-### Correction to round 441
+### Correction to round 447
 
 The bind-failure test paid the START-failure warn, not the re-read fallback I
 attributed it to. `autostart_local_api_surfaces` calls
@@ -20605,7 +20605,7 @@ persisted in settings is irrelevant to the boot and occupying it makes nothing
 fail at that step. The `is_enabled` read is the way to the `299-304` block:
 drop the settings table.
 
-## Round 444 — a revocation that outlives its audit row (2026-12-31)
+## Round 450 — a revocation that outlives its audit row (2026-12-31)
 
 ### What was paid
 
