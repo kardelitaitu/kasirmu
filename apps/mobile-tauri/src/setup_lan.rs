@@ -494,6 +494,18 @@ async fn read_lan_config(
     unreadable_config_logged: &mut bool,
     noise_identity_unavailable_logged: &mut bool,
 ) -> Option<kasirmu_lan::LanClientConfig> {
+    // Snapshot the terminal id BEFORE locking db, and release it
+    // before the db guard exists: the bridge feature toggle holds
+    // the terminal-id guard across its global-db acquisition over
+    // these same Arcs, so holding db while awaiting the terminal
+    // id inverts that order and deadlocks both -- with every POS
+    // command queued behind the db lock. This read runs on the
+    // 15 s recheck and every reconnect pass, so it must never be
+    // the inverter. Normalize, never verbatim: the cache can hold
+    // blank/padded legacy provisioning id adopted after boot, which
+    // as device_id would share a blank LAN identity or never match
+    // the trimmed id peers pin.
+    let terminal_id = crate::state::normalize_terminal_id(terminal_id.lock().await.clone());
     let db = db.lock().await;
     // Trim before dialling: a pasted address with surrounding
     // whitespace passed the blank filter but failed every
@@ -518,11 +530,6 @@ async fn read_lan_config(
     // bind guard, so the two halves of the handshake cannot
     // disagree about whether a key exists.
     let psk = platform_core::settings::Settings::lan_psk_state(&db);
-    // Normalize, never verbatim: the cache can hold
-    // blank/padded legacy provisioning id adopted after
-    // boot, which as device_id would share a blank LAN
-    // identity or never match the trimmed id peers pin.
-    let terminal_id = crate::state::normalize_terminal_id(terminal_id.lock().await.clone());
     // The dial decision (fail-closed on an unreadable key,
     // log-once per streak) lives in `lan_dial`, where it is
     // testable; this loop only reads settings and logs. The

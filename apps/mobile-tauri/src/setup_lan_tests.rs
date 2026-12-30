@@ -126,3 +126,55 @@ fn configure_without_managed_state_fails_loudly_at_boot() {
         .expect("build a mock runtime app");
     let _ = configure(&mut app);
 }
+
+/// Lock order: terminal id before db, never db held while waiting
+/// for the terminal id. The bridge feature toggle
+/// (`kasirmu_bridge::features::set_feature`, reachable from this
+/// shell's `set_feature` command over the same two Arcs) holds the
+/// terminal-id guard across its global-db acquisition, so a reader
+/// that holds db while awaiting the terminal id inverts the order:
+/// toggle waits for db, this read waits for the terminal id, and
+/// the db lock -- every POS command behind it -- never clears.
+/// This read runs on the 15 s in-session recheck and every
+/// reconnect pass, so it is the most frequent inverter. Snapshot
+/// the terminal id first (clone and release), then lock db.
+#[tokio::test]
+async fn reading_lan_config_never_holds_the_db_lock_while_waiting_for_terminal_id() {
+    use std::future::Future;
+    use std::task::Poll;
+
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(
+        rusqlite::Connection::open_in_memory().expect("in-memory db"),
+    ));
+    let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some("tablet-1".to_string())));
+    // Hold the terminal id, as the feature toggle does across its
+    // db acquisition, then poll the read once: it must park on the
+    // terminal id WITHOUT holding db.
+    let terminal_guard = terminal_id.lock().await;
+    let (mut psk_logged, mut config_logged, mut identity_logged) = (false, false, false);
+    let mut read = Box::pin(read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut identity_logged,
+    ));
+    struct NoopWaker;
+    impl std::task::Wake for NoopWaker {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+    let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
+    let mut cx = std::task::Context::from_waker(&waker);
+    assert!(
+        matches!(read.as_mut().poll(&mut cx), Poll::Pending),
+        "the read must wait for the held terminal id"
+    );
+    assert!(
+        db.try_lock().is_ok(),
+        "db must stay free while the read waits for the terminal id:          holding it inverts the feature toggle's terminal-then-db          order and deadlocks both"
+    );
+    drop(terminal_guard);
+    // No settings table in the in-memory db: the address read fails
+    // and the pass sits out, exactly as an unreadable config does.
+    assert!(read.await.is_none());
+}

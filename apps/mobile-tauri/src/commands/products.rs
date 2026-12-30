@@ -66,11 +66,16 @@ pub async fn adjust_stock(
         return Err(AppError::Invalid("delta must be non-zero".into()));
     }
 
+    // Snapshot the terminal id before locking db (lock order: the
+    // bridge feature toggle holds the terminal-id guard across its
+    // global-db acquisition over these same Arcs, so holding db
+    // while awaiting the terminal id deadlocks both; see
+    // read_lan_config in setup_lan).
+    let tid = stock_terminal_id(state.terminal_id.lock().await.clone());
     // Scope the DB borrow so Store (which is !Send) is dropped before
     // the next .await point when we lock the kernel for event publishing.
     let new_qty = {
         let db = state.db.lock().await;
-        let tid = stock_terminal_id(state.terminal_id.lock().await.clone());
         let store = kasirmu_core::db::Store::new(&db).with_terminal_id(tid);
         #[allow(deprecated)]
         store.adjust_stock(&args.sku, args.delta)?
