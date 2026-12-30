@@ -19688,3 +19688,30 @@ point**, and the protocol's insistence on identical denominators is what keeps t
 **Ratchet**: `kasirmu-app` 88.3 → **88.4** (block `_ratchet_app_2026_12_30k`). The measurement moved
 0.05-0.1 points, so the floor follows by one tenth; a floor that chased the top of the noise band
 would be a floor that breaks on the next sweep.
+
+## Round 416 — 2026-12-30 · the last two timer bodies leave their loops
+
+With the memo tick extracted last round, two spawn loops still held their own logic: topology
+retention (deflate restorable snapshots beyond the newest N per branch) and the 90-day staff/role
+trash purge. Both were small, both were untestable for the same reason — a `match` on a domain call
+sitting inside `loop { interval.tick().await; ... }`.
+
+**What moved.** `topology_revision_tick(db) -> Result<usize, String>` and
+`trash_purge_tick(db) -> Result<(usize, usize), String>`. The loops are now tick + one call + the log
+arm keyed on the value; the two `match`es that decided what to log are the only thing left in them,
+which is exactly what a loop should contain.
+
+**Three tests** (`setup_daemons_tests.rs` 35 → 38):
+
+- a fresh database needs no deflating → `Ok(0)`, which is a success and not an absence;
+- a missing `topology_revisions` table → `Err` with non-empty text, because the loop logs that text
+  and a silent zero would hide a broken schema;
+- an empty trash → `Ok((0, 0))`, and dropping `roles` turns the same call into `Err` — the tick
+  distinguishes "nothing to erase" from "cannot look".
+
+**Measured** (same filtered command, `setup_daemons::`): 276/321 = 86.0 % → **294/337 = 87.2 %**
+(+18 covered; denominator +16 from the two tick bodies).
+
+**Where this leaves the file.** Every timer body in `setup_daemons.rs` is now either a tick function
+with direct tests or a bare `interval.tick()` call. The remaining dark lines are the spawn scaffolding
+and `tracing!` argument continuations — the structural floor, not missing tests.
