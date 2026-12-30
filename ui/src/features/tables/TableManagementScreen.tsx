@@ -83,6 +83,30 @@ const STATUS_LABEL_IDS: Record<string, string> = {
   cleaning: 'tables-cleaning',
 };
 
+/**
+ * Parse a held cart's stored record, or `null` when it is not one.
+ *
+ * `cart_data` is written as a JSON object by every screen that parks a tab.
+ * Anything else -- unparseable text, a JSON array, a bare scalar -- is a
+ * record this screen cannot read, NOT an empty tab. The move/merge/seat
+ * handlers below replace the stored record and then delete the original, so
+ * treating an unreadable record as `{}` held an empty cart at the stored
+ * total and destroyed the only copy of the lines: money remained, the items
+ * it was for did not. Those handlers refuse on `null` before any write,
+ * the same contract the seat handler already had for a failed read
+ * (RESERVATION-SEAT-READ-FAILS-OPEN-01).
+ */
+function parseHeldCartRecord(cartData: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(cartData);
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface TableManagementScreenProps {
   /** Optional callback when a table is selected for assigning to the active cart / order. */
   onSelectTable?: (tableName: string) => void;
@@ -835,11 +859,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     try {
       const full = await getHeldCartScoped(sessionToken, activeBill.id);
       if (!full) throw new Error('Held cart not found');
-      let parsed: { lines?: unknown[]; customerName?: string; tableNumber?: string } = {};
-      try {
-        parsed = JSON.parse(full.cart_data);
-      } catch {
-        parsed = {};
+      const parsed = parseHeldCartRecord(full.cart_data) as
+        | { lines?: unknown[]; customerName?: string; tableNumber?: string }
+        | null;
+      if (!parsed) {
+        // Refuse before any write: holding a replacement built from an
+        // unreadable record and deleting the original loses the lines.
+        addToast({
+          message: l10n.getString('tables-toast-tab-unreadable'),
+          type: 'error',
+        });
+        return;
       }
       parsed.tableNumber = destTable.name;
       const newLabel = heldCartLabel(destTable.name, parsed.customerName) ?? `Table ${destTable.name}`;
@@ -953,13 +983,30 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       ]);
       if (!srcFull || !destFull) throw new Error('Held carts not found');
 
+      const srcParsed = parseHeldCartRecord(srcFull.cart_data) as
+        | { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string }
+        | null;
+      const destParsed = parseHeldCartRecord(destFull.cart_data) as
+        | { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string; includedTaxMinor?: number }
+        | null;
+      if (!srcParsed || !destParsed) {
+        // One unreadable side refuses the merge: its lines would be dropped
+        // while its total was still summed into the combined tab, and both
+        // originals deleted. Nothing is written.
+        addToast({
+          message: l10n.getString('tables-toast-tab-unreadable'),
+          type: 'error',
+        });
+        return;
+      }
+
       // PRICE FIRST, BEFORE ANY WRITE. A merge keeps only the DESTINATION tab's
       // percentage configuration (destParsed below), so two tabs that price
       // differently cannot become one honestly: the source's 10 % discount would
       // vanish, or a service charge it never ran would appear on its lines. There is
       // no field for two configurations, so refuse and name the setting — the source
-      // tab stays untouched and the cashier can settle one side first. Placed before
-      // the parse/write block so a refusal cannot leave a half-built payload behind.
+      // tab stays untouched and the cashier can settle one side first. Checked
+      // before any write so a refusal cannot leave a half-built payload behind.
       const priceConflict = mergePriceConflict(
         { currency: destFull.currency, cartData: destFull.cart_data },
         { currency: srcFull.currency, cartData: srcFull.cart_data },
@@ -974,11 +1021,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         });
         return;
       }
-
-      let srcParsed: { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string } = {};
-      let destParsed: { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string; includedTaxMinor?: number } = {};
-      try { srcParsed = JSON.parse(srcFull.cart_data); } catch { srcParsed = {}; }
-      try { destParsed = JSON.parse(destFull.cart_data); } catch { destParsed = {}; }
 
       const srcLines = Array.isArray(srcParsed.lines) ? srcParsed.lines : [];
       const destLines = Array.isArray(destParsed.lines) ? destParsed.lines : [];
@@ -1219,24 +1261,30 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             await loadTables();
             return;
           }
+          const data = parseHeldCartRecord(resFull.cart_data);
+          if (!data) {
+            // The row read fine but its record is not readable -- the same
+            // refusal as a failed read above, for the same reason: seating
+            // blind parks an empty tab at the stored total and deletes the
+            // reservation that carried the pre-order.
+            addToast({
+              message: l10n.getString('tables-toast-reservation-unreadable'),
+              type: 'error',
+            });
+            await loadTables();
+            return;
+          }
           let resLines: unknown[] = [];
           let resPartySize: number | undefined;
           let resGuestCount: string | undefined;
           let resNotes: string | undefined;
           let resPhone: string | undefined;
-          if (resFull?.cart_data) {
-            try {
-              const data = JSON.parse(resFull.cart_data);
-              if (Array.isArray(data.lines)) resLines = data.lines;
-              if (typeof data.partySize === 'number') resPartySize = data.partySize;
-              if (typeof data.guestCount === 'string') resGuestCount = data.guestCount;
-              else if (resPartySize) resGuestCount = String(resPartySize);
-              if (typeof data.notes === 'string') resNotes = data.notes;
-              if (typeof data.phone === 'string') resPhone = data.phone;
-            } catch {
-              // fallback
-            }
-          }
+          if (Array.isArray(data['lines'])) resLines = data['lines'];
+          if (typeof data['partySize'] === 'number') resPartySize = data['partySize'];
+          if (typeof data['guestCount'] === 'string') resGuestCount = data['guestCount'];
+          else if (resPartySize) resGuestCount = String(resPartySize);
+          if (typeof data['notes'] === 'string') resNotes = data['notes'];
+          if (typeof data['phone'] === 'string') resPhone = data['phone'];
           const customerName = reservationBill.customer_name || '';
           const seatedPayload = {
             lines: resLines,

@@ -841,6 +841,38 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     );
   });
 
+  it('refuses to seat a party when the reservation cart is not a readable record', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
+    mockListOpenBills.mockResolvedValue([makeBill({ customer_name: 'Dr. Alice' })]);
+    // The read SUCCEEDS and the row carries a total, but `cart_data` is a JSON
+    // array, not the record the writer stored. The parse used to fall through
+    // with no lines, park an EMPTY tab at the reservation's total and delete
+    // the reservation -- the same loss as a failed read, one layer down.
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: '[]',
+      item_count: 1,
+      total_minor: 25000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: 'Dr. Alice',
+      deduction_location_id: null,
+    });
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-seat-guests-btn'));
+
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('Could not read this reservation'),
+    );
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    expect(mockUpdateTableStatus).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('Guests seated at');
+  });
+
   it('releases an occupied table only after the release banner is confirmed', async () => {
     const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
     mockListOpenBills.mockResolvedValue([makeBill()]);
@@ -1356,7 +1388,7 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     });
   });
 
-  it('moves a tab whose stored cart is unreadable, parking it available when occupied is refused', async () => {
+  it('refuses to move a tab whose stored cart is unreadable, before any write', async () => {
     const source = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
     const dest = makeTable({ id: 't-2', name: 'Table 2', status: 'available', sort_order: 2 });
     mockListTables.mockResolvedValue([source, dest]);
@@ -1373,33 +1405,27 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
       customer_name: null,
       deduction_location_id: null,
     });
-    // TBL-01: the destination rejects occupied without an active sale.
-    mockUpdateTableStatus
-      .mockRejectedValueOnce(new Error('no active sale'))
-      .mockResolvedValueOnce(makeTable({ id: 't-2', name: 'Table 2', status: 'available' }));
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
     await userEvent.click(screen.getByText('Table 1').closest('button')!);
     await userEvent.click(await screen.findByTestId('tables-move-table-btn'));
     await userEvent.click(await screen.findByTestId('tables-move-confirm-btn'));
 
-    await waitFor(() => {
-      // The unreadable cart becomes an empty one carrying the destination name.
-      expect(mockHoldCart).toHaveBeenCalledWith(
-        expect.objectContaining({
-          label: expect.stringContaining('Table 2'),
-          cart_data: expect.stringContaining('"tableNumber":"Table 2"'),
-        }),
-      );
-      expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
-      expect(mockReleaseTable).toHaveBeenCalledWith(MOCK_SESSION_TOKEN, 't-1');
-      expect(mockUpdateTableStatus).toHaveBeenNthCalledWith(1, MOCK_SESSION_TOKEN, 't-2', 'occupied');
-      expect(mockUpdateTableStatus).toHaveBeenNthCalledWith(2, MOCK_SESSION_TOKEN, 't-2', 'available');
-    });
-    await waitFor(() => expect(document.body.textContent).toContain('Moved Tab from'));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('Could not read this tab'),
+    );
+    // The parse fallback used to hold an EMPTY cart at the stored total and
+    // then delete the original: the lines were gone and only the money
+    // remained, on a tab nothing could settle honestly. Refuse instead and
+    // leave the original exactly where it was.
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    expect(mockReleaseTable).not.toHaveBeenCalled();
+    expect(mockUpdateTableStatus).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('Moved Tab from');
   });
 
-  it('merges two tabs whose stored carts are both unreadable', async () => {
+  it('refuses to merge when one tab stored cart is unreadable, before any write', async () => {
     const source = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
     const other = makeTable({ id: 't-2', name: 'Table 2', status: 'occupied', sort_order: 2 });
     mockListTables.mockResolvedValue([source, other]);
@@ -1411,7 +1437,10 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
       Promise.resolve({
         id,
         label: id === 'bill-1' ? 'Table 1' : 'Table 2',
-        cart_data: 'broken',
+        // Only the SOURCE is unreadable; the destination parses fine. One
+        // unreadable side is enough: its lines would be dropped while its
+        // total was still summed into the combined tab.
+        cart_data: id === 'bill-1' ? 'broken' : JSON.stringify({ lines: [] }),
         item_count: 1,
         total_minor: id === 'bill-1' ? 25000 : 10000,
         currency: 'IDR',
@@ -1427,15 +1456,13 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
     await userEvent.click(await screen.findByTestId('tables-merge-confirm-btn'));
 
-    await waitFor(() => {
-      // Both carts parse to {} — the merge still writes the destination tab with
-      // no lines and the summed total, rather than aborting on the malformed JSON.
-      expect(mockHoldCart).toHaveBeenCalledWith(
-        expect.objectContaining({ total_minor: 35000, bill_type: 'open_bill' }),
-      );
-      expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
-    });
-    await waitFor(() => expect(document.body.textContent).toContain('Merged Table'));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('Could not read this tab'),
+    );
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    expect(mockReleaseTable).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('Merged Table');
   });
 
   it('carries both tabs exclusive-tax stamps into the merged tab', async () => {

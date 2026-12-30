@@ -62,6 +62,9 @@ tables-toast-moved = Moved Tab from { $from } to { $to }
 tables-toast-move-failed = Failed to move table
 tables-toast-merged = Merged Table { $from } into { $to }
 tables-toast-merge-failed = Failed to merge tables
+# The stored tab record could not be read, so move/merge wrote nothing and the
+# original tab is untouched. A refusal, not a failure to retry blindly.
+tables-toast-tab-unreadable = Could not read this tab, so nothing was changed. Try again.
 # Refusals, not failures: two tabs whose money settings differ cannot become one tab
 # without changing what one of them costs. The source tab is left exactly as it was.
 tables-toast-merge-refused-currency = { $from } and { $to } were rung up in different currencies, so they cannot share one tab. Settle one tab, then merge.
