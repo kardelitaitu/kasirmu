@@ -1794,9 +1794,12 @@ caller logs, and the app starts on the existing database either way.
 > when that directory cannot be prepared. `apps/cloud-server` stays on
 > `try_init_json()` (stdout) because the container already collects it.
 
-A `Refused` reason always carries the verdict name and the validator's own sentence
-(`apps/desktop-tauri/src/recovery.rs:130-138`), e.g.
-`candidate '<path>' is Corrupt: '<path>' failed integrity_check: ...`.
+A `Refused` reason names the failing check. Only a candidate that no
+longer validates carries the verdict name and the validator's own sentence
+(`apps/desktop-tauri/src/recovery.rs:152-161`), e.g.
+`candidate '<path>' is Corrupt: '<path>' failed integrity_check: ...`;
+a lock, request-parse, hash-pin, or promotion failure reports that error
+directly, with no verdict.
 
 ### 11.4 The verdict enum — never a bare bool
 
@@ -1879,8 +1882,8 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
    ```bash
    cat "$DB.restore-request.json"
    ```
-2. **Read the reason** from the boot output (§11.3). It names the verdict and the validator's
-   sentence.
+2. **Read the reason** from the boot output (§11.3). It names the failing check; only a
+   validation failure carries a verdict and the validator's sentence.
 3. **Fix the cause, or decide not to restore.** The common cases:
    - `Corrupt` — the candidate is unusable. Choose another generation.
      `list_restore_candidates` lists every generation that exists **including** the unusable
@@ -1894,6 +1897,11 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      input (`read_request` at `apps/desktop-tauri/src/recovery.rs:178-209`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:183`).
    - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
      advisory lock taken (permissions, read-only volume). The request was not attempted.
+   - "candidate and destination are the same file …" — the request names the live database
+     itself as its own candidate. It passes validation (it is a valid database), so the
+     promotion step refuses it rather than snapshotting the live database, deleting its WAL
+     sidecars, and renaming a copy of itself over itself. The request stays in place and is
+     not archived as done; delete it or re-prepare against a real backup generation.
 4. **Abandon the request** if you are not going to retry — delete it. Nothing has happened yet,
    and deleting it is the only way to stop the next boot re-attempting the same candidate:
    ```bash

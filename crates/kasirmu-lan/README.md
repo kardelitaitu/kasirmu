@@ -76,7 +76,14 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   carrying a line id twice, a cached line whose `kds_order_id` names
   another ticket, or one line id resident on two cached tickets (both
   carriers) — is a cache miss, never a reuse: it is dropped and re-read
-  from the current store.
+  from the current store. Every committed desktop kitchen transition
+  refreshes that cache — status change, create-from-sale, line-item bump,
+  and item replacement (`update_kds_order_items_scoped`, which re-reads the
+  replaced order dirty so a reconnecting peer is served the new summary,
+  item count, and line rows, not the pre-replacement ticket). The refresh
+  is best-effort: if it fails, the previous snapshot stays and the command
+  still reports the committed transition, so the snapshot can lag until
+  the next transition refreshes it.
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
 - **Only noise-psk-v2 serves.** The v1 selector (`0x01`) and the legacy JSON
