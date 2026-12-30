@@ -128,3 +128,43 @@ fn no_server_with_a_readable_key_ends_the_streak() {
         assert!(!decision.unreadable_psk_logged);
     }
 }
+
+/// A failed `lan_client.server_addr` read is not "no server
+/// configured": both sit the pass out, but only the error logs --
+/// once per streak, since the daemon retries on the base cadence
+/// and a broken settings table must not mute itself by repetition.
+#[test]
+fn an_unreadable_server_addr_logs_once_per_streak() {
+    let read: Result<Option<String>, String> = Err("settings table unreadable".to_string());
+    let first = server_addr_from_read(read, false);
+    assert_eq!(first.server_addr, None, "never dial off an unreadable read");
+    assert!(first.log_unreadable);
+    assert!(first.unreadable_logged);
+
+    let read: Result<Option<String>, String> = Err("settings table unreadable".to_string());
+    let again = server_addr_from_read(read, first.unreadable_logged);
+    assert_eq!(again.server_addr, None);
+    assert!(!again.log_unreadable, "same streak stays quiet");
+    assert!(again.unreadable_logged);
+}
+
+/// Genuinely unconfigured (absent or blank) stays silent, a padded
+/// address trims before dialling, and any successful read ends the
+/// unreadable streak so the next failure logs again.
+#[test]
+fn a_read_server_addr_is_silent_and_ends_the_streak() {
+    let absent: Result<Option<String>, String> = Ok(None);
+    let read = server_addr_from_read(absent, true);
+    assert_eq!(read.server_addr, None);
+    assert!(!read.log_unreadable);
+    assert!(!read.unreadable_logged, "a successful read ends the streak");
+
+    let blank: Result<Option<String>, String> = Ok(Some("  ".to_string()));
+    assert_eq!(server_addr_from_read(blank, false).server_addr, None);
+
+    let padded: Result<Option<String>, String> = Ok(Some(" 192.168.1.50:9180 ".to_string()));
+    let read = server_addr_from_read(padded, true);
+    assert_eq!(read.server_addr.as_deref(), Some("192.168.1.50:9180"));
+    assert!(!read.log_unreadable);
+    assert!(!read.unreadable_logged);
+}

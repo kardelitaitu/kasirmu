@@ -23,6 +23,7 @@
 //! when a server was configured later in the same unreadable streak the
 //! refusal that actually kept the tablet off the LAN was silent.
 
+use foundation::identity::trimmed_identity;
 use platform_core::settings::LanPskState;
 
 /// What one daemon pass should do, and how the log-once state moves.
@@ -81,6 +82,47 @@ pub(crate) fn decide_lan_dial(
             }),
             log_unreadable_psk: false,
             unreadable_psk_logged: false,
+        },
+    }
+}
+
+/// What reading `lan_client.server_addr` decided, and how the
+/// log-once state moves.
+pub(crate) struct ServerAddrRead {
+    /// The trimmed address to dial, or `None` to sit this pass out:
+    /// genuinely unconfigured, blank, or unreadable.
+    pub(crate) server_addr: Option<String>,
+    /// Log the unreadable read on this pass. True only on the first
+    /// failed read of a streak.
+    pub(crate) log_unreadable: bool,
+    /// The log-once flag to carry into the next pass.
+    pub(crate) unreadable_logged: bool,
+}
+
+/// Classify one `lan_client.server_addr` read.
+///
+/// Flattening the read with `.ok().flatten()` made a database error
+/// indistinguishable from "no server configured": the pass sat out
+/// (and a live session ended on recheck) with nothing logged, so a
+/// broken settings table looked exactly like a cleared pairing.
+/// Both still sit the pass out -- dialling or staying connected on
+/// a configuration that cannot be read is not fail-open's opposite
+/// worth having -- but the error is now loud once per streak, and
+/// a successful read (configured or not) ends the streak.
+pub(crate) fn server_addr_from_read<E>(
+    read: Result<Option<String>, E>,
+    unreadable_logged: bool,
+) -> ServerAddrRead {
+    match read {
+        Ok(value) => ServerAddrRead {
+            server_addr: trimmed_identity(value),
+            log_unreadable: false,
+            unreadable_logged: false,
+        },
+        Err(_) => ServerAddrRead {
+            server_addr: None,
+            log_unreadable: !unreadable_logged,
+            unreadable_logged: true,
         },
     }
 }

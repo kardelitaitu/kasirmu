@@ -8,7 +8,7 @@
 
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
-use crate::lan_crdt::{CrdtDeltaOutcome, run_crdt_delta};
+use crate::lan_crdt::{CrdtDeltaOutcome, crdt_batch_belongs_or_refuse, run_crdt_delta};
 use crate::lan_discovery::{DiscoveredQueueOutcome, DiscoveredTablesOutcome};
 use crate::lan_identity::load_or_create_noise_static;
 use crate::lan_kds::KdsEventOutcome;
@@ -18,7 +18,6 @@ use crate::lan_table_lease::{
 };
 use crate::lan_table_status::TableStatusOutcome;
 use crate::state::AppState;
-use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
 use tauri::{Emitter, Manager};
 
 /// How often a live LAN session re-reads its stored configuration.
@@ -86,6 +85,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // base cadence while the key stays unreadable, and a 2-second error line
         // for the life of the process is how a real alert gets muted.
         let mut unreadable_psk_logged = false;
+        // Same log-once discipline for a failed server_addr read:
+        // it sits the pass out like an unconfigured pairing, but
+        // must not look like one in the log.
+        let mut unreadable_config_logged = false;
         // Replica of the store's table-lease tracker, carried across
         // reconnects and reconciled from each discovery snapshot. The
         // desktop server re-broadcasts raw uplink frames to peers before
@@ -100,7 +103,12 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 .as_millis() as u64
         };
         loop {
-            let config_opt = read_lan_config(&lan_app_handle, &mut unreadable_psk_logged).await;
+            let config_opt = read_lan_config(
+                &lan_app_handle,
+                &mut unreadable_psk_logged,
+                &mut unreadable_config_logged,
+            )
+            .await;
 
             let had_config = config_opt.is_some();
             let attempt_started = std::time::Instant::now();
@@ -123,6 +131,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             let current = read_lan_config(
                                 &lan_app_handle,
                                 &mut unreadable_psk_logged,
+                                &mut unreadable_config_logged,
                             )
                             .await;
                             if lan_config_changed(&config, current.as_ref()) {
@@ -300,38 +309,48 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 // both sides keeps a padded stored/wire
                                 // tenant matching the same tenant
                                 // unpadded.
-                                let store_tenant = trimmed_identity(
-                                    kasirmu_core::Settings::get(&db, "license.tenant_id")
-                                        .ok()
-                                        .flatten(),
-                                );
-                                let belongs = crdt_batch_belongs_to_store(
-                                    store_tenant.as_deref(),
+                                // An unreadable stamp refuses the batch:
+                                // flattening the read error to "unstamped"
+                                // applied a foreign tenant's batch under
+                                // the legacy rule (see `lan_crdt`).
+                                match crdt_batch_belongs_or_refuse(
+                                    kasirmu_core::Settings::get(&db, "license.tenant_id"),
                                     delta.batch.iter().map(|item| item.tenant_id.as_str()),
-                                );
-                                // One transaction for the batch, integer priority tier,
-                                // and a failed write is reported rather than dropped.
-                                // `run_crdt_delta` never applies a foreign batch and
-                                // its outcome decides the announcement.
-                                let store = kasirmu_core::db::Store::new(&db);
-                                let outcome = run_crdt_delta(belongs, || {
-                                    store.apply_crdt_delta_batch(&delta.batch).map(|_| ())
-                                });
-                                match &outcome {
-                                    CrdtDeltaOutcome::Applied => {}
-                                    CrdtDeltaOutcome::SkippedForeignTenant => {
-                                        tracing::debug!(
-                                            "skipping a replicated CRDT delta for another tenant"
-                                        );
+                                ) {
+                                    Ok(belongs) => {
+                                        // One transaction for the batch, integer
+                                        // priority tier, and a failed write is
+                                        // reported rather than dropped.
+                                        // `run_crdt_delta` never applies a foreign
+                                        // batch and its outcome decides the
+                                        // announcement.
+                                        let store = kasirmu_core::db::Store::new(&db);
+                                        let outcome = run_crdt_delta(belongs, || {
+                                            store.apply_crdt_delta_batch(&delta.batch).map(|_| ())
+                                        });
+                                        match &outcome {
+                                            CrdtDeltaOutcome::Applied => {}
+                                            CrdtDeltaOutcome::SkippedForeignTenant => {
+                                                tracing::debug!(
+                                                    "skipping a replicated CRDT delta for another tenant"
+                                                );
+                                            }
+                                            CrdtDeltaOutcome::ApplyFailed(e) => {
+                                                tracing::warn!(
+                                                    error = %e,
+                                                    "failed to apply a replicated CRDT delta batch"
+                                                );
+                                            }
+                                        }
+                                        announce = outcome.should_announce();
                                     }
-                                    CrdtDeltaOutcome::ApplyFailed(e) => {
+                                    Err(e) => {
                                         tracing::warn!(
                                             error = %e,
-                                            "failed to apply a replicated CRDT delta batch"
+                                            "refusing a replicated CRDT delta batch: this store's tenant stamp could not be read"
                                         );
                                     }
                                 }
-                                announce = outcome.should_announce();
                             }
                             if announce {
                                 let _ = lan_app_handle.emit(
@@ -477,17 +496,29 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 async fn read_lan_config(
     app_handle: &tauri::AppHandle,
     unreadable_psk_logged: &mut bool,
+    unreadable_config_logged: &mut bool,
 ) -> Option<kasirmu_lan::LanClientConfig> {
     let state = app_handle.try_state::<AppState>()?;
     let db = state.db.lock().await;
     // Trim before dialling: a pasted address with surrounding
     // whitespace passed the blank filter but failed every
-    // TcpStream::connect verbatim, leaving LAN sync dead.
-    let server_addr = trimmed_identity(
-        kasirmu_core::Settings::get(&db, "lan_client.server_addr")
-            .ok()
-            .flatten(),
+    // TcpStream::connect verbatim, leaving LAN sync dead. A failed
+    // read is classified in `lan_dial`: it sits the pass out (and
+    // ends a live session on recheck) like an unconfigured
+    // pairing, but logs once per streak instead of looking like one.
+    let addr_read = crate::lan_dial::server_addr_from_read(
+        kasirmu_core::Settings::get(&db, "lan_client.server_addr"),
+        *unreadable_config_logged,
     );
+    *unreadable_config_logged = addr_read.unreadable_logged;
+    if addr_read.log_unreadable {
+        tracing::error!(
+            "lan_client: the stored LAN server address could not be read -- \
+             sitting this pass out. This is a settings/database failure, \
+             not an unconfigured pairing."
+        );
+    }
+    let server_addr = addr_read.server_addr;
     // LAN-PSK-BLANK-01: one classifier, shared with the desktop's
     // bind guard, so the two halves of the handshake cannot
     // disagree about whether a key exists.
