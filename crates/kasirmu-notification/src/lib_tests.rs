@@ -277,3 +277,73 @@ fn template_request_validation_boundaries_are_exact() {
     )
     .expect("plain spaced text must be accepted");
 }
+
+/// Mutation pins (2026-12-30 slice B): six non-equivalent mutants of
+/// the lib.rs validation cluster survived the 168-test suite — the
+/// E.164 digit-count bounds were only pinned from inside (7 and 15
+/// accepted, 3 and 23 refused), an empty template text parameter, a
+/// lowercase currency code (the `Currency` parser normalises case, so
+/// the uppercase check is the only guard), a currency amount of
+/// exactly -1, and the 4096 limit counted in bytes instead of
+/// characters. Each assertion below is the smallest input that
+/// discriminates the mutant from the production rule.
+#[test]
+fn lib_validation_mutation_boundaries_are_exact() {
+    // E.164: 6 digits is too few and 16 is too many; 7 and 15 pass.
+    for bad in ["+123456", "+1234567890123456"] {
+        let err = validate_phone_number(bad).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidPhoneNumber(_)),
+            "{bad:?} -> {err:?}"
+        );
+    }
+    validate_phone_number("+1234567").unwrap();
+    validate_phone_number("+123456789012345").unwrap();
+
+    // An empty template text parameter renders as a blank placeholder
+    // at Meta; refuse locally like the newline/tab shapes.
+    let err = validate_template_request(
+        "order_confirmed",
+        &[TemplateParameter::text("")],
+        Some("id"),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+
+    // Currency codes are uppercase ISO-4217 on the wire. The parser
+    // would normalise "idr" to IDR, so only the uppercase check
+    // refuses it — and the amount is refused at exactly -1, not
+    // merely at large negatives.
+    for param in [
+        TemplateParameter {
+            param_type: "currency".into(),
+            text: Some("50000 idr".into()),
+            currency_code: Some("idr".into()),
+            amount_1000: Some(50_000_000),
+        },
+        TemplateParameter {
+            param_type: "currency".into(),
+            text: Some("-1 IDR".into()),
+            currency_code: Some("IDR".into()),
+            amount_1000: Some(-1),
+        },
+    ] {
+        let err = validate_template_request("order_confirmed", &[param], Some("id")).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "{err:?}"
+        );
+    }
+
+    // Meta's 4096 limit is characters, not bytes: 4096 two-byte
+    // characters send, 4097 refuse.
+    validate_text_body(&"é".repeat(4096)).unwrap();
+    let err = validate_text_body(&"é".repeat(4097)).unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+}
