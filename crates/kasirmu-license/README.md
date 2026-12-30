@@ -38,6 +38,7 @@ lives here; the SQLite cache/store functions
 
 - Every licence-server request starts from the one hardened client builder: no environment/system proxy and no redirect following, so credentials and licence-key bodies reach only the resolved origin. A 3xx answer is a refusal, and a builder failure is an error, never a plain-client fallback.
 - Credentials travel only in `Authorization` headers, never bodies.
+- `CrlEntry` Debug redacts the legacy cleartext `key` (`<absent>` when empty; `key_hash`/tenant/`revoked_at`/`reason` stay visible) and `CrlResponse` Debug redacts the raw payload and signature; derived `CrlPayload` Debug inherits the entry redaction but still shows revoked tenant/device ids. Serialization is unchanged (`key` is `skip_serializing`, hash-only).
 - The embedded public key is the trust root; a response never carries
   the key it is verified with.
 - `sync-http` feature mirrors core's: HTTP paths need reqwest; the pure
