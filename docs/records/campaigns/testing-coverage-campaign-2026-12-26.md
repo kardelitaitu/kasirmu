@@ -19153,3 +19153,17 @@ Two small functions now carry it (`62b3c181b`): `audit_retention_tier_for(conn)`
 Measured on a same-filter pair (`-- 'setup_daemons'`): `setup_daemons.rs` **179/260 = 68.8% -> 193/272 = 71.0%** (+14 lines).
 
 Together with round 397's memo seam, `setup_daemons.rs` has gone from 59.1% to 71.0% in two rounds by the same move: name the phase, hand it the connection, and test the rule instead of the timer.
+### Round 399 — the memo push comes out too, and a loopback ack proves it (2026-12-30)
+
+Phase one of the memo daemon was extracted last round; phase two — the HTTP push and its acknowledgement handling — was still inside the spawned loop, so the rule it encodes (an empty ack is not news, a non-empty one is) had never been exercised.
+
+`memo_push_phase_two(&config, &rows)` now owns it (`76c787415`), and the daemon matches on that. The function is thin on purpose: its value is that it can be handed a config and rows and pointed at a loopback server.
+
+**Two cases** (module 24 -> 26), each with a one-shot loopback HTTP server that answers exactly one request and captures it:
+
+* a `200` with `{"upserted":2,"deleted":1}` comes back as those counts, the request went to **`POST /api/v1/memos/sync`**, and the body carried the row being pushed;
+* a `500` comes back as `Err` — a rejected push is reported, never swallowed into a silent success.
+
+Measured on a same-filter pair (`-- 'setup_daemons'`): `setup_daemons.rs` **193/272 = 71.0% -> 200/277 = 72.2%** (+7 lines).
+
+`setup_daemons.rs` has now gone **59.1% -> 72.2% across three rounds**, every line of it by the same move: take the phase out of the loop, give it the values it needs, and test the rule instead of the timer.
