@@ -422,7 +422,19 @@ pub fn merge_crl_payloads(base: &CrlPayload, other: &CrlPayload) -> CrlPayload {
 ///   signed list naming us still revokes), but store nothing — a
 ///   future `issued_at` cached as the floor would refuse every
 ///   genuine CRL minted before it, starving revocation updates.
-/// - Otherwise (newer, or no usable cache): enforce and store it, so
+/// - Cached list unusable as a floor (future-dated beyond the
+///   tolerance, or unparseable): enforce the union and store it
+///   under the incoming list's instant. Refusing to store a
+///   future-dated list does not stop a floor becoming future-dated
+///   after storage — correlated clock skew at mint/store time, an
+///   older build without the guard — and from then on every
+///   genuine list reads as older than the cache, starving new
+///   revocations until real time passes the poisoned instant.
+///   The union keeps revocation monotone (a replayed old list
+///   cannot un-revoke through this door), and storing it under
+///   the sane incoming instant lets the next genuine list replace
+///   it normally.
+/// - Otherwise (newer, or no cache): enforce and store it, so
 ///   a genuine un-revocation still lands.
 pub fn crl_cache_decision(
     cached: Option<&CrlPayload>,
@@ -440,12 +452,21 @@ pub fn crl_cache_decision(
         Some(cached) => merge_crl_payloads(cached, incoming),
         None => incoming.clone(),
     };
+    let future_bound = now_unix.saturating_add(CRL_FUTURE_SKEW_TOLERANCE_SECS);
     match incoming_issued_unix {
         None => (union_with_cached(incoming), false),
-        Some(issued) if issued > now_unix + CRL_FUTURE_SKEW_TOLERANCE_SECS => {
-            (union_with_cached(incoming), false)
-        }
+        Some(issued) if issued > future_bound => (union_with_cached(incoming), false),
         Some(issued) => match (cached, cached_issued_unix) {
+            // The cached side is judged too: a floor that is
+            // future-dated beyond tolerance or unparseable cannot
+            // prove freshness, so it must not starve this genuine
+            // list (older-than-cache) or drop its own revocations
+            // (replace). Union, stored under the incoming instant.
+            (Some(cached), cached_issued)
+                if cached_issued.is_none_or(|floor| floor > future_bound) =>
+            {
+                (merge_crl_payloads(incoming, cached), true)
+            }
             (Some(cached), Some(cached_issued)) if issued < cached_issued => {
                 (cached.clone(), false)
             }
