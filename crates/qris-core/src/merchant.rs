@@ -54,6 +54,17 @@ impl MerchantAccountInfo {
                 }
                 seen_known.push(t.tag);
             }
+            // Same empty-optional rule as validate() and the builder:
+            // a zero-length PAN/criteria sub-tag is a missing value
+            // wearing a present tag, indistinguishable from absent
+            // for other readers.
+            if matches!(t.tag, 0x01 | 0x03) && t.value.is_empty() {
+                return Err(QrisError::InvalidTagValue {
+                    tag,
+                    value: String::new(),
+                    reason: "optional field must not be empty when set",
+                });
+            }
             match t.tag {
                 SUB_TAG_GUID => guid = t.value,
                 0x01 => merchant_pan = Some(t.value),
@@ -188,6 +199,18 @@ impl AdditionalData {
                     return Err(QrisError::DuplicateTag(t.tag));
                 }
                 seen_known.push(t.tag);
+                // Same empty-optional rule as validate() and the
+                // builder: a zero-length known label (bill/reference/
+                // terminal/...) identifies no transaction and
+                // re-serialises as a TLV other readers may refuse
+                // or read as absent.
+                if t.value.is_empty() {
+                    return Err(QrisError::InvalidTagValue {
+                        tag: TAG_ADDITIONAL_DATA,
+                        value: String::new(),
+                        reason: "optional field must not be empty when set",
+                    });
+                }
             }
             match t.tag {
                 SUB_TAG_BILL_NUMBER => data.bill_number = Some(t.value),

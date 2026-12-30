@@ -838,3 +838,51 @@ fn every_truncation_of_a_dynamic_payload_refuses() {
     }
     assert!(QrisPayload::parse(&format!("{valid}0")).is_err());
 }
+
+#[test]
+fn empty_known_optional_sub_tags_refuse_at_parse_like_validate_and_builder() {
+    // Twin parity: validate() and QrisBuilder::build already refuse a
+    // known optional field set to "" (an empty reference/bill label
+    // identifies no transaction for reconciliation, an empty PAN or
+    // criteria identifies no merchant account), but the parser used to
+    // accept the zero-length wire form (e.g. sub-tag 05 as "0500") and
+    // hand back Some(""), which then re-serialised as the same
+    // zero-length TLV other readers may refuse or read as absent.
+    let s = minimal_payload();
+    let without_crc = &s[..s.len() - 8];
+    for sub in 1..=8u8 {
+        let forged = crc::append_crc(format!("{without_crc}6204{sub:02}00"));
+        let err = QrisPayload::parse(&forged)
+            .expect_err("empty additional-data sub-tag must refuse at parse");
+        assert!(
+            matches!(
+                err,
+                QrisError::InvalidTagValue {
+                    tag: TAG_ADDITIONAL_DATA,
+                    ..
+                }
+            ),
+            "sub-tag {sub:02}: got {err:?}"
+        );
+    }
+    for (pan, criteria) in [(Some(""), None), (None, Some(""))] {
+        let mut fields: Vec<(u8, &str)> = vec![(SUB_TAG_GUID, "ID.CO.QRIS.WWW")];
+        if let Some(pan) = pan {
+            fields.push((0x01, pan));
+        }
+        fields.push((SUB_TAG_NMID, "ID1020001234567"));
+        if let Some(criteria) = criteria {
+            fields.push((0x03, criteria));
+        }
+        let slot = tlv::encode_nested(26, &fields).unwrap();
+        let partial =
+            format!("000201010211{slot}5204581253033605802ID5913Test Merchant6007Jakarta");
+        let forged = crc::append_crc(partial);
+        let err = QrisPayload::parse(&forged)
+            .expect_err("empty merchant PAN/criteria must refuse at parse");
+        assert!(
+            matches!(err, QrisError::InvalidTagValue { tag: 26, .. }),
+            "got {err:?}"
+        );
+    }
+}
