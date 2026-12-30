@@ -358,6 +358,65 @@ fn balance_sheet_scopes_as_of_date_and_balances_equation() {
 }
 
 #[test]
+fn cash_flow_scopes_accounts_and_period_and_sums_direct_movements() {
+    let conn = connection();
+    let mut payment = journal("payment-journal", "payment-1");
+    payment.lines[0].amount_minor = 2_000;
+    payment.lines[1].amount_minor = 2_000;
+    post_journal(&conn, &payment).unwrap();
+    let mut refund = journal("refund-journal", "refund-1");
+    refund.lines[0].direction = EntryDirection::Credit;
+    refund.lines[1].direction = EntryDirection::Debit;
+    refund.lines[0].amount_minor = 500;
+    refund.lines[1].amount_minor = 500;
+    post_journal(&conn, &refund).unwrap();
+    conn.execute(
+        "UPDATE ledger_journals SET posted_at = CASE id WHEN 'payment-journal' THEN '2026-01-15T00:00:00Z' ELSE '2026-02-01T00:00:00Z' END",
+        [],
+    ).unwrap();
+
+    let cash_accounts = vec!["cash".to_owned()];
+    let january = cash_flow(
+        &conn,
+        "tenant-1",
+        "IDR",
+        &cash_accounts,
+        "2026-01-01T00:00:00Z",
+        "2026-02-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(january.rows.len(), 1);
+    assert_eq!(january.rows[0].journal_id, "payment-journal");
+    assert_eq!(january.rows[0].net_change_minor, 2_000);
+    assert_eq!(january.total_net_change_minor, 2_000);
+    assert_eq!(
+        cash_flow(&conn, "tenant-1", "IDR", &[], "", "")
+            .unwrap()
+            .total_net_change_minor,
+        0
+    );
+
+    let full = cash_flow(
+        &conn,
+        "tenant-1",
+        "IDR",
+        &cash_accounts,
+        "2026-01-01T00:00:00Z",
+        "2026-03-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(full.rows.len(), 2);
+    assert_eq!(full.rows[1].net_change_minor, -500);
+    assert_eq!(full.total_net_change_minor, 1_500);
+    assert!(
+        cash_flow(&conn, "tenant-2", "IDR", &cash_accounts, "", "9999")
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+}
+
+#[test]
 fn posts_header_and_lines_atomically() {
     let conn = connection();
     assert_eq!(

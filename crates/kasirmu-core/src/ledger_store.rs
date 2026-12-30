@@ -474,6 +474,130 @@ pub fn balance_sheet(
     })
 }
 
+/// Direct cash movement for one posted journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CashFlowRow {
+    /// Journal identifier.
+    pub journal_id: String,
+    /// Journal posting timestamp.
+    pub posted_at: String,
+    /// Source event kind.
+    pub source_type: String,
+    /// Source event identifier.
+    pub source_id: String,
+    /// Journal description.
+    pub description: String,
+    /// Net cash movement in minor units; debits increase cash and credits decrease it.
+    pub net_change_minor: i64,
+    /// Posting currency.
+    pub currency: String,
+}
+
+/// Direct cash-flow totals for selected cash accounts and a posting period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CashFlowStatement {
+    /// Per-journal direct cash movements in posting order.
+    pub rows: Vec<CashFlowRow>,
+    /// Sum of all direct cash movements in minor units.
+    pub total_net_change_minor: i64,
+}
+
+/// Query direct cash movements for selected accounts in a half-open period.
+/// The period includes from_posted_at and excludes to_posted_at.
+pub fn cash_flow(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+    cash_account_ids: &[String],
+    from_posted_at: &str,
+    to_posted_at: &str,
+) -> Result<CashFlowStatement, LedgerStoreError> {
+    if cash_account_ids.is_empty() {
+        return Ok(CashFlowStatement {
+            rows: Vec::new(),
+            total_net_change_minor: 0,
+        });
+    }
+    let mut statement = conn.prepare(
+        "SELECT j.id, j.posted_at, j.source_type, j.source_id, j.description,
+                l.account_id, l.direction, l.amount_minor, l.currency
+         FROM ledger_lines l
+         JOIN ledger_journals j ON j.id = l.journal_id
+         JOIN ledger_accounts a ON a.id = l.account_id AND a.tenant_id = j.tenant_id AND a.currency = l.currency
+         WHERE j.tenant_id = ?1 AND j.currency = ?2 AND l.currency = ?2
+           AND j.posted_at >= ?3 AND j.posted_at < ?4
+         ORDER BY j.posted_at, j.id, l.id",
+    )?;
+    let cash_accounts = cash_account_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    let mut rows = Vec::new();
+    let mut current: Option<CashFlowRow> = None;
+    let mapped = statement.query_map(
+        params![tenant_id, currency.trim(), from_posted_at, to_posted_at],
+        |row| {
+            let direction: String = row.get(6)?;
+            let change = match direction.as_str() {
+                "debit" => row.get::<_, i64>(7)?,
+                "credit" => -row.get::<_, i64>(7)?,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                change,
+                row.get::<_, String>(8)?,
+            ))
+        },
+    )?;
+    for row in mapped {
+        let (
+            journal_id,
+            posted_at,
+            source_type,
+            source_id,
+            description,
+            account_id,
+            change,
+            row_currency,
+        ) = row?;
+        if !cash_accounts.contains(account_id.as_str()) {
+            continue;
+        }
+        if current
+            .as_ref()
+            .is_some_and(|item| item.journal_id != journal_id)
+        {
+            rows.push(current.take().expect("checked current row"));
+        }
+        let item = current.get_or_insert_with(|| CashFlowRow {
+            journal_id: journal_id.clone(),
+            posted_at,
+            source_type,
+            source_id,
+            description,
+            net_change_minor: 0,
+            currency: row_currency,
+        });
+        item.net_change_minor = item.net_change_minor.saturating_add(change);
+    }
+    if let Some(item) = current {
+        rows.push(item);
+    }
+    let total_net_change_minor = rows.iter().fold(0_i64, |total, row| {
+        total.saturating_add(row.net_change_minor)
+    });
+    Ok(CashFlowStatement {
+        rows,
+        total_net_change_minor,
+    })
+}
+
 /// List a tenant's chart of accounts for one currency.
 /// Inactive accounts remain included so historical reports can resolve their names.
 pub fn list_accounts(
