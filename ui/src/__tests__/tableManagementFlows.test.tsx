@@ -1259,6 +1259,32 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     expect((document.getElementById('table-modal-name') as HTMLInputElement).value).toBe('Table 9');
   });
 
+  it('reports an edit save whose table was deleted on another terminal, keeping the typed name', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    await openDetail(table);
+    await settleListeners();
+
+    await userEvent.click(await screen.findByTestId('tables-edit-table-btn'));
+    await waitFor(() => expect(document.getElementById('table-modal-name')).not.toBeNull());
+    fireEvent.change(document.getElementById('table-modal-name')!, {
+      target: { value: 'Table 1 Renamed' },
+    });
+
+    // Another terminal deletes the table under the open edit form. The plan
+    // drops it, so the save has nothing to update — pressing Save must say
+    // so inside the form instead of silently doing nothing on every retry.
+    await emitEvent('tables:deleted', { id: 't-1' });
+    await userEvent.click(within(topDialog()).getByText('Save Table'));
+
+    await waitFor(() =>
+      expect(document.querySelector('.tables-action-error-detail')).not.toBeNull(),
+    );
+    expect(mockUpdateTable).not.toHaveBeenCalled();
+    expect((document.getElementById('table-modal-name') as HTMLInputElement).value).toBe(
+      'Table 1 Renamed',
+    );
+  });
+
   it('reports a refused delete and keeps the table on the plan', async () => {
     const table = makeTable({ id: 't-1', name: 'Table 1' });
     mockListTables.mockResolvedValue([table]);

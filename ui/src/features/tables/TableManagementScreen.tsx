@@ -563,7 +563,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       if (tableModal.id) {
         const existing = tables.find((t) => t.id === tableModal.id);
-        if (!existing) return;
+        if (!existing) {
+          // Deleted on another terminal while this form was open: the plan
+          // has already dropped the table, so there is nothing to update.
+          // Report it inside the form (keeping the typed values) instead of
+          // returning silently, which left Save looking broken on retry.
+          setTableModalError(l10n.getString('tables-action-error'));
+          return;
+        }
         const width = (shape === 'rectangle' || shape === 'booth') && existing.shape !== 'rectangle' && existing.shape !== 'booth'
           ? Math.max(existing.width ?? 8, 18)
           : existing.width ?? 8;
