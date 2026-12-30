@@ -170,8 +170,10 @@ pub async fn release_table_scoped(
 
 /// Claim the cross-terminal edit lease for an open bill / tab. ADR #7.
 ///
-/// The body lives in `kasirmu_bridge::tables`; the shell passes its lease
-/// tracker in because `BridgeCtx` does not carry it.
+/// The LAN bridge forwards the `LockAcquired` event to every peer terminal,
+/// which raises its tab-conflict warning before it can overwrite the same tab.
+/// A lease already held by another terminal and still valid is a conflict and
+/// the claim is refused without publishing a competing lease.
 #[tauri::command]
 #[specta::specta]
 pub async fn claim_table_lease_scoped(

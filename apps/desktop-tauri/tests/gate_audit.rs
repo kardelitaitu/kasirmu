@@ -56,7 +56,7 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // Pinned at their measured shape (the test compares through a BTreeMap, so the
     // row order is not load-bearing): avatars gained a STAFF_UPDATE gate and
     // desktop_link gates nothing yet, both without a census update.
-    ("avatars", 1, &[]),
+    ("avatars", 1, &["STAFF_UPDATE"]),
     ("desktop_link", 0, &[]),
     // The shared foreign-tenant guard extracted from both shells' link
     // doors: it judges the recorded tenant binding, not a staff session,
@@ -848,6 +848,8 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         "tables",
         9,
         &[
+            "SALES_PROCESS",
+            "SALES_VIEW",
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
             "TABLES_CREATE",
@@ -993,7 +995,6 @@ const BRIDGE_GATES: &[&str] = &[
     "require_user_permission_scoped(",
     "require_permission_for_session_resource(",
     "require_session_resource_permission(",
-    "require_permission_live(",
     "require_inventory_permission(",
     "require_inventory_count_permission(",
     "require_customer_permission(",
@@ -2079,4 +2080,30 @@ fn diff_rows_separates_an_empty_module_from_an_unpinned_gate() {
         updater.contains("SETTINGS_READ"),
         "the real-debt row must carry the keys for the reviewer: {updater:?}"
     );
+}
+
+/// A duplicated vocabulary entry double-counts every call it names.
+///
+/// WHY. The PR #185 reconcile merge combined two branches that had each
+/// added `require_permission_live(` to `BRIDGE_GATES` once, at different
+/// positions, so the merge kept both. `census` sums matches per vocabulary
+/// entry, so each live-holder gate counted twice: analytics 2 -> 4,
+/// bundles 6 -> 12, terminals 18 -> 34, and eight more rows by exactly
+/// their live-call count. The pins were right and the counter was wrong;
+/// bumping the pins would have ratified the double count. This test names
+/// the invariant directly so the next merge that duplicates an entry
+/// fails here, with the cause in the message, instead of as eleven
+/// unexplained census drifts.
+#[test]
+fn gate_vocabularies_have_no_duplicate_entries() {
+    for (name, gates) in [("SHELL_GATES", SHELL_GATES), ("BRIDGE_GATES", BRIDGE_GATES)] {
+        let mut seen = std::collections::BTreeSet::new();
+        for gate in gates {
+            assert!(
+                seen.insert(gate),
+                "{name} lists {gate:?} twice; census counts per entry, \
+                 so every {gate} call would be counted twice"
+            );
+        }
+    }
 }
