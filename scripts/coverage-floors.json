@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 88.5,
+    "kasirmu-app": 88.7,
     "kasirmu-mobile": 60.9
   },
   "_measured_kitchen_2026_12_30": {
@@ -1641,6 +1641,13 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_app_2026_12_30m": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.5 -> 88.7 (measured minus 2.0 from the LOWER run, truncated to one decimal). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full sweeps: A 10961/12080 = 90.74%, B 10962/12080 = 90.75%, both 1101 passed / 1 skipped over 87 files, denominators IDENTICAL at 12080. One file differs by one line (setup_cloud.rs 41 vs 42) - the attestation coroutine again.",
+    "gained_by": "round 423: the lease and enrolment providers named out of the LAN handshake (+24 in setup_lan.rs), plus the earlier PSK arms.",
+    "open_observation": "The spawned-task spread narrowed back to ONE line this pair, so the extractions did not worsen it; the floor still takes the lower reading."
   },
   "_ratchet_app_2026_12_30l": {
     "date": "2026-12-30",
