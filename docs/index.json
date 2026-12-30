@@ -4342,7 +4342,7 @@
    "path": "docs/operations/upgrade-and-rollback-procedure.md",
    "class": "claims",
    "title": "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
-   "lines": 225,
+   "lines": 224,
    "headings": [
     "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
     "1. Cryptographic Signature & Manifest Verification",
@@ -4359,7 +4359,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "amplop app boot build candidate cashier core data dir dmg envelope exits install installer json karyawan kasir lock migrations msi must nsis path plugin pos read request run schema settings sqlite src staff store tauri toko update updater v2 windows",
+   "keywords": "amplop app boot build candidate cashier core data dmg envelope exits install installer json karyawan kasir lock migrations msi must nsis path plugin pos read request run schema settings sqlite src staff store tauri toko update updater v2 windows without",
    "audited": "2026-12-18"
   },
   {
