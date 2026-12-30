@@ -19803,3 +19803,35 @@ harder. The mock test was reverted again rather than committed as coverage it do
 **Method note worth carrying**: the test count is a cheap witness, but it only proves the *binary*
 changed. To prove the *line* changed one needs both — count differs **and** covered differs. Here the
 first held and the second did not, which is what turned "suspicious zero" into "real zero".
+
+## Round 420 — 2026-12-30 · seed the precondition, and two PSK arms fall
+
+Round 419 established that calling `setup_lan::configure` on a fresh install buys nothing, because the
+dark lines are arms **behind preconditions** rather than an uncalled body. This round acted on that:
+seed the state each arm assumes, then call configure.
+
+**Two tests** (`setup_lan_db_tests.rs`, 101 → 103 tests under the `setup_lan::` filter):
+
+- `configure_classifies_a_stored_operator_psk` — a file-backed global db with an operator PSK stored
+  through `Settings::set_lan_server_psk`, wrapped in an `AppState` on a mock runtime: the `Set` arm of
+  the classification and the `Some(passphrase) => load_or_create_psk_v2` leg both execute;
+- `configure_treats_an_unreadable_psk_as_unset_and_says_so` — the stored value overwritten with
+  garbage in the settings table, so the tolerant getter's behaviour under a corrupt value is pinned.
+
+**Measured with the witnessed pair** (test count and covered lines both move, which is the standard
+round 419 demanded):
+
+| run | tests (same filter) | setup_lan.rs |
+|---|---|---|
+| baseline | 101 | 874 / 966 |
+| with both tests | **103** | **876 / 966** |
+
++2 covered lines for two tests — small, and honestly reported as small. The classification block is
+four arms and only one of them is cheap to reach.
+
+**What the second test actually revealed.** Overwriting the setting with arbitrary text does **not**
+produce the `Unreadable` arm: `get_lan_server_psk` is decrypt-**or-passthrough**, so a value that is
+not ciphertext is handed back verbatim and classifies as `Set` — exactly the behaviour the source
+comment warns about, now pinned by a test instead of a comment. Reaching the `Unreadable` arm needs a
+value that *looks* like ciphertext and then fails to decrypt, which is a different fixture and the
+next thing to try in this block.
