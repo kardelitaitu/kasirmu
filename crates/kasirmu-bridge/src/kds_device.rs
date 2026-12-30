@@ -1,10 +1,12 @@
-//! KDS device command bodies (Wave D / D2b) — the tauri-free half of
-//! `apps/desktop-tauri/src/commands/kds_device.rs`.
+//! KDS device command doors — the tauri-free half of
+//! `apps/desktop-tauri/src/commands/kds_device.rs`. The device service
+//! bodies moved to `modules_kitchen::devices` (2026-12-30); the doors
+//! keep session resolution, the permission gate and store-DB opening.
 
 //! Registration, listing, single-device lookup, connection-status update,
 //! deactivation and order acknowledgement. Each operation is a verbatim port of
 //! its command body: session resolve -> the session permission gate ->
-//! `db_manager.open_store` -> the store lock -> `Store::new` -> one store call,
+//! `db_manager.open_store` -> the store lock -> one kitchen service call,
 //! in that order. Nothing here re-sequences a gate.
 
 //! The gate goes through [`BridgeCtx::require_session_permission`](crate::ctx::BridgeCtx::require_session_permission), the
@@ -15,7 +17,6 @@
 //! variant-for-variant, including the exact `opening store db: {e}` and
 //! `store db lock: {e}` texts.
 
-use kasirmu_core::db::Store;
 use kasirmu_core::kds::{KdsConnectionStatus, KdsDevice, RegisterKdsDeviceInput};
 use kasirmu_core::permissions;
 
@@ -48,8 +49,7 @@ pub async fn register_kds_device(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let device = store.register_kds_device(input)?;
+    let device = modules_kitchen::devices::register(&db, input)?;
     Ok(device)
 }
 
@@ -74,14 +74,12 @@ pub async fn list_kds_devices(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-
     // Use the restaurant_pos_id from the session, or fall back to terminal_id.
     let resto_id = session
         .restaurant_pos_id
         .as_deref()
         .unwrap_or(&session.terminal_id);
-    let devices = store.list_kds_devices_for_restaurant(resto_id)?;
+    let devices = modules_kitchen::devices::list_for_restaurant(&db, resto_id)?;
     Ok(devices)
 }
 
@@ -107,8 +105,7 @@ pub async fn get_kds_device(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let device = store.get_kds_device(device_id)?;
+    let device = modules_kitchen::devices::get(&db, device_id)?;
     Ok(device)
 }
 
@@ -138,8 +135,7 @@ pub async fn update_kds_device_status(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    store.update_kds_device_status(device_id, status)?;
+    modules_kitchen::devices::update_status(&db, device_id, status)?;
     Ok(())
 }
 
@@ -168,8 +164,7 @@ pub async fn deactivate_kds_device(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    store.deactivate_kds_device(device_id)?;
+    modules_kitchen::devices::deactivate(&db, device_id)?;
     Ok(())
 }
 
@@ -200,7 +195,6 @@ pub async fn ack_kds_order(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let acked = store.ack_kds_order(order_id, device_id)?;
+    let acked = modules_kitchen::devices::ack_order(&db, order_id, device_id)?;
     Ok(acked)
 }

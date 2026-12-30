@@ -7,8 +7,10 @@ next: none | perf: N/A
 //! Error type for the kitchen domain.
 //!
 //! Mirrors the shape used by the other module crates (`Db`, `NotFound`,
-//! `Validation`) so that promoting this stub to an owning module does not
-//! change the error surface its callers already match on.
+//! `Validation`). Since the 2026-12-30 promotion the service layer also
+//! surfaces core failures typed (`Core`), internal faults (`Internal`)
+//! and the routing door's named order refusal (`OrderNotFound`); the
+//! bridge rebuilds its exact error arms from these, arm-for-arm.
 
 use thiserror::Error;
 
@@ -28,6 +30,21 @@ pub enum KitchenError {
         /// The id that was looked up.
         id: String,
     },
+
+    /// A core store operation failed; the typed discriminator and
+    /// message are preserved for the bridge to rebuild.
+    #[error(transparent)]
+    Core(#[from] kasirmu_core::CoreError),
+
+    /// An internal fault that is neither a store nor a caller error
+    /// (for example an unparseable stored runtime plan).
+    #[error("{0}")]
+    Internal(String),
+
+    /// Routing was asked for an order that does not exist. The text
+    /// is the exact refusal the bridge door has always returned.
+    #[error("KDS order not found: {0}")]
+    OrderNotFound(String),
 
     /// Input validation failure.
     #[error("validation error on {field}: {message}")]

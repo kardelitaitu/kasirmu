@@ -7,13 +7,15 @@ Superseded audit stamp: 2026-08-31 · docs-auditor · status: ACCURATE (0 findin
 
 <!-- Audit stamp: 2026-08-31 · docs-auditor · status: ACCURATE (0 findings) · verified against HEAD: KitchenModule is a documented lifecycle-only stub (registers, declares sales+terminal deps); manifest.json declares kitchen:view/bump/route/manage; Feature::KitchenDisplay and Feature::TableManagement both depend on Restaurant (features.rs:147-148); the kitchen-display disable-guard coupling is accurately described -->
 
-**Status:** Stub (lifecycle only — no domain logic yet)
+**Status:** Promoted 2026-12-30 — KDS service layer (runtime-plan routing, chit printing, orders, devices, routing rules) below the bridge doors
 
 ## Overview
 
-The Kitchen module will own restaurant back-of-house flow: firing an order to a
-station, the KDS ticket queue and bump, course and table routing, and prep SLA
-tracking for overdue escalation.
+The Kitchen module owns the KDS service layer of the restaurant
+back-of-house flow: runtime-plan target/hardware routing, chit printing,
+ticket queue reads and status writes, device registration, and routing
+rules. Session/permission doors and UI events stay in `kasirmu-bridge`;
+ticket tables and the pure 3-phase router stay in `kasirmu-core`.
 
 ## Module Info
 
@@ -28,21 +30,26 @@ tracking for overdue escalation.
 
 ## Currently Owns
 
-Nothing. `KitchenModule` registers with the kernel, declares its dependencies,
-and logs its lifecycle transitions.
+- `runtime_plan.rs` — topology runtime-plan target/hardware selection and
+  chit-job planning
+- `chit.rs` — kitchen chit printing through the HAL registry, reporting
+  through a callback the bridge adapts into the `kds:chit-printed` event
+- `orders.rs` — ticket list/queue/get/lines and status/item/line writes,
+  including the Expo recall decision and sale fan-out gating
+- `devices.rs` — KDS device registration, listing, status, deactivation, ack
+- `routing.rs` — device resolution for an order and routing-rule sets
 
-## Existing state to migrate
+Callers must gate: nothing here resolves a session or checks a permission.
 
-The KDS today is frontend-only: `KdsScreen` plus the LAN sync path in
-`platform/sync`. No Rust module owns ticket state, which is why the
-`kitchen-display` disable guard in `kasirmu_core::features` reaches into tables
-directly to refuse turning the flag off while tickets are open. When this stub
-is promoted, that guard should ask this module instead.
+## Remaining promotion work
+
+The `kitchen-display` disable guard in `kasirmu_core::features` still
+reaches into the core ticket tables directly to refuse turning the flag
+off while tickets are open; it should ask this module instead.
 
 ## Promotion Checklist
 
-- [ ] `models.rs` — `Ticket`, `TicketLine`, `Station`, `TicketStatus`, `Course`
-- [ ] `repository.rs` — ticket tables and queries (namespace: `kitchen_*`)
+- [x] KDS service bodies moved from `kasirmu-bridge` (2026-12-30)
 - [ ] Subscribe to `order.fired` in `on_load` so tickets are created by event
       rather than by a direct call from the POS screen
 - [ ] Move the overdue/SLA escalation timer into `on_start`, and cancel it in

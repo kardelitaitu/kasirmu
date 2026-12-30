@@ -36,7 +36,7 @@
     "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency", "kasirmu-license", "kasirmu-cloud"],
     "foundation_97": ["foundation"],
     "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
-    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "modules-topology", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
+    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "modules-topology", "modules-kitchen", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
   },
   "_measured_2026_12_25": {
     "date": "2026-12-25",
@@ -66,11 +66,10 @@
   "_exemptions": {
     "kasirmu-test-support": "EXEMPT by tier ruling 2026-12-26: test-support code exists to serve other crates tests, so flooring it would grade the harness rather than shipped behaviour and incentivise covering fixtures instead of product paths. Measured 98.95 line pct at ruling time; recorded for visibility, deliberately no floor and no tier target.",
     "modules-giftcards": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the gift-cards module and documents its promotion path (GiftCard types are still owned by modules/loyalty until the module is built); no shipped surface yet, so a floor is added when the module is promoted.",
-    "modules-kitchen": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the kitchen module and documents its promotion path (KDS ticket state, order.fired subscriptions, SLA timer lifecycle); no shipped surface yet, so a floor is added when the module is promoted.",
     "modules-promotions": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the promotions module and documents its promotion path (rule engine, campaign evaluation); no shipped surface yet, so a floor is added when the module is promoted.",
     "modules-purchasing": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the purchasing module and documents its promotion path (suppliers, purchase orders, goods receipt); no shipped surface yet, so a floor is added when the module is promoted."
   },
-  "_not_floored": "Superseded by _exemptions (2026-12-26): verify-coverage-floors.py now enumerates the Cargo workspace and fails any package that has neither a floor nor an explicit _exemptions entry. The five packages without a floor are exactly the keys of _exemptions.",
+  "_not_floored": "Superseded by _exemptions (2026-12-26): verify-coverage-floors.py now enumerates the Cargo workspace and fails any package that has neither a floor nor an explicit _exemptions entry. The packages without a floor are exactly the keys of _exemptions (four since modules-kitchen was promoted 2026-12-30).",
   "_rebaseline_2026_12_25_checkpoint": {
     "date": "2026-12-25",
     "decision": "Team-leader Option A recorded act per _moving_a_floor: re-baseline floors to canonical checkpoint measured minus 2. Targets unchanged (Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97).",
@@ -411,6 +410,7 @@
     "modules-terminal": 92.1,
     "modules-settings": 93.3,
     "modules-topology": 98.0,
+    "modules-kitchen": 81.6,
     "kasirmu-license": 93.3,
     "kasirmu-media": 96.4,
     "kasirmu-logging": 93.8,
@@ -422,6 +422,13 @@
     "kasirmu-cloud": 90.3,
     "kasirmu-app": 79.6,
     "kasirmu-mobile": 60.9
+  },
+  "_measured_kitchen_2026_12_30": {
+    "date": "2026-12-30",
+    "method": "Per-crate diagnostic at promotion (KDS service layer moved from kasirmu-bridge): cargo llvm-cov -p modules-kitchen --json --summary-only, isolated CARGO_TARGET_DIR on external drive, clean --profraw-only before each, twice identical denominators. Bridge KDS suites exercise the same bodies through the doors, so the canonical workspace figure is higher; floor = per-crate measured minus 2, rounded down, Modules/support target 80.",
+    "covered_total": "312/373",
+    "line_pct": 83.65,
+    "floor": "none (exempt stub) -> 81.6"
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",

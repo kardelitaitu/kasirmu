@@ -25,6 +25,7 @@ image = { workspace = true }
 lettre = { workspace = true }
 modules-currency = { workspace = true }
 modules-inventory = { workspace = true }
+modules-kitchen = { workspace = true }
 modules-sales = { workspace = true }
 modules-staff = { workspace = true }
 modules-tax = { workspace = true }

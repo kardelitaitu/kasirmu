@@ -207,6 +207,25 @@ impl From<modules_topology::TopologyError> for BridgeError {
     }
 }
 
+impl From<modules_kitchen::KitchenError> for BridgeError {
+    fn from(e: modules_kitchen::KitchenError) -> Self {
+        // Arm-for-arm: core failures keep their typed discriminator,
+        // raw SQLite faults keep the Core/Db `sqlite: ` shape, the
+        // routing order refusal stays Invalid with its exact text, and
+        // Internal is rebuilt field-for-field — the wire shape the KDS
+        // bodies produced before they moved to modules-kitchen.
+        use modules_kitchen::KitchenError as E;
+        match e {
+            E::Core(core) => core.into(),
+            E::Db(db) => db.into(),
+            E::Internal(message) => Self::Internal(message),
+            E::OrderNotFound(id) => Self::Invalid(format!("KDS order not found: {id}")),
+            E::NotFound { .. } | E::Validation { .. } => Self::Invalid(e.to_string()),
+            _ => Self::Internal(e.to_string()),
+        }
+    }
+}
+
 impl From<rusqlite::Error> for BridgeError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Core {

@@ -3679,6 +3679,7 @@ dependencies = [
  "lettre",
  "modules-currency",
  "modules-inventory",
+ "modules-kitchen",
  "modules-sales",
  "modules-staff",
  "modules-tax",
@@ -4643,12 +4644,14 @@ dependencies = [
 name = "modules-kitchen"
 version = "0.0.44"
 dependencies = [
- "anyhow",
  "foundation",
+ "kasirmu-core",
+ "kasirmu-hal",
  "platform-kernel",
  "rusqlite",
  "serde_json",
  "thiserror 2.0.24",
+ "tokio",
  "tracing",
 ]
 
