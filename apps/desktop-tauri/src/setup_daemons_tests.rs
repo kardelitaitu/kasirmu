@@ -1194,3 +1194,35 @@ async fn trash_purge_tick_is_quiet_on_an_empty_trash_and_reports_a_missing_table
         "a missing table is reported so the loop can log and retry"
     );
 }
+
+#[tokio::test]
+async fn memo_phase_one_is_idle_when_the_snapshot_cannot_be_read() {
+    // A store whose memos table is gone cannot produce a push snapshot: the
+    // tick logs and answers None rather than pushing an empty list over the
+    // wire, which a peer would read as "nothing to sync".
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE memos").expect("drop memos");
+    }
+    assert!(
+        memo_sweep_phase_one(&db, NOW).await.is_none(),
+        "an unreadable snapshot is a skipped tick, not an empty push"
+    );
+}
+
+#[tokio::test]
+async fn memo_phase_one_is_idle_when_the_sync_config_cannot_be_read() {
+    // Same rule for the other input: with the settings table gone the tick
+    // cannot know where to push, so it stays idle instead of guessing.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE settings")
+            .expect("drop settings");
+    }
+    assert!(
+        memo_sweep_phase_one(&db, NOW).await.is_none(),
+        "an unreadable sync config is a skipped tick"
+    );
+}
