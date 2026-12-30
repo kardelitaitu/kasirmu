@@ -542,6 +542,53 @@ fn default_currency_roundtrip() {
 }
 
 #[test]
+fn set_default_currency_canonicalizes_case_and_whitespace() {
+    // The scoped bridge door validates with Currency::from_str, which
+    // accepts "idr" and normalises it to IDR -- but the repository used
+    // to store the argument verbatim. Exact-match consumers (the
+    // receivables summary totals map, EOD currency slices) then miss
+    // the store's own bucket and report another currency's money.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    repo.set_default_currency(" idr ").unwrap();
+    assert_eq!(repo.get_default_currency().unwrap(), Some("IDR".into()));
+}
+
+#[test]
+fn set_default_currency_refuses_malformed_code_and_keeps_previous() {
+    // A malformed stored default breaks checkout later ("invalid
+    // default currency code") far from the write that caused it.
+    // Refuse at the write, naming the field, and leave the previous
+    // value untouched -- no partial write.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    repo.set_default_currency("IDR").unwrap();
+    for bad in ["", "  ", "ID", "IDRX", "ID1"] {
+        let err = repo.set_default_currency(bad).unwrap_err();
+        assert!(
+            matches!(err, CurrencyError::Validation { field: "code", .. }),
+            "expected Validation naming code for {bad:?}, got {err:?}"
+        );
+        assert_eq!(
+            repo.get_default_currency().unwrap(),
+            Some("IDR".into()),
+            "refused write {bad:?} must not replace the previous default"
+        );
+    }
+}
+
+#[test]
+fn get_default_currency_canonicalizes_legacy_stored_value() {
+    // Rows written before canonicalisation (or by another writer) can
+    // hold " idr "; reading must hand consumers the canonical code so
+    // exact-match money buckets line up without a migration.
+    let conn = fresh();
+    platform_core::settings::Settings::set_default_currency(&conn, " idr ").unwrap();
+    let repo = CurrencyRepository::new(&conn);
+    assert_eq!(repo.get_default_currency().unwrap(), Some("IDR".into()));
+}
+
+#[test]
 fn currency_format_defaults_to_symbol() {
     let conn = fresh();
     let repo = CurrencyRepository::new(&conn);

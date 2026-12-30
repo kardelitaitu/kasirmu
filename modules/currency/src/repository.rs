@@ -548,14 +548,47 @@ impl<'a> CurrencyRepository<'a> {
     // ── Currency-format settings (R2 Phase 5) ────────────────────────────
 
     /// Get the default currency code (ISO-4217), if set.
+    ///
+    /// Canonicalised on read: a value stored before write-side
+    /// canonicalisation (or by another writer) can hold `" idr "`,
+    /// and exact-match money consumers -- the receivables summary
+    /// totals map, EOD currency slices -- would miss the store's own
+    /// bucket and report another currency's money. A stored value
+    /// that is not a three-letter code at all is returned verbatim:
+    /// silently substituting a fallback currency would re-denominate
+    /// the store, so the malformed value stays visible to the
+    /// caller's own validation.
     pub fn get_default_currency(&self) -> Result<Option<String>, CurrencyError> {
         let val = platform_core::settings::Settings::get_default_currency(self.conn)?;
-        Ok(val)
+        Ok(val.map(|code| {
+            let canonical = normalize_currency_code(&code);
+            if canonical.len() == 3 && canonical.bytes().all(|b| b.is_ascii_alphabetic()) {
+                canonical
+            } else {
+                code
+            }
+        }))
     }
 
     /// Set the default currency code.
+    ///
+    /// Stored in canonical form (trimmed, uppercased) like every
+    /// exchange-rate code in this repository: the scoped bridge door
+    /// validates with `Currency::from_str`, which accepts `"idr"`
+    /// and normalises it, so storing the argument verbatim split
+    /// one currency into two exact-match buckets. A malformed code
+    /// is refused here, naming the field, instead of surfacing at
+    /// checkout as an invalid default far from the write; the
+    /// previous value is left untouched.
     pub fn set_default_currency(&self, code: &str) -> Result<(), CurrencyError> {
-        platform_core::settings::Settings::set_default_currency(self.conn, code)?;
+        let canonical = normalize_currency_code(code);
+        if canonical.len() != 3 || !canonical.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Err(CurrencyError::validation(
+                "code",
+                format!("code must be a three-letter ISO-4217 currency code; got {code:?}"),
+            ));
+        }
+        platform_core::settings::Settings::set_default_currency(self.conn, &canonical)?;
         Ok(())
     }
 
