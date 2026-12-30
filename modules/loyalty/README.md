@@ -131,7 +131,7 @@ Re-derived and unchanged:
   cosmetic.
 - The drift guard that pins the two is
   `loyalty_module_manifest_matches_declaration`
-  at `modules/loyalty/src/lib_tests.rs:50`.
+  at `modules/loyalty/src/lib_tests.rs:64`.
 - `src/models.rs` is still a `pub use foundation::loyalty::*;` shim, so the ADR-61 move note
   still reads correctly.
 - The earn handler is still subscribed from `init_module_system`, not from this crate, and
