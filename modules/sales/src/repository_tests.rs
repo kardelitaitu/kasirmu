@@ -973,3 +973,111 @@ fn get_sale_maps_identity_and_timestamp_columns_distinctly() {
         assert_eq!(line.sale_id, sale.id);
     }
 }
+
+#[test]
+fn get_sale_corrupt_legacy_money_columns_fall_back() {
+    // Mutation pin: the legacy-column defaults (subtotal reads as
+    // the total, tax/discount/tip/service as 0, version as 1) were
+    // unpinned — changing any default survived. The columns are
+    // NOT NULL, so the reachable corrupt shape is non-numeric TEXT
+    // stored through SQLite type affinity; the reader must answer
+    // the documented legacy defaults, never a transposed column.
+    let mut conn = fresh();
+    let sale = sample_sale();
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+    conn.execute(
+        "UPDATE sales SET subtotal_minor = 'corrupt', tax_total_minor = 'corrupt', \
+         discount_percent = 'corrupt', tip_minor = 'corrupt', \
+         service_charge_minor = 'corrupt', version = 'corrupt' WHERE id = ?1",
+        params![sale.id],
+    )
+    .unwrap();
+
+    let fetched = SalesRepository::new(&conn)
+        .get_sale(&sale.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.total.minor_units, 1_200);
+    assert_eq!(
+        fetched.subtotal.minor_units, 1_200,
+        "a corrupt subtotal reads as the total (pre-column legacy row)"
+    );
+    assert_eq!(fetched.tax_total.minor_units, 0);
+    assert_eq!(fetched.discount_percent, 0);
+    assert_eq!(fetched.tip_minor, 0);
+    assert_eq!(fetched.service_charge_minor, 0);
+    assert_eq!(fetched.version, 1);
+}
+
+#[test]
+fn get_sale_lines_carry_the_sale_currency() {
+    // Mutation pin: loading lines in hardcoded USD survived — every
+    // roundtrip fixture was USD and asserted only minor units. A
+    // EUR sale's line money must read back in EUR, or refund and
+    // receipt math re-denominates it at par into the wrong currency.
+    let mut conn = fresh();
+    let eur: Currency = "EUR".parse().unwrap();
+    let mut sale = sample_sale();
+    sale.currency = eur;
+    sale.total.currency = eur;
+    sale.subtotal.currency = eur;
+    sale.tax_total.currency = eur;
+    for line in &mut sale.lines {
+        line.unit_price.currency = eur;
+        line.line_total.currency = eur;
+        line.tax_amount.currency = eur;
+    }
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+
+    let fetched = SalesRepository::new(&conn)
+        .get_sale(&sale.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.currency, eur);
+    assert_eq!(fetched.lines.len(), 2);
+    for line in &fetched.lines {
+        assert_eq!(line.unit_price.currency, eur);
+        assert_eq!(line.line_total.currency, eur);
+        assert_eq!(line.tax_amount.currency, eur);
+    }
+}
+
+#[test]
+fn update_sale_status_bumps_updated_at() {
+    // Mutation pin: leaving updated_at untouched on a status write
+    // survived — only status and version were asserted. The stamp
+    // is the row's last-change evidence for sync and audit readers,
+    // so a void must move it past the seeded old value.
+    let mut conn = fresh();
+    let sale = sample_sale();
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+    conn.execute(
+        "UPDATE sales SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1",
+        params![sale.id],
+    )
+    .unwrap();
+
+    let repo = SalesRepository::new(&conn);
+    repo.update_sale_status(&sale.id, SaleStatus::Voided)
+        .unwrap();
+    let fetched = repo.get_sale(&sale.id).unwrap().unwrap();
+    assert_eq!(fetched.status, SaleStatus::Voided);
+    assert_eq!(fetched.version, 2);
+    assert!(
+        fetched.updated_at.as_str() > "2020-01-01T00:00:00.000Z",
+        "updated_at must advance on a status write: {}",
+        fetched.updated_at
+    );
+}
