@@ -19337,3 +19337,49 @@ rejects a workspace average carrying a failing crate — LADDER OK.
 compiled clean: the shared tree had a foreign lane's file mid-write at that instant. Nothing was
 wrong with the probe; the sweep simply has to be re-run, which is the ordinary cost of measuring
 in a tree five other lanes commit to.
+
+## Round 405 — 2026-12-30 · the local-API boot surfaces leave configure, and the tick decision becomes a function
+
+**Why this file.** After the LAN work, `setup_local_api.rs` was the largest remaining dark block in
+the crate at 69/169 = 40.8 %, and almost all of it was two bodies that only a real app could run:
+the local-API auto-start inside `configure(&mut tauri::App)`, and the per-tick logging inside the
+webhook daemon's spawn closure.
+
+**What moved.** Three seams, none of which changes boot order or behaviour:
+
+- `boot_local_api_intents(db) -> (bool, bool)` — the two independent toggles, each read with the
+  existing fail-quiet fallback. Boot never blocks on an unreadable setting, and the Settings page
+  shows what boot used.
+- `autostart_local_api_surfaces(state, image_dir)` — the whole op-locked body: re-read the loopback
+  flag under the lock, start through the same `start_and_store` the Settings toggle uses, then let
+  `boot_start_lan` decide the LAN surface, with the image-dir `Err` arm re-reading the LAN intent
+  so only a LAN that should have started carries the failure.
+- `log_webhook_tick_outcome(outcome)` — the tick's reporting rule: no endpoints is a silent skip, a
+  store that touched nothing prints no zero row every fifteen seconds, a failing store warns and the
+  others still report, and a tick that could not run is retried next poll.
+
+`configure` keeps the two `AppHandle`-shaped parts (spawning the webhook daemon, resolving the app
+cache dir) and delegates the rest, so the Wry-only surface shrank to the part that genuinely needs
+an app.
+
+**Six tests** in `apps/desktop-tauri/src/setup_local_api_tests.rs` (12 → 19):
+
+- the two toggles read independently (both off, loopback only, both on), and an unreadable settings
+  table answers `(false, false)` rather than blocking boot;
+- the LAN surfacing matrix — running LAN stays silent, disabled LAN stays silent, enabled-but-down
+  carries its reason, and an unreadable settings row surfaces because it may hide an enabled LAN;
+- both toggles off leaves every handle empty and writes no error;
+- an enabled LAN with no image dir surfaces exactly its reason and starts nothing;
+- a loopback intent with no image dir binds nothing;
+- the tick logger over the four shapes (cheap skip, busy/quiet/broken stores in one batch, and a
+  tick that could not run).
+
+**Measured** (same-filter probe `setup_local_api::`):
+
+| | covered / total | % |
+|---|---|---|
+| before | 69 / 169 | 40.8 |
+| after | 132 / 185 | **71.4** |
+
+The remaining 49 dark lines are the webhook daemon's spawn body (`&tauri::App`, Wry only) and the
+`configure` wrapper — the part this seam deliberately left alone.
