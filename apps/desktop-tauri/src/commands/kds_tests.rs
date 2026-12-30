@@ -1062,3 +1062,53 @@ async fn a_poisoned_snapshot_lock_heals_on_the_next_refresh() {
         "the poison must be cleared once the whole snapshot is swapped in"
     );
 }
+
+/// The reconnect snapshot is shared with the setup_lan rebuild, which
+/// collects every active ticket in every open store with no instance
+/// filter, while this refresh reads only the session's store and
+/// instance. Replacing the whole snapshot from that scoped read
+/// evicted every other instance's (and every other store's) ticket:
+/// a kitchen-2 peer reconnecting after a local transition was served
+/// a queue with its ticket missing until the next uplink rebuild.
+/// A cached ticket this session cannot see is foreign, not served,
+/// so the refresh must carry it over; only this session's own
+/// tickets leave by leaving the scoped queue.
+#[tokio::test]
+async fn a_scoped_refresh_preserves_foreign_snapshot_tickets() {
+    for foreign in ["other-instance", "other-store"] {
+        let (state, _temp_dir) = kds_state();
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        // Seed the snapshot the setup_lan rebuild would have written:
+        // this session's ticket plus one it cannot see.
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+            let mut ticket = guard.tickets[0].clone();
+            ticket.order.id = "kds-foreign".into();
+            ticket.line_items.truncate(1);
+            ticket.line_items[0].id = "kds-lforeign".into();
+            ticket.line_items[0].kds_order_id = "kds-foreign".into();
+            if foreign == "other-instance" {
+                ticket.order.target_instance_id = Some(OTHER_INSTANCE.into());
+            } else {
+                ticket.order.store_id = Some("other-store".into());
+            }
+            guard.tickets.push(ticket);
+        }
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        let mut ids = snapshot_ids(&state);
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            vec!["kds-a".to_string(), "kds-foreign".to_string()],
+            "{foreign}: the scoped refresh must not evict a ticket it cannot see"
+        );
+    }
+}

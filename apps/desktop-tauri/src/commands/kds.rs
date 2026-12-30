@@ -77,9 +77,7 @@ fn sink_for(app: Option<&tauri::AppHandle>) -> Option<Arc<dyn EventSink>> {
 /// an already-committed kitchen transition must never turn into a failed
 /// command response because the LAN side hiccuped.
 async fn publish_kds_sync(state: &AppState, event: KdsSyncEvent) {
-    let kernel = state.kernel.lock().await;
-    let bus = kernel.event_bus();
-    if let Err(e) = bus.publish(&event) {
+    if let Err(e) = state.kernel.lock().await.event_bus().publish(&event) {
         tracing::warn!(error = %e, "kds.sync publish failed");
     }
 }
@@ -134,6 +132,17 @@ async fn refresh_kds_queue_cache(
     // keep the poisoned snapshot, and refuse every later refresh
     // for that unchanged order forever, while a live re-read heals
     // it -- and a genuinely implausible live read still refuses.
+    // This refresh reads only the session's store and instance, but
+    // the snapshot it replaces is the setup_lan rebuild's: every
+    // active ticket in every open store, no instance filter. A
+    // cached ticket this session cannot see (another instance's
+    // target, another store's row) is foreign, not served, so it is
+    // carried over below instead of evicted -- a peer for that
+    // instance/store reconnecting after a local transition must
+    // still be served its ticket. Only this session's own tickets
+    // leave by leaving the scoped queue. An unresolvable session
+    // preserves nothing, exactly the old replace-whole behaviour.
+    let (session, mut foreign) = (ctx.resolve_session(session_token).ok(), Vec::new());
     let mut cached_tickets: HashMap<_, _> = HashMap::new();
     if let Ok(guard) = cache.read() {
         let (mut ambiguous, mut owners) = (HashSet::new(), HashMap::new());
@@ -153,6 +162,15 @@ async fn refresh_kds_queue_cache(
             if bad {
                 cached_tickets.remove(oid);
                 ambiguous.insert(oid);
+            } else if session.as_ref().is_some_and(|s| {
+                matches!(&ticket.order.target_instance_id, Some(t) if t != &s.instance_id)
+                    || matches!(&ticket.order.store_id, Some(st) if st != &s.store_id)
+            }) {
+                // Foreign tickets are never a reuse source for this
+                // session's orders (a same-id foreign ticket would
+                // lend another store's lines), and one whose id this
+                // queue also carries is ambiguous, so it drops.
+                foreign.extend((!orders.iter().any(|o| o.id == oid)).then(|| ticket.clone()));
             } else {
                 let rows = (ticket.line_items.clone(), ticket.stations.clone());
                 cached_tickets.insert(ticket.order.id.clone(), rows);
@@ -188,6 +206,16 @@ async fn refresh_kds_queue_cache(
             stations,
         });
     }
+    // Carry the foreign tickets over, unless one shares a line id
+    // with a live ticket: that is the ambiguous shape the rebuild
+    // refuses, and dropping the foreign copy publishes a clean
+    // snapshot where refusing would keep the ambiguous previous one.
+    let mut live = HashSet::new();
+    for ticket in &tickets {
+        live.extend(ticket.line_items.iter().map(|i| &i.id));
+    }
+    foreign.retain(|f| f.line_items.iter().all(|i| !live.contains(&i.id)));
+    tickets.extend(foreign);
     // A malformed ticket/line/station identity refuses the whole
     // refresh, as in the setup_lan rebuild: ids are producer-minted
     // and matched verbatim downstream, so a blank or padded spelling
