@@ -116,7 +116,7 @@ HIGH = {ch: b for ch, b in CP1252_BYTE.items() if b >= 0x80}
 
 #: Files that are legitimately not UTF-8 text, so the gate is blind to them. An entry
 #: whose file starts decoding as UTF-8 fails as STALE-OPAQUE. The set below
-#: is the whole allowance: twelve deliberate binary fuzz seeds plus the
+#: is the whole allowance: thirteen deliberate binary fuzz seeds plus the
 #: Illustrator source document.
 OPAQUE = {
     "tools/fuzz/corpus/cart_deser/invalid-utf8-sku": (
@@ -126,6 +126,10 @@ OPAQUE = {
     "tools/fuzz/corpus/cart_deser/valid-invalid-utf8-unknown-field": (
         "fuzz corpus seed: deliberate invalid-UTF-8 input in an unknown cart "
         "field for the cart deserializer (cart_deser oracle)"
+    ),
+    "tools/fuzz/corpus/kasirpkg_import/unknown-arm-invalid-utf8": (
+        "fuzz corpus seed: deliberate invalid-UTF-8 input in an unknown "
+        "kasirpkg arm for the import oracle (kasirpkg_import)"
     ),
     "tools/fuzz/corpus/kasirpkg_parse/zip-magic-junk": (
         "fuzz corpus seed: deliberate binary junk for the kasirpkg parser"
