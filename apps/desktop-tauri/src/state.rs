@@ -397,7 +397,7 @@ pub struct AppState {
 /// therefore cannot be driven from a test. Each field carries the same
 /// fallback the inline code used, so this is a move rather than a
 /// redesign.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RuntimeSettings {
     /// Redis URL for the cache layer; localhost when unreadable.
     pub redis_url: String,
@@ -405,6 +405,19 @@ pub(crate) struct RuntimeSettings {
     pub cache_ttl: u64,
     /// Session lifetime in seconds (see parse_session_ttl_seconds).
     pub session_ttl_seconds: i64,
+}
+
+/// Manual: `redis_url` may embed credentials (`redis://user:pass@host`)
+/// from a stored setting -- it must not reach a log line through a
+/// stray `{:?}`. The TTLs stay visible for boot diagnostics.
+impl std::fmt::Debug for RuntimeSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeSettings")
+            .field("redis_url", &"<redacted>")
+            .field("cache_ttl", &self.cache_ttl)
+            .field("session_ttl_seconds", &self.session_ttl_seconds)
+            .finish()
+    }
 }
 
 /// Read RuntimeSettings from an open database.

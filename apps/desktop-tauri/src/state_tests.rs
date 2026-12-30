@@ -1874,3 +1874,17 @@ fn a_refused_migration_names_both_paths() {
         "the refusal must name the destination: {message}"
     );
 }
+
+#[test]
+fn runtime_settings_debug_never_prints_redis_credentials() {
+    let runtime = RuntimeSettings {
+        redis_url: "redis://user:do-not-print@cache.example:6379/0".into(),
+        cache_ttl: 45,
+        session_ttl_seconds: 120,
+    };
+    let printed = format!("{runtime:?}");
+    assert!(!printed.contains("do-not-print"), "{printed}");
+    assert!(!printed.contains("cache.example"), "{printed}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(printed.contains("45"), "{printed}");
+}
