@@ -852,3 +852,71 @@ fn test_outgoing_subject_and_direction_never_parse_as_payment() {
         );
     }
 }
+
+#[test]
+fn test_exotic_whitespace_inside_words_never_hides_refusal() {
+    // Twin parity with the Android parser's refusal-only third
+    // reading: exotic whitespace (NBSP and kin) is ambiguous like a
+    // zero-width format character -- between words it separates
+    // ("tidak\u{00a0}diterima"), inside a word it splits. Both
+    // original readings spaced it, so an NBSP split inside a
+    // reject word ("ga\u{00a0}gal") matched no refusal while the
+    // plain payment keywords still matched, and a failed, negated,
+    // outgoing, top-up, or promo text read as money arriving and
+    // could auto-confirm a pending sale. Removing exotic
+    // whitespace and format characters outright in a third,
+    // refusal-only reading rejoins the split word; the payment
+    // keyword is never read from that reading, so acceptance
+    // never widens. Refusing is fail-safe: manual confirmation.
+    for text in [
+        "Pembayaran QRIS Rp 50.000 ga\u{00a0}gal",
+        "Pembayaran QRIS Rp 50.000 tidak diter\u{00a0}ima",
+        "Pembayaran QRIS Rp 50.000 belum diteri\u{202f}ma",
+        "Pembayaran QRIS Rp 50.000 pro\u{2003}mo",
+        "QRIS Rp 50.000 pen\u{3000}ding",
+        "Anda memba\u{00a0}yar Rp 50.000. Transaksi berhasil.",
+        "Isi sal\u{00a0}do OVO Rp 50.000 berhasil diterima",
+        "To\u{00a0}pup DANA Rp 50.000 berhasil diterima",
+        "Belan\u{00a0}ja QRIS Rp 50.000 berhasil",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text:?} must not confirm a payment"
+        );
+    }
+    // Refusal-only: an incoming keyword split by NBSP is not
+    // rejoined for acceptance, so it falls back to manual
+    // confirmation instead of auto-confirming.
+    assert!(
+        parse_notification(
+            "id.dana",
+            None,
+            "Dana ma\u{00a0}suk Rp 50.000",
+            1726400000000
+        )
+        .is_none(),
+        "NBSP-split incoming keyword must not auto-confirm"
+    );
+    // ASCII whitespace is never joined across: an ASCII-space
+    // split stays two words and invents no refusal.
+    let ascii_split = parse_notification(
+        "id.dana",
+        None,
+        "Pembayaran QRIS Rp 50.000 ga gal diterima",
+        1726400000000,
+    )
+    .expect("ASCII-space split is unchanged and still parses");
+    assert_eq!(ascii_split.amount_minor, 50_000);
+    // Settled incoming text carrying the same characters between
+    // words still parses: joining exotic whitespace must not
+    // invent a refusal out of a payer name or a "tidak ada biaya"
+    // aside.
+    for text in [
+        "Transfer masuk Rp 50.000 dari BUDI\u{00a0}SANTOSO berhasil diterima",
+        "QRIS masuk Rp 50.000 diterima, tidak\u{00a0}ada\u{00a0}biaya admin",
+    ] {
+        let settled = parse_notification("com.bca", None, text, 1726400000000)
+            .expect("settled incoming text parses");
+        assert_eq!(settled.amount_minor, 50_000);
+    }
+}
