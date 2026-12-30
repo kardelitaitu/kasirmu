@@ -1491,23 +1491,7 @@ func mustParseTime(s string) time.Time {
 func upsertTenantByEmail(app core.App, email, phone, provider string) (*core.Record, error) {
 	tenant, err := app.FindFirstRecordByData("tenants", "email", email)
 	if err == nil {
-		// Backfill under the tenant lock on the freshly re-fetched
-		// row: saving the whole record from an unlocked snapshot
-		// would overwrite a concurrent tenant-locked admin edit.
-		unlock := tenantLocks.lock(tenant.Id)
-		fresh, ferr := app.FindRecordById("tenants", tenant.Id)
-		if ferr != nil {
-			unlock()
-			return nil, fmt.Errorf("failed to reload tenant %q: %w", email, ferr)
-		}
-		if phone != "" && (fresh.GetString("phone") == "" || fresh.GetString("phone") == "-") {
-			fresh.Set("phone", phone)
-			if saveErr := app.Save(fresh); saveErr != nil {
-				log.Printf("%s webhook: failed to backfill phone for tenant %q: %v", provider, email, saveErr)
-			}
-		}
-		unlock()
-		return fresh, nil
+		return reloadTenantBackfillingPhone(app, tenant, email, phone, provider)
 	}
 
 	tenantColl, collErr := app.FindCollectionByNameOrId("tenants")
@@ -1538,10 +1522,42 @@ func upsertTenantByEmail(app core.App, email, phone, provider string) (*core.Rec
 	// via request-otp).
 	tenant.Set("email_verified", false)
 	if saveErr := app.Save(tenant); saveErr != nil {
+		// Unique-email race: a concurrent first purchase (or trial
+		// claim / self-signup) for this email committed between the
+		// lookup above and this insert, and the tenants(email)
+		// unique index rejected ours. Adopt the winner — mirroring
+		// createTenant — instead of failing a paid provisioning for
+		// a tenant that now exists. A Save failure with no winner
+		// row (validation, storage) stays an honest error.
+		if winner, lookupErr := app.FindFirstRecordByData("tenants", "email", email); lookupErr == nil && winner != nil {
+			log.Printf("%s webhook: tenant %q created concurrently (id=%s); adopting winner", provider, email, winner.Id)
+			return reloadTenantBackfillingPhone(app, winner, email, phone, provider)
+		}
 		return nil, fmt.Errorf("failed to save tenant %q: %w", email, saveErr)
 	}
 	log.Printf("%s webhook: created tenant %q (id=%s)", provider, email, tenant.Id)
 	return tenant, nil
+}
+
+// reloadTenantBackfillingPhone re-fetches an existing tenant under the
+// per-tenant lock and backfills a placeholder phone from the checkout
+// when one was supplied. Saving the whole record from an unlocked
+// snapshot would overwrite a concurrent tenant-locked admin edit, so
+// both the found-existing and create-race-winner paths funnel here.
+func reloadTenantBackfillingPhone(app core.App, tenant *core.Record, email, phone, provider string) (*core.Record, error) {
+	unlock := tenantLocks.lock(tenant.Id)
+	defer unlock()
+	fresh, err := app.FindRecordById("tenants", tenant.Id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to reload tenant %q: %w", email, err)
+	}
+	if phone != "" && (fresh.GetString("phone") == "" || fresh.GetString("phone") == "-") {
+		fresh.Set("phone", phone)
+		if saveErr := app.Save(fresh); saveErr != nil {
+			log.Printf("%s webhook: failed to backfill phone for tenant %q: %v", provider, email, saveErr)
+		}
+	}
+	return fresh, nil
 }
 
 // paddleUpdate handles subscription.updated: refresh tier/status/expiry on
