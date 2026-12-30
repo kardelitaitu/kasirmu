@@ -3997,3 +3997,71 @@ fn plain_find_false_still_pays_the_pattern_budget() {
     )
     .unwrap();
 }
+
+/// A Lua element `__lt` is not a stable shape for the sort
+/// estimate: the first comparison can swap the shared metatable's
+/// `__lt` to a host (non-Lua) function, after which every
+/// remaining comparison runs in C/host code with no Lua
+/// instructions for the counting hook and no deadline check --
+/// the `gsub` host-replacement shape, per comparison. A large
+/// default-comparison sort over Lua-`__lt` elements must
+/// therefore refuse before the first comparison, as a catchable
+/// error, instead of admitting the swap. Small `__lt` sorts stay
+/// admitted: their comparison count bounds any swapped-in host
+/// work to a handful of calls.
+#[test]
+fn sandbox_refuses_large_sort_whose_lua_lt_can_swap_to_host_mid_sort() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(
+            move |_, (a, b): (mlua::Table, mlua::Table)| -> mlua::Result<bool> {
+                sink_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(a.get::<i64>("v")? < b.get::<i64>("v")?)
+            },
+        )
+        .unwrap();
+    lua.inner().globals().set("host_lt", sink).unwrap();
+    let result = lua.load_str(
+        "local mt = {} \
+         mt.__lt = function(a, b) mt.__lt = host_lt return a.v < b.v end \
+         local t = {} \
+         for i = 1, 4096 do t[i] = setmetatable({v = 4097 - i}, mt) end \
+         table.sort(t)",
+    );
+    let err = result.expect_err("large Lua-__lt sort must refuse before the swap");
+    assert!(
+        err.to_string().contains("sorting refused"),
+        "refusal must name itself, got: {err}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "no host comparison may run once the sort is refused"
+    );
+
+    // With a Lua comparator every comparison re-enters counted
+    // Lua code, so a larger __lt-element sort stays admitted.
+    lua.load_str(
+        "local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local t = {} \
+         for i = 1, 64 do t[i] = setmetatable({v = 65 - i}, mt) end \
+         table.sort(t, function(a, b) return a < b end) \
+         assert(t[1].v == 1 and t[64].v == 64)",
+    )
+    .unwrap();
+
+    // A small Lua-__lt sort is still admitted and sorts.
+    lua.load_str(
+        "local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local t = {} \
+         for i = 1, 8 do t[i] = setmetatable({v = 9 - i}, mt) end \
+         table.sort(t) \
+         assert(t[1].v == 1 and t[8].v == 8)",
+    )
+    .unwrap();
+}

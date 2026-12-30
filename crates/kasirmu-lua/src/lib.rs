@@ -72,8 +72,12 @@ next: none — crate stable | perf: N/A
 //!   invocation deadline first. Shapes the estimate cannot be
 //!   honest about — an array metatable that can lie about length
 //!   or elements, a non-Lua comparator or element `__lt` running
-//!   per comparison uncounted — refuse the same way. Ordinary
-//!   sorts of plain arrays are unaffected.
+//!   per comparison uncounted — refuse the same way. A Lua
+//!   element `__lt` can swap itself to a host function on the
+//!   first comparison, so a default-comparison sort over such
+//!   elements is charged the memory cap per comparison: small
+//!   `__lt` sorts stay admitted, large ones refuse before the
+//!   swap. Ordinary sorts of plain arrays are unaffected.
 //! - **Deadline-checked size-scaled calls**: every stdlib C call
 //!   whose cost scales with a plugin-controlled input size
 //!   (`string.format`/`rep`/`upper`/`lower`/`reverse`/`sub`/
@@ -592,26 +596,36 @@ fn sort_work_estimate(n: usize, max_string_len: usize) -> u64 {
 /// elements between this scan and the sort (stateful
 /// `__len`/`__index`), and a C comparator or C `__lt` runs per
 /// comparison executing no Lua instructions for the hook to
-/// count, so those shapes refuse outright. A Lua comparator or
-/// Lua `__lt` is instruction-counted and deadline-checked by the
-/// hook, so it needs no estimate beyond the deadline check the
-/// wrapper already did.
+/// count, so those shapes refuse outright. A Lua comparator is
+/// instruction-counted and deadline-checked by the hook on every
+/// comparison, so it needs no estimate beyond the deadline check
+/// the wrapper already did. A Lua element `__lt` in a
+/// default-comparison sort is counted only until it swaps the
+/// shared metatable's `__lt` to a host function (or swaps in
+/// long-string elements): from the first comparison on, the
+/// remaining comparisons can run entirely in C/host code, so
+/// the estimate charges such a sort the memory cap per
+/// comparison instead of the scanned string length. That admits
+/// small `__lt` sorts, whose comparison count bounds any
+/// swapped-in host work, and refuses large ones before the
+/// first comparison can perform the swap.
 fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> mlua::Result<()> {
     let refuse = |why: &str| {
         Err(mlua::Error::RuntimeError(format!(
             "sorting refused: {why}; sort a plain array of fewer or shorter elements"
         )))
     };
-    match comparator {
-        None | Some(mlua::Value::Nil) => {}
-        Some(mlua::Value::Function(f)) if f.info().what == "Lua" => {}
+    let has_lua_comparator = match comparator {
+        None | Some(mlua::Value::Nil) => false,
+        Some(mlua::Value::Function(f)) if f.info().what == "Lua" => true,
         Some(_) => return refuse("the comparator is not a Lua function"),
-    }
+    };
     if table.metatable().is_some() {
         return refuse("the array has a metatable");
     }
     let n = table.raw_len();
     let mut max_string_len = 0usize;
+    let mut has_lua_lt = false;
     for i in 1..=n {
         match table.raw_get::<mlua::Value>(i)? {
             mlua::Value::String(s) => {
@@ -624,7 +638,9 @@ fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> m
                 if let Some(metatable) = element.metatable() {
                     match metatable.raw_get::<mlua::Value>("__lt")? {
                         mlua::Value::Nil => {}
-                        mlua::Value::Function(f) if f.info().what == "Lua" => {}
+                        mlua::Value::Function(f) if f.info().what == "Lua" => {
+                            has_lua_lt = true;
+                        }
                         _ => return refuse("an element comparison is not a Lua function"),
                     }
                 }
@@ -632,7 +648,16 @@ fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> m
             _ => {}
         }
     }
-    if sort_work_estimate(n, max_string_len) > MAX_SORT_WORK {
+    // With a Lua comparator every comparison re-enters counted
+    // Lua code, so a mid-sort swap stays deadline-checked; in a
+    // default-comparison sort it does not (see the doc comment),
+    // so charge the worst case a swap can install.
+    let effective_max_string_len = if has_lua_lt && !has_lua_comparator {
+        max_string_len.max(MEMORY_LIMIT)
+    } else {
+        max_string_len
+    };
+    if sort_work_estimate(n, effective_max_string_len) > MAX_SORT_WORK {
         return refuse("estimated comparison work exceeds the sandbox budget");
     }
     Ok(())
