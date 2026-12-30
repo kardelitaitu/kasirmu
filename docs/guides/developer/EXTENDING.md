@@ -1011,15 +1011,18 @@ above it. `product.updated` has `entity_id` = the product
 `sku` and data `{"id","sku","version","changed_fields"}` —
 field **names** only, never values, from `name`, `price_minor`,
 `currency`, `category_id`, `barcode`, `product_type`, `brand`,
-`rack_location`, `unit`, `is_active`, `image_hash`; local-only
+`rack_location`, `unit`, `is_active`, `image_hash`, `tax_rate_ids`; local-only
 fields (cost, default supplier, notes) are excluded entirely,
 and category-unlink bulk and variant changes emit no event in
 v1.1. Read the product back through the scoped API for current
-values. One save can emit two `product.updated` events
-with disjoint `changed_fields` (the save spans more than one
-transaction), so do not dedupe by `version`; a tax-rate-only
-change emits no event in v1.1 — that gap is a known residual, so
-reconcile tax assignments by polling if you depend on them.
+values. A tax-rate assignment change captures `product.updated`
+with `changed_fields:["tax_rate_ids"]` (names only, never rate ids)
+when the assigned set really changes; reordering or duplicating the
+same ids captures nothing. One save spans three transactions
+(update, tax rates, attributes): while the captured event has not
+fanned out, the captures coalesce into one event (below); if fan-out
+happens between transactions, a later capture inserts a fresh event,
+so still do not dedupe by `version`.
 `product.deleted` is its own type, never a flag on
 `product.updated`: read-back returns 404 after a delete, so its
 data is self-contained — the same `{"id","sku","version",
@@ -1030,11 +1033,12 @@ any endpoint yet, a newer capture for the same type and entity
 rewrites it in place (same event id, latest body and
 `occurred_at`) — a multi-line checkout collapses to one
 `stock.changed` per product, and delivery is at most one event
-per type and entity per poll window. The rewrite is
-latest-capture-wins, not a merge: a coalesced
-`product.updated` names only the most recent transaction's
-`changed_fields`, so treat the event as "this product changed,
-read it back", never as a complete field list. Once fanned
+per type and entity per poll window. Scalar state is
+latest-capture-wins, with one exception: `changed_fields` unions
+across coalesced captures (first-seen order, deduped), so a
+coalesced `product.updated` names every field touched since the
+event was captured — still treat the event as "this product
+changed, read it back" for values. Once fanned
 out, a body is never rewritten. `store_id` is the capture-time store
 stamp and can read `default` (the store database's local primary
 row) rather than the global store id the endpoint binds — do not

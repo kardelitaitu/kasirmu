@@ -821,6 +821,13 @@ implementation, from a writer census of the tree at `15afdb46a`:
   events with disjoint `changed_fields`; receivers must not dedupe by
   version. Tax-rate-only changes are uncaptured in v1.1 (residual).
   Category-unlink bulk and variants are suppressed/out of scope; image
+  Superseding note (2026-12-30, `bb12b3416` + `022845ab7`): tax-rate
+  assignment changes capture `product.updated` with
+  `changed_fields:["tax_rate_ids"]` on real set change, closing the
+  residual above; pre-fan-out coalescing unions `changed_fields`
+  (first-seen order, deduped) instead of latest-body-wins for that
+  field, so one UI save normally yields one event naming every
+  touched field.
   assignment captures `changed_fields:["image_hash"]` on real change.
   Import/snapshot/sync suppressed by seat; legacy sync create/delete reroute
   to suppressed arms.
