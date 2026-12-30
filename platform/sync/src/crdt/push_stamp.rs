@@ -100,3 +100,7 @@ pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> Stri
 #[cfg(test)]
 #[path = "push_stamp_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "push_stamp_proptests.rs"]
+mod proptests;
