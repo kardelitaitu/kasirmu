@@ -20069,3 +20069,37 @@ below the current floor. The rule is that floors only move up; a noisy pair cann
 last round's clean pair (both runs 91.284) is the better evidence for 89.2. Recording a non-ratchet
 explicitly matters as much as recording a ratchet: a campaign that only writes down its raises is
 indistinguishable from one that ignores the noise.
+
+## Round 431 — 2026-12-30 · a red HEAD repaired, and two arms that turned out not to exist
+
+**The red HEAD first.** `cargo check -p kasirmu-app --lib --tests` failed with
+`future cannot be sent between threads safely` at `setup_daemons.rs:41`: a foreign lane's image-push
+daemon held `resolved: Result<PathBuf, E>` — generic over `E: Display`, therefore not `Send` — inside
+its `async move` block, so `spawn_daemon` rejected the future and the whole crate (and its tests)
+stopped compiling. Repaired by making the decision a value outside the task:
+
+```
+let cache_dir = resolve_image_push_cache_dir(resolved);   // before the spawn
+platform_startup::spawn_daemon("image push", async move { if let Some(dir) = cache_dir { ... } });
+```
+
+Committed as `fix(daemons): resolve the image push cache dir before the spawn`. The rule it illustrates
+is general: a generic error type in a captured value makes a daemon future non-`Send`; resolve first,
+spawn second.
+
+**Then two arms that do not exist.** I tried to cover the KDS apply refusal arms
+(`NotApplied`/`ApplyFailed`, `setup_lan.rs` around 840-848) with two fixtures: a bump to the status the
+line already holds, and a bump whose UPDATE is aborted by a trigger. Both corrected after two fixture
+errors (the SQLite `kds_orders` row needs `sale_id` to exist and has `received_at`, not
+`created_at`), and then:
+
+| fixture | expected | measured |
+|---|---|---|
+| bump to the current status | `NotApplied` (stale replay) | **`Applied`** |
+| bump with the write aborted by a trigger | `ApplyFailed` | **`NotApplied`** |
+
+So `Ok(false)` is not what a same-status replay produces, and a failing write does not surface as
+`Err` here. The two dark lines may be unreachable through this door, or reachable only through a
+transition the fixture has not found yet. **The tests were reverted unshipped** rather than committed
+asserting behaviour the code does not have, and the two measured results are recorded here so the next
+attempt starts from them instead of repeating them.
