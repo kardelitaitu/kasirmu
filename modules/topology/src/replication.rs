@@ -451,16 +451,20 @@ pub fn verify_remote_topology_revision<'a>(
             reason: format!("malformed envelope JSON: {e}"),
         })?;
 
-    let nodes: Vec<Value> = parsed
-        .get("nodes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let wires: Vec<Value> = parsed
-        .get("wires")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    // Envelope shape gate, shared with every other envelope reader:
+    // a non-object payload, missing/non-array nodes or wires, or an
+    // unsupported schema_version refuses whole (I3). Defaulting a
+    // malformed shape to empty nodes/wires would apply it as an
+    // empty topology, overwrite the live diagram, and advance the
+    // watermark past the correct revision at the same number.
+    let (nodes, wires) = crate::semantics::validate_topology_envelope(&parsed).map_err(|e| {
+        TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: e.to_string(),
+        }
+    })?;
+    let nodes: Vec<Value> = nodes.to_vec();
+    let wires: Vec<Value> = wires.to_vec();
 
     if let Err(e) = validate_semantic_json(&nodes, &wires) {
         return Err(TopologyReplicationError::InvalidTopology {
