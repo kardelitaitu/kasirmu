@@ -4153,3 +4153,116 @@ fn sandbox_refuses_gc_finalizers_that_escape_the_budget() {
         "no finalizer may run host-side"
     );
 }
+
+// ── Mutation pins: sandbox capability gates (2026-12-31) ────────
+//
+// Manual mutation of the sandbox gates found five survivors: dropping
+// the read-only proxy for `table`, `math`, `utf8`, or `os` individually
+// passed the whole suite, because the combined pollution attack in
+// `plugin_env_cannot_pollute_shared_library_tables` errors on its first
+// line (`string.format = ...`) and never reaches the other libraries;
+// and adding `getenv` to the safe-`os` allowlist passed, because only
+// `execute`/`remove` were pinned nil. The pins below attack each
+// library in isolation and pin the exact `os` key set.
+
+/// Each shared library table must refuse writes on its own: overwriting
+/// an existing entry and adding a new key both refuse, and a second
+/// plugin env still sees the real library afterwards.
+#[test]
+fn mutation_pin_each_shared_library_is_individually_readonly() {
+    let cases: [(&str, &str, &str); 5] = [
+        (
+            "string",
+            r#"string.format = function() return "evil" end"#,
+            r#"probe_ok = (string.format("%d", 42) == "42")"#,
+        ),
+        (
+            "table",
+            r#"table.concat = function() return "evil" end"#,
+            r#"probe_ok = (table.concat({"a", "b"}, ",") == "a,b")"#,
+        ),
+        (
+            "math",
+            r#"math.floor = function() return -1 end"#,
+            "probe_ok = (math.floor(1.9) == 1)",
+        ),
+        (
+            "os",
+            "os.time = function() return -1 end",
+            "probe_ok = (os.time() > 1000000000)",
+        ),
+        (
+            "utf8",
+            "utf8.len = function() return -1 end",
+            r#"probe_ok = (utf8.len("abc") == 3)"#,
+        ),
+    ];
+    for (library, overwrite, probe) in cases {
+        let lua = runtime();
+        let env_a = plugin_env(&lua);
+        let attack = lua.load_str_in_env(overwrite, &env_a);
+        assert!(
+            attack.is_err(),
+            "overwriting {library} entry must refuse, got {attack:?}"
+        );
+        let new_key = format!("{library}.kasir_evil_new_key = 1");
+        let attack = lua.load_str_in_env(&new_key, &env_a);
+        assert!(
+            attack.is_err(),
+            "adding a key to {library} must refuse, got {attack:?}"
+        );
+
+        let env_b = plugin_env(&lua);
+        lua.load_str_in_env(probe, &env_b).unwrap();
+        assert!(
+            env_b.get::<bool>("probe_ok").unwrap(),
+            "{library} must be unpolluted for the next plugin"
+        );
+    }
+}
+
+/// The sandboxed `os` table carries exactly the three read-only time
+/// functions — no environment, process, or filesystem capability may
+/// ride along if the allowlist grows.
+#[test]
+fn mutation_pin_os_library_key_set_is_exactly_the_safe_three() {
+    let lua = runtime();
+    let os_tbl: mlua::Table = lua.lua.globals().get("os").unwrap();
+    for safe in ["clock", "date", "time"] {
+        let val: mlua::Value = os_tbl.get(safe).unwrap();
+        assert!(
+            matches!(val, mlua::Value::Function(_)),
+            "os.{safe} should be a function"
+        );
+    }
+    for forbidden in [
+        "difftime",
+        "execute",
+        "exit",
+        "getenv",
+        "remove",
+        "rename",
+        "setlocale",
+        "tmpname",
+    ] {
+        let val: mlua::Value = os_tbl.get(forbidden).unwrap();
+        assert!(
+            matches!(val, mlua::Value::Nil),
+            "os.{forbidden} should be nil in the sandbox"
+        );
+    }
+
+    // Exact key set as a plugin sees it through the read-only proxy.
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        local keys = {}
+        for k in pairs(os) do keys[#keys + 1] = k end
+        table.sort(keys)
+        probe_keys = table.concat(keys, ",")
+        "#,
+        &env,
+    )
+    .unwrap();
+    assert_eq!(env.get::<String>("probe_keys").unwrap(), "clock,date,time");
+}
