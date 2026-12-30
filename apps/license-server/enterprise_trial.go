@@ -220,7 +220,7 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		log.Printf("enterprise-trial: code %s accepted, minted key %s for %s (30-day Enterprise trial)",
-			maskLicenseKey(req.ApprovalCode), maskLicenseKey(licenseKey), req.Email)
+			maskLicenseKey(req.ApprovalCode), maskLicenseKey(licenseKey), maskEmail(req.Email))
 
 		return e.JSON(http.StatusOK, EnterpriseTrialResponse{
 			Status:     "trial_key_minted",

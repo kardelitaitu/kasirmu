@@ -547,4 +547,13 @@ func TestEnterpriseTrial_ApprovalCodeMaskedInNotesAndLog(t *testing.T) {
 	if strings.Contains(logBuf.String(), "QZXW") || strings.Contains(logBuf.String(), "99AB") {
 		t.Errorf("success log discloses approval-code material: %q", logBuf.String())
 	}
+	// Same line, same rule for the email: sibling admin/dashboard log
+	// lines render addresses through maskEmail, so the raw tenant
+	// address must not ride into log aggregation here either.
+	if strings.Contains(logBuf.String(), "masked-code@test.com") || strings.Contains(logBuf.String(), "masked-code") {
+		t.Errorf("success log discloses raw email: %q", logBuf.String())
+	}
+	if want := maskEmail("masked-code@test.com"); !strings.Contains(logBuf.String(), want) {
+		t.Errorf("success log = %q, want masked email %q present", logBuf.String(), want)
+	}
 }

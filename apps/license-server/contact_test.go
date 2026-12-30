@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -544,4 +546,71 @@ func TestPostToDiscord_MarshalAndRequestFailuresPropagate(t *testing.T) {
 	if hit {
 		t.Error("webhook must not be contacted when marshal/request construction fails")
 	}
+}
+
+// TestContactHandler_LogsMaskEmailAndOmitName: all three contact log
+// lines (not-configured, forward-failed, forwarded) carried the
+// submitter's raw email, and the success line also carried the raw
+// name. The address belongs in the Discord payload staff reply to;
+// log aggregation needs only the maskEmail form sibling handlers use,
+// and the name adds nothing the masked address does not.
+func TestContactHandler_LogsMaskEmailAndOmitName(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux: %v", err)
+	}
+
+	const email = "secret.person@example.com"
+	const name = "Secret Personname"
+	body := `{"name":"` + name + `","email":"` + email + `","message":"this is a long enough message"}`
+
+	checkLog := func(t *testing.T, out string) {
+		t.Helper()
+		if strings.Contains(out, email) || strings.Contains(out, "secret.person") {
+			t.Errorf("contact log leaked raw email: %q", out)
+		}
+		if strings.Contains(out, name) {
+			t.Errorf("contact log leaked raw name: %q", out)
+		}
+		if want := maskEmail(email); !strings.Contains(out, want) {
+			t.Errorf("contact log = %q, want masked email %q present", out, want)
+		}
+	}
+	run := func(t *testing.T, wantCode int) {
+		t.Helper()
+		resetLimiterBuckets()
+		var buf bytes.Buffer
+		origOut := log.Writer()
+		log.SetOutput(&buf)
+		rec := postContact(t, mux, body, "")
+		log.SetOutput(origOut)
+		if rec.Code != wantCode {
+			t.Fatalf("got %d, want %d: %s", rec.Code, wantCode, rec.Body.String())
+		}
+		checkLog(t, buf.String())
+	}
+
+	t.Run("not configured", func(t *testing.T) {
+		t.Setenv("OZ_DISCORD_WEBHOOK", "")
+		run(t, http.StatusServiceUnavailable)
+	})
+	t.Run("forward failed", func(t *testing.T) {
+		webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer webhook.Close()
+		t.Setenv("OZ_DISCORD_WEBHOOK", webhook.URL)
+		run(t, http.StatusBadGateway)
+	})
+	t.Run("forwarded", func(t *testing.T) {
+		webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer webhook.Close()
+		t.Setenv("OZ_DISCORD_WEBHOOK", webhook.URL)
+		run(t, http.StatusOK)
+	})
 }
