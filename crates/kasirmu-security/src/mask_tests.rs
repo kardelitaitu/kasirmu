@@ -614,3 +614,60 @@ fn sanitize_redacts_json_value_past_an_escaped_quote() {
         "{\"password\": \"[REDACTED]\", \"user\": \"u1\"}\n"
     );
 }
+
+/// The Luhn checksum is mod 10 and the digit 9 participates. The older
+/// fixtures cannot tell: every invalid fixture's sum is a multiple of
+/// neither 5 nor 10 (a mod-5 checksum survived), and no fixture contains
+/// a 9 at all (reading digits in base 9, where 9 counts as 0, survived).
+#[test]
+fn is_valid_pan_luhn_uses_mod_ten_and_the_digit_nine() {
+    // The Visa fixture with its check digit raised by 5: the Luhn sum
+    // is a multiple of 5 but not of 10.
+    assert!(!is_valid_pan("4111111111111116"));
+    // A leading 9 is doubled and contributes 9, so check digit 1 makes
+    // the sum exactly 10; counting the 9 as 0 would refuse it.
+    assert!(is_valid_pan("9000000000000001"));
+    assert!(!is_valid_pan("9000000000000002"));
+}
+
+/// JSON allows whitespace between a key and its colon. Every older
+/// fixture puts the colon immediately after the key, so dropping the
+/// trim before the colon survived while `"pin" : "1234"` would leak.
+#[test]
+fn sanitize_redacts_json_value_with_whitespace_before_the_colon() {
+    assert_eq!(
+        sanitize_log_text("{\"pin\" : \"1234\", \"password\"\t: \"hunter2\"}"),
+        "{\"pin\" : \"[REDACTED]\", \"password\"\t: \"[REDACTED]\"}\n"
+    );
+}
+
+/// A quoted Bearer credential is still a credential. The redaction
+/// window used to start at the opening quote, end immediately at that
+/// same quote, and leave the token itself in the packaged log.
+#[test]
+fn sanitize_redacts_a_quoted_bearer_token() {
+    assert_eq!(
+        sanitize_log_text("auth=Bearer \"abc123\" next"),
+        "auth=Bearer \"[REDACTED]\" next\n"
+    );
+    assert_eq!(
+        sanitize_log_text("auth=Bearer 'abc123' next"),
+        "auth=Bearer '[REDACTED]' next\n"
+    );
+}
+
+/// A JSON secret whose value wraps onto the next line (pretty-printed
+/// or line-wrapped payloads in a log file) must still be redacted:
+/// sanitizing line by line left the value line untouched. An
+/// unterminated value must not shield a secret on a later line either.
+#[test]
+fn sanitize_redacts_json_value_wrapped_onto_the_next_line() {
+    assert_eq!(
+        sanitize_log_text("{\n  \"password\":\n    \"hunter2\",\n  \"user\": \"u1\"\n}"),
+        "{\n  \"password\":\n    \"[REDACTED]\",\n  \"user\": \"u1\"\n}\n"
+    );
+    assert_eq!(
+        sanitize_log_text("{\"password\": \"unterminated\n{\"pin\": \"1234\"}"),
+        "{\"password\": \"unterminated\n{\"pin\": \"[REDACTED]\"}\n"
+    );
+}

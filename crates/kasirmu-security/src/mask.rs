@@ -241,15 +241,34 @@ fn redact_bearer_tokens(clean: &mut String) {
         // in the line, and a tab separator was not recognised at all.
         let after = idx + "bearer".len();
         let rest = &clean[after..];
-        let separator_len = rest.len() - rest.trim_start().len();
+        let separator_len = rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_whitespace() && c != '\n')
+                .len();
         if separator_len == 0 {
             cursor = after;
             continue;
         }
         let start = after + separator_len;
-        let end = clean[start..]
-            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-            .map_or(clean.len(), |offset| start + offset);
+        // A quoted credential (`Bearer "<token>"`) starts inside the
+        // quotes: starting the window AT the opening quote made it end
+        // there too, inserting [REDACTED] before the token and leaving
+        // the token itself in the line.
+        let (start, end) = match clean[start..].chars().next() {
+            Some(quote @ ('"' | '\'')) => {
+                let inner = start + quote.len_utf8();
+                let end = clean[inner..]
+                    .find(quote)
+                    .map_or(clean.len(), |offset| inner + offset);
+                (inner, end)
+            }
+            _ => {
+                let end = clean[start..]
+                    .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+                    .map_or(clean.len(), |offset| start + offset);
+                (start, end)
+            }
+        };
         clean.replace_range(start..end, "[REDACTED]");
         cursor = start + "[REDACTED]".len();
     }
@@ -278,6 +297,13 @@ fn redact_json_string_values(clean: &mut String, key: &str) {
         let mut end_quote = None;
         let mut escaped = false;
         for (offset, c) in value.char_indices() {
+            if c == '\n' {
+                // A JSON string cannot contain a literal newline, so
+                // this value is unterminated. Bail instead of letting
+                // the scan run into a later line and consume its
+                // quotes, which would shield that line's secrets.
+                break;
+            }
             if escaped {
                 escaped = false;
             } else if c == '\\' {
@@ -296,24 +322,33 @@ fn redact_json_string_values(clean: &mut String, key: &str) {
     }
 }
 
-/// Redact sensitive secrets from log lines before packaging.
+/// Redact sensitive secrets from log text before packaging.
+///
+/// Runs on the whole text, not line by line: a pretty-printed or
+/// line-wrapped JSON payload can put a secret value on the line after
+/// its key, and per-line redaction shipped that line untouched. The
+/// Bearer separator still may not cross a newline, and a JSON value
+/// containing a literal newline is unterminated and left alone, so a
+/// malformed line cannot shield secrets on later lines. CRLF folds to
+/// LF, and a final newline is added when the input lacked one.
 pub fn sanitize_log_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for line in input.lines() {
-        let mut clean = line.to_string();
-        redact_bearer_tokens(&mut clean);
-        for key in [
-            "\"pin\"",
-            "\"password\"",
-            "\"session_token\"",
-            "\"sessiontoken\"",
-        ] {
-            redact_json_string_values(&mut clean, key);
-        }
-        out.push_str(&clean);
-        out.push('\n');
+    if input.is_empty() {
+        return String::new();
     }
-    out
+    let mut clean = input.replace("\r\n", "\n");
+    redact_bearer_tokens(&mut clean);
+    for key in [
+        "\"pin\"",
+        "\"password\"",
+        "\"session_token\"",
+        "\"sessiontoken\"",
+    ] {
+        redact_json_string_values(&mut clean, key);
+    }
+    if !clean.ends_with('\n') {
+        clean.push('\n');
+    }
+    clean
 }
 
 #[cfg(test)]
