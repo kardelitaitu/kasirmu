@@ -4729,3 +4729,112 @@ fn rolled_back_refund_leaves_no_webhook_event() {
     assert!(s.create_refund(&refund).is_err());
     assert_eq!(webhook_event_count(&conn, "refund.created", &refund_id), 0);
 }
+
+#[test]
+fn create_refund_with_ledger_rolls_back_when_mapping_is_missing() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES
+            ('refund-returns', 'default', '4100', 'Refund returns', 'revenue', 'USD');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "missing mapping",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            2,
+            price(350),
+            price(700),
+        )],
+    );
+    let tenders = vec![crate::ledger::SaleTender {
+        method: "cash".into(),
+        amount_minor: 700,
+    }];
+    let error = s
+        .create_refund_with_ledger(
+            &refund,
+            &tenders,
+            "refund-returns",
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Validation { field, .. } if field == "ledger"));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM refunds", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn create_refund_with_ledger_posts_explicit_refund_journal_atomically() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES
+            ('refund-cash', 'default', '1100', 'Refund cash', 'asset', 'USD'),
+            ('refund-returns', 'default', '4100', 'Refund returns', 'revenue', 'USD');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "customer changed mind",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            2,
+            price(350),
+            price(700),
+        )],
+    );
+    let tenders = vec![crate::ledger::SaleTender {
+        method: "cash".into(),
+        amount_minor: 700,
+    }];
+    let accounts = std::collections::BTreeMap::from([("cash".into(), "refund-cash".into())]);
+    s.create_refund_with_ledger(&refund, &tenders, "refund-returns", &accounts)
+        .unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM refunds", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT source_type, source_id FROM ledger_journals",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .unwrap(),
+        ("refund".to_owned(), refund.id.clone())
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT account_id, direction, amount_minor FROM ledger_lines WHERE direction = 'credit'",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+        )
+        .unwrap(),
+        ("refund-cash".to_owned(), "credit".to_owned(), 700)
+    );
+}
