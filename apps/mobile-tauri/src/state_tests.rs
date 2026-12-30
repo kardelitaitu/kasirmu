@@ -861,6 +861,23 @@ fn read_terminal_id_reads_persisted_identity_and_rejects_blank() {
     assert_eq!(super::read_terminal_id(&conn), None, "blank is absent");
     kasirmu_core::Settings::set(&conn, "device.terminal_id", "").unwrap();
     assert_eq!(super::read_terminal_id(&conn), None, "empty is absent");
+    // A control-carrying cached row is garbled material, not an
+    // identity: seeding it verbatim would present to LAN peers and
+    // table leases an id the health and stock doors refuse, so one
+    // tablet would carry two bindings. Boot reads it as absent,
+    // matching the strict classifier those doors use.
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "android-\u{7}abc123").unwrap();
+    assert_eq!(
+        super::read_terminal_id(&conn),
+        None,
+        "control-carrying is absent at boot"
+    );
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "  android-\u{1b}abc123  ").unwrap();
+    assert_eq!(
+        super::read_terminal_id(&conn),
+        None,
+        "padded control-carrying is absent, not trimmed into use"
+    );
 }
 
 #[test]
@@ -890,6 +907,11 @@ fn normalize_terminal_id_trims_padding_and_rejects_blank() {
         super::normalize_terminal_id(Some(String::new())),
         None,
         "empty is unpaired"
+    );
+    assert_eq!(
+        super::normalize_terminal_id(Some("android-\u{7}abc123".to_string())),
+        None,
+        "control-carrying is unpaired, matching the health/stock doors"
     );
 }
 

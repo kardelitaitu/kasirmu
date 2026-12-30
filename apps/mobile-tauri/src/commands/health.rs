@@ -87,11 +87,10 @@ pub async fn get_device_id(
 
 pub(crate) async fn resolve_device_id(state: &crate::state::AppState) -> Result<String, AppError> {
     // The cache is judged by the same strict classifier as the
-    // persistent resolve below, never trusted verbatim: boot seeding
-    // trims but keeps internal control characters, so a verbatim hit
-    // could hand back a blank or garbled identity every other cache
-    // consumer (table leases, LAN dial, stock stamps) normalises or
-    // refuses -- one tablet, two bindings. A padded spelling is
+    // persistent resolve below, never trusted verbatim: a verbatim
+    // hit could hand back a blank or garbled identity every other
+    // cache consumer (table leases, LAN dial, stock stamps)
+    // normalises or refuses -- one tablet, two bindings. A padded spelling is
     // repaired in the cache so raw readers agree; a cache naming no
     // terminal falls through to the persistent resolve, which
     // repairs or mints and overwrites it.
