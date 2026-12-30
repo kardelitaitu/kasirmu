@@ -20223,3 +20223,29 @@ no ratchet is possible. Two consequences worth writing down:
   statements/functions/branches have all risen since. That pattern — line percentage slipping while the
   other three climb — means lines were added faster than they were covered, i.e. a small amount of new,
   untested UI code. It is not a break; it is the shape a coverage gate is supposed to reveal.
+
+## Round 436 — 2026-12-30 · the boot surface starts when the image dir resolves
+
+Every autostart test in `setup_local_api_tests.rs` passed `Err(reason)` as the image dir, which is the
+refusal half: no server, a logged reason, the LAN error surfaced. The **success** half — an enabled
+surface with a real image root — had no test at all, so three branches in the launcher
+(`Ok(dir) => start_and_store(...)`, the start failure path, and the LAN half running alongside) were
+dark.
+
+**Three tests** (`setup_local_api_tests.rs`, 1115 → 1118 in the crate):
+
+- `a_loopback_intent_with_an_image_dir_starts_the_server` — enabled + a scratch images dir binds a
+  listener, and the handle is stopped afterwards so the test leaves no listener behind;
+- `a_lan_intent_with_an_image_dir_never_blocks_the_boot` — a LAN intent that cannot start (no store
+  binding, no identity) records its reason and lets the boot continue, which is the fail-soft contract;
+- `both_intents_with_an_image_dir_start_the_loopback_and_report_the_lan` — both toggles on: the
+  loopback half starts **and** the LAN half reports its own failure independently, so one arm cannot
+  mask the other.
+
+**Measured**: `setup_local_api.rs` 174 / 187 → **177 / 187** (+3 lines; the module is the only driver of
+this file, so the filtered reading is comparable to the full sweep).
+
+**One flake met and refuted**: the first `cargo llvm-cov` run of this filter aborted with a test
+failure, and the same filter passed immediately afterwards (23/23) — a listener-bind race under
+coverage load rather than a broken assertion. The measurement was re-run rather than trusted, and the
+two new listener tests take care to `stop()` the handle they start.
