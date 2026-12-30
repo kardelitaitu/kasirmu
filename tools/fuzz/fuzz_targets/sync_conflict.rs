@@ -60,6 +60,23 @@
 //! `merge_type` staying a leaf, huge-u64/nested `version` counting
 //! absent, and a whitespace-padded sale status ranking unknown.
 //!
+//! Strengthened 2026-12-31: the stock oracle deduped leaf deltas by
+//! verbatim serialisation, but production dedupes by canonical
+//! identity (object keys sorted recursively, integral floats folded
+//! to the integer they equal: `10.0`/`1e1` is `10`, `-0.0` is `0`) —
+//! the identity a relay re-serialising through a float-typed layer
+//! or PG `jsonb` key reordering produces for the same fact. A
+//! respelled replay therefore collapsed in production while the
+//! oracle expected both leaves (false crash), and no seed pinned
+//! that respelling must NOT double-count stock, nor that the fold
+//! stops at exactness: `9007199254740993` and `9007199254740992.0`
+//! are different quantities and must stay two leaves, as must
+//! array-order variants. The oracle now dedupes and compares leaf
+//! multisets by the same canonical identity, encoded here from the
+//! documented contract in `conflict.rs`; seeds pin respelled
+//! duplicates (flat, nested, negative-zero, in `extra`) collapsing
+//! and near-miss quantities staying distinct.
+//!
 //! Input grammar (structure-aware, so mutations stay inside the
 //! payload JSON instead of dying on an outer envelope):
 //!
@@ -446,15 +463,96 @@ fn flatten(payload: &str) -> Vec<serde_json::Value> {
     deltas
 }
 
+/// Canonical identity of one leaf delta, per the documented
+/// contract in `conflict.rs`: object keys sorted recursively
+/// (array order is identity and is kept), integral floats folded
+/// to the integer they equal (`10.0`, `1e1`, `-0.0` -> `10`, `10`,
+/// `0`). The fold is exactness-checked both ways, so a large
+/// integer and the nearest float (`9007199254740993` vs
+/// `9007199254740992.0`) stay distinct facts — folding must never
+/// merge two different quantities into one leaf.
+#[cfg(feature = "platform-sync-fuzz")]
+fn canonical_delta_key(delta: &serde_json::Value) -> String {
+    fn write(value: &serde_json::Value, out: &mut String) {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, key) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::Value::String((*key).clone()).to_string());
+                    out.push(':');
+                    write(&map[*key], out);
+                }
+                out.push('}');
+            }
+            serde_json::Value::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write(item, out);
+                }
+                out.push(']');
+            }
+            serde_json::Value::Number(number) => write_number(number, out),
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    fn write_number(number: &serde_json::Number, out: &mut String) {
+        if let Some(int) = number.as_i64() {
+            out.push_str(&int.to_string());
+            return;
+        }
+        if let Some(uint) = number.as_u64() {
+            out.push_str(&uint.to_string());
+            return;
+        }
+        let Some(float) = number.as_f64() else {
+            out.push_str(&number.to_string());
+            return;
+        };
+        if float == 0.0 {
+            out.push('0');
+            return;
+        }
+        if float.fract() == 0.0 {
+            if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float) {
+                let int = float as i64;
+                if int as f64 == float {
+                    out.push_str(&int.to_string());
+                    return;
+                }
+            }
+            if (0.0..18_446_744_073_709_551_616.0).contains(&float) {
+                let uint = float as u64;
+                if uint as f64 == float {
+                    out.push_str(&uint.to_string());
+                    return;
+                }
+            }
+        }
+        out.push_str(&number.to_string());
+    }
+    let mut key = String::new();
+    write(delta, &mut key);
+    key
+}
+
 /// The exact envelope payload a stock merge of the pair must produce:
-/// both sides flattened, exact duplicates collapsed keeping first
-/// occurrence, first two deltas in `local`/`remote`, rest in `extra`.
+/// both sides flattened, canonically identical duplicates collapsed
+/// keeping first occurrence, first two deltas in `local`/`remote`,
+/// rest in `extra`.
 #[cfg(feature = "platform-sync-fuzz")]
 fn expected_stock_payload(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> String {
     let mut deltas = flatten(&local.payload);
     deltas.extend(flatten(&remote.payload));
     let mut seen = std::collections::HashSet::new();
-    deltas.retain(|delta| seen.insert(delta.to_string()));
+    deltas.retain(|delta| seen.insert(canonical_delta_key(delta)));
 
     let mut env = serde_json::Map::new();
     let mut extras = Vec::new();
@@ -479,18 +577,22 @@ fn expected_stock_payload(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
     serde_json::Value::Object(env).to_string()
 }
 
-/// Leaf delta strings carried by an envelope payload, in slot order.
+/// Canonical leaf identities carried by an envelope payload, in
+/// slot order. Canonical, not verbatim: merging in the opposite
+/// order keeps the other side's spelling of a respelled duplicate
+/// (`10` vs `10.0`), so verbatim multisets would differ for a
+/// merge that converged on exactly the same facts.
 #[cfg(feature = "platform-sync-fuzz")]
 fn envelope_leaves(payload: &str) -> Vec<String> {
     let v: serde_json::Value = serde_json::from_str(payload).expect("envelope parses");
     let mut leaves = Vec::new();
     for key in ["local", "remote"] {
         if let Some(side) = v.get(key) {
-            leaves.push(side.to_string());
+            leaves.push(canonical_delta_key(side));
         }
     }
     if let Some(extras) = v.get("extra").and_then(|e| e.as_array()) {
-        leaves.extend(extras.iter().map(ToString::to_string));
+        leaves.extend(extras.iter().map(canonical_delta_key));
     }
     leaves
 }
