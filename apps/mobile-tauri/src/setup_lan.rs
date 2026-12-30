@@ -6,7 +6,6 @@
 //! cadence; the peer client is what makes multi-terminal sync real on a tablet
 //! and it only runs when a LAN server was configured.
 
-use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::lan_crdt::{CrdtDeltaOutcome, crdt_batch_belongs_or_refuse, run_crdt_delta};
 use crate::lan_discovery::{DiscoveredQueueOutcome, DiscoveredTablesOutcome};
@@ -18,6 +17,7 @@ use crate::lan_table_lease::{
 };
 use crate::lan_table_status::TableStatusOutcome;
 use crate::state::AppState;
+use crate::{clear_lan_client_handle, install_lan_client_handle};
 use tauri::{Emitter, Manager};
 
 /// How often a live LAN session re-reads its stored configuration.
@@ -115,9 +115,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             let mut config_changed = false;
             if let Some(config) = config_opt {
                 let (client_handle, mut rx) = kasirmu_lan::start_lan_client(config.clone());
-                if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
-                    *guard = Some(client_handle.clone());
-                }
+                install_lan_client_handle(client_handle.clone());
                 let mut recheck = tokio::time::interval(LAN_CONFIG_RECHECK);
                 recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 recheck.tick().await;
@@ -464,9 +462,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                     // the uplink handle would point at whichever of
                     // the two was stored last.
                     client_handle.stop();
-                    if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
-                        *guard = None;
-                    }
+                    clear_lan_client_handle();
                     tracing::info!(
                         "lan_client: stored configuration changed; restarting the LAN session"
                     );
