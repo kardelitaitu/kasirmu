@@ -789,3 +789,95 @@ fn lookup_reflects_transaction_commit_and_rollback() {
         );
     }
 }
+
+// ── Invariant: identity is exact and unambiguous ────────────────────────
+//
+// The padded/wildcard pins above cover whitespace-wrapped and pattern
+// probes, but not case: a lookup that folded case (COLLATE NOCASE, or
+// upper-casing the presented identity) would resolve a bearer gift card
+// for a credential variant the issuer never issued, and would conflate
+// two stored identities that differ only by case into whichever row the
+// scan hits first — projecting one holder's balance to another. The
+// schema's UNIQUE(customer_id) / UNIQUE(card_number) is the other half:
+// a replayed account/card creation must be refused by the database so
+// the lookup can never become ambiguous, and the refused replay must
+// leave the original balance untouched.
+#[test]
+fn case_distinct_identities_resolve_only_their_own_balance() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-Case", "Upper");
+    seed_customer(&conn, "cust-case", "Lower");
+    seed_loyalty_account(&conn, "acct-upper", "cust-Case", 111, 1111);
+    seed_loyalty_account(&conn, "acct-lower", "cust-case", 222, 2222);
+    seed_gift_card(&conn, "gc-upper", "GC-Case", 11_100, "IDR");
+    seed_gift_card(&conn, "gc-lower", "gc-case", 22_200, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+
+    let upper = repo.get_account_by_customer("cust-Case").unwrap().unwrap();
+    assert_eq!(upper.id, "acct-upper");
+    assert_eq!(upper.points, 111);
+    let lower = repo.get_account_by_customer("cust-case").unwrap().unwrap();
+    assert_eq!(lower.id, "acct-lower");
+    assert_eq!(lower.points, 222);
+    // A case variant that was never issued resolves nothing.
+    assert!(repo.get_account_by_customer("CUST-CASE").unwrap().is_none());
+    assert!(repo.get_account_by_customer("Cust-Case").unwrap().is_none());
+
+    let card_upper = repo.get_gift_card_by_number("GC-Case").unwrap().unwrap();
+    assert_eq!(card_upper.id, "gc-upper");
+    assert_eq!(card_upper.current_balance_minor, 11_100);
+    let card_lower = repo.get_gift_card_by_number("gc-case").unwrap().unwrap();
+    assert_eq!(card_lower.id, "gc-lower");
+    assert_eq!(card_lower.current_balance_minor, 22_200);
+    assert!(repo.get_gift_card_by_number("GC-CASE").unwrap().is_none());
+    assert!(repo.get_gift_card_by_number("Gc-Case").unwrap().is_none());
+}
+
+#[test]
+fn duplicate_identity_replay_is_refused_and_balance_unchanged() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-dup", "Dup");
+    seed_loyalty_account(&conn, "acct-dup", "cust-dup", 500, 2000);
+    seed_gift_card(&conn, "gc-dup", "GC-DUP", 50_000, "IDR");
+
+    // Replayed creation under a fresh row id but the same identity: the
+    // UNIQUE constraint must refuse it, or the exact-identity lookup
+    // above would silently pick an arbitrary one of two balances.
+    let account_replay = conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points) VALUES ('acct-dup-2', 'cust-dup', 999_999, 999_999)",
+        [],
+    );
+    assert!(
+        matches!(
+            account_replay,
+            Err(rusqlite::Error::SqliteFailure(ref e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation
+        ),
+        "duplicate customer_id must be a constraint violation, got {account_replay:?}"
+    );
+    let card_replay = conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-dup-2', 'GC-DUP', 999_999, 999_999, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    );
+    assert!(
+        matches!(
+            card_replay,
+            Err(rusqlite::Error::SqliteFailure(ref e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation
+        ),
+        "duplicate card_number must be a constraint violation, got {card_replay:?}"
+    );
+
+    // The refused replays created no points or minor units: the original
+    // balances still project exactly.
+    let repo = LoyaltyRepository::new(&conn);
+    let acct = repo.get_account_by_customer("cust-dup").unwrap().unwrap();
+    assert_eq!(acct.id, "acct-dup");
+    assert_eq!(acct.points, 500);
+    assert_eq!(acct.lifetime_points, 2000);
+    let card = repo.get_gift_card_by_number("GC-DUP").unwrap().unwrap();
+    assert_eq!(card.id, "gc-dup");
+    assert_eq!(card.current_balance_minor, 50_000);
+    assert_eq!(card.initial_balance_minor, 50_000);
+}
