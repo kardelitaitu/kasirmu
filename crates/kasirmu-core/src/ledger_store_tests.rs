@@ -34,6 +34,56 @@ fn journal(id: &str, source_id: &str) -> Journal {
 }
 
 #[test]
+fn lists_accounts_with_scope_order_and_lifecycle_fidelity() {
+    let conn = connection();
+    let parent = Account {
+        id: "expenses".into(),
+        tenant_id: "tenant-1".into(),
+        code: "5000".into(),
+        name: "Operating expenses".into(),
+        account_type: crate::ledger::AccountType::Expense,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: false,
+    };
+    create_account(&conn, &parent).unwrap();
+    let child = Account {
+        id: "rent".into(),
+        tenant_id: "tenant-1".into(),
+        code: "5100".into(),
+        name: "Rent expense".into(),
+        account_type: crate::ledger::AccountType::Expense,
+        currency: "IDR".into(),
+        parent_id: Some(parent.id.clone()),
+        active: true,
+    };
+    create_account(&conn, &child).unwrap();
+    conn.execute(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('foreign', 'tenant-2', '0001', 'Foreign', 'asset', 'IDR')",
+        [],
+    )
+    .unwrap();
+
+    let rows = list_accounts(&conn, "tenant-1", "IDR").unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|account| account.id.as_str())
+            .collect::<Vec<_>>(),
+        ["cash", "sales", "expenses", "rent"]
+    );
+    assert_eq!(rows[2], parent);
+    assert_eq!(rows[3], child);
+    assert!(!rows[2].active);
+    assert!(
+        list_accounts(&conn, "tenant-2", "IDR")
+            .unwrap()
+            .iter()
+            .all(|account| account.id == "foreign")
+    );
+    assert!(list_accounts(&conn, "tenant-1", "USD").unwrap().is_empty());
+}
+
+#[test]
 fn posts_header_and_lines_atomically() {
     let conn = connection();
     assert_eq!(

@@ -198,6 +198,45 @@ pub fn trial_balance(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// List a tenant's chart of accounts for one currency.
+/// Inactive accounts remain included so historical reports can resolve their names.
+pub fn list_accounts(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+) -> Result<Vec<Account>, LedgerStoreError> {
+    let mut statement = conn.prepare(
+        "SELECT id, tenant_id, code, name, account_type, currency, parent_id, active
+         FROM ledger_accounts
+         WHERE tenant_id = ?1 AND currency = ?2
+         ORDER BY code, id",
+    )?;
+    let rows = statement.query_map(params![tenant_id, currency.trim()], |row| {
+        let account_type: String = row.get(4)?;
+        let account_type = match account_type.as_str() {
+            "asset" => crate::ledger::AccountType::Asset,
+            "liability" => crate::ledger::AccountType::Liability,
+            "equity" => crate::ledger::AccountType::Equity,
+            "revenue" => crate::ledger::AccountType::Revenue,
+            "cost_of_goods_sold" => crate::ledger::AccountType::CostOfGoodsSold,
+            "expense" => crate::ledger::AccountType::Expense,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        let active: i64 = row.get(7)?;
+        Ok(Account {
+            id: row.get(0)?,
+            tenant_id: row.get(1)?,
+            code: row.get(2)?,
+            name: row.get(3)?,
+            account_type,
+            currency: row.get(5)?,
+            parent_id: row.get(6)?,
+            active: active != 0,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// A journal header in the tenant's posting history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalSummary {
