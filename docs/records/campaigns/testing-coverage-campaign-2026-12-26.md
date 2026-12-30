@@ -19884,3 +19884,26 @@ Denominators identical; covered differs by thirteen lines across `setup_cloud.rs
 **Ratchet**: `kasirmu-app` 88.4 → **88.5**, taken from the **lower** run (90.50 − 2.0 = 88.50,
 truncated). A floor that followed the higher reading of a noisy pair would be a floor that breaks on
 the next sweep — the noise should never be allowed to raise a gate.
+
+## Round 423 — 2026-12-30 · providers that lived inside the handshake get names
+
+**Two closures that nothing could call.** The LAN forwarder is built from providers — a lease list, a
+first-seen-peer callback — and both were written inline in `setup_lan::configure`, so their bodies only
+ever ran inside a live handshake: 14 statement-level dark lines that no test could reach without a
+listener, a peer and a real Noise handshake.
+
+**What moved.** `table_lease_provider_from(tracker)` and `enrolment_callback_for(db)` are now named
+functions of the values they close over. `configure` hands the forwarder their output; nothing about the
+wiring changed.
+
+**Two tests** (`setup_lan_db_tests.rs`, 104 → 106 under the `setup_lan::` filter):
+
+- `the_lease_provider_answers_the_trackers_live_leases` — an empty tracker answers an empty set, which
+  is what a discovering peer must see rather than an error;
+- `the_enrolment_callback_persists_an_unpinned_peer` — invoking the callback with a device key and a
+  peer address writes the pending-peer setting; the test waits for the spawned write and then asserts
+  the address the operator will need is in the stored value.
+
+**Measured with the witnessed pair** (test count and covered both move): 104 tests / 878 of 966 →
+**106 tests / 902 of 975**. +24 covered lines, denominator +9 from the two new function bodies.
+`setup_lan.rs` is now 92.6 % under this filter, up from 79.4 % when the round-401 extraction began.
