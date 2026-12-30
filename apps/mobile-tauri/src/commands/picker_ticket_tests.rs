@@ -124,3 +124,33 @@ fn ttl_constant_matches_window() {
     );
     assert_eq!(PICKER_TICKET_TTL_SECS, 300);
 }
+
+#[test]
+fn signed_ticket_with_empty_user_id_is_refused() {
+    // Even a correctly signed ticket must not verify for a blank
+    // identity: the empty-user arm is the only thing between a
+    // mis-minted ticket and a session bound to no user at all.
+    let sig = sign_picker_ticket(&secret(), "", 1_800_000_000);
+    assert_eq!(verify_picker_ticket(&secret(), &sig, 1_799_900_000), None);
+}
+
+#[test]
+fn signed_ticket_with_dotted_user_id_is_refused() {
+    // The wire format is dot-delimited, so a user_id carrying a dot
+    // cannot round-trip: verify must refuse the ambiguous ticket
+    // outright rather than resolve it to the truncated prefix user.
+    let sig = sign_picker_ticket(&secret(), "user-owner.1800000000", 1_800_000_000);
+    assert_eq!(verify_picker_ticket(&secret(), &sig, 1_799_900_000), None);
+}
+
+#[test]
+fn ticket_with_extra_segment_is_refused() {
+    // A fourth dot-segment lands inside the signature field, where it
+    // is not hex: refuse instead of verifying a prefix of the ticket.
+    let sig = sign_picker_ticket(&secret(), "user-owner", 1_800_000_000);
+    let extended = format!("{sig}.extra");
+    assert_eq!(
+        verify_picker_ticket(&secret(), &extended, 1_799_900_000),
+        None
+    );
+}

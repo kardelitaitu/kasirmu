@@ -194,6 +194,24 @@ fn promotion_after_end_is_rejected() {
 }
 
 #[test]
+fn promotion_at_exact_end_is_expired() {
+    // Half-open window [starts_at, ends_at): the SQL active-list already
+    // excluded ends_at == now while the engine still discounted at that
+    // instant. Both doors must agree, on the closed side.
+    let at = chrono::Utc::now();
+    let mut p = promo("percentage", 10);
+    p.starts_at = Some((at - chrono::Duration::hours(1)).to_rfc3339());
+    p.ends_at = Some(at.to_rfc3339());
+    let s = sale(10_000, vec![line("A", 1, 10_000)]);
+    let err = compute_discount_unscoped(&p, &s, at).unwrap_err();
+    assert!(err.to_string().contains("expired"), "got {err}");
+    // The start instant itself is inside the window.
+    let mut p = promo("percentage", 10);
+    p.starts_at = Some(at.to_rfc3339());
+    assert_eq!(compute_discount_unscoped(&p, &s, at).unwrap(), 1_000);
+}
+
+#[test]
 fn promotion_inside_window_applies() {
     let mut p = promo("percentage", 10);
     p.starts_at = Some("2020-01-01T00:00:00Z".into());
@@ -448,9 +466,9 @@ fn discount_is_never_negative() {
 
 /// STACKING: each promotion computes against the ALREADY-REDUCED total.
 ///
-/// `Store::compute_checkout_promotions` (db/promotions.rs:466) reduces
+/// `Store::compute_checkout_promotions` (db/promotions.rs:500) reduces
 /// `sale.total` in place as it goes, and `compute_discount` takes `sale.total`
-/// as the base for an unscoped promotion (promotion_engine.rs:125). So two 10%
+/// as the base for an unscoped promotion (promotion_engine.rs:142). So two 10%
 /// promotions on 10000 give 8100, not 8000 -- sequential, compounding downward.
 ///
 /// WHY THIS IS HERE, stated accurately. The door layer DOES test stacking --

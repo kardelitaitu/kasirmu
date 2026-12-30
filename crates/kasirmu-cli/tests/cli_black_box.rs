@@ -1629,6 +1629,41 @@ fn sale_list_pages_and_notes_truncation() {
     assert!(!stderr(&all).contains("truncated"));
 }
 
+/// An exactly-full page is not a truncated page: with precisely `--limit`
+/// rows in the store there is nothing behind the cap, so no truncation note
+/// may print. (Mutation pin: `>=` in place of `>` on the probe comparison
+/// printed the note here, telling the operator to page past the end.)
+#[test]
+fn sale_list_exactly_full_page_is_not_reported_truncated() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let conn = rusqlite::Connection::open(&store.db).unwrap();
+    for (id, created) in [
+        ("sale-1", "2026-12-24T10:00:00.000Z"),
+        ("sale-2", "2026-12-24T11:00:00.000Z"),
+    ] {
+        conn.execute(
+            "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                                line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES (?1, 'u1', 'completed', 100, 'cash', 'USD', 1, 100, 0, ?2, ?2)",
+            rusqlite::params![id, created],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let page = store.run(&["sale", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
+    let rows: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(
+        !stderr(&page).contains("truncated"),
+        "exactly --limit rows exist, so nothing is truncated: {}",
+        stderr(&page)
+    );
+}
+
 /// A full 1000-row page must still learn that more rows exist; the core's
 /// probe clamp has one row of headroom for exactly this.
 #[test]
@@ -2664,6 +2699,37 @@ fn restore_notes_name_the_snapshot_only_when_one_was_kept() {
     assert_eq!(value["ok"], true);
     assert_eq!(value["input"], candidate);
     assert_eq!(value["migrated"], 0);
+}
+
+/// Restoring an older candidate reports how many migrations brought it
+/// forward: the current-candidate pin above only ever sees `migrated: 0`,
+/// so a swapped subtraction (a negative count, and the migration note
+/// suppressed) survived mutation testing. The candidate here is the
+/// oldest genuine snapshot — init-migration tables, no ledger yet.
+#[test]
+fn restore_of_an_older_candidate_reports_the_migrations_applied() {
+    let source = Store::new();
+    let candidate = source.root().join("older.db");
+    {
+        let conn = rusqlite::Connection::open(&candidate).unwrap();
+        let init = kasirmu_core::migrations::ALL
+            .first()
+            .expect("the migration registry starts with the init migration");
+        conn.execute_batch(init.sql).unwrap();
+    }
+    let candidate = candidate.to_str().unwrap().to_string();
+
+    let store = Store::new();
+    let out = store.run(&["--format", "json", "restore", "--input", &candidate]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("restore prints one JSON object");
+    assert_eq!(value["ok"], true);
+    let migrated = value["migrated"].as_i64().expect("migrated is a count");
+    assert!(
+        migrated > 0,
+        "an older candidate is brought forward by migrations, got {migrated}"
+    );
 }
 
 /// A corrupt source must not produce a "backup" an operator could trust:

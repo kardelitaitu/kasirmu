@@ -595,7 +595,7 @@ async fn export_eod_report_scoped_requires_reports_export() {
 /// the desktop bridge path (crates/kasirmu-bridge/src/history.rs:203) which
 /// feeds the same daily rows into total_sales and total_revenue at
 /// crates/kasirmu-reporting/src/eod.rs:244-245. `void_sale`
-/// (crates/kasirmu-core/src/db/sales_lifecycle.rs:1177) sets status to
+/// (crates/kasirmu-core/src/db/sales_lifecycle.rs:1254) sets status to
 /// voided and never touches total_minor, so cancelled money stays in.
 ///
 /// The contamination is status `voided` plus anything still open: `active`

@@ -320,7 +320,7 @@ impl Store<'_> {
         // wrapper. The charge fields are ADDED to the total before the payment
         // coverage check, so a negative tip or service charge is a client-
         // authored undercharge (measured: a 1000 cart settled at 200).
-        crate::db::sales::validate_sale_charges(sale)?;
+        crate::validate_sale_charges(sale)?;
 
         // MONEY-03 follow-up: a negative line qty would record a negative
         // ledger total AND credit stock (the deduction delta is `-qty`, which
@@ -901,6 +901,9 @@ impl Store<'_> {
         // transaction spanning completion and is NOT wired - it keeps relying
         // on the handler. See the note there.
         Store::enqueue_sale_outbox_in_tx(&tx, sale)?;
+        // ADR-89 D3: webhook capture at the same originator seat; the
+        // row above is 'pending', finalize captures nothing.
+        super::super::webhook_capture::capture_sale_completed_in_tx(&tx, sale, "pending")?;
 
         // ── AUDIT LOG IN-TX (PCI 10.2.1) ──────────────────────────────
         // The audit row for this sale is written HERE, inside the
@@ -1137,3 +1140,7 @@ fn settle_gift_card_tenders_in_tx(
 #[cfg(test)]
 #[path = "sales_checkout_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "webhook_writer_census_tests.rs"]
+mod webhook_writer_census_tests;

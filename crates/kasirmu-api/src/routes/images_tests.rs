@@ -53,7 +53,7 @@ fn temp_image_dir() -> (
         admin_key: None,
         api_secret: "test-secret".into(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -1949,4 +1949,90 @@ fn audit_image_volume_ignores_non_utf8_filenames() {
         dir.join(&foreign).exists(),
         "quarantine mode must not move a foreign file"
     );
+}
+
+// ── ADR-87 D8: `images:batch` alias through the real router ─────────
+
+/// Paired-terminal image push, end to end: a terminal-preset scoped
+/// token (terminal identity + `TERMINAL_PRESET`, the shape the
+/// client-credentials mint produces) posts a batch to the alias path
+/// the push client uses and succeeds; a scoped token without
+/// `products:upload_images` is refused 403 naming the key; a legacy
+/// token still succeeds on this loopback-shaped mount.
+#[tokio::test]
+async fn batch_alias_terminal_preset_scoped_and_legacy() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let app = router(state.clone());
+
+    let img = make_webp_body();
+    let mut batch = Vec::new();
+    batch.extend_from_slice(&(img.len() as u32).to_be_bytes());
+    batch.extend_from_slice(&img);
+
+    let post_batch = |token: String| {
+        let app = app.clone();
+        let batch = batch.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/images:batch")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::from(batch))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // Scoped without the upload key: 403 naming exactly it.
+    let denied = crate::auth::create_token_full(
+        "catalogue-reader",
+        Some(1),
+        Some("tenant-a"),
+        None,
+        Some(&["products:read".to_string()]),
+        Some(&state.api_secret),
+    )
+    .unwrap()
+    .token;
+    let resp = post_batch(denied).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "insufficient_scope");
+    assert_eq!(
+        json["required"],
+        serde_json::json!(["products:upload_images"])
+    );
+
+    // Terminal-preset token with terminal identity: batch lands.
+    let terminal_keys: Vec<String> = crate::read_tiers::TERMINAL_PRESET
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+    let terminal = crate::auth::create_token_full(
+        "pos-terminal",
+        Some(1),
+        Some("tenant-a"),
+        Some("term-1"),
+        Some(&terminal_keys),
+        Some(&state.api_secret),
+    )
+    .unwrap()
+    .token;
+    let resp = post_batch(terminal).await;
+    assert_eq!(resp.status(), StatusCode::CREATED, "terminal batch push");
+    let json = body_json(resp).await;
+    assert_eq!(json["results"][0]["status"], "stored");
+
+    // Legacy token (no permissions claim) on the loopback mount:
+    // same bytes, content-addressed duplicate, still 201.
+    let legacy = test_token(&state, "tenant-a");
+    let resp = post_batch(legacy).await;
+    assert_eq!(resp.status(), StatusCode::CREATED, "legacy batch push");
+    let json = body_json(resp).await;
+    assert_eq!(json["results"][0]["status"], "duplicate");
+
+    cleanup(&dir);
 }

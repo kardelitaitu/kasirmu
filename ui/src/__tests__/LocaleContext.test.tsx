@@ -49,6 +49,18 @@ describe('LocaleProvider', () => {
     expect(result.current.locale).toBe('id');
   });
 
+  it('does not prefix-match an unsupported language sharing a supported code', () => {
+    // 'ido' is Ido, a distinct language whose primary subtag merely
+    // STARTS with 'id'. Browser negotiation must compare the primary
+    // subtag (as the org-default narrowing already does), not a bare
+    // prefix -- otherwise the unsupported first preference short-circuits
+    // and the supported 'en-US' behind it is never reached.
+    Object.defineProperty(navigator, 'language', { value: 'ido', configurable: true });
+    Object.defineProperty(navigator, 'languages', { value: ['ido', 'en-US'], configurable: true });
+    const { result } = renderHook(() => useContext(LocaleContext), { wrapper });
+    expect(result.current.locale).toBe('en');
+  });
+
   it('restores a stored locale with priority over the browser', () => {
     localStorage.setItem(STORAGE_KEY, 'id');
     Object.defineProperty(navigator, 'language', { value: 'en-US', configurable: true });

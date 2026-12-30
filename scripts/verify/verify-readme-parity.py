@@ -224,6 +224,14 @@ def self_test() -> tuple[int, int]:
         case("pricing disagreement fails",
              any("pricing amounts differ" in p for p in check(root, (13_498, 909))))
         (root / "README-bahasa.md").write_text(idn, encoding="utf-8")
+        # Both READMEs agree with each other but not with Cargo.toml: only
+        # the Cargo arm can refuse this, so dropping that arm must turn
+        # this case red (previously the self-test stayed green without it).
+        (root / "Cargo.toml").write_text('version = "0.0.44"\n', encoding="utf-8")
+        case("version disagreement with Cargo.toml fails",
+             any("version disagreement" in p and "Cargo.toml=0.0.44" in p
+                 for p in check(root, (13_498, 909))))
+        (root / "Cargo.toml").write_text('version = "0.0.43"\n', encoding="utf-8")
         (root / "README.md").write_text(
             en.replace("13,000+ Rust test functions", "many Rust tests"), encoding="utf-8")
         case("missing floor claim fails rather than passing silently",

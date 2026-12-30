@@ -9,6 +9,29 @@ use serde_json::{Value, json};
 // ── Base schemas (shared surface) ────────────────────────────────────
 
 pub(super) fn build_base_schemas() -> Value {
+    merge_json_objects(vec![
+        base_schemas_part_1(),
+        base_schemas_part_2(),
+        base_schemas_part_3(),
+        base_schemas_part_4(),
+        base_schemas_part_5(),
+        base_schemas_part_6(),
+        base_schemas_part_7(),
+        base_schemas_part_8(),
+    ])
+}
+
+fn merge_json_objects(parts: Vec<Value>) -> Value {
+    let mut merged = serde_json::Map::new();
+    for part in parts {
+        if let Value::Object(map) = part {
+            merged.extend(map);
+        }
+    }
+    Value::Object(merged)
+}
+
+fn base_schemas_part_1() -> Value {
     json!({
         "ErrorResponse": {
             "type": "object",
@@ -84,6 +107,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "recipients": { "type": "array", "items": { "$ref": "#/components/schemas/MemoRecipientSyncRow" } }
             }
         },
+    })
+}
+
+fn base_schemas_part_2() -> Value {
+    json!({
         "MemoRecipientSyncRow": {
             "type": "object",
             "required": ["id", "terminal_id", "delivery_status"],
@@ -155,6 +183,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "changed": { "type": "boolean", "description": "True when THIS call moved the row; false on an idempotent re-ack" }
             }
         },
+    })
+}
+
+fn base_schemas_part_3() -> Value {
+    json!({
         "CreateTokenRequest": {
             "type": "object",
             "required": ["label"],
@@ -164,8 +197,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "tenant_id": { "type": "string", "description": "Optional tenant/store ID for multi-tenant isolation (admin-key path only — the client-credentials path takes the tenant from the terminal's registration, never the body)" },
                 "client_id": { "type": "string", "description": "Registered terminal ID — client-credentials mint path (ADR sync-auth-hardening P3); paired with client_secret, no admin key needed" },
                 "client_secret": { "type": "string", "description": "Device secret from terminal registration (verified against the stored SHA-256 hash)" },
-                "read_preset": { "type": "string", "enum": ["terminal", "dashboard", "audit"], "description": "Read-tier preset (spec 0047) — admin-key mint path only; terminal client-credentials always bind `terminal` server-side" },
-                "read_permissions": { "type": "array", "items": { "type": "string" }, "description": "Explicit permission-registry keys for the token's read tier — admin-key path only; overrides read_preset when both are present" }
+                "preset": { "type": "string", "enum": ["terminal", "dashboard", "audit", "accounting", "inventory-sync", "catalog-sync", "ecommerce-sync"], "description": "Scope preset (ADR-87 D8; `accounting` is PII-bearing) — admin-key mint path only; terminal client-credentials always bind `terminal` server-side. Mutually exclusive with `permissions` and `full_access: true`" },
+                "permissions": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Explicit scope keys from the mint allowlist (read keys, grantable write keys, pending-read exceptions; anything else is a 422 naming the rejected keys) — admin-key path only. Mutually exclusive with `preset` and `full_access: true`" },
+                "full_access": { "type": "boolean", "description": "Explicit legacy full-access opt-in (ADR-87 D9 Stage A): `true` alone mints a token with no permissions claim; combined with any scope field it is a 422. With no scope field and no opt-in, the mint defaults to the `dashboard` preset" },
+                "read_preset": { "type": "string", "enum": ["terminal", "dashboard", "audit", "accounting", "inventory-sync", "catalog-sync", "ecommerce-sync"], "deprecated": true, "description": "Deprecated alias of `preset`; may repeat it only with the identical value" },
+                "read_permissions": { "type": "array", "items": { "type": "string" }, "deprecated": true, "description": "Deprecated alias of `permissions`; may repeat it only with the identical list" }
             }
         },
         "CreateProductRequest": {
@@ -231,6 +267,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "missing_hashes": { "type": "array", "items": { "type": "string" }, "description": "Candidate hashes the tenant has no active image_refs row for" }
             }
         },
+    })
+}
+
+fn base_schemas_part_4() -> Value {
+    json!({
         "PatchStockRequest": {
             "type": "object",
             "required": ["delta"],
@@ -311,6 +352,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "role_id": { "type": "string", "description": "Role ID (must reference an existing role)", "example": "role-staff" }
             }
         },
+    })
+}
+
+fn base_schemas_part_5() -> Value {
+    json!({
         "SaleLineItem": {
             "type": "object",
             "required": ["sku", "qty", "unit_price"],
@@ -383,6 +429,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "updated_at": { "type": "string", "format": "date-time", "description": "ISO-8601 last-update timestamp" }
             }
         },
+    })
+}
+
+fn base_schemas_part_6() -> Value {
+    json!({
         "SaleLineDetail": {
             "type": "object",
             "description": "A sale line as served on SaleDetail (the request-side SaleLineItem is the narrower create shape).",
@@ -456,6 +507,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "created_at": { "type": "string", "format": "date-time" }
             }
         },
+    })
+}
+
+fn base_schemas_part_7() -> Value {
+    json!({
         "RefundDetail": {
             "type": "object",
             "description": "One refund with its lines. Refunds have no status and no updated_at: they are append-only, so created_at is the feed order. reason/note are cashier free text (PII-flagged route).",
@@ -481,6 +537,41 @@ pub(super) fn build_base_schemas() -> Value {
                 "next_after": { "type": ["string", "null"], "description": "Opaque cursor for the next page; null on the last page. Always present." }
             }
         },
+        "StockLocationEntry": {
+            "type": "object",
+            "description": "One location's stock for one product (a stock_summary row joined to its inventory location). Inactive locations are included, flagged is_active false, and their qty counts in the entry's stock_qty — the aggregate SUM has no is_active filter.",
+            "required": ["location_id", "location_name", "location_type", "is_active", "qty", "updated_at"],
+            "properties": {
+                "location_id": { "type": "string", "description": "Inventory location ID" },
+                "location_name": { "type": "string", "description": "Location display name" },
+                "location_type": { "type": "string", "description": "Stored location type, verbatim: store, warehouse, transit, damaged, or virtual" },
+                "is_active": { "type": "boolean", "description": "Whether the location is active; inactive rows are still served and counted" },
+                "qty": { "type": "integer", "format": "int64", "description": "Quantity at this location" },
+                "updated_at": { "type": "string", "format": "date-time", "description": "Last update of this location's stock row" }
+            }
+        },
+        "StockSnapshotEntry": {
+            "type": "object",
+            "description": "One product in the stock snapshot. stock_qty is the exact existing aggregate: SUM of per-location quantities across ALL locations (inactive included) when location rows exist, the legacy single-row inventory quantity when none do (locations is then empty), and null when the product is untracked (unknown, not zero). A location row at qty 0 yields stock_qty 0, never null.",
+            "required": ["sku", "name", "stock_qty", "locations"],
+            "properties": {
+                "sku": { "type": "string", "description": "Product SKU; the paging key" },
+                "name": { "type": "string", "description": "Product display name" },
+                "stock_qty": { "type": ["integer", "null"], "format": "int64", "description": "Total stock aggregate (see schema description); unaffected by the location_id filter; null when untracked" },
+                "locations": { "type": "array", "items": { "$ref": "#/components/schemas/StockLocationEntry" }, "description": "Per-location breakdown ordered by location_id; empty for the legacy fallback and untracked products; narrowed to one location by the location_id filter" }
+            }
+        },
+        "StockSnapshotResponse": {
+            "type": "object",
+            "description": "One keyset page of GET /api/v1/inventory/stock, sku ascending. next_after is the plain sku of the last entry (not an opaque cursor) — pass it back as after. as_of is the server timestamp when this page was assembled, a snapshot label rather than a watermark.",
+            "required": ["stock", "has_more", "next_after", "as_of"],
+            "properties": {
+                "stock": { "type": "array", "items": { "$ref": "#/components/schemas/StockSnapshotEntry" } },
+                "has_more": { "type": "boolean", "description": "Whether another page follows. Always present." },
+                "next_after": { "type": ["string", "null"], "description": "Plain sku keyset for the next page; null on the last page. Always present." },
+                "as_of": { "type": "string", "format": "date-time", "description": "Server timestamp (RFC3339 UTC) when this page was assembled" }
+            }
+        },
         "SaleStatusResponse": {
             "type": "object",
             "required": ["id", "status", "updated_at"],
@@ -498,6 +589,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "plan": { "type": "string", "enum": ["free", "pro"], "description": "Current sync plan" }
             }
         },
+    })
+}
+
+fn base_schemas_part_8() -> Value {
+    json!({
         "TerminalRegistrationRequest": {
             "type": "object",
             "required": ["terminal_id"],
@@ -616,6 +712,53 @@ pub(super) fn build_base_parameters() -> Value {
             "required": false,
             "schema": { "type": "string" },
             "description": "Free-text search across name/SKU/barcode fields"
+        }
+    })
+}
+
+/// Component schemas for the local-only (`x-oz-scope: "local"`)
+/// operations. Merged into [`super::local_spec`] only — the base
+/// document must not carry them (ADR-87 D3).
+pub(super) fn build_local_schemas() -> Value {
+    json!({
+        "DailyRevenueRow": {
+            "type": "object",
+            "description": "One store-local day's revenue for one currency. Refunds attribute to the refund's own day, so a refund-only day has total_minor 0, sale_count 0 and negative net_revenue_minor. cogs_minor uses current product costs (reporting-layer semantics), net of refunded goods; gross_profit_minor and gross_margin_percent are measured against net revenue.",
+            "required": ["date", "total_minor", "currency", "sale_count", "cogs_minor", "gross_profit_minor", "gross_margin_percent", "refund_minor", "net_revenue_minor"],
+            "properties": {
+                "date": { "type": "string", "format": "date", "description": "Store-local calendar date, YYYY-MM-DD" },
+                "total_minor": { "type": "integer", "format": "int64", "description": "Gross completed-sale revenue in minor units" },
+                "currency": { "type": "string", "description": "ISO-4217 currency code; one row per day AND currency" },
+                "sale_count": { "type": "integer", "format": "int64", "description": "Completed sales bucketed on this store-local day" },
+                "cogs_minor": { "type": "integer", "format": "int64", "description": "Cost of goods sold in minor units, net of refunded goods" },
+                "gross_profit_minor": { "type": "integer", "format": "int64", "description": "Net revenue minus COGS, in minor units" },
+                "gross_margin_percent": { "type": "number", "description": "Gross profit as a percentage of net revenue; 0.0 when net revenue is not positive" },
+                "refund_minor": { "type": "integer", "format": "int64", "description": "Refunds processed on this store-local day, in minor units" },
+                "net_revenue_minor": { "type": "integer", "format": "int64", "description": "Gross revenue minus refunds; negative on a refund-only day" }
+            }
+        },
+        "PaymentMethodRow": {
+            "type": "object",
+            "description": "One tender's takings over the whole range, per currency. Split-tender sales decompose per rail from their payment legs (a split sale counts once in each rail it used, cash change netted off the cash leg), so the rows sum to completed revenue; `split` appears only for a marker sale whose legs are missing.",
+            "required": ["currency", "payment_method", "total_minor", "sale_count"],
+            "properties": {
+                "currency": { "type": "string", "description": "ISO-4217 currency code; one row per method AND currency" },
+                "payment_method": { "type": "string", "description": "Payment method key (cash, card, qris, ewallet, … or other)" },
+                "total_minor": { "type": "integer", "format": "int64", "description": "Revenue in minor units attributed to this rail" },
+                "sale_count": { "type": "integer", "format": "int64", "description": "Completed sales paid in whole or part this way" }
+            }
+        },
+        "DailySummaryResponse": {
+            "type": "object",
+            "description": "GET /api/v1/reports/daily envelope (local API only). days carries activity days only, date ascending — a day with no sales and no refunds has no row. utc_offset is the fixed offset actually applied to store-local bucketing.",
+            "required": ["from", "to", "utc_offset", "days", "payment_methods"],
+            "properties": {
+                "from": { "type": "string", "format": "date", "description": "Inclusive store-local start date echoed from the query" },
+                "to": { "type": "string", "format": "date", "description": "Inclusive store-local end date echoed from the query" },
+                "utc_offset": { "type": "string", "description": "Fixed UTC offset applied to bucketing, ±HH:MM (from the primary location's timezone; +00:00 when unresolvable)" },
+                "days": { "type": "array", "items": { "$ref": "#/components/schemas/DailyRevenueRow" } },
+                "payment_methods": { "type": "array", "items": { "$ref": "#/components/schemas/PaymentMethodRow" } }
+            }
         }
     })
 }

@@ -4,6 +4,9 @@
 
 use super::*;
 use crate::state::AppState;
+// The production module dropped its `tauri::Manager` import when the seam
+// removed the AppHandle parameters; the trait is needed HERE for `app.state()`.
+use tauri::Manager as _;
 
 /// One-shot start-failure injection for the bind-race rollback tests:
 /// armed with the running server's port, consumed by the next
@@ -423,7 +426,10 @@ async fn rotate_secret_swaps_key_and_keeps_server_up() {
         local_api::load_or_create_secret(&db).unwrap()
     };
 
-    let s = run_rotate_secret(&state, image_dir.clone()).await.unwrap();
+    let s = run_rotate_secret(&state, image_dir.clone())
+        .await
+        .unwrap()
+        .status;
     assert!(
         s.running,
         "rotation must keep the server up on the same port"
@@ -716,18 +722,35 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
     );
 
     // Control: the caller's own branch is a legitimate target.
-    authorize_set_store_target(&state, &session, "store-pin")
-        .await
-        .unwrap();
+    authorize_store_target(
+        &state,
+        &session,
+        "store-pin",
+        kasirmu_core::permissions::SETTINGS_EDIT,
+    )
+    .await
+    .unwrap();
     // Another store is outside the assignment branches.
     assert!(matches!(
-        authorize_set_store_target(&state, &session, "store-b").await,
+        authorize_store_target(
+            &state,
+            &session,
+            "store-b",
+            kasirmu_core::permissions::SETTINGS_EDIT
+        )
+        .await,
         Err(AppError::PermissionDenied(_))
     ));
     // Empty resets to the primary store ("default" here), which is also
     // outside this caller's branches — the reset is not a bypass.
     assert!(matches!(
-        authorize_set_store_target(&state, &session, "").await,
+        authorize_store_target(
+            &state,
+            &session,
+            "",
+            kasirmu_core::permissions::SETTINGS_EDIT
+        )
+        .await,
         Err(AppError::PermissionDenied(_))
     ));
 }
@@ -1405,6 +1428,8 @@ async fn mint_wrapper_issues_a_token_bound_to_the_persisted_secret() {
         "local-api-token".into(),
         "kds-tablet".into(),
         Some(2),
+        None,
+        None,
         app.state(),
     )
     .await
@@ -1418,6 +1443,8 @@ async fn mint_wrapper_issues_a_token_bound_to_the_persisted_secret() {
         "local-api-token".into(),
         "kds-tablet".into(),
         None,
+        None,
+        None,
         app.state(),
     )
     .await
@@ -1425,12 +1452,282 @@ async fn mint_wrapper_issues_a_token_bound_to_the_persisted_secret() {
     assert_ne!(again.token_id, minted.token_id);
 
     // A blank label is legal (defaults to "local-script"); a reader is not.
-    let _ = local_api_mint_token_scoped("local-api-token".into(), "  ".into(), None, app.state())
+    let _ = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "  ".into(),
+        None,
+        None,
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let refused = local_api_mint_token_scoped(
+        "reader-token".into(),
+        "x".into(),
+        None,
+        None,
+        None,
+        app.state(),
+    )
+    .await;
+    assert!(refused.is_err(), "settings:read is not enough to mint");
+}
+
+/// ADR-87 D9 Stage A at the IPC door: no scope choice defaults to
+/// the dashboard preset, a named preset carries its list, legacy
+/// needs the explicit full-access opt-in, and conflict/unknown
+/// choices are `Invalid` — never a silently widened token.
+#[tokio::test]
+async fn mint_wrapper_scope_choices_follow_stage_a() {
+    let app = local_api_app().await;
+    let secret = {
+        let state = app.state::<crate::state::AppState>();
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    let permissions_of = |token: String| {
+        let secret = secret.clone();
+        async move {
+            kasirmu_api::auth::validate_token_with_secret(&token, Some(&secret))
+                .await
+                .unwrap()
+                .permissions
+        }
+    };
+
+    let default = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "default".into(),
+        None,
+        None,
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        permissions_of(default.token).await,
+        Some(
+            kasirmu_api::read_tiers::DASHBOARD_PRESET
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+        ),
+        "scopeless IPC mint defaults to dashboard, not legacy"
+    );
+
+    let accounting = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "books".into(),
+        None,
+        Some("accounting".into()),
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        permissions_of(accounting.token).await,
+        Some(vec![
+            "sales:view".to_string(),
+            "inventory:view".to_string(),
+            "reports:view".to_string(),
+        ])
+    );
+
+    let legacy = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "legacy".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(permissions_of(legacy.token).await, None);
+
+    for (preset, full_access) in [
+        (Some("dashboard".to_string()), Some(true)),
+        (Some("superuser".to_string()), None),
+    ] {
+        let refused = local_api_mint_token_scoped(
+            "local-api-token".into(),
+            "x".into(),
+            None,
+            preset,
+            full_access,
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(AppError::Invalid(_))),
+            "conflict/unknown scope must be Invalid: {refused:?}"
+        );
+    }
+}
+
+/// The mint door issues a credential for whichever store the API
+/// serves, so the session-store gate cannot answer for it: a
+/// branch-scoped `settings:edit` holder assigned to store-1 must not
+/// mint a token (full-access included) while the API serves store-b,
+/// exactly as the set-store and named-key doors refuse that target.
+/// Their own branch, and an unrestricted editor, still mint.
+#[tokio::test]
+async fn mint_wrapper_refuses_served_store_outside_assignment_branches() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    let refused = local_api_mint_token_scoped(
+        "branch-token".into(),
+        "foreign".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "branch editor must not mint for a served store outside their branches: {refused:?}"
+    );
+    // An unrestricted editor mints for the same served store.
+    local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "owner".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    // The branch editor mints once the API serves their own branch.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    local_api_mint_token_scoped(
+        "branch-token".into(),
+        "own".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await
+    .unwrap();
+}
+
+/// The lifecycle doors act on whichever store the API serves (or will
+/// serve on enable/boot): enabling exposes it, disabling/port-change
+/// restart it, and rotation revokes its tokens and named keys. A
+/// branch-scoped `settings:edit` holder assigned to store-1 must not
+/// drive any of them while the API serves store-b — the mint door's
+/// served-store rule. Their own branch, and an unrestricted editor,
+/// still can; a refusal mutates nothing and never resolves the
+/// image dir.
+#[tokio::test]
+async fn lifecycle_doors_refuse_served_store_outside_assignment_branches() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4010").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    let before = door_snapshot(&state).await;
+    let no_dir =
+        || -> Result<PathBuf, AppError> { panic!("image dir resolved before auth succeeded") };
+    for result in [
+        set_enabled_door(&state, "branch-token", true, no_dir).await,
+        set_enabled_door(&state, "branch-token", false, no_dir).await,
+        set_port_door(&state, "branch-token", 4021, no_dir).await,
+        rotate_secret_door(&state, "branch-token", no_dir)
+            .await
+            .map(|r| r.status),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "branch editor must not drive lifecycle for a foreign served store: {result:?}"
+        );
+    }
+    assert_eq!(
+        door_snapshot(&state).await,
+        before,
+        "a refused lifecycle door must not mutate settings or the secret"
+    );
+
+    // An unrestricted editor drives the same served store.
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    set_port_door(&state, "local-api-token", 4021, dir)
         .await
         .unwrap();
-    let refused =
-        local_api_mint_token_scoped("reader-token".into(), "x".into(), None, app.state()).await;
-    assert!(refused.is_err(), "settings:read is not enough to mint");
+
+    // The branch editor drives lifecycle once the API serves their
+    // own branch: port persist, disable persist, secret rotation.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let secret_before = door_snapshot(&state).await.3;
+    set_port_door(&state, "branch-token", 4022, dir)
+        .await
+        .unwrap();
+    set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+    rotate_secret_door(&state, "branch-token", dir)
+        .await
+        .unwrap();
+    assert_ne!(
+        door_snapshot(&state).await.3,
+        secret_before,
+        "own-branch rotation must actually rotate"
+    );
+}
+
+/// Status names the served store and its loopback port/base URL, so
+/// it is a read of THAT store, not just the session store: a
+/// branch-scoped `settings:read` holder assigned to store-1 must not
+/// learn which foreign branch the API serves (or where) while it
+/// serves store-b — the list-keys door's served-store rule. Their
+/// own branch, and an unrestricted reader, still read status.
+#[tokio::test]
+async fn status_wrapper_refuses_served_store_outside_assignment_branches() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "1").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4020").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    let refused = local_api_status_scoped("branch-token".into(), app.state()).await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "branch reader must not read status for a foreign served store: {refused:?}"
+    );
+    // An unrestricted reader still reads the same served store.
+    let s = local_api_status_scoped("reader-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-b");
+    assert_eq!(s.port, 4020);
+    // The branch reader reads status once the API serves their branch.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let s = local_api_status_scoped("branch-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-1");
 }
 
 // ── Mutating doors: session/permission gates ───────────────────────
@@ -1472,7 +1769,9 @@ async fn mutating_doors_refuse_reader_and_ghost_without_mutating() {
         set_enabled_door(&state, "reader-token", true, no_dir).await,
         set_port_door(&state, "reader-token", 80, no_dir).await,
         set_store_door(&state, "reader-token", "ghost-store", no_dir).await,
-        rotate_secret_door(&state, "reader-token", no_dir).await,
+        rotate_secret_door(&state, "reader-token", no_dir)
+            .await
+            .map(|r| r.status),
     ] {
         assert!(
             matches!(result, Err(AppError::PermissionDenied(_))),
@@ -1483,7 +1782,9 @@ async fn mutating_doors_refuse_reader_and_ghost_without_mutating() {
         set_enabled_door(&state, "ghost", true, no_dir).await,
         set_port_door(&state, "ghost", 4021, no_dir).await,
         set_store_door(&state, "ghost", "", no_dir).await,
-        rotate_secret_door(&state, "ghost", no_dir).await,
+        rotate_secret_door(&state, "ghost", no_dir)
+            .await
+            .map(|r| r.status),
     ] {
         assert!(
             matches!(result, Err(AppError::InvalidSession)),
@@ -1552,7 +1853,9 @@ async fn mutating_doors_refuse_deactivated_holder() {
         || -> Result<PathBuf, AppError> { panic!("image dir resolved before auth succeeded") };
     for result in [
         set_port_door(&state, "local-api-token", 4021, no_dir).await,
-        rotate_secret_door(&state, "local-api-token", no_dir).await,
+        rotate_secret_door(&state, "local-api-token", no_dir)
+            .await
+            .map(|r| r.status),
     ] {
         assert!(
             matches!(result, Err(AppError::PermissionDenied(_))),
@@ -1564,4 +1867,1144 @@ async fn mutating_doors_refuse_deactivated_holder() {
         before,
         "refusals must not mutate"
     );
+}
+
+/// ADR-87 D5 at the IPC layer: rotation revokes live named API keys
+/// in the global DB, and a restart failure that rolls the secret
+/// back does NOT resurrect them.
+#[tokio::test]
+async fn rotate_secret_revokes_api_keys_and_rollback_keeps_them_revoked() {
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let insert_key = |id: &str| {
+        let id = id.to_string();
+        let state = &state;
+        async move {
+            let db = state.db.lock().await;
+            db.execute(
+                "INSERT INTO api_keys (id, name, store_id, key_hash, key_prefix, \
+                 permissions, created_at, created_by) \
+                 VALUES (?1, ?1, 'default', ?2, 'kasir_abcdef', '[\"sales:view\"]', \
+                 '2026-12-29T00:00:00.000Z', 'user-owner')",
+                rusqlite::params![id, format!("{id:0<64}")],
+            )
+            .unwrap();
+        }
+    };
+    let revoked_at = |id: &str| {
+        let id = id.to_string();
+        let state = &state;
+        async move {
+            let db = state.db.lock().await;
+            db.query_row(
+                "SELECT revoked_at FROM api_keys WHERE id = ?1",
+                [&id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        }
+    };
+
+    // Restart failure: secret rolls back, the key stays revoked.
+    insert_key("key-rollback").await;
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    arm_fail_next_start(port);
+    assert!(run_rotate_secret(&state, image_dir.clone()).await.is_err());
+    {
+        let db = state.db.lock().await;
+        assert_eq!(local_api::load_or_create_secret(&db).unwrap(), old_secret);
+    }
+    assert!(
+        revoked_at("key-rollback").await.is_some(),
+        "a rolled-back rotation must not resurrect revoked API keys"
+    );
+
+    // Successful rotation revokes the next live key too.
+    insert_key("key-live").await;
+    run_rotate_secret(&state, image_dir.clone()).await.unwrap();
+    assert!(
+        revoked_at("key-live").await.is_some(),
+        "rotation revokes live named API keys"
+    );
+}
+
+// ── Named API key doors (ADR-87 D4/D5, 4C) ─────────────────────────
+
+/// `local_api_app` plus registered stores, a no-permission user,
+/// and a branch-scoped editor assigned to store-1 only.
+async fn key_app() -> tauri::App<tauri::test::MockRuntime> {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+    let app = local_api_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "INSERT OR REPLACE INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+                ('store-1', 'One', '', '', 'USD', 'UTC', 1, 'x', 'x'),
+                ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x');
+             INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-noperm', 'None', 'No grants', '[]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('role-branch', 'Branch', 'Branch settings', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');
+             INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-noperm', 'noperm', 'hash', 'No Perm', 'role-noperm', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('user-branch', 'branch', 'hash', 'Branch', 'role-branch', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+        )
+        .unwrap();
+        kasirmu_core::db::Store::new(&db)
+            .set_assignment(
+                "user-branch",
+                "role-branch",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-1".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+    let mut guard = state.session_store.write().unwrap();
+    for (token, user, role) in [
+        ("noperm-token", "user-noperm", "role-noperm"),
+        ("branch-token", "user-branch", "role-branch"),
+    ] {
+        guard.insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user.into(),
+                role.into(),
+                "term-1".into(),
+                "store-1".into(),
+                "inst-1".into(),
+                "admin".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    drop(guard);
+    app
+}
+
+async fn audit_actions(state: &AppState, store_id: &str) -> Vec<(String, String, String)> {
+    let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+    let conn = conn.lock().await;
+    let mut stmt = conn
+        .prepare("SELECT user_id, action, details FROM audit_log ORDER BY rowid")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn key_doors_permission_matrix() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    // Reader (settings:read) may list, never mutate.
+    assert!(
+        list_keys_door(&state, "reader-token", "store-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for result in [
+        create_key_door(
+            &state,
+            "reader-token",
+            "k",
+            "store-1",
+            Some("audit".into()),
+            None,
+            false,
+            None,
+        )
+        .await
+        .map(|_| ()),
+        revoke_key_door(&state, "reader-token", "any")
+            .await
+            .map(|_| ()),
+        revoke_all_keys_door(&state, "reader-token", "store-1")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+    // No settings:read cannot even list.
+    assert!(matches!(
+        list_keys_door(&state, "noperm-token", "store-1").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Ghost session refuses everywhere.
+    assert!(matches!(
+        list_keys_door(&state, "ghost", "store-1").await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_key_door(
+            &state,
+            "ghost",
+            "k",
+            "store-1",
+            Some("audit".into()),
+            None,
+            false,
+            None
+        )
+        .await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn key_create_list_revoke_roundtrip_with_audit() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let created = create_key_door(
+        &state,
+        "local-api-token",
+        "accounting",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(created.plaintext.starts_with("kasir_"));
+    assert_eq!(created.key.created_by, "user-local-api");
+    assert!(created.key.expires_at.is_some(), "365-day default");
+
+    let listed = list_keys_door(&state, "reader-token", "store-1")
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, created.key.id);
+    let json = serde_json::to_string(&listed).unwrap();
+    assert!(!json.contains(&created.plaintext), "list leaked plaintext");
+
+    assert!(
+        revoke_key_door(&state, "local-api-token", &created.key.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !revoke_key_door(&state, "local-api-token", &created.key.id)
+            .await
+            .unwrap()
+    );
+    let listed = list_keys_door(&state, "local-api-token", "store-1")
+        .await
+        .unwrap();
+    assert!(listed[0].revoked_at.is_some());
+
+    let rows = audit_actions(&state, "store-1").await;
+    let actions: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+    assert_eq!(actions, ["local_api.key.create", "local_api.key.revoke"]);
+    assert!(rows.iter().all(|r| r.0 == "user-local-api"));
+    assert!(rows.iter().all(|r| !r.2.contains(&created.plaintext)));
+    assert!(rows[0].2.contains(&created.key.id));
+}
+
+#[tokio::test]
+async fn key_create_refusals_create_nothing() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // `accounting` was the unknown-preset case until slice 5 made it
+    // a real preset; `superuser` keeps the refusal intent. A scopeless
+    // create refuses at the KEY door by design (ADR-87 D9 Stage A requires
+    // an explicit scope for keys; the dashboard default is the TOKEN-mint
+    // door's rule, not this one).
+    for (store, preset, perms) in [
+        ("store-1", None, Some(vec!["sales:void".to_string()])),
+        ("ghost-store", Some("audit".to_string()), None),
+        ("store-1", Some("superuser".to_string()), None),
+        ("store-1", None, None),
+    ] {
+        let result = create_key_door(
+            &state,
+            "local-api-token",
+            "k",
+            store,
+            preset,
+            perms,
+            false,
+            None,
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Invalid(_))), "{result:?}");
+    }
+    assert!(
+        list_keys_door(&state, "local-api-token", "store-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn key_doors_refuse_store_outside_assignment_branches() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // Editor mints a store-b key; the branch editor must not touch it.
+    let foreign = create_key_door(
+        &state,
+        "local-api-token",
+        "foreign",
+        "store-b",
+        Some("audit".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        create_key_door(
+            &state,
+            "branch-token",
+            "k",
+            "store-b",
+            Some("audit".into()),
+            None,
+            false,
+            None
+        )
+        .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_keys_door(&state, "branch-token", "store-b").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        revoke_key_door(&state, "branch-token", &foreign.key.id).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        revoke_all_keys_door(&state, "branch-token", "store-b").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Own branch works.
+    create_key_door(
+        &state,
+        "branch-token",
+        "own",
+        "store-1",
+        Some("audit".into()),
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    // Foreign key survived the refused revoke.
+    let listed = list_keys_door(&state, "local-api-token", "store-b")
+        .await
+        .unwrap();
+    assert!(listed[0].revoked_at.is_none());
+}
+
+#[tokio::test]
+async fn revoke_all_keys_door_counts_and_audits() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    for name in ["a", "b"] {
+        create_key_door(
+            &state,
+            "local-api-token",
+            name,
+            "store-1",
+            Some("audit".into()),
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        revoke_all_keys_door(&state, "local-api-token", "store-1")
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        revoke_all_keys_door(&state, "local-api-token", "store-1")
+            .await
+            .unwrap(),
+        0
+    );
+    let rows = audit_actions(&state, "store-1").await;
+    assert_eq!(rows.last().unwrap().1, "local_api.key.revoke_all");
+}
+
+#[tokio::test]
+async fn rotate_secret_door_returns_revoked_key_count() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-rotate-count");
+    let dir = scratch.path().join("images");
+    for name in ["a", "b"] {
+        create_key_door(
+            &state,
+            "local-api-token",
+            name,
+            "store-1",
+            Some("audit".into()),
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let result = rotate_secret_door(&state, "local-api-token", || Ok(dir.clone()))
+        .await
+        .unwrap();
+    assert_eq!(result.revoked_api_keys, 2);
+    assert!(!result.status.running);
+    let listed = list_keys_door(&state, "local-api-token", "store-1")
+        .await
+        .unwrap();
+    assert!(listed.iter().all(|k| k.revoked_at.is_some()));
+}
+
+/// ADR-87 slice 6: `expires_in_days` threads through the desktop
+/// door — a 90-day choice lands ~90 days out, and the
+/// never-expire + days conflict refuses as `Invalid` creating
+/// nothing (the bounds themselves are pinned at the service
+/// layer in `api_key_doors_tests.rs`).
+#[tokio::test]
+async fn key_create_expiry_choice_threaded_through_door() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let before = chrono::Utc::now();
+    let created = create_key_door(
+        &state,
+        "local-api-token",
+        "ninety",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        false,
+        Some(90),
+    )
+    .await
+    .unwrap();
+    let expires_at = chrono::DateTime::parse_from_rfc3339(
+        created.key.expires_at.as_deref().expect("90-day expiry"),
+    )
+    .unwrap()
+    .with_timezone(&chrono::Utc);
+    let lifetime = expires_at - before;
+    assert!(
+        lifetime >= chrono::Duration::days(90)
+            && lifetime < chrono::Duration::days(90) + chrono::Duration::minutes(5),
+        "lifetime {lifetime}"
+    );
+
+    let conflict = create_key_door(
+        &state,
+        "local-api-token",
+        "conflict",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        true,
+        Some(90),
+    )
+    .await;
+    assert!(
+        matches!(conflict, Err(AppError::Invalid(_))),
+        "{conflict:?}"
+    );
+    assert_eq!(
+        list_keys_door(&state, "local-api-token", "store-1")
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the refused conflict created nothing"
+    );
+}
+
+// ── the registered IPC wrappers themselves ───────────────────────
+//
+// The door bodies are driven above, but the wrappers are what the
+// registration list actually exposes: they carry the visible permission
+// gate the registration sweep reads. Calling them here pins that gate
+// (and the door's own second check) without needing an AppHandle — none
+// of the four key wrappers takes one.
+
+#[tokio::test]
+async fn key_wrappers_refuse_a_caller_without_the_grants() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    assert!(matches!(
+        local_api_create_key_scoped(
+            "noperm-token".into(),
+            "k".into(),
+            "store-1".into(),
+            Some("audit".into()),
+            None,
+            false,
+            None,
+            state.clone(),
+        )
+        .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        local_api_list_keys_scoped("noperm-token".into(), "store-1".into(), state.clone()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        local_api_revoke_key_scoped("noperm-token".into(), "key-x".into(), state.clone()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        local_api_revoke_all_keys_scoped("noperm-token".into(), "store-1".into(), state.clone())
+            .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+
+    // An unknown session is InvalidSession, not a refusal the UI would show
+    // as "ask your manager": the wrapper resolves before it gates.
+    assert!(matches!(
+        local_api_create_key_scoped(
+            "ghost-token".into(),
+            "k".into(),
+            "store-1".into(),
+            Some("audit".into()),
+            None,
+            false,
+            None,
+            state.clone(),
+        )
+        .await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn key_wrappers_create_list_revoke_and_revoke_all() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let first = local_api_create_key_scoped(
+        "local-api-token".into(),
+        "accounting".into(),
+        "store-1".into(),
+        Some("audit".into()),
+        None,
+        false,
+        None,
+        state.clone(),
+    )
+    .await
+    .expect("the owner wrapper must mint");
+    assert!(first.plaintext.starts_with("kasir_"));
+    let second = local_api_create_key_scoped(
+        "local-api-token".into(),
+        "reporting".into(),
+        "store-1".into(),
+        Some("dashboard".into()),
+        None,
+        false,
+        None,
+        state.clone(),
+    )
+    .await
+    .expect("a second key mints independently");
+    assert_ne!(first.key.id, second.key.id);
+
+    let listed =
+        local_api_list_keys_scoped("local-api-token".into(), "store-1".into(), state.clone())
+            .await
+            .unwrap();
+    assert_eq!(listed.len(), 2, "both keys are visible: {listed:?}");
+    assert!(
+        listed.iter().all(|k| k.revoked_at.is_none()),
+        "listing must not revoke anything"
+    );
+
+    assert!(
+        local_api_revoke_key_scoped(
+            "local-api-token".into(),
+            first.key.id.clone(),
+            state.clone()
+        )
+        .await
+        .unwrap(),
+        "the first revoke transitions a live key"
+    );
+    assert!(
+        !local_api_revoke_key_scoped(
+            "local-api-token".into(),
+            first.key.id.clone(),
+            state.clone()
+        )
+        .await
+        .unwrap(),
+        "a second revoke of the same key reports no transition"
+    );
+    assert_eq!(
+        local_api_revoke_all_keys_scoped("local-api-token".into(), "store-1".into(), state.clone())
+            .await
+            .unwrap(),
+        1,
+        "revoke-all counts only keys that were still live"
+    );
+    let after =
+        local_api_list_keys_scoped("local-api-token".into(), "store-1".into(), state.clone())
+            .await
+            .unwrap();
+    assert!(
+        after.iter().all(|k| k.revoked_at.is_some()),
+        "revoke-all must leave no live key: {after:?}"
+    );
+}
+
+// ── the Settings toggle wrappers, now that they carry no AppHandle ──
+
+/// A state wired the way startup wires it: a private store root, a real image
+/// dir resolved into the field, a free loopback port and two sessions (owner
+/// with settings:read+edit, lite with none).
+async fn toggle_app() -> (
+    tauri::App<tauri::test::MockRuntime>,
+    u16,
+    kasirmu_test_support::ScratchDir,
+) {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-toggle");
+    let tmp = scratch.path().to_path_buf();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
+    conn.execute_batch(
+        "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-owner', 'Owner', 'All grants', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('role-lite', 'Lite', 'No grants', '[]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');
+         INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('user-lite', 'lite', 'hash', 'Lite', 'role-lite', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager =
+        platform_core::StoreDatabaseManager::new(tmp.clone(), kasirmu_core::migrations::ALL);
+    state.local_api_image_dir = Ok(tmp.join("images"));
+    for (token, user, role) in [
+        ("owner-token", "user-owner", "role-owner"),
+        ("lite-token", "user-lite", "role-lite"),
+    ] {
+        state.session_store.write().unwrap().insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user.into(),
+                role.into(),
+                "term-1".into(),
+                "store-1".into(),
+                "inst-1".into(),
+                "admin".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    (app, port, scratch)
+}
+
+#[tokio::test]
+async fn set_enabled_wrapper_binds_stops_and_gates() {
+    let (app, port, _scratch) = toggle_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let started = local_api_set_enabled_scoped("owner-token".into(), true, state.clone())
+        .await
+        .expect("the owner may start the loopback API");
+    assert!(started.enabled && started.running);
+    assert_eq!(
+        started.base_url.as_deref(),
+        Some(format!("http://127.0.0.1:{port}/api/v1").as_str()),
+        "the wrapper must serve the configured port"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "the wrapper's server must actually answer"
+    );
+
+    // A caller without SETTINGS_EDIT is refused before anything binds, and an
+    // unknown session is its own refusal (sign in again, not ask a manager).
+    let lite = local_api_set_enabled_scoped("lite-token".into(), true, state.clone()).await;
+    assert!(
+        matches!(lite, Err(AppError::PermissionDenied(_))),
+        "settings:edit gates the toggle: {lite:?}"
+    );
+    let ghost = local_api_set_enabled_scoped("ghost-token".into(), true, state.clone()).await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)));
+
+    let stopped = local_api_set_enabled_scoped("owner-token".into(), false, state.clone())
+        .await
+        .unwrap();
+    assert!(!stopped.enabled && !stopped.running);
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_err(),
+        "a disabled server must stop answering"
+    );
+}
+
+#[tokio::test]
+async fn set_enabled_wrapper_surfaces_the_unresolved_image_dir() {
+    // local_api_app relies on the for_test default field: Err("no app cache dir
+    // in this test runtime"). The owner passes the gate and must then get that
+    // cause verbatim — not a silent start with no image root.
+    let app = local_api_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let refused = local_api_set_enabled_scoped("local-api-token".into(), true, state.clone()).await;
+    match refused {
+        Err(AppError::Internal(message)) => assert!(
+            message.contains("no app cache dir"),
+            "the refusal must name the missing cache dir: {message}"
+        ),
+        other => panic!("an unresolved image dir is an internal refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn set_port_and_set_store_wrappers_validate_without_an_app_handle() {
+    let (app, port, _scratch) = toggle_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    for bad in [80u16, 1023, 0] {
+        let refused = local_api_set_port_scoped("owner-token".into(), bad, state.clone()).await;
+        match refused {
+            Err(AppError::Invalid(message)) => assert!(
+                message.contains("port must be between 1024 and 65535"),
+                "a privileged/zero port names the range: {message}"
+            ),
+            other => panic!("port {bad} must be refused, got {other:?}"),
+        }
+    }
+    // While stopped, a valid port is persisted for the next enable/boot.
+    let moved = local_api_set_port_scoped("owner-token".into(), port, state.clone())
+        .await
+        .expect("a valid port must persist");
+    assert!(!moved.running);
+    assert_eq!(moved.port, port);
+
+    // Store selection: an unknown store is refused; the empty reset targets the
+    // primary location (fresh_db seeds none, so it is reported as unknown too).
+    let unknown =
+        local_api_set_store_scoped("owner-token".into(), "ghost-store".into(), state.clone()).await;
+    assert!(
+        matches!(unknown, Err(AppError::Invalid(_))),
+        "an unregistered store must refuse: {unknown:?}"
+    );
+
+    let lite =
+        local_api_set_store_scoped("lite-token".into(), "store-1".into(), state.clone()).await;
+    assert!(matches!(lite, Err(AppError::PermissionDenied(_))));
+}
+
+#[tokio::test]
+async fn rotate_secret_wrapper_rotates_and_gates() {
+    let (app, _port, _scratch) = toggle_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let before = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    let rotated = local_api_rotate_secret_scoped("owner-token".into(), state.clone())
+        .await
+        .expect("the owner may rotate the API secret");
+    assert!(!rotated.status.running);
+    let after = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    assert_ne!(
+        before, after,
+        "rotation must replace the stored secret, not re-serve it"
+    );
+    assert_eq!(
+        rotated.revoked_api_keys, 0,
+        "no named keys exist yet, so none transition"
+    );
+
+    let lite = local_api_rotate_secret_scoped("lite-token".into(), state.clone()).await;
+    assert!(
+        matches!(lite, Err(AppError::PermissionDenied(_))),
+        "rotation needs settings:edit: {lite:?}"
+    );
+}
+
+// ── ADR-88 Slice 6 residual: LAN restart hook ─────────────────────
+//
+// LAN is independent of the loopback toggle (ADR-88 D2), so a store
+// switch or secret rotation must restart a running LAN listener onto
+// the new served state even when loopback is stopped. A restart
+// failure must surface (the mutation stands, LAN stops with
+// `last_error` set) rather than report success while LAN silently
+// serves the old store/secret.
+
+/// State with a running LAN listener serving `store-1` and loopback
+/// stopped, or `None` when this machine has no assigned private
+/// interface to bind (CI sandboxes; the LAN door tests skip the
+/// same way). File-backed global DB: the identity, tier provider,
+/// and API-key mount all open it by path.
+async fn lan_running_state() -> Option<(
+    AppState,
+    std::path::PathBuf,
+    kasirmu_test_support::ScratchDir,
+    String,
+    u16,
+)> {
+    let bind = local_api::lan::suggested_bind()?;
+    // Probe both ports at once so the LAN and loopback ports cannot
+    // collide with each other.
+    let lan_probe = std::net::TcpListener::bind((bind, 0)).ok()?;
+    let lan_port = lan_probe.local_addr().ok()?.port();
+    let loopback_probe = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let loopback_port = loopback_probe.local_addr().ok()?.port();
+    drop(lan_probe);
+    drop(loopback_probe);
+
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-lan-hook");
+    let global_path = scratch.path().join("global.db");
+    let mut conn = rusqlite::Connection::open(&global_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch(
+        "INSERT OR REPLACE INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+            ('store-1', 'One', '', '', 'USD', 'UTC', 1, 'x', 'x'),
+            ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x');",
+    )
+    .unwrap();
+    kasirmu_core::Settings::set(&conn, local_api::SETTINGS_STORE, "store-1").unwrap();
+    kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &loopback_port.to_string())
+        .unwrap();
+    local_api::lan_doors::persist_lan_settings(
+        &conn,
+        true,
+        Some(&bind.to_string()),
+        lan_port,
+        false,
+    )
+    .unwrap();
+
+    let image_dir = scratch.path().join("images");
+    let mut state = AppState::for_test();
+    state.db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+    state.db_path = global_path;
+    state.db_manager = platform_core::StoreDatabaseManager::new(
+        scratch.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    state.local_api_image_dir = Ok(image_dir.clone());
+    {
+        let _op = state.local_api_op.lock().await;
+        crate::commands::local_api_lan::boot_start_lan(&state, image_dir.clone()).await;
+    }
+    assert_eq!(
+        lan_serving(&state).await.map(|(store, _, _)| store),
+        Some("store-1".to_string()),
+        "fixture LAN must start serving store-1; last_error={:?}",
+        state.local_api_lan_last_error.lock().await
+    );
+    Some((state, image_dir, scratch, bind.to_string(), lan_port))
+}
+
+/// `(store_id, bind, port)` of the running LAN handle, if any.
+async fn lan_serving(state: &AppState) -> Option<(String, String, u16)> {
+    state
+        .local_api_lan
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| (h.store_id.clone(), h.bind.to_string(), h.port))
+}
+
+async fn stop_lan_for_test(state: &AppState) {
+    let handle = state.local_api_lan.lock().await.take();
+    if let Some(handle) = handle {
+        handle.stop_async().await;
+    }
+}
+
+#[tokio::test]
+async fn lan_hook_set_store_restarts_running_lan_onto_new_store() {
+    let Some((state, image_dir, _scratch, bind, lan_port)) = lan_running_state().await else {
+        eprintln!("no assigned private interface; skipping LAN hook arm");
+        return;
+    };
+    // Loopback is stopped: LAN independence (D2) means the switch
+    // must still move the LAN listener, not just persist for boot.
+    *state.local_api_lan_last_error.lock().await = Some("stale".into());
+    let s = run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap();
+    assert!(!s.running && s.store_id == "store-b");
+    assert_eq!(
+        lan_serving(&state).await,
+        Some(("store-b".to_string(), bind.clone(), lan_port)),
+        "LAN must restart onto the switched store on its own bind/port"
+    );
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_none(),
+        "successful LAN restart clears last_error"
+    );
+
+    // With loopback running, switching back restarts both listeners.
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let s = run_set_store(&state, image_dir.clone(), "").await.unwrap();
+    assert!(s.running && s.store_id == "store-1");
+    assert_eq!(
+        lan_serving(&state).await,
+        Some(("store-1".to_string(), bind, lan_port))
+    );
+    // No-change save (both listeners already serve store-1) must
+    // restart neither: the stale last_error witness survives only
+    // if the LAN restart was skipped.
+    *state.local_api_lan_last_error.lock().await = Some("stale".into());
+    let s = run_set_store(&state, image_dir.clone(), "").await.unwrap();
+    assert!(s.running && s.store_id == "store-1");
+    assert_eq!(
+        state.local_api_lan_last_error.lock().await.as_deref(),
+        Some("stale"),
+        "no-change store save must not restart LAN"
+    );
+    run_set_enabled(&state, image_dir, false).await.unwrap();
+    stop_lan_for_test(&state).await;
+}
+
+#[test]
+fn lan_hook_restart_failure_message_names_standing_mutation() {
+    // Deterministic seam for the surfacing contract, independent of
+    // whether this machine has a LAN interface for the full tests.
+    let err = lan_restart_failure("store switch", AppError::Internal("bind raced".into()));
+    assert!(matches!(err, AppError::Internal(_)));
+    let message = err.to_string();
+    assert!(
+        message.contains("store switch succeeded and stands"),
+        "{message}"
+    );
+    assert!(
+        message.contains("LAN") && message.contains("stopped"),
+        "{message}"
+    );
+    assert!(message.contains("re-enable LAN"), "{message}");
+    assert!(message.contains("bind raced"), "{message}");
+}
+
+#[tokio::test]
+async fn lan_hook_rotate_secret_restarts_running_lan() {
+    let Some((state, image_dir, _scratch, bind, lan_port)) = lan_running_state().await else {
+        eprintln!("no assigned private interface; skipping LAN hook arm");
+        return;
+    };
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    // A stale last_error only clears when the restart success path
+    // runs, so it witnesses the restart the handle shape cannot
+    // (same store/bind/port before and after a rotation).
+    *state.local_api_lan_last_error.lock().await = Some("stale".into());
+    let result = run_rotate_secret(&state, image_dir.clone()).await.unwrap();
+    assert!(!result.status.running, "loopback stays stopped");
+    let new_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    assert_ne!(old_secret, new_secret);
+    assert_eq!(
+        lan_serving(&state).await,
+        Some(("store-1".to_string(), bind.clone(), lan_port)),
+        "LAN must still be running after the rotation restart"
+    );
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_none(),
+        "rotation must restart LAN (clearing last_error), not leave it on the old secret"
+    );
+
+    // With loopback running, rotation restarts both listeners.
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    *state.local_api_lan_last_error.lock().await = Some("stale".into());
+    let result = run_rotate_secret(&state, image_dir.clone()).await.unwrap();
+    assert!(result.status.running);
+    assert_eq!(
+        lan_serving(&state).await,
+        Some(("store-1".to_string(), bind, lan_port))
+    );
+    assert!(state.local_api_lan_last_error.lock().await.is_none());
+    run_set_enabled(&state, image_dir, false).await.unwrap();
+    stop_lan_for_test(&state).await;
+}
+
+#[tokio::test]
+async fn lan_hook_rotate_failure_surfaces_and_stops_lan() {
+    let Some((state, image_dir, _scratch, _bind, _lan_port)) = lan_running_state().await else {
+        eprintln!("no assigned private interface; skipping LAN hook arm");
+        return;
+    };
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    // Served store unopenable for a fresh connection: the LAN
+    // restart cannot start. Loopback is stopped, so rotation is
+    // the leaked-secret recovery path and must still rotate; the
+    // LAN failure then surfaces instead of silently succeeding
+    // with LAN serving the old secret.
+    let store_file = image_dir.parent().unwrap().join("store-store-1.sqlite");
+    std::fs::rename(&store_file, store_file.with_extension("sqlite.bak")).unwrap();
+    std::fs::create_dir(&store_file).unwrap();
+
+    let err = run_rotate_secret(&state, image_dir).await.unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    let message = err.to_string();
+    assert!(
+        message.contains("secret rotation succeeded and stands"),
+        "{message}"
+    );
+    assert!(
+        message.contains("LAN") && message.contains("stopped"),
+        "{message}"
+    );
+    let new_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    assert_ne!(old_secret, new_secret, "the rotation stands");
+    assert_eq!(lan_serving(&state).await, None, "LAN is stopped, not stale");
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_some(),
+        "LAN status must carry the restart failure"
+    );
+}
+
+#[tokio::test]
+async fn lan_hook_set_store_failure_surfaces_and_stops_lan() {
+    let Some((state, image_dir, _scratch, _bind, _lan_port)) = lan_running_state().await else {
+        eprintln!("no assigned private interface; skipping LAN hook arm");
+        return;
+    };
+    // Corrupt the stored TLS identity after LAN started: the switch
+    // itself is valid (target opens, loopback stopped), but the LAN
+    // restart refuses the corrupt identity. The switch stands, LAN
+    // stops with last_error, and the caller hears about it.
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(
+            &db,
+            local_api::tls_identity::SETTINGS_LAN_TLS_CERT,
+            "garbage",
+        )
+        .unwrap();
+    }
+    let err = run_set_store(&state, image_dir, "store-b")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    let message = err.to_string();
+    assert!(
+        message.contains("store switch succeeded and stands"),
+        "{message}"
+    );
+    assert!(
+        message.contains("LAN") && message.contains("stopped"),
+        "{message}"
+    );
+    assert_eq!(lan_serving(&state).await, None, "LAN is stopped, not stale");
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_some(),
+        "LAN status must carry the restart failure"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string()),
+        "the persisted switch stands"
+    );
+}
+
+#[tokio::test]
+async fn key_create_revokes_the_minted_key_when_its_store_audit_fails() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // The audit row lands in the BOUND store, so blocking inserts there leaves
+    // the mint in the global db to succeed first — and then stranded.
+    {
+        let (conn, _path) =
+            local_api::open_api_store_connection(&state.db_manager, "store-1").unwrap();
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER block_key_audit BEFORE INSERT ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'audit blocked'); END;",
+        )
+        .unwrap();
+    }
+    let err = create_key_door(
+        &state,
+        "local-api-token",
+        "unaudited",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref m) if m.contains("key revoked")),
+        "{err:?}"
+    );
+    // Fail closed: an audit that cannot be written must not leave a live credential.
+    let live: i64 = {
+        let db = state.db.lock().await;
+        db.query_row(
+            "SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(live, 0, "the unauditable key must be revoked");
 }

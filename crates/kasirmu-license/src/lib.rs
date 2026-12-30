@@ -16,6 +16,7 @@ next: none | perf: N/A
 
 use std::collections::HashMap;
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use serde::{Deserialize, Serialize};
 
 // Tests build signed fixtures through `use super::*`.
@@ -510,8 +511,102 @@ pub struct SignedSubscriptionPayload {
     pub features: HashMap<String, bool>,
 }
 
+/// Local verdict class for a signature-verified payload. The bridge
+/// maps this onto its IPC status enum; the classification itself is
+/// licence domain logic and lives here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalPayloadVerdict {
+    /// Active status, inside the paid window.
+    Valid,
+    /// Inside the bounded grace window.
+    GracePeriod,
+    /// Inactive: explicit verdict, unknown status, malformed dates,
+    /// or past the grace bound.
+    Expired,
+}
+
+/// Classify a verified payload at `now`, with the tier's offline
+/// grace window supplied by the caller (the tier table lives in
+/// core): `(is_active, verdict, message, debug_forgivable_lapse)`.
+///
+/// Fail-closed on every axis a date ladder alone ignores: the
+/// payload's own `status` is a server verdict (`paused`/`canceled`/
+/// `revoked`/`expired` inactive whatever the dates say, unknown
+/// statuses inactive), a malformed `expires_at`/`grace_until` is
+/// inactive (substituting `now` reported perpetual grace), and
+/// `grace_period` is bounded by expiry plus `grace_days`. The fourth
+/// element is true only for a plain date lapse of a grant-carrying
+/// status — the one case a debug build may forgive.
+pub fn local_payload_verdict(
+    payload: &SignedSubscriptionPayload,
+    now: chrono::DateTime<chrono::Utc>,
+    grace_days: i64,
+) -> (bool, LocalPayloadVerdict, Option<String>, bool) {
+    let status = payload.status.trim().to_ascii_lowercase();
+    match status.as_str() {
+        "active" | "grace_period" => {}
+        "paused" | "canceled" | "revoked" | "expired" => {
+            return (
+                false,
+                LocalPayloadVerdict::Expired,
+                Some(format!("License status is {status}.")),
+                false,
+            );
+        }
+        _ => {
+            return (
+                false,
+                LocalPayloadVerdict::Expired,
+                Some(format!("Unrecognized license status: {status}.")),
+                false,
+            );
+        }
+    }
+    let (Ok(expires_at), Ok(_grace_until)) = (
+        chrono::DateTime::parse_from_rfc3339(&payload.expires_at),
+        chrono::DateTime::parse_from_rfc3339(&payload.grace_until),
+    ) else {
+        return (
+            false,
+            LocalPayloadVerdict::Expired,
+            Some("License payload carries a malformed expiry date.".into()),
+            false,
+        );
+    };
+    let expires_at = expires_at.with_timezone(&chrono::Utc);
+    let grace_deadline = expires_at
+        .checked_add_signed(chrono::Duration::days(grace_days))
+        .unwrap_or(expires_at);
+    if status == "active" && deadline_verdict(now, expires_at, Boundary::Exclusive).is_live() {
+        (true, LocalPayloadVerdict::Valid, None, false)
+    } else if deadline_verdict(now, grace_deadline, Boundary::Exclusive).is_live() {
+        (
+            true,
+            LocalPayloadVerdict::GracePeriod,
+            Some(format!(
+                "License expired on {}. You are in the grace period until {}.",
+                expires_at.format("%Y-%m-%d"),
+                grace_deadline.format("%Y-%m-%d")
+            )),
+            false,
+        )
+    } else {
+        (
+            false,
+            LocalPayloadVerdict::Expired,
+            Some(format!(
+                "License expired on {}. Grace period ended on {}.",
+                expires_at.format("%Y-%m-%d"),
+                grace_deadline.format("%Y-%m-%d")
+            )),
+            true,
+        )
+    }
+}
+
 pub use crl::{
-    CrlEntry, CrlPayload, CrlResponse, ParsedCrlSets, fetch_license_crl, is_revoked_in_crl_payload,
+    CRL_FUTURE_SKEW_TOLERANCE_SECS, CrlEntry, CrlPayload, CrlResponse, ParsedCrlSets,
+    crl_cache_decision, fetch_license_crl, is_revoked_in_crl_payload, merge_crl_payloads,
     parsed_crl_cache_for, store_parsed_crl_cache, verify_crl_signature,
     verify_crl_signature_with_pem, verify_license_signature, verify_license_signature_with_pem,
 };

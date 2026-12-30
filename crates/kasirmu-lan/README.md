@@ -84,7 +84,7 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   V2 derives its key via Argon2id over the passphrase and the announced salt
   (`PskV2Config`). The announced salt is unauthenticated, so derivation is
   trust-on-first-use only until a session proves possession of the derived
-  PSK (a decrypted discovery response): then the salt is pinned for the
+  PSK (a decrypted first frame): then the salt is pinned for the
   life of the client process, a different announced salt is refused before
   any Argon2id derivation, and a legitimately re-provisioned store is picked
   up on client restart. Argon2id therefore runs once per announced salt
@@ -99,12 +99,21 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   cap, or a failed/timed-out write) is likewise dropped rather than
   streamed replay/broadcasts while it waits for an answer that will never
   come.
+- **First frame is classified, not assumed.** On both transports the
+  first frame/line after discover is delivered as what it is —
+  discovery response, event, or skipped empty/ping — so a replayed or
+  live event racing the discovery response is never eaten.
 - **Replay is device-keyed and bounded.** A reconnecting tablet dials from a new
   ephemeral port, so the queue is keyed by `device_id` when the peer presents
   one. Retention is capped twice: 1,024 events per queue and 8,192 total,
   drop-oldest, with a `tracing::warn!`.
 - **The handshake runs inside the spawned task**, so the accept loop cannot be
   blocked by a slow peer.
+- **Table leases refuse stale replays.** A same-terminal claim or release
+  stamped strictly before the live lease's `acquired_at` (a queued frame from
+  a prior epoch landing after re-claim) is refused/ignored, leaving holder,
+  cart, and expiry untouched; an equal stamp renews/releases, a newer stamp
+  replaces, and an unparseable stamp keeps the prior behaviour.
 - `#![deny(unsafe_code)]` at the crate root.
 
 ## How to test

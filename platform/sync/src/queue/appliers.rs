@@ -32,7 +32,7 @@ pub(super) use super::appliers_refund::{
 pub(super) use super::appliers_sale::{
     apply_finalize_sale_in_tx, apply_void_sale_in_tx, insert_payment_in_tx,
     payment_already_applied, refuse_conflicting_complete_sale_lines, refuse_conflicting_redelivery,
-    sale_completed_here_in_tx,
+    refuse_divergent_location_profile, sale_completed_here_in_tx,
 };
 pub(super) use super::appliers_stock::{
     apply_sale_line_deduction_in_tx, apply_stock_adjustment_delta_in_tx,

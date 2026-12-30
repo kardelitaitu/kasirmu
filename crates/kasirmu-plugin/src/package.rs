@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::error::PluginError;
+use crate::manifest::open_without_blocking;
 
 /// Maximum number of entries allowed in an `.kasirpkg` archive (PLG-06).
 const MAX_ARCHIVE_ENTRIES: usize = 512;
@@ -162,11 +163,17 @@ pub(crate) fn sanitise_entry_name(name: &str) -> Result<String, PluginError> {
             .next()
             .unwrap_or(component)
             .to_ascii_uppercase();
-        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.as_bytes()[3].is_ascii_digit()
-                && stem.as_bytes()[3] != b'0');
+        // CONIN$/CONOUT$ are the console input/output devices, and
+        // COM0/LPT0 are refused with the numbered ports: a component
+        // that addresses a device on any Windows variant must not
+        // validate here and then fail (or worse, write to the
+        // device) at extraction time.
+        let reserved = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
         if reserved {
             return Err(PluginError::Archive(format!(
                 "entry name '{name}' uses a reserved device name — rejected"
@@ -399,14 +406,25 @@ impl KasirpkArchive {
     /// exists and is valid JSON, and classifies all entries by extension.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PluginError> {
         let path = path.as_ref().to_path_buf();
-        let size = std::fs::metadata(&path)?.len();
+        // Non-blocking open plus a regular-file check on the opened
+        // handle, mirroring the plugin sidecar/script doors: a FIFO
+        // at the archive path reports size 0, so a plain `File::open`
+        // would block forever waiting for a writer, and sizing from
+        // the handle also closes the stat-then-swap window.
+        let file = open_without_blocking(&path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(PluginError::Archive(format!(
+                "archive {path:?} is not a regular file"
+            )));
+        }
+        let size = meta.len();
         if size > MAX_ARCHIVE_BYTES {
             return Err(PluginError::Archive(format!(
                 "archive is {size} bytes, which exceeds the maximum archive size \
                  ({MAX_ARCHIVE_BYTES} bytes) — rejected before parsing"
             )));
         }
-        let file = std::fs::File::open(&path)?;
         let mut reader = std::io::BufReader::new(file);
         Self::from_reader(&mut reader, path)
     }
@@ -459,16 +477,44 @@ impl KasirpkArchive {
                 .by_index(i)
                 .map_err(|e| PluginError::Archive(e.to_string()))?;
 
-            // Skip directories
+            // zip 9: `name()` is fallible — a name that is not valid
+            // UTF-8 refuses. Resolve it once, before the unix-type
+            // and directory checks below, so every refusal can name
+            // the entry; an unreadable name is refused by index,
+            // since the name itself cannot be shown honestly.
+            let raw_name = file.name().map_err(|e| {
+                PluginError::Archive(format!("entry {i} has an unreadable name ({e}) — rejected"))
+            })?;
+
+            // A recorded unix file type must be a regular file or a
+            // directory. A symlink (or fifo/device/socket) entry is
+            // refused even though this extractor would write it as a
+            // regular file: the archive declares a link, and any
+            // consumer honouring the mode would create one and let a
+            // later entry write through it. Writers recording only
+            // permission bits (type bits zero) stay legal.
+            if let Some(mode) = file.unix_mode() {
+                let file_type = mode & 0o170000;
+                if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
+                    return Err(PluginError::Archive(format!(
+                        "entry '{raw_name}' has a non-regular unix file type — rejected"
+                    )));
+                }
+            }
+
+            // Skip directories — but sanitise the name first (one
+            // trailing slash stripped): a traversal, absolute, or
+            // reserved directory name is the same PLG-01 violation
+            // as the file form, and skipping it unchecked would let
+            // an archive validate here while another extractor
+            // creates the directory it names.
             if file.is_dir() {
+                sanitise_entry_name(raw_name.strip_suffix('/').unwrap_or(&raw_name))?;
                 continue;
             }
 
             // Reject traversal / absolute / drive-prefixed entry names at parse
             // time so a malicious archive fails closed (PLG-01).
-            let raw_name = file
-                .name()
-                .map_err(|e| PluginError::Archive(e.to_string()))?;
             let name = sanitise_entry_name(&raw_name)?;
 
             // Ambiguous identity is refused, not resolved per door: a
@@ -580,7 +626,15 @@ impl KasirpkArchive {
                     "entry '{name}' exceeds maximum uncompressed size ({MAX_ENTRY_UNCOMPRESSED_SIZE} bytes)"
                 )));
             }
-            if file.size() / file.compressed_size().max(1) > MAX_COMPRESSION_RATIO {
+            // Exact ratio, not integer division: 100.9x must refuse under a
+            // 100x cap, where integer division floors to
+            // 100 and admits it.
+            if file.size()
+                > file
+                    .compressed_size()
+                    .max(1)
+                    .saturating_mul(MAX_COMPRESSION_RATIO)
+            {
                 return Err(PluginError::Archive(format!(
                     "entry '{name}' has an excessive compression ratio (possible zip bomb)"
                 )));

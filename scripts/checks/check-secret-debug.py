@@ -6,8 +6,10 @@ print PINs, API keys and passwords into any future `{:?}` log or panic
 (fixed in 068d9674f with hand-written redacted Debug). Nothing prevented
 the next one. This gate scans Rust sources for `#[derive(... Debug ...)]`
 (and `cfg_attr(..., derive(Debug))`) on structs with secret-named fields
-and fails, naming the struct and field. The remedy is a hand-written
-redacted Debug impl, as in the Wave 5 fix.
+and fails, naming the struct and field. Enum named variants are scanned
+the same way: `enum Login { Password { password: String } }` with a
+derived Debug prints the secret exactly like a struct would. The remedy
+is a hand-written redacted Debug impl, as in the Wave 5 fix.
 
 Field-name matching is token-based (split on '_'): pin, password, passwd,
 secret, token, signature, credential, otp, apikey, plus the pairs
@@ -57,9 +59,9 @@ def secret_field(name: str, type_text: str) -> bool:
 
 DERIVE_RE = re.compile(
     r"#\[(?:cfg_attr\([^]]*?,\s*)?derive\(([^)]*)\)\s*\)?\]")
-STRUCT_RE = re.compile(
-    r"(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)"
-    r"(?:\s*<[^>{]*>)?\s*(\{|\(|;)")
+ITEM_RE = re.compile(
+    r"(?:pub(?:\([^)]*\))?\s+)?(struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\s*<[^>{]*>)?(?:\s+where\b[^{;]*)?\s*(\{|\(|;)")
 
 
 def _blank_span(out: list[str], start: int, end: int) -> None:
@@ -158,6 +160,32 @@ def named_fields(body: str) -> list[tuple[str, str]]:
     return fields
 
 
+VARIANT_RE = re.compile(r"([A-Z][A-Za-z0-9_]*)\s*\{$")
+
+
+def variant_fields(body: str) -> list[tuple[str, str, str]]:
+    """(variant, field, type) for named-field variants at enum top level."""
+    out = []
+    depth = 0
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "{":
+            if depth == 0:
+                m = VARIANT_RE.search(body[max(0, i - 80):i + 1])
+                end = matching_brace(body, i)
+                variant = m.group(1) if m else "?"
+                for name, type_text in named_fields(body[i + 1:end]):
+                    out.append((variant, name, type_text))
+                i = end + 1
+                continue
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    return out
+
+
 def scan_source(src: str, rel: str) -> list[str]:
     clean = strip_comments_and_strings(src)
     findings = []
@@ -167,25 +195,32 @@ def scan_source(src: str, rel: str) -> list[str]:
         # The item the derive decorates: next struct/enum after any
         # intervening attributes. Bail if something else comes first.
         rest = clean[m.end():m.end() + 4000]
-        sm = STRUCT_RE.search(rest)
+        sm = ITEM_RE.search(rest)
         if not sm:
             continue
         between = rest[:sm.start()]
-        if re.search(r"\b(fn|impl|enum|trait|type|const|static|mod)\b",
+        if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b",
                      between):
             continue
-        if sm.group(2) != "{":
-            continue  # tuple/unit structs: no field names to judge
+        if sm.group(3) != "{":
+            continue  # tuple/unit items: no field names to judge
+        kind, item = sm.group(1), sm.group(2)
         brace = m.end() + sm.end() - 1
         body = clean[brace + 1:matching_brace(clean, brace)]
-        for name, type_text in named_fields(body):
+        if kind == "enum":
+            judged = [(f"enum {item} variant {variant}", name, type_text)
+                      for variant, name, type_text in variant_fields(body)]
+        else:
+            judged = [(f"struct {item}", name, type_text)
+                      for name, type_text in named_fields(body)]
+        for owner, name, type_text in judged:
             if not secret_field(name, type_text):
                 continue
-            if (rel, sm.group(1), name) in ALLOWLIST:
+            if (rel, item, name) in ALLOWLIST:
                 continue
             line = clean.count("\n", 0, brace) + 1
             findings.append(
-                f"{rel}:{line}: struct {sm.group(1)} derives Debug with "
+                f"{rel}:{line}: {owner} derives Debug with "
                 f"secret-named field `{name}` -- write a redacted Debug "
                 f"impl instead (see 068d9674f)")
     return findings
@@ -229,6 +264,17 @@ SELF_TEST_CASES = [
     ("#[derive(Debug)]\nenum E { A, B }", 0),
     ("#[derive(Debug)]\nstruct Desc { token_label: String, token_id: String,"
      " master_key_posture: String, signature_type: String }", 0),
+    # Enum named variants carry field names exactly like structs: a derived
+    # Debug prints them, so each secret-named variant field is a finding.
+    ("#[derive(Debug)]\nenum Login { Password { password: String },"
+     " Pin { pin: u32 } }", 2),
+    ("#[derive(Debug)]\nenum Ok { Has { has_password: bool,"
+     " token_label: String }, Tuple(String), Unit }", 0),
+    ("#[cfg_attr(test, derive(Debug))]\nenum T { K { api_key: String } }", 1),
+    ("#[derive(Clone)]\nenum NoDebug { K { secret: String } }", 0),
+    # The enum scan must not swallow a following struct's own derive.
+    ("#[derive(Debug)]\nenum E { A { name: String } }\n"
+     "#[derive(Debug)]\nstruct S { password: String }", 1),
 ]
 
 

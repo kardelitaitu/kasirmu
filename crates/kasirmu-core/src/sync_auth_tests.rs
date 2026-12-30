@@ -550,6 +550,15 @@ async fn mint_doors_report_a_well_formed_token_and_send_their_credentials() {
         "admin key must ride as X-Admin-Key: {}",
         requests[0]
     );
+    // ADR-87 D9 Stage A: a scopeless mint now defaults to the
+    // dashboard preset, so this operator sync credential must opt
+    // into legacy explicitly or image push / topology / memo sync
+    // lose their write reach on the unpaired fallback.
+    assert!(
+        requests[0].contains("\"full_access\":true"),
+        "unpaired sync mint must carry full_access:true: {}",
+        requests[0]
+    );
 
     let (url, server) = scripted_server(vec![("200 OK", body)]);
     let result = request_token_client_credentials(&url, "term-1", "term-secret").await;

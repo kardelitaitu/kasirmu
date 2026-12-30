@@ -686,6 +686,61 @@ pub const ALL: &[Migration] = &[
         id: "20261229_sales_refunds_list_indexes.sql",
         sql: include_str!("../migrations/20261229_sales_refunds_list_indexes.sql"),
     },
+    // ADR-87 D4/D5 sub-slice 4A (2026-12-29): the named API-key
+    // table. The shared registry runs it in every database file
+    // (global, each store, cloud SQLite); it is authoritative only
+    // in the global DB and stays empty where unused. One table and
+    // one unique index: the schema surface pins move by exactly
+    // that. The PG twin regenerates from final SQLite state (the
+    // drift-guard convention), so the table exists empty on
+    // Postgres too — DDL presence, not a cloud auth surface.
+    // Appended at the registry tail.
+    Migration {
+        id: "20261229_api_keys.sql",
+        sql: include_str!("../migrations/20261229_api_keys.sql"),
+    },
+    // ADR-89 D4 (2026-12-29): the local outbound-webhook endpoint
+    // registry. The shared registry runs it in every database file
+    // (global, each store, cloud SQLite); it is authoritative only
+    // in the global DB and stays empty where unused, and the cloud
+    // must not deliver from it. One table and two indexes: the
+    // schema surface pins move by exactly that. No tenant_id, so
+    // the PG twin regenerates empty with no RLS — DDL presence,
+    // not a cloud surface. Registry rows never travel or sync;
+    // database copies are stripped of them. Appended at the
+    // registry tail.
+    Migration {
+        id: "20261229_webhook_endpoints_local.sql",
+        sql: include_str!("../migrations/20261229_webhook_endpoints_local.sql"),
+    },
+    // ADR-89 D3/D4 (2026-12-30): the local outbound-webhook capture
+    // and delivery ledger. The shared registry runs it in every
+    // database file (global, each store, cloud SQLite); both tables
+    // are authoritative only in a store DB and stay empty where
+    // unused, and the cloud must not deliver from them. Two tables
+    // and four indexes: the schema surface pins move by exactly
+    // that. No tenant_id, so the PG twin regenerates empty with no
+    // RLS — DDL presence, not a cloud surface. Events and deliveries
+    // never travel or sync; database copies are stripped of them by
+    // the credential wipe. Appended at the registry tail.
+    Migration {
+        id: "20261230_webhook_events_deliveries.sql",
+        sql: include_str!("../migrations/20261230_webhook_events_deliveries.sql"),
+    },
+    // ADR-89 D4 residual 1 (2026-12-30): the local outbound-webhook
+    // disabled-interval ledger. The shared registry runs it in every
+    // database file (global, each store, cloud SQLite); it is
+    // authoritative only in the global DB beside the endpoint
+    // registry and stays empty where unused, and the cloud must not
+    // deliver from it. One table and one index: the schema surface
+    // pins move by exactly that. No tenant_id, so the PG twin
+    // regenerates empty with no RLS — DDL presence, not a cloud
+    // surface. Rows carry no URL or secret and never travel or
+    // sync. Appended at the registry tail.
+    Migration {
+        id: "20261230_webhook_disabled_intervals.sql",
+        sql: include_str!("../migrations/20261230_webhook_disabled_intervals.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

@@ -92,7 +92,7 @@ pub enum DbAction {
 }
 
 /// Top-level subcommand tree of the `kasir` binary.
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 pub enum Command {
     /// Apply pending SQL migrations to the database.
     Migrate(MigrateArgs),
@@ -193,6 +193,40 @@ pub enum Command {
     /// Rotate the per-install at-rest key and re-encrypt every row sealed under it.
     #[command(long_about = crate::commands::rekey::LONG_HELP.as_str())]
     Rekey(RekeyArgs),
+}
+
+// Hand-written Debug: Export/Import carry the package encryption password.
+// A derived Debug would print the secret into any log or panic that
+// formats the parsed command, so only the variant name is shown.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::Migrate(..) => "Migrate",
+            Self::Db(..) => "Db",
+            Self::InitDb(..) => "InitDb",
+            Self::Product(..) => "Product",
+            Self::Backup { .. } => "Backup",
+            Self::ExportCsv { .. } => "ExportCsv",
+            Self::Category(..) => "Category",
+            Self::Inventory(..) => "Inventory",
+            Self::Sale(..) => "Sale",
+            Self::Customer(..) => "Customer",
+            Self::User(..) => "User",
+            Self::Settings(..) => "Settings",
+            Self::Audit(..) => "Audit",
+            Self::Restore { .. } => "Restore",
+            Self::Export { .. } => "Export",
+            Self::Import { .. } => "Import",
+            Self::SeedDemo(..) => "SeedDemo",
+            Self::CredentialDeltas(..) => "CredentialDeltas",
+            Self::StockVariance(..) => "StockVariance",
+            Self::Completions { .. } => "Completions",
+            Self::Man => "Man",
+            Self::Report(..) => "Report",
+            Self::Rekey(..) => "Rekey",
+        };
+        f.write_str(variant)
+    }
 }
 
 /// Arguments for `seed-demo` — which preset's demo data to generate.
@@ -567,7 +601,7 @@ pub enum SettingsAction {
 }
 
 /// Action taken by `kasir user`.
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 pub enum UserAction {
     /// List all users.
     List {
@@ -619,6 +653,22 @@ pub enum UserAction {
         #[arg(long)]
         pin: String,
     },
+}
+
+// Hand-written Debug: Create carries a PIN hash and SetPin a raw PIN.
+// A derived Debug would print the secret into any log or panic that
+// formats the parsed command, so only the variant name is shown.
+impl std::fmt::Debug for UserAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::List { .. } => "List",
+            Self::Get { .. } => "Get",
+            Self::Create { .. } => "Create",
+            Self::Update { .. } => "Update",
+            Self::SetPin { .. } => "SetPin",
+        };
+        f.write_str(variant)
+    }
 }
 
 #[cfg(test)]

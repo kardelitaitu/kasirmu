@@ -523,3 +523,136 @@ fn an_unusable_boot_lock_refuses_the_restore_instead_of_promoting() {
         "the request is not consumed"
     );
 }
+/// A request larger than the parser's budget is refused before it is parsed: the file is
+/// untrusted input, so an oversized one must never be read into memory at all.
+#[test]
+fn refuses_an_oversized_request() {
+    let dir = scratch("oversized");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    // Valid JSON prefix, then padding past MAX_RESTORE_REQUEST_BYTES (64 KiB).
+    let mut body = Vec::from(br#"{"candidate_path":"/tmp/x.db"#);
+    body.resize(64 * 1024 + 1, b' ');
+    std::fs::write(request_path_for(&db), &body).expect("write request");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("exceeds the maximum restore-request size"),
+            "the refusal must name the size budget, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Live Store"));
+    assert!(
+        request_path_for(&db).is_file(),
+        "the request is left for inspection"
+    );
+}
+
+/// An absolute path carrying a parent-dir segment is refused: it would leave the database
+/// directory even though it starts with '/'.
+#[test]
+fn refuses_a_parent_dir_candidate_path() {
+    let dir = scratch("parentdir");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let escaping = dir.path().join("..").join("elsewhere.db");
+    let request = serde_json::json!({ "candidate_path": escaping.display().to_string() });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec(&request).expect("encode request"),
+    )
+    .expect("write request");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("'..'"),
+            "the refusal must name the parent-dir segment, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Live Store"));
+}
+
+/// The suffix helpers append to the file NAME, and a path with no file name (the root)
+/// still yields a usable path instead of panicking on unwrap.
+#[test]
+fn with_suffix_appends_to_the_file_name_and_survives_a_parentless_path() {
+    assert_eq!(
+        with_suffix(Path::new("kasir.db"), ".restore-request.json"),
+        PathBuf::from("kasir.db.restore-request.json")
+    );
+    assert_eq!(
+        with_suffix(Path::new("/data/kasir.db"), ".restore-boot.lock"),
+        PathBuf::from("/data/kasir.db.restore-boot.lock")
+    );
+    // '/' has no file name; the fallback is the empty name, never a panic.
+    assert_eq!(
+        with_suffix(Path::new("/"), ".lock"),
+        PathBuf::from("/.lock")
+    );
+}
+
+/// Archiving is best effort: when the .done path cannot take the request (a
+/// directory sits there), the request is REMOVED instead, and the completed
+/// restore is still reported as a restore.
+#[test]
+fn an_unarchivable_request_is_removed_and_the_restore_still_counts() {
+    let dir = scratch("archive_fallback");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+
+    let request = request_path_for(&db);
+    let archive_target = with_suffix(&request, ".done");
+    std::fs::create_dir(&archive_target).expect("occupy the archive path with a directory");
+
+    match consume_pending_restore(&db) {
+        Outcome::Restored {
+            candidate: restored,
+            ..
+        } => assert_eq!(restored, candidate),
+        other => panic!("expected Restored, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
+    assert!(
+        !request.exists(),
+        "the fallback removes the request when it cannot be archived"
+    );
+    assert!(
+        archive_target.is_dir(),
+        "the directory that blocked the rename is untouched"
+    );
+}
+
+/// A store name may legitimately carry surrounding whitespace: setting one
+/// rejects only an all-whitespace name and stores the rest verbatim, and the
+/// pre-update queue writer copies the candidate name into
+/// `confirmed_store_name` exactly as stored. The boot path must therefore
+/// compare the confirmed name exactly as written; trimming only the
+/// confirmed side makes it disagree with the name the candidate carries, so
+/// a valid queued restore refuses at every boot and never promotes.
+#[test]
+fn restores_a_candidate_whose_store_name_has_surrounding_whitespace() {
+    let dir = scratch("padded_store_name");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, " Backup Store ");
+    write_request(&db, &candidate);
+
+    match consume_pending_restore(&db) {
+        Outcome::Restored {
+            candidate: restored,
+            ..
+        } => assert_eq!(restored, candidate),
+        other => panic!("expected Restored, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some(" Backup Store "),
+        "the promoted database keeps its store name exactly as stored"
+    );
+}

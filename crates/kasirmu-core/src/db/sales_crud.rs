@@ -2,8 +2,8 @@
 //!
 //! Key functions: `create_sale` / `create_sale_in_tx`, the `list_sales*`
 //! family (history cap, store, user, customer scopes), `get_sale` and
-//! `update_sale_status`, with the shared `validate_sale_money` /
-//! `insert_sale_with_lines` helpers and the shared `row_to_sale_line` /
+//! `update_sale_status`, with the shared `insert_sale_with_lines`
+//! helper and the shared `row_to_sale_line` /
 //! `row_to_sale_header` row mappers.
 //!
 //! Tenant scoping: the three doors above come in two shapes each. The
@@ -18,259 +18,14 @@
 //!
 //! Invariants: money and quantities are i64 minor units validated by
 //! the MONEY-06/07 rules; all writes run in explicit transactions.
+//! The pure sale validators (`validate_sale_money` and friends) live in
+//! `foundation::sales` with the `Sale` type; this file keeps the SQL doors.
 
 use super::*;
 use crate::SaleStatus;
 use crate::db::row_currency;
+use foundation::sales::validate_sale_money;
 use rusqlite::OptionalExtension;
-
-/// Validate the non-negative money/qty class guarded by MONEY-06/MONEY-07
-/// (shared by `create_sale` and `create_sale_in_tx`).
-fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
-    for line in &sale.lines {
-        if line.qty <= 0 {
-            return Err(CoreError::Validation {
-                field: "qty",
-                message: format!("sale line quantity must be positive, got {}", line.qty),
-            });
-        }
-        if line.line_total.minor_units < 0 {
-            return Err(CoreError::Validation {
-                field: "line_total",
-                message: format!(
-                    "sale line total must be non-negative, got {}",
-                    line.line_total.minor_units
-                ),
-            });
-        }
-        if line.tax_amount.minor_units < 0 {
-            return Err(CoreError::Validation {
-                field: "tax_amount",
-                message: format!(
-                    "sale line tax must be non-negative, got {}",
-                    line.tax_amount.minor_units
-                ),
-            });
-        }
-    }
-    if sale.total.minor_units < 0 {
-        return Err(CoreError::Validation {
-            field: "total",
-            message: format!(
-                "sale total must be non-negative, got {}",
-                sale.total.minor_units
-            ),
-        });
-    }
-    if sale.subtotal.minor_units < 0 {
-        return Err(CoreError::Validation {
-            field: "subtotal",
-            message: format!(
-                "sale subtotal must be non-negative, got {}",
-                sale.subtotal.minor_units
-            ),
-        });
-    }
-    if sale.tax_total.minor_units < 0 {
-        return Err(CoreError::Validation {
-            field: "tax_total",
-            message: format!(
-                "sale tax total must be non-negative, got {}",
-                sale.tax_total.minor_units
-            ),
-        });
-    }
-    // TENDER-NEGATIVE-01: the tender sign is checked by `validate_sale_charges`
-    // below, which this function calls last and every settlement door calls
-    // directly. It used to be checked here as well; two copies of one rule is how
-    // the settlement doors drifted away from it in the first place.
-    validate_sale_charges(sale)?;
-    Ok(())
-}
-
-/// NEGATIVE-CHARGE-UNDERCHARGE-01: the surcharge fields are ADDED to the sale
-/// total on the way in (`compute_sale_tax_for_location`: `total + tip + service`),
-/// so a negative value is not a quirk — it is a discount the cashier never
-/// granted, applied to the amount the customer is asked to pay. Measured
-/// before this guard: a USD 10.00 cart with `tip_minor = -500` and
-/// `service_charge_minor = -300` settled at a stored total of 200. Both fields
-/// are non-negative by definition, and `discount_percent` is documented 0-100;
-/// the range check keeps a wrapped or hand-edited percentage out of reporting.
-///
-/// Shared by every settlement door: the legacy deduction door and the
-/// shortfall-resolution door insert the sale row directly and never pass
-/// through `validate_sale_money`, so each calls this at its entry.
-pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
-    // MONEY-BOUNDS: sane upper ceiling on every amount a crafted sale can
-    // carry in (IPC/sync/import). Sign checks alone accepted i64::MAX,
-    // which then poisoned every aggregate that summed the row (SQL SUM
-    // overflow, wrapped Rust folds). This function is the one choke point
-    // every settlement door and `validate_sale_money` share, so the
-    // ceiling is enforced here once rather than per door. Refusal, never
-    // saturation: a clamped total is a wrong ledger row that looks right.
-    let ceiling = foundation::money::MAX_MINOR_UNITS;
-    let over = |field: &'static str, minor: i64| -> Result<(), CoreError> {
-        if foundation::money::minor_within_ceiling(minor) {
-            Ok(())
-        } else {
-            Err(CoreError::Validation {
-                field,
-                message: format!(
-                    "{field} amount {minor} exceeds the maximum of {ceiling} minor units"
-                ),
-            })
-        }
-    };
-    over("total", sale.total.minor_units)?;
-    over("subtotal", sale.subtotal.minor_units)?;
-    over("tax_total", sale.tax_total.minor_units)?;
-    over("tip_minor", sale.tip_minor)?;
-    over("service_charge_minor", sale.service_charge_minor)?;
-    if let Some(tendered) = sale.tendered_minor {
-        over("tendered_minor", tendered)?;
-    }
-    if let Some(base_total) = sale.base_total_minor {
-        over("base_total_minor", base_total)?;
-    }
-    for line in &sale.lines {
-        // A negative unit price under a positive line_total is not a
-        // discount; only the +/- ceiling checked it, so the import door
-        // stored it verbatim. Guarded here, where every door passes.
-        let unit_price = line.unit_price.minor_units;
-        if unit_price < 0 {
-            return Err(CoreError::Validation {
-                field: "unit_price",
-                message: format!("unit price must be non-negative, got {unit_price}"),
-            });
-        }
-        over("unit_price", unit_price)?;
-        over("line_total", line.line_total.minor_units)?;
-        over("tax_amount", line.tax_amount.minor_units)?;
-    }
-    if sale.tip_minor < 0 {
-        return Err(CoreError::Validation {
-            field: "tip_minor",
-            message: format!("tip must be non-negative, got {}", sale.tip_minor),
-        });
-    }
-    if sale.service_charge_minor < 0 {
-        return Err(CoreError::Validation {
-            field: "service_charge_minor",
-            message: format!(
-                "service charge must be non-negative, got {}",
-                sale.service_charge_minor
-            ),
-        });
-    }
-    if !(0..=100).contains(&sale.discount_percent) {
-        return Err(CoreError::Validation {
-            field: "discount_percent",
-            message: format!(
-                "discount percent must be between 0 and 100, got {}",
-                sale.discount_percent
-            ),
-        });
-    }
-    // TENDER-NEGATIVE-01: `validate_sale_money` has refused a negative tender
-    // since it was written, but the two SETTLEMENT doors deliberately call only
-    // this function (their own comments say so), and `sales.tendered_minor` has
-    // no CHECK — so a negative tender was persisted verbatim and read back by the
-    // receipt and the sale history as if it were an observation. The tender is a
-    // charge-side quantity like tip and service, so its guard belongs here, where
-    // every settlement door passes.
-    if let Some(tendered) = sale.tendered_minor
-        && tendered < 0
-    {
-        return Err(CoreError::Validation {
-            field: "tendered_minor",
-            message: format!("tendered amount must be non-negative, got {tendered}"),
-        });
-    }
-    validate_tender_currency_metadata(sale)?;
-    Ok(())
-}
-
-/// CUR-02 consistency gate for the tender-currency metadata.
-///
-/// `base_currency`, `base_total_minor` and `tender_rate_millionths` are
-/// CALLER-SUPPLIED (the shells pass the UI's conversion result through), and
-/// until 2026-12-23 a COMPLETE triple was written verbatim: a sale could record
-/// a base total its own rate does not produce, and base-currency reporting reads
-/// that column — the stored base amount is what month-end sums, so such a row is
-/// a wrong number nobody can audit later.
-///
-/// Deliberately narrow, so it does not relitigate the documented stances next to
-/// it: a triple that claims to be a conversion must BE one, to within ONE base
-/// minor unit — the shells' last digit rounds differently and that is not a
-/// defect — and the loyalty spend fallback still bounds whatever value reaches
-/// it (`a_negative_client_base_total_cannot_reduce_lifetime_spend`).
-///
-/// TENDER-CONVERSION-PARTIAL-01: a PARTIAL triple is refused outright. It is not
-/// "no conversion"; it is a conversion claim whose proof is missing, and the
-/// loyalty award reads `base_total_minor` on its own
-/// (`sales_lifecycle.rs`: `earn_total = base_total_minor when > 0`), so an
-/// unproven base total mints redeemable points. The shipped payment screen
-/// always sends all three, and the sync appliers never replay these columns, so
-/// refusing changes no working path.
-///
-/// Exponents matter: minor units are per-currency, so a USD base (exp 2) and an
-/// IDR sale (exp 0) differ by 10^2. `rate` is millionths of sale units per base
-/// unit, so `base = sale * 10^(exp_base - exp_sale) * 1e6 / rate`.
-pub fn validate_tender_currency_metadata(sale: &Sale) -> Result<(), CoreError> {
-    let present = u8::from(sale.base_currency.is_some())
-        + u8::from(sale.base_total_minor.is_some())
-        + u8::from(sale.tender_rate_millionths.is_some());
-    if present != 0 && present != 3 {
-        return Err(CoreError::Validation {
-            field: "tender_rate_millionths",
-            message: "a base-currency conversion must carry all three of base_currency, \
-                      base_total_minor and tender_rate_millionths"
-                .into(),
-        });
-    }
-    let (Some(base_currency), Some(base_total), Some(rate)) = (
-        sale.base_currency.as_deref(),
-        sale.base_total_minor,
-        sale.tender_rate_millionths,
-    ) else {
-        return Ok(());
-    };
-
-    let base: crate::Currency = base_currency.parse().map_err(|e| CoreError::Validation {
-        field: "base_currency",
-        message: format!("not an ISO-4217 code: {e}"),
-    })?;
-    if rate <= 0 {
-        return Err(CoreError::Validation {
-            field: "tender_rate_millionths",
-            message: format!("rate must be strictly positive, got {rate}"),
-        });
-    }
-
-    // Scale by the exponent gap in i128: a 10^3 gap times a 1e6 rate times a
-    // large total would overflow i64 long before it overflowed i128.
-    let exponent_gap =
-        i64::from(base.minor_unit_exponent()) - i64::from(sale.currency.minor_unit_exponent());
-    let mut numerator = i128::from(sale.total.minor_units) * 1_000_000;
-    if exponent_gap >= 0 {
-        numerator *= 10_i128.pow(u32::try_from(exponent_gap).unwrap_or(0));
-    } else {
-        numerator /= 10_i128.pow(u32::try_from(-exponent_gap).unwrap_or(0));
-    }
-    let denominator = i128::from(rate);
-    let expected = (numerator + denominator / 2) / denominator;
-    let diff = (i128::from(base_total) - expected).abs();
-    if diff > 1 {
-        return Err(CoreError::Validation {
-            field: "base_total_minor",
-            message: format!(
-                "base total {base_total} does not match sale total {} minor in {} at rate {rate} (expected {expected})",
-                sale.total.minor_units, sale.currency
-            ),
-        });
-    }
-    Ok(())
-}
 
 /// Insert the sale row plus its line rows inside the caller's transaction
 /// (shared by `create_sale` and `create_sale_in_tx`).
@@ -311,6 +66,19 @@ fn insert_sale_with_lines(
         insert_sale_line(tx, line, &sale.id, tenant_id)?;
     }
     Ok(())
+}
+
+/// Who originated a sale written through `create_sale_for_tenant`
+/// (ADR-89 D3). Explicit at every call site: there is no default,
+/// capturing or otherwise, so a new caller must decide whether it
+/// is an originator seat or a suppressed legacy/import door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaleOrigin {
+    /// The Local API door: an originator, captures `sale.completed`
+    /// inside the insert transaction.
+    Api,
+    /// Legacy/import-shaped callers: capture nothing.
+    Legacy,
 }
 
 // ── Sale CRUD ────────────────────────────────────────────────────
@@ -420,7 +188,8 @@ impl Store<'_> {
     /// between the status commit and the handler INSERT loses the sync row
     /// permanently and invisibly.
     pub fn create_sale(&self, sale: &Sale) -> Result<(), CoreError> {
-        self.create_sale_for_tenant(sale, "default")
+        // ADR-89 D3: the legacy wrapper is suppressed, never capturing.
+        self.create_sale_for_tenant(sale, "default", SaleOrigin::Legacy)
     }
 
     /// Persist a [`Sale`] (header + all line items) inside a single
@@ -436,7 +205,12 @@ impl Store<'_> {
     /// Reject the same negative money/qty class MONEY-06 guards on the
     /// `complete_sale`* entry points, or a hostile import writes negative
     /// ledger rows. Zero-total (free) sales with empty lines stay legal.
-    pub fn create_sale_for_tenant(&self, sale: &Sale, tenant_id: &str) -> Result<(), CoreError> {
+    pub fn create_sale_for_tenant(
+        &self,
+        sale: &Sale,
+        tenant_id: &str,
+        origin: SaleOrigin,
+    ) -> Result<(), CoreError> {
         validate_sale_money(sale)?;
 
         let cur_str = std::str::from_utf8(&sale.currency.0).map_err(|e| CoreError::Validation {
@@ -448,6 +222,13 @@ impl Store<'_> {
         let tx = self.conn.unchecked_transaction()?;
 
         insert_sale_with_lines(&tx, sale, cur_str, status_str, tenant_id)?;
+
+        // ADR-89 D3: only the API origin captures, inside this same
+        // transaction after the insert, with the stored status. The
+        // PG arm never reaches here (cloud capture is suppressed).
+        if origin == SaleOrigin::Api {
+            super::super::webhook_capture::capture_sale_completed_in_tx(&tx, sale, status_str)?;
+        }
 
         tx.commit()?;
         Ok(())

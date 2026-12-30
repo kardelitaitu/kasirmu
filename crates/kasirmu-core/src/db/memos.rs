@@ -19,12 +19,14 @@
 //! single transaction so a crash cannot leave a published memo without its
 //! revision or recipients.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::memo::{ActiveMemo, DeliveryStatus, Memo, MemoDuration, MemoStatus, NewMemo};
 use crate::{CoreError, Store};
 use foundation::identity::trimmed_identity;
 use foundation::sync_wire::{MemoPushRow, MemoRecipientPush};
+use foundation::time_verdict::Boundary;
+use foundation::timestamp::{expired_stored_deadline_ids, parse_stamp, stored_deadline_live};
 
 /// Current UTC time in the schema's canonical ISO-8601 millisecond form.
 fn now_iso() -> String {
@@ -412,6 +414,15 @@ impl Store<'_> {
         terminal_id: &str,
         now: &str,
     ) -> Result<Vec<ActiveMemo>, CoreError> {
+        // An unparseable `now` is an error, never a verdict: the old
+        // text comparison against a garbage `now` could display
+        // everything or nothing depending on how it sorted.
+        let now =
+            parse_stamp(now).ok_or_else(|| CoreError::Internal(format!("bad `now`: {now:?}")))?;
+        // No expiry predicate in SQL and no LIMIT to interact with it:
+        // every published recipient row is a candidate, the expiry
+        // verdict is judged in Rust below, and the display ordering
+        // is preserved by filtering the ordered rows in place.
         let mut stmt = self.conn.prepare(
             "SELECT m.*, r.delivery_status AS recipient_status,
                     (SELECT GROUP_CONCAT(ml.location_id, ',')
@@ -420,11 +431,10 @@ impl Store<'_> {
              JOIN memo_recipients r ON r.memo_id = m.id
              WHERE m.tenant_id = ?1 AND r.tenant_id = ?1 AND r.terminal_id = ?2
                AND m.status = 'published'
-               AND (m.expires_at IS NULL OR m.expires_at > ?3)
              ORDER BY (EXISTS (SELECT 1 FROM memo_locations ml WHERE ml.memo_id = m.id)) DESC,
                       m.published_at DESC",
         )?;
-        let rows = stmt.query_map(params![tenant_id, terminal_id, now], |row| {
+        let rows = stmt.query_map(params![tenant_id, terminal_id], |row| {
             let memo = Self::row_to_memo(row)?;
             let ds_str: String = row.get("recipient_status")?;
             let delivery_status = DeliveryStatus::parse(&ds_str).ok_or_else(|| {
@@ -439,7 +449,11 @@ impl Store<'_> {
                 delivery_status,
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+        let mut active: Vec<_> = rows.collect::<Result<_, _>>().map_err(CoreError::from)?;
+        active.retain(|a| {
+            stored_deadline_live(a.memo.expires_at.as_deref(), now, Boundary::Exclusive)
+        });
+        Ok(active)
     }
 
     /// Record that a terminal received a memo: `pending → delivered`.
@@ -497,14 +511,7 @@ impl Store<'_> {
     /// Returns the number swept. Runs the domain's `Published → Expired`
     /// transition in bulk; safe to call repeatedly (idempotent).
     pub fn sweep_expired(&self, tenant_id: &str, now: &str) -> Result<usize, CoreError> {
-        let swept = self.conn.execute(
-            "UPDATE memos
-             SET status = 'expired', updated_at = ?2
-             WHERE tenant_id = ?1 AND status = 'published'
-               AND expires_at IS NOT NULL AND expires_at <= ?2",
-            params![tenant_id, now],
-        )?;
-        Ok(swept)
+        self.sweep_past_deadline(Some(tenant_id), now)
     }
 
     /// Sweep every tenant's past-due published memos to `expired`. This is the
@@ -513,13 +520,48 @@ impl Store<'_> {
     /// system tidying its own rows), so it carries no `tenant_id` filter.
     /// Returns the number swept; idempotent.
     pub fn sweep_all_expired(&self, now: &str) -> Result<usize, CoreError> {
-        let swept = self.conn.execute(
-            "UPDATE memos
-             SET status = 'expired', updated_at = ?1
-             WHERE status = 'published'
-               AND expires_at IS NOT NULL AND expires_at <= ?1",
-            params![now],
+        self.sweep_past_deadline(None, now)
+    }
+
+    /// Shared sweep body: candidate published rows with a stamped
+    /// expiry are judged in Rust through
+    /// `foundation::timestamp::expired_stored_deadline_ids` (Exclusive — at the
+    /// expiry instant the memo sweeps, as the former SQL spelling
+    /// read; an unparseable stored expiry sweeps too, so a corrupt row
+    /// cannot stay `published` forever while the display read hides
+    /// it), then transitioned by id. Select and update run in one
+    /// IMMEDIATE transaction, preserving the single-UPDATE atomicity
+    /// the SQL form had: no writer can republish or restamp a row
+    /// between the verdict and the transition, and the per-row
+    /// `status = 'published'` guard keeps the count honest regardless.
+    /// The update keys on `id` alone (the primary key; the candidate
+    /// select already applied the tenant scope).
+    /// `updated_at` stamps the caller's `now` string verbatim, as
+    /// before. A `None` tenant spans every tenant (the daemon door).
+    fn sweep_past_deadline(&self, tenant: Option<&str>, now: &str) -> Result<usize, CoreError> {
+        // An unparseable `now` errors before anything sweeps: the old
+        // text comparison against a garbage `now` sorting high would
+        // have swept every published memo.
+        let now_dt =
+            parse_stamp(now).ok_or_else(|| CoreError::Internal(format!("bad `now`: {now:?}")))?;
+        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
+        let mut stmt = tx.prepare(
+            "SELECT id, expires_at FROM memos WHERE status = 'published' \
+             AND expires_at IS NOT NULL AND (?1 IS NULL OR tenant_id = ?1)",
         )?;
+        let candidates: Vec<(String, Option<String>)> = stmt
+            .query_map(params![tenant], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        drop(stmt);
+        let mut swept = 0usize;
+        for id in expired_stored_deadline_ids(candidates, now_dt, Boundary::Exclusive) {
+            swept += tx.execute(
+                "UPDATE memos SET status = 'expired', updated_at = ?2 \
+                 WHERE id = ?1 AND status = 'published'",
+                params![id, now],
+            )?;
+        }
+        tx.commit()?;
         Ok(swept)
     }
 
@@ -553,8 +595,7 @@ impl Store<'_> {
     /// compared two different formats. At character 10 `'T'` (0x54) sorts
     /// ABOVE `' '` (0x20), so a row archived on the same calendar date as the
     /// cutoff never compared `<=` and its deletion silently slipped by up to
-    /// a day. RFC3339-vs-RFC3339 keeps the comparison in one format, like the
-    /// `expires_at <= ?` sweep.
+    /// a day. RFC3339-vs-RFC3339 keeps the comparison in one format.
     pub fn sweep_expired_archives(&self, now: &str, window_days: i64) -> Result<usize, CoreError> {
         let cutoff = chrono::DateTime::parse_from_rfc3339(now)
             .map_err(|e| CoreError::Internal(format!("retention sweep: bad `now` timestamp: {e}")))?

@@ -29,6 +29,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{Duration, Utc};
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
@@ -112,7 +113,13 @@ impl SecretCache {
         // Incremental eviction (O-L06): evict expired entries from the front of the queue
         // rather than doing an O(n) full sweep across the entire table.
         while let Some((_, at)) = self.order.front() {
-            if at.elapsed().as_secs() < JWT_CACHE_TTL_SECS {
+            if deadline_verdict(
+                at.elapsed().as_secs(),
+                JWT_CACHE_TTL_SECS,
+                Boundary::Exclusive,
+            )
+            .is_live()
+            {
                 break;
             }
             if let Some((old_token, old_at)) = self.order.pop_front()
@@ -441,7 +448,14 @@ pub async fn validate_token_with_secret(
         let cache = JWT_CACHE.read().await;
         cache
             .get(&secret_str, token_str)
-            .filter(|entry| entry.cached_at.elapsed().as_secs() < JWT_CACHE_TTL_SECS)
+            .filter(|entry| {
+                deadline_verdict(
+                    entry.cached_at.elapsed().as_secs(),
+                    JWT_CACHE_TTL_SECS,
+                    Boundary::Exclusive,
+                )
+                .is_live()
+            })
             .filter(|entry| (entry.claims.exp as i64) > chrono::Utc::now().timestamp())
             .map(|entry| entry.claims.clone())
     };
@@ -451,8 +465,16 @@ pub async fn validate_token_with_secret(
         None => {
             // Cache miss or expired — validate the token cryptographically.
             let decoding_key = DecodingKey::from_secret(secret_str.as_bytes())?;
+            // Zero leeway, nbf enforced: Validation::default() carries
+            // 60s of clock-skew grace and ignores nbf, so a token up to
+            // a minute past exp (or before its nbf) validated here even
+            // though the cache path above already refused it at exp.
+            // Expiry is the credential's death instant, not a suggestion
+            // with a grace window.
             let validation = Validation {
                 validate_exp: true,
+                validate_nbf: true,
+                leeway: 0,
                 ..Validation::default()
             };
             let claims = decode::<ApiTokenClaims>(token_str, &decoding_key, &validation)?.claims;

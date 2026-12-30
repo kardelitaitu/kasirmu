@@ -107,12 +107,30 @@ fn volume_dir(path: &Path) -> &Path {
         if candidate.as_os_str().is_empty() {
             return Path::new(".");
         }
-        if candidate.exists() {
-            return candidate;
-        }
-        match candidate.parent() {
-            Some(parent) => candidate = parent,
-            None => return Path::new("."),
+        match candidate.metadata() {
+            Ok(_) => return candidate,
+            // Only a component that does not exist yet may be walked past:
+            // its nearest existing ancestor is the volume the destination
+            // will be created on. Any other metadata failure -- a symlink
+            // loop, a permission-denied ancestor -- means the named path
+            // can never be written through, and walking past it would
+            // measure a different directory than the caller named (the
+            // wrong-volume green-light the NUL-byte refusal in
+            // `get_disk_space` exists to prevent). Stop at the unusable
+            // candidate so the platform query fails and the caller sees
+            // an `Err` instead of a fabricated measurement.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                match candidate.parent() {
+                    Some(parent) => candidate = parent,
+                    None => return Path::new("."),
+                }
+            }
+            Err(_) => return candidate,
         }
     }
 }

@@ -295,6 +295,12 @@ fn a_lease_is_expired_at_its_exact_expiry_instant() {
     assert!(tracker.get_lease("t-exact", expiry - 1).is_some());
     assert!(tracker.get_lease("t-exact", expiry).is_none());
     assert_eq!(tracker.active_leases(expiry).len(), 0);
+    let mut pruned = tracker.clone();
+    pruned.prune_expired(expiry);
+    assert!(
+        pruned.active_leases(expiry - 1).is_empty(),
+        "prune at the boundary removes the lease outright"
+    );
     // A rival acquiring at the exact expiry instant wins the table.
     let granted = tracker
         .try_acquire(table_lock("t-exact", "term-b"), expiry)
@@ -386,4 +392,181 @@ fn releasing_an_expired_unpruned_lease_still_cleans_it_up() {
     };
     assert!(!tracker.release(&wrong));
     assert!(tracker.get_lease("t-stale", now).is_some());
+}
+
+/// A lease naming no terminal is a shared identity, not a holder: the
+/// uplink gate treats an empty `terminal_id` claim as claiming nothing,
+/// so an unbound peer could acquire under `""`, block every real
+/// terminal on that table, and renew or release it from any other
+/// empty-claim connection. The tracker is the last door every replica
+/// (desktop, tablet, discovery snapshot) shares, so it must refuse a
+/// blank/padded table or terminal identity outright and store nothing.
+/// A human table name with interior whitespace stays legitimate: the
+/// claim doors key leases by `table_number` (e.g. "Table 1").
+#[test]
+fn a_lease_with_no_terminal_identity_is_refused_and_blocks_nobody() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+
+    assert!(
+        tracker
+            .try_acquire(table_lock("tbl-blank", ""), now)
+            .is_err(),
+        "empty terminal_id must not be granted a lease"
+    );
+    assert!(tracker.get_lease("tbl-blank", now).is_none());
+    assert!(tracker.active_leases(now).is_empty());
+
+    // The refused phantom blocks nobody: a real terminal claims the
+    // same table immediately, and an empty-claim release cannot
+    // clear that real holder.
+    tracker
+        .try_acquire(table_lock("tbl-blank", "term-b"), now)
+        .expect("real terminal acquires after refused phantom");
+    let blank_release = TableLockReleased {
+        table_id: "tbl-blank".into(),
+        terminal_id: String::new(),
+        released_at: "2026-12-30T00:00:00Z".into(),
+    };
+    assert!(!tracker.release(&blank_release));
+    assert_eq!(
+        tracker
+            .get_lease("tbl-blank", now)
+            .map(|lease| lease.terminal_id.as_str()),
+        Some("term-b")
+    );
+
+    // Padded spellings name a distinct key no producer door mints;
+    // blank table ids name no table at all.
+    for lock in [
+        table_lock("tbl-padded", " term-c "),
+        table_lock("", "term-a"),
+        table_lock(" tbl-padded ", "term-a"),
+        table_lock("   ", "term-a"),
+    ] {
+        let table_id = lock.table_id.clone();
+        assert!(
+            tracker.try_acquire(lock, now).is_err(),
+            "malformed lease identity for {table_id:?} must be refused"
+        );
+        assert!(tracker.get_lease(&table_id, now).is_none());
+    }
+
+    // Interior whitespace is a real table name, not padding.
+    tracker
+        .try_acquire(table_lock("Table 1", "term-a"), now)
+        .expect("human table name still acquires");
+}
+
+/// Failure injection (replay): a release frame from a PRIOR lease epoch
+/// must not evict the holder's newer lease. The uplink queue survives
+/// reconnects (client.rs mpsc is created once and carried across
+/// connections), so a release queued before a drop can be delivered
+/// after the same terminal re-claimed the table for a new bill.
+/// `release` matched only table+terminal and never compared
+/// `released_at` against the current lease's `acquired_at`, so the
+/// stale replay freed the table mid-edit and a rival could claim it,
+/// leaving two terminals editing one bill. Both stamps come from the
+/// same terminal's clock, so ordering them needs no cross-terminal
+/// clock agreement.
+#[test]
+fn a_stale_release_replay_does_not_evict_the_newer_lease() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+
+    // Epoch 1: claim and release.
+    let mut epoch1 = table_lock("tbl-replay", "term-a");
+    epoch1.held_cart_id = Some("cart-1".into());
+    epoch1.acquired_at = "2026-12-30T03:00:00.000Z".into();
+    tracker.try_acquire(epoch1, now).unwrap();
+    let epoch1_release = TableLockReleased {
+        table_id: "tbl-replay".into(),
+        terminal_id: "term-a".into(),
+        released_at: "2026-12-30T03:01:00.000Z".into(),
+    };
+    assert!(tracker.release(&epoch1_release));
+
+    // Epoch 2: same terminal re-claims for a new bill.
+    let mut epoch2 = table_lock("tbl-replay", "term-a");
+    epoch2.held_cart_id = Some("cart-2".into());
+    epoch2.acquired_at = "2026-12-30T03:02:00.000Z".into();
+    tracker.try_acquire(epoch2, now + 120_000).unwrap();
+
+    // The epoch-1 release is redelivered (stale uplink queue flush).
+    assert!(
+        !tracker.release(&epoch1_release),
+        "a release stamped before the current lease was acquired is a stale replay"
+    );
+    let held = tracker
+        .get_lease("tbl-replay", now + 120_000)
+        .expect("the newer lease must survive the stale release");
+    assert_eq!(held.held_cart_id.as_deref(), Some("cart-2"));
+    assert_eq!(held.acquired_at, "2026-12-30T03:02:00.000Z");
+
+    // A release stamped after the current acquisition still works.
+    let epoch2_release = TableLockReleased {
+        released_at: "2026-12-30T03:03:00.000Z".into(),
+        ..epoch1_release
+    };
+    assert!(tracker.release(&epoch2_release));
+    assert!(tracker.get_lease("tbl-replay", now + 120_000).is_none());
+}
+
+/// Failure injection (replay), acquire twin: a claim frame from a prior
+/// epoch redelivered over the current lease must not overwrite it.
+/// `try_acquire` replaced the holder's lease wholesale, so the stale
+/// frame re-pointed the lease at the settled cart and could shorten
+/// its expiry to the old frame's TTL. The stale frame below is spelled
+/// with a UTC offset that sorts AFTER the current stamp as text but is
+/// the earlier instant, so a lexical comparison would miss it; stamps
+/// must be ordered as instants. An equal-stamp resend stays a renewal
+/// (heartbeat), and a newer-stamp claim still replaces the lease.
+#[test]
+fn a_stale_acquire_replay_does_not_overwrite_the_newer_lease() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+
+    let mut current = table_lock("tbl-replay-acq", "term-a");
+    current.held_cart_id = Some("cart-2".into());
+    current.acquired_at = "2026-12-30T03:00:00.000Z".into();
+    let granted = tracker.try_acquire(current, now).unwrap();
+    assert_eq!(
+        granted.expires_at_epoch_ms,
+        now + DEFAULT_TABLE_LEASE_TTL_MS
+    );
+
+    // 09:30+07:00 is 02:30Z — half an hour BEFORE the current claim.
+    let mut stale = table_lock("tbl-replay-acq", "term-a");
+    stale.held_cart_id = Some("cart-1".into());
+    stale.lease_ttl_ms = 60_000;
+    stale.acquired_at = "2026-12-30T09:30:00.000+07:00".into();
+    let refused = tracker
+        .try_acquire(stale, now + 10_000)
+        .expect_err("a claim stamped before the current lease is a stale replay");
+    assert_eq!(refused.held_cart_id.as_deref(), Some("cart-2"));
+    let held = tracker.get_lease("tbl-replay-acq", now + 10_000).unwrap();
+    assert_eq!(held.held_cart_id.as_deref(), Some("cart-2"));
+    assert_eq!(held.acquired_at, "2026-12-30T03:00:00.000Z");
+    assert_eq!(
+        held.expires_at_epoch_ms,
+        now + DEFAULT_TABLE_LEASE_TTL_MS,
+        "the stale frame must not shorten the live lease"
+    );
+
+    // Equal-stamp resend is the heartbeat renewal shape: still extends.
+    let mut heartbeat = table_lock("tbl-replay-acq", "term-a");
+    heartbeat.held_cart_id = Some("cart-2".into());
+    heartbeat.acquired_at = "2026-12-30T03:00:00.000Z".into();
+    let renewed = tracker.try_acquire(heartbeat, now + 20_000).unwrap();
+    assert_eq!(
+        renewed.expires_at_epoch_ms,
+        now + 20_000 + DEFAULT_TABLE_LEASE_TTL_MS
+    );
+
+    // A genuinely newer claim still replaces the lease wholesale.
+    let mut newer = table_lock("tbl-replay-acq", "term-a");
+    newer.held_cart_id = Some("cart-3".into());
+    newer.acquired_at = "2026-12-30T03:05:00.000Z".into();
+    let replaced = tracker.try_acquire(newer, now + 30_000).unwrap();
+    assert_eq!(replaced.held_cart_id.as_deref(), Some("cart-3"));
 }

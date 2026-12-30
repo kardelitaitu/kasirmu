@@ -1457,3 +1457,85 @@ fn normalize_location_ids_trims_drops_blanks_and_dedupes_in_first_order() {
     );
     assert_eq!(normalize_location_ids(&[]), Vec::<String>::new());
 }
+
+#[test]
+fn memo_expiry_boundary_null_unparseable_and_offset_judged_as_instants() {
+    // Exclusive boundary, judged in Rust: at the expiry instant the
+    // memo neither displays nor survives the sweep; NULL never
+    // expires; an unparseable stored expiry fails closed (hidden and
+    // swept, where the old text comparison displayed `zzz` forever);
+    // an offset spelling is judged as the instant it names, not the
+    // text it sorts as.
+    let store_db = crate::migrations::fresh_db();
+    let store = store(&store_db);
+    seed_terminal(&store, "t1", None);
+    let at = "2026-06-01T00:00:00.000Z";
+    let cases: [(&str, Option<&str>); 5] = [
+        ("boundary", Some(at)),
+        ("future", Some("2026-06-01T00:00:01.000Z")),
+        ("never", None),
+        ("garbage", Some("zzz")),
+        // 06:00+07:00 is 23:00Z the previous day: past, though the
+        // text sorts after `at`.
+        ("offset-past", Some("2026-06-01T06:00:00+07:00")),
+    ];
+    let mut ids = std::collections::HashMap::new();
+    for (name, expiry) in cases {
+        let memo = store.create_memo_draft(&new_memo("default", &[])).unwrap();
+        store.publish_memo("default", &memo.id).unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE memos SET expires_at = ?1 WHERE id = ?2",
+                params![expiry, memo.id],
+            )
+            .unwrap();
+        ids.insert(name, memo.id);
+    }
+
+    let active = store.list_active_for_terminal("default", "t1", at).unwrap();
+    let shown: Vec<&str> = active.iter().map(|a| a.memo.id.as_str()).collect();
+    assert_eq!(
+        shown.len(),
+        2,
+        "only future + never-expire display: {shown:?}"
+    );
+    assert!(shown.contains(&ids["future"].as_str()));
+    assert!(shown.contains(&ids["never"].as_str()));
+
+    // Boundary + garbage + offset-past sweep; future + NULL stay.
+    assert_eq!(store.sweep_expired("default", at).unwrap(), 3);
+    for name in ["boundary", "garbage", "offset-past"] {
+        assert_eq!(
+            store
+                .get_memo("default", &ids[name])
+                .unwrap()
+                .unwrap()
+                .status,
+            MemoStatus::Expired,
+            "{name} swept"
+        );
+    }
+    for name in ["future", "never"] {
+        assert_eq!(
+            store
+                .get_memo("default", &ids[name])
+                .unwrap()
+                .unwrap()
+                .status,
+            MemoStatus::Published,
+            "{name} untouched"
+        );
+    }
+    assert_eq!(store.sweep_all_expired(at).unwrap(), 0, "idempotent");
+
+    // An unparseable `now` is an error on both doors, never a verdict
+    // that displays or sweeps everything.
+    assert!(
+        store
+            .list_active_for_terminal("default", "t1", "zzz")
+            .is_err()
+    );
+    assert!(store.sweep_expired("default", "zzz").is_err());
+    assert!(store.sweep_all_expired("zzz").is_err());
+}

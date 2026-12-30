@@ -330,7 +330,7 @@ fn transform_refuses_truncated_png() {
     let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     let result = pipeline.transform(
         "photo.png",
-        &src[..40],
+        &src[..50],
         CropMode::TrimBorders,
         None,
         ImageFormat::Jpeg,
@@ -519,4 +519,144 @@ fn transform_thumbnails_come_from_the_cropped_frame() {
     assert_eq!(variants[0].dimensions, ImageDimensions::new(300, 300));
     assert_eq!(variants[1].key, "photo.png_small");
     assert_eq!(variants[1].dimensions, ImageDimensions::new(128, 128));
+}
+
+#[test]
+fn process_forwards_file_name_crop_target_and_format() {
+    // Mutation survivors: process() passing the owner key as the file
+    // name, or dropping the crop target, both passed because the only
+    // process fixture used TrimBorders with no target and asserted
+    // just the variant count and thumbnail dims. The square centre
+    // crop of the 400x300 source proves the target is forwarded, the
+    // keys prove the file name (not the owner key) names the variants,
+    // and the format must be the caller's, on every variant.
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let variants = rt
+        .block_on(pipeline.process(
+            "products/abc",
+            "photo.png",
+            &source_image(),
+            CropMode::CenterCrop,
+            Some(ImageDimensions::new(1, 1)),
+            ImageFormat::Png,
+            Quality::Medium,
+            &[ThumbnailPreset::Small],
+        ))
+        .unwrap();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0].key, "photo.png");
+    assert_eq!(variants[0].dimensions, ImageDimensions::new(300, 300));
+    assert_eq!(variants[1].key, "photo.png_small");
+    assert_eq!(variants[1].dimensions, ImageDimensions::new(128, 128));
+    assert!(variants.iter().all(|v| v.format == ImageFormat::Png));
+
+    // A target-based mode without a target refuses through process()
+    // too, exactly as through transform().
+    let result = rt.block_on(pipeline.process(
+        "products/abc",
+        "photo.png",
+        &source_image(),
+        CropMode::Smart,
+        None,
+        ImageFormat::Png,
+        Quality::Medium,
+        &[],
+    ));
+    assert!(matches!(result, Err(MediaError::InvalidDimensions(_))));
+}
+
+// ── Mutation round: limit refusal order, preset sequence ───────────
+
+#[test]
+fn transform_limit_refusals_precede_decode() {
+    // The ingest guardrails refuse before any decode allocates:
+    // oversized garbage is InvalidDimensions (not a decode error),
+    // and a truncated frame whose header already exceeds max_side
+    // or max_pixels is refused from the header probe alone.
+    let pipeline = MediaPipeline::with_limits(
+        LocalStorage::new("/fixtures/media"),
+        MediaLimits {
+            max_input_bytes: 8,
+            ..MediaLimits::default()
+        },
+    );
+    let result = pipeline.transform(
+        "garbage.bin",
+        b"not-an-image-at-all",
+        CropMode::TrimBorders,
+        None,
+        ImageFormat::Jpeg,
+        Quality::Low,
+        &[],
+    );
+    assert!(
+        matches!(result, Err(MediaError::InvalidDimensions(_))),
+        "oversized garbage must refuse on size, before decode"
+    );
+
+    // Header intact, body truncated: dimensions readable, decode refuses.
+    let src = source_image();
+    let truncated = &src[..50];
+    for limits in [
+        MediaLimits {
+            max_side: 100,
+            ..MediaLimits::default()
+        },
+        MediaLimits {
+            max_pixels: 1_000,
+            ..MediaLimits::default()
+        },
+    ] {
+        let pipeline = MediaPipeline::with_limits(LocalStorage::new("/fixtures/media"), limits);
+        let result = pipeline.transform(
+            "bomb.png",
+            truncated,
+            CropMode::TrimBorders,
+            None,
+            ImageFormat::Jpeg,
+            Quality::Low,
+            &[],
+        );
+        assert!(
+            matches!(result, Err(MediaError::InvalidDimensions(_))),
+            "limits {limits:?} must refuse the 400x300 header before decode"
+        );
+    }
+}
+
+#[test]
+fn transform_preserves_preset_order_and_duplicates() {
+    // One variant per requested preset, in request order: a caller
+    // asking for Large, Icon, Large gets exactly that sequence,
+    // duplicates included, after the original.
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
+    let variants = pipeline
+        .transform(
+            "photo.png",
+            &source_image(),
+            CropMode::TrimBorders,
+            None,
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[
+                ThumbnailPreset::Large,
+                ThumbnailPreset::Icon,
+                ThumbnailPreset::Large,
+            ],
+        )
+        .unwrap();
+    let keys: Vec<&str> = variants.iter().map(|v| v.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "photo.png",
+            "photo.png_large",
+            "photo.png_icon",
+            "photo.png_large"
+        ]
+    );
+    assert_eq!(variants[1].dimensions, ImageDimensions::new(512, 384));
+    assert_eq!(variants[2].dimensions, ImageDimensions::new(64, 48));
+    assert_eq!(variants[3].dimensions, variants[1].dimensions);
 }

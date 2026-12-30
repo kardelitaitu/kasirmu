@@ -67,6 +67,73 @@ pub(crate) async fn daemon_interval(
     interval
 }
 
+/// One session-cleanup cycle: prune every expired session from
+/// the in-memory store and return how many were removed. A
+/// poisoned store lock is a skipped cycle (0), never a panic:
+/// the daemon must outlive one bad holder.
+fn sweep_expired_sessions(
+    session_store: &std::sync::RwLock<
+        std::collections::HashMap<String, kasirmu_core::session::SessionContext>,
+    >,
+) -> usize {
+    let Ok(mut store) = session_store.write() else {
+        tracing::warn!("session store lock poisoned — skipping cleanup cycle");
+        return 0;
+    };
+    let before = store.len();
+    store.retain(|token, ctx| {
+        if ctx.is_expired() {
+            tracing::trace!(
+                token = %mask_token(token),
+                "session cleanup: removing expired session"
+            );
+            false
+        } else {
+            true
+        }
+    });
+    let pruned = before - store.len();
+    if pruned > 0 {
+        tracing::info!(
+            "session cleanup: pruned {pruned} expired session(s), \
+                     {remaining} remain",
+            remaining = store.len()
+        );
+    }
+    pruned
+}
+
+/// One KDS health cycle over every open store database: mark
+/// silent devices stale, deactivate long-stale ones, and prune
+/// terminal orders past retention. A store that is unavailable,
+/// lock-poisoned, or missing its KDS tables is logged and
+/// skipped; the sweep always reaches the next store.
+fn sweep_kds_health(db_manager: &platform_core::StoreDatabaseManager) {
+    for store_id in db_manager.open_store_ids() {
+        let Ok(conn) = db_manager.open_store(&store_id) else {
+            tracing::warn!(store_id, "kds health: store db unavailable");
+            continue;
+        };
+        let Ok(db) = conn.lock() else {
+            tracing::warn!(store_id, "kds health: store db lock poisoned");
+            continue;
+        };
+        let store = kasirmu_core::db::Store::new(&db);
+        // 1. Mark stale devices (no ping in 30s).
+        if let Err(e) = store.mark_stale_kds_devices(30) {
+            tracing::warn!(error = %e, store_id, "kds health: mark_stale failed");
+        }
+        // 2. Deactivate long-offline devices (stale for 24h).
+        if let Err(e) = store.deactivate_stale_kds_devices(86400) {
+            tracing::warn!(error = %e, store_id, "kds health: deactivate_stale failed");
+        }
+        // 3. Prune old terminal-state orders (30-day retention).
+        if let Err(e) = store.cleanup_old_kds_orders(30) {
+            tracing::warn!(error = %e, store_id, "kds health: cleanup failed");
+        }
+    }
+}
+
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
     let prune_db = app.state::<AppState>().db.clone();
@@ -110,30 +177,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 daemon_interval(std::time::Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
-                let Ok(mut store) = session_store.write() else {
-                    tracing::warn!("session store lock poisoned — skipping cleanup cycle");
-                    continue;
-                };
-                let before = store.len();
-                store.retain(|token, ctx| {
-                    if ctx.is_expired() {
-                        tracing::trace!(
-                            token = %mask_token(token),
-                            "session cleanup: removing expired session"
-                        );
-                        false
-                    } else {
-                        true
-                    }
-                });
-                let pruned = before - store.len();
-                if pruned > 0 {
-                    tracing::info!(
-                        "session cleanup: pruned {pruned} expired session(s), \
-                                 {remaining} remain",
-                        remaining = store.len()
-                    );
-                }
+                sweep_expired_sessions(&session_store);
             }
         });
     }
@@ -158,29 +202,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 daemon_interval(std::time::Duration::from_secs(60), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
-                for store_id in db_manager.open_store_ids() {
-                    let Ok(conn) = db_manager.open_store(&store_id) else {
-                        tracing::warn!(store_id, "kds health: store db unavailable");
-                        continue;
-                    };
-                    let Ok(db) = conn.lock() else {
-                        tracing::warn!(store_id, "kds health: store db lock poisoned");
-                        continue;
-                    };
-                    let store = kasirmu_core::db::Store::new(&db);
-                    // 1. Mark stale devices (no ping in 30s).
-                    if let Err(e) = store.mark_stale_kds_devices(30) {
-                        tracing::warn!(error = %e, store_id, "kds health: mark_stale failed");
-                    }
-                    // 2. Deactivate long-offline devices (stale for 24h).
-                    if let Err(e) = store.deactivate_stale_kds_devices(86400) {
-                        tracing::warn!(error = %e, store_id, "kds health: deactivate_stale failed");
-                    }
-                    // 3. Prune old terminal-state orders (30-day retention).
-                    if let Err(e) = store.cleanup_old_kds_orders(30) {
-                        tracing::warn!(error = %e, store_id, "kds health: cleanup failed");
-                    }
-                }
+                sweep_kds_health(&db_manager);
             }
         });
     }

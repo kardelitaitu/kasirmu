@@ -7569,6 +7569,77 @@ fn stock_movement_same_id_different_delta_is_a_conflict() {
     );
 }
 
+/// The delta cell above is pinned; the item/store cells of the same
+/// probe were not. Same movement id and delta but a different item
+/// (stock credited to the wrong product) or a different store is
+/// the same divergence: Conflict before the receipt skip, first
+/// ledger row stands, identical redelivery stays a benign skip.
+/// The payload carries no location, so item/store/delta are the
+/// whole comparable content.
+#[test]
+fn stock_movement_same_id_different_item_or_store_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let movement = |item_id: &str, store_id: &str| {
+        OfflineQueueItem::new(
+            "stock.movement",
+            format!(
+                r#"{{"id":"sm-item-store-1","item_id":"{item_id}","delta":5,"reason":null,"source_terminal_id":null,"source_user_id":null,"store_id":"{store_id}","created_at":"2026-01-15T00:00:00Z"}}"#
+            ),
+        )
+    };
+
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &movement("prod-coffee", "store-b"))
+            .unwrap()
+    );
+    assert!(
+        !queue
+            .apply_remote_atomic(&store, &movement("prod-coffee", "store-b"))
+            .unwrap(),
+        "identical redelivery stays a benign skip"
+    );
+
+    let differing_item = movement("prod-bagel", "store-b");
+    let err = queue
+        .apply_remote_atomic(&store, &differing_item)
+        .expect_err("same movement id with a different item must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing_item.id)
+            .unwrap()
+    );
+
+    // Legacy parity on the store cell.
+    let err = queue
+        .apply_remote(&store, &movement("prod-coffee", "store-c"))
+        .expect_err("legacy same-id different-store must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+
+    let (rows, item_id, store_id): (i64, String, String) = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*), MIN(item_id), MIN(store_id) FROM stock_movements \
+             WHERE id = 'sm-item-store-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "the first movement stands");
+    assert_eq!(item_id, "prod-coffee");
+    assert_eq!(store_id, "store-b");
+}
+
 #[test]
 fn refund_same_id_different_total_is_a_conflict() {
     let store_conn = migrations::fresh_db();
@@ -7631,6 +7702,93 @@ fn refund_same_id_different_total_is_a_conflict() {
             ),
         )
         .expect_err("legacy same-id different-total must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+}
+
+/// Same refund id and header total, DIFFERENT lines: the header probe
+/// compared only sale/total/currency, so a redelivery whose lines
+/// credit a different SKU (or claim different line money) was
+/// suppressed as a benign replay even though the stored
+/// `refund_lines` rows exist to compare against — no payload hash
+/// needed for this cell. Aggregation, not row equality (the
+/// complete_sale precedent): reordered or re-split lines aggregating
+/// to the same sale-line/SKU quantity and line money are the same
+/// refund; anything else under the minted id is divergence.
+#[test]
+fn refund_same_id_different_lines_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-refund-lines", 2);
+    deduct_one_coffee(&store);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+    let refund_with_lines = |lines: &str| {
+        OfflineQueueItem::new(
+            "refund_sale",
+            format!(
+                r#"{{"id":"refund-lines-1","sale_id":"sale-refund-lines","total_minor":1000,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00.000Z","lines":{lines}}}"#
+            ),
+        )
+    };
+    let line = |id: &str, sku: &str, qty: i64, line_minor: i64| {
+        format!(
+            r#"{{"id":"{id}","sale_line_id":"sl-1","sku":"{sku}","qty":{qty},"unit_minor":350,"line_minor":{line_minor},"currency":"USD","created_at":"2026-01-02T00:00:00.000Z"}}"#
+        )
+    };
+
+    let first = refund_with_lines(&format!(
+        "[{},{}]",
+        line("rl-1", "COFFEE", 1, 350),
+        line("rl-2", "COFFEE", 1, 350)
+    ));
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    // Re-split (merged) redelivery aggregating to the same quantity
+    // and line money: benign skip, no second credit.
+    let merged = refund_with_lines(&format!("[{}]", line("rl-merged", "COFFEE", 2, 700)));
+    assert!(!queue.apply_remote_atomic(&store, &merged).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    // Same id, same header, lines crediting a different SKU:
+    // divergence, not a replay.
+    let differing = refund_with_lines(&format!("[{}]", line("rl-1", "BAGEL", 2, 700)));
+    let err = queue
+        .apply_remote_atomic(&store, &differing)
+        .expect_err("same refund id with different lines must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing.id)
+            .unwrap()
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "no second credit");
+    assert_eq!(inventory_qty(&store, "BAGEL"), 30, "no foreign credit");
+    let (rows, qty): (i64, i64) = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(qty), 0) FROM refund_lines \
+             WHERE refund_id = 'refund-lines-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, qty), (2, 2), "the first refund lines stand");
+
+    // Legacy parity: same lines, different claimed line money.
+    let err = queue
+        .apply_remote(
+            &store,
+            &refund_with_lines(&format!("[{}]", line("rl-1", "COFFEE", 2, 701))),
+        )
+        .expect_err("legacy same-id different line money must conflict");
     assert!(
         matches!(err, CoreError::Conflict { .. }),
         "expected Conflict, got {err:?}"
@@ -7706,6 +7864,82 @@ fn payment_same_id_or_key_different_amount_is_a_conflict() {
         matches!(err, CoreError::Conflict { .. }),
         "expected Conflict, got {err:?}"
     );
+}
+
+/// Same payment id and amount, divergent gateway state: the probe
+/// compared only sale/method/amount/currency/key, so a redelivery
+/// claiming the tender FAILED (or naming a different gateway
+/// transaction) under the minted id was receipt-suppressed while
+/// this terminal kept reading the first row as settled money.
+/// Gateway fields compare only when both sides carry them: the
+/// producer sends the split's raw status (possibly absent) while a
+/// locally minted row stores the derived effective status, and
+/// legacy payloads omit the gateway fields entirely -- absent on
+/// either side is not divergence, present-and-different is.
+#[test]
+fn payment_same_id_divergent_gateway_state_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-pay-gateway", "completed");
+    let tender = |gateway: &str| {
+        OfflineQueueItem::new(
+            "payment.recorded",
+            format!(
+                r#"{{"id":"pay-gateway-1","sale_id":"sale-pay-gateway","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"{gateway}}}"#
+            ),
+        )
+    };
+    let settled = tender(r#","gateway_reference":"gw-ref-1","gateway_status":"settled""#);
+    assert!(queue.apply_remote_atomic(&store, &settled).unwrap());
+
+    // Identical redelivery (status case variant: the arm stores it
+    // lowercased): benign skip.
+    let replay = tender(r#","gateway_reference":"gw-ref-1","gateway_status":"SETTLED""#);
+    assert!(!queue.apply_remote_atomic(&store, &replay).unwrap());
+
+    // Legacy shape with no gateway fields: absent is not divergence.
+    assert!(!queue.apply_remote_atomic(&store, &tender("")).unwrap());
+    assert_eq!(payments_row_count(&store), 1);
+
+    // Same id, tender now claimed failed: divergence, not a replay.
+    let failed = tender(r#","gateway_reference":"gw-ref-1","gateway_status":"failed""#);
+    let err = queue
+        .apply_remote_atomic(&store, &failed)
+        .expect_err("same payment id with a divergent gateway status must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(store.is_remote_failure_dead_lettered(&failed.id).unwrap());
+
+    // Legacy parity: same id and status, different gateway reference.
+    let err = queue
+        .apply_remote(
+            &store,
+            &tender(r#","gateway_reference":"gw-ref-2","gateway_status":"settled""#),
+        )
+        .expect_err("legacy same-id different gateway reference must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+
+    let (reference, status): (Option<String>, Option<String>) = store
+        .conn()
+        .query_row(
+            "SELECT gateway_reference, gateway_status FROM payments \
+             WHERE id = 'pay-gateway-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        reference.as_deref(),
+        Some("gw-ref-1"),
+        "first tender stands"
+    );
+    assert_eq!(status.as_deref(), Some("settled"), "first tender stands");
 }
 
 /// HAZARD PIN (payload-hash follow-up): an absent-sale refund writes
@@ -8726,6 +8960,376 @@ fn location_effect_keys_name_create_and_delete_but_not_update() {
         remote_effect_key("location.created", r#"{"id":""}"#),
         None,
         "an empty id names no effect"
+    );
+}
+
+/// Conflict-matrix cell for `location.created`: the effect receipt
+/// (`location:<id>:create`) proves a create landed, not that THIS
+/// delivery describes the same location. A same-id redelivery
+/// carrying a different profile — two terminals created the id
+/// independently (a different `created_at` incarnation), or the same
+/// version stamp with different content — was suppressed by the
+/// receipt before the arm could compare, so each terminal kept its
+/// own currency/tax identity for the location and the divergence
+/// never dead-lettered (the `product.created` cell, 3fd2ff8e3, one
+/// family over). An identical redelivery stays a benign receipt
+/// skip, and so does a stale replay of the same incarnation after a
+/// `location.updated` renamed the row: its older stamp is history,
+/// not divergence. `is_primary` is never compared — it describes
+/// the origin terminal and is stored only when no local primary
+/// exists.
+#[test]
+fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let create = |name: &str, currency: &str, created_at: &str, updated_at: &str| {
+        OfflineQueueItem::new(
+            "location.created",
+            serde_json::json!({
+                "id": "loc-div-1",
+                "name": name,
+                "address": "1 Main St",
+                "tax_id": "TAX-1",
+                "currency": currency,
+                "timezone": "Asia/Jakarta",
+                "is_primary": false,
+                "created_at": created_at,
+                "updated_at": updated_at,
+            })
+            .to_string(),
+        )
+    };
+    let born = "2025-06-01T10:00:00.000Z";
+
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &create("Branch One", "IDR", born, born))
+            .unwrap()
+    );
+    // Identical redelivery under a fresh item id: benign receipt skip.
+    assert!(
+        !queue
+            .apply_remote_atomic(&store, &create("Branch One", "IDR", born, born))
+            .unwrap(),
+        "an identical redelivery is absorbed by the effect receipt"
+    );
+    assert!(store.list_remote_failures().unwrap().is_empty());
+
+    // A later update renames the row; replaying the original create
+    // afterwards is a stale same-incarnation delivery, not divergence.
+    let renamed = OfflineQueueItem::new(
+        "location.updated",
+        remote_location_payload(
+            "loc-div-1",
+            "Branch One Renamed",
+            "2025-06-01T11:00:00.000Z",
+        ),
+    );
+    assert!(queue.apply_remote_atomic(&store, &renamed).unwrap());
+    assert!(
+        !queue
+            .apply_remote_atomic(&store, &create("Branch One", "IDR", born, born))
+            .unwrap(),
+        "a stale create replay after an update stays a benign skip"
+    );
+
+    // Same version stamp as the stored row, different content.
+    let same_version = create("Other Branch", "USD", born, "2025-06-01T11:00:00.000Z");
+    let error = queue
+        .apply_remote_atomic(&store, &same_version)
+        .expect_err("a same-version differing redelivery must not be receipt-suppressed");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "divergence is a permanent Conflict, got {error:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&same_version.id)
+            .unwrap(),
+        "the divergence quarantines visibly for an operator"
+    );
+
+    // A different incarnation (minted independently on another
+    // terminal) convicts even with a newer stamp, and each compared
+    // field convicts on its own.
+    for variant in [
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "1 Main St", "tax_id": "TAX-1", "currency": "USD",
+            "timezone": "Asia/Jakarta", "is_primary": false,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"}),
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "1 Main St", "tax_id": "TAX-2", "currency": "IDR",
+            "timezone": "Asia/Jakarta", "is_primary": false,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"}),
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "9 Other St", "tax_id": "TAX-1", "currency": "IDR",
+            "timezone": "Asia/Jakarta", "is_primary": false,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"}),
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "1 Main St", "tax_id": "TAX-1", "currency": "IDR",
+            "timezone": "Asia/Makassar", "is_primary": false,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"}),
+    ] {
+        let item = OfflineQueueItem::new("location.created", variant.to_string());
+        let error = queue
+            .apply_remote_atomic(&store, &item)
+            .expect_err("a single-field divergence must not be receipt-suppressed");
+        assert!(
+            matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+            "single-field divergence is a Conflict, got {error:?} for {variant}"
+        );
+    }
+
+    // Same profile from another incarnation, differing only in
+    // currency spelling and the origin's primary flag: benign.
+    let twin = OfflineQueueItem::new(
+        "location.created",
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "1 Main St", "tax_id": "TAX-1", "currency": "idr",
+            "timezone": "Asia/Jakarta", "is_primary": true,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"})
+        .to_string(),
+    );
+    assert!(
+        !queue.apply_remote_atomic(&store, &twin).unwrap(),
+        "an identical-profile redelivery stays a benign skip"
+    );
+
+    let landed = store
+        .get_location_profile("loc-div-1")
+        .unwrap()
+        .expect("landed location remains");
+    assert_eq!(landed.name, "Branch One Renamed");
+    assert_eq!(landed.currency, "IDR");
+    assert_eq!(landed.tax_id, "TAX-1");
+
+    // Legacy mirror parity: no receipt there, so the arm itself must
+    // refuse the differing same-version create instead of the
+    // upsert's silent keep-first.
+    let legacy_born = remote_location_payload("loc-div-legacy", "Legacy One", born);
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("location.created", &legacy_born),
+        )
+        .unwrap();
+    let legacy_divergent = OfflineQueueItem::new(
+        "location.created",
+        serde_json::json!({"id": "loc-div-legacy", "name": "Legacy One",
+            "address": "1 Main St", "tax_id": "TAX-1", "currency": "USD",
+            "timezone": "Asia/Jakarta", "is_primary": false,
+            "created_at": born, "updated_at": born})
+        .to_string(),
+    );
+    assert!(
+        matches!(
+            queue.apply_remote(&store, &legacy_divergent),
+            Err(kasirmu_core::error::CoreError::Conflict { .. })
+        ),
+        "legacy arm must Conflict on a differing location.created"
+    );
+    assert_eq!(
+        store
+            .get_location_profile("loc-div-legacy")
+            .unwrap()
+            .expect("legacy location remains")
+            .currency,
+        "IDR"
+    );
+}
+
+/// Twin of the `location.created` cell above, one verb over:
+/// `location.updated` shares the upsert arm, but only the create
+/// compared content before it. A same-version update carrying a
+/// different profile fell into the upsert's monotonic guard, which
+/// keep-firsts silently and receipts the delivery as applied, so
+/// two terminals that edited the location in the same stamp (or a
+/// second incarnation of the id updating with a newer stamp, which
+/// the upsert overwrites wholesale) kept divergent currency/tax
+/// identities with nothing dead-lettered. The update arm must
+/// Conflict on the same terms as the create: divergent content
+/// under the stored version stamp, or under a different
+/// `created_at` incarnation at any stamp. A newer same-incarnation
+/// update still applies, a stale one still no-ops, and an identical
+/// same-version redelivery stays benign.
+#[test]
+fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let born = "2025-06-01T10:00:00.000Z";
+    let profile = |name: &str, currency: &str, created_at: &str, updated_at: &str| {
+        serde_json::json!({
+            "id": "loc-upd-1",
+            "name": name,
+            "address": "1 Main St",
+            "tax_id": "TAX-1",
+            "currency": currency,
+            "timezone": "Asia/Jakarta",
+            "is_primary": false,
+            "created_at": created_at,
+            "updated_at": updated_at,
+        })
+        .to_string()
+    };
+
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &OfflineQueueItem::new(
+                    "location.created",
+                    profile("Branch One", "IDR", born, born),
+                ),
+            )
+            .unwrap()
+    );
+
+    // Identical same-version update: benign, still receipted.
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &OfflineQueueItem::new(
+                    "location.updated",
+                    profile("Branch One", "IDR", born, born),
+                ),
+            )
+            .unwrap(),
+        "an identical same-version update stays benign"
+    );
+
+    // Same version stamp, different currency: divergence, not a
+    // stale replay. The upsert alone would keep-first silently.
+    let same_version =
+        OfflineQueueItem::new("location.updated", profile("Branch One", "USD", born, born));
+    let error = queue
+        .apply_remote_atomic(&store, &same_version)
+        .expect_err("a same-version differing update must not be silently keep-firsted");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "divergence is a permanent Conflict, got {error:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&same_version.id)
+            .unwrap(),
+        "the divergence quarantines visibly for an operator"
+    );
+
+    // A different incarnation updating with a NEWER stamp must not
+    // overwrite the landed profile wholesale either.
+    let other_incarnation = OfflineQueueItem::new(
+        "location.updated",
+        profile(
+            "Other Branch",
+            "USD",
+            "2025-06-02T10:00:00.000Z",
+            "2025-06-02T11:00:00.000Z",
+        ),
+    );
+    let error = queue
+        .apply_remote_atomic(&store, &other_incarnation)
+        .expect_err("a differing-incarnation update must not overwrite silently");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "incarnation divergence is a permanent Conflict, got {error:?}"
+    );
+    let landed = store
+        .get_location_profile("loc-upd-1")
+        .unwrap()
+        .expect("landed location remains");
+    assert_eq!(landed.name, "Branch One");
+    assert_eq!(landed.currency, "IDR");
+
+    // A newer same-incarnation update still applies, and replaying
+    // the original profile afterwards is a stale no-op, not a
+    // conflict.
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &OfflineQueueItem::new(
+                    "location.updated",
+                    profile(
+                        "Branch One Renamed",
+                        "IDR",
+                        born,
+                        "2025-06-01T11:00:00.000Z"
+                    ),
+                ),
+            )
+            .unwrap()
+    );
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &OfflineQueueItem::new(
+                    "location.updated",
+                    profile("Branch One", "IDR", born, born),
+                ),
+            )
+            .unwrap(),
+        "a stale same-incarnation update stays a benign no-op"
+    );
+    assert_eq!(
+        store
+            .get_location_profile("loc-upd-1")
+            .unwrap()
+            .expect("renamed location remains")
+            .name,
+        "Branch One Renamed"
+    );
+
+    // The delivery receipt must not suppress a divergent
+    // redelivery of the same item id either: the update names no
+    // effect key, so the item receipt is the only skip standing.
+    let mut final_update = OfflineQueueItem::new(
+        "location.updated",
+        profile("Branch One Final", "IDR", born, "2025-06-01T12:00:00.000Z"),
+    );
+    final_update.id = "loc-upd-item-1".into();
+    assert!(queue.apply_remote_atomic(&store, &final_update).unwrap());
+    let mut divergent_redelivery = OfflineQueueItem::new(
+        "location.updated",
+        profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
+    );
+    divergent_redelivery.id = "loc-upd-item-1".into();
+    let error = queue
+        .apply_remote_atomic(&store, &divergent_redelivery)
+        .expect_err("a divergent redelivery must not hide behind its item receipt");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "receipted divergence is a permanent Conflict, got {error:?}"
+    );
+
+    // Legacy mirror parity: the same-version differing update
+    // Conflicts there too instead of the upsert's keep-first.
+    let legacy_divergent = OfflineQueueItem::new(
+        "location.updated",
+        profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
+    );
+    assert!(
+        matches!(
+            queue.apply_remote(&store, &legacy_divergent),
+            Err(kasirmu_core::error::CoreError::Conflict { .. })
+        ),
+        "legacy arm must Conflict on a differing same-version location.updated"
+    );
+    assert_eq!(
+        store
+            .get_location_profile("loc-upd-1")
+            .unwrap()
+            .expect("location remains after legacy refusal")
+            .currency,
+        "IDR"
     );
 }
 
@@ -9873,4 +10477,129 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
     assert_eq!(landed.name, "Coffee");
     assert_eq!(landed.price.minor_units, 350);
     assert_eq!(inventory_qty(&store, "COFFEE"), 5);
+}
+
+/// Owed-erasure cell, the `customer.erased` twin of the absent-sale
+/// payment/refund cells: a tombstone consumed while this terminal
+/// had no such customer row receipts as already satisfied
+/// (`customer:<id>:erase`), but the scrub never landed here. When
+/// the row later arrives (restore, import, re-added under the same
+/// id) carrying the person's identity, a redelivery of the
+/// tombstone was suppressed by that receipt and the identity stayed
+/// forever, despite the erasure. The row itself proves whether the
+/// effect is present: an unscrubbed row (no `erased_at`, or identity
+/// fields back on a tombstone) means the scrub is still owed and
+/// the arm runs despite the receipt; a scrubbed tombstone absorbs
+/// identical and differently-stamped redeliveries benignly and
+/// keeps its original stamp.
+#[test]
+fn receipted_customer_erasure_still_scrubs_a_row_that_landed_later() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let tombstone = |erased_at: &str| {
+        OfflineQueueItem::new(
+            "customer.erased",
+            serde_json::json!({"customer_id": "cust-owed-1", "erased_at": erased_at}).to_string(),
+        )
+    };
+    let stamp = "2026-12-26T00:00:00.000Z";
+
+    // Consumed while absent: satisfied, and the effect receipt lands.
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &tombstone(stamp))
+            .unwrap(),
+        "an absent customer must not fail the pull"
+    );
+
+    // The row lands afterwards, identity and points intact.
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO customers (id, name, email, phone, notes, total_spent_minor,
+                                    created_at, updated_at)
+             VALUES ('cust-owed-1', 'Alice', 'alice@example.com', '+1-555-0101', 'Regular',
+                     2500, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points,
+                                           created_at, updated_at)
+             VALUES ('la-owed-1', 'cust-owed-1', 40, 90,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+
+    // Redelivery under a fresh item id: the scrub is still owed.
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &tombstone(stamp))
+            .unwrap(),
+        "a receipted tombstone whose scrub never landed must apply, not suppress"
+    );
+    let scrubbed = store.get_customer("cust-owed-1").unwrap().unwrap();
+    assert_eq!(scrubbed.name, "Erased customer");
+    assert!(scrubbed.email.is_none() && scrubbed.phone.is_none());
+    assert_eq!(scrubbed.total_spent_minor, 2500, "the ledger is preserved");
+    let points: i64 = store
+        .conn()
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-owed-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 0, "the owed scrub forfeits the points balance");
+
+    // Identical and differently-stamped redeliveries against the
+    // scrubbed tombstone stay benign receipt skips, original stamp kept.
+    for again in [stamp, "2026-12-27T00:00:00.000Z"] {
+        assert!(
+            !queue
+                .apply_remote_atomic(&store, &tombstone(again))
+                .unwrap(),
+            "a scrubbed tombstone absorbs redelivery {again} benignly"
+        );
+    }
+    let erased_at: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT erased_at FROM customers WHERE id = 'cust-owed-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(erased_at.as_deref(), Some(stamp));
+
+    // Identity written back onto the tombstone (a raw writer; the
+    // update doors refuse erased rows): the scrub is owed again and
+    // the original stamp still stands.
+    store
+        .conn()
+        .execute(
+            "UPDATE customers SET name = 'Alice', email = 'alice@example.com'
+             WHERE id = 'cust-owed-1'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &tombstone(stamp))
+            .unwrap(),
+        "identity back on a tombstone means the scrub is owed again"
+    );
+    let rescrubbed = store.get_customer("cust-owed-1").unwrap().unwrap();
+    assert_eq!(rescrubbed.name, "Erased customer");
+    assert!(rescrubbed.email.is_none());
+    let erased_at: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT erased_at FROM customers WHERE id = 'cust-owed-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        erased_at.as_deref(),
+        Some(stamp),
+        "the original stamp stands"
+    );
 }

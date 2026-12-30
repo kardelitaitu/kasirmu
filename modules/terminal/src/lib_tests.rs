@@ -104,3 +104,18 @@ impl Module for OtherModule {
         Ok(())
     }
 }
+
+#[test]
+// The point of this test is the `Default` construction path itself, so
+// constructing the unit struct directly would delete what it pins.
+#[allow(clippy::default_constructed_unit_structs)]
+fn terminal_module_default_matches_new() {
+    // Default is public API surface alongside new(): a defaulted
+    // module must be the same terminal module, lifecycle included,
+    // never a differently-identified or inert registration.
+    let mut module = <TerminalModule as Default>::default();
+    assert_eq!(module.id(), "terminal");
+    assert!(module.on_load().is_ok());
+    assert!(module.on_start().is_ok());
+    assert!(module.on_stop().is_ok());
+}

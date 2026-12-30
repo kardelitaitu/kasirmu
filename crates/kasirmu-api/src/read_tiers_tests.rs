@@ -26,6 +26,8 @@ fn resolve_preset_terminal_binds_read_keys() {
 fn resolve_preset_dashboard_excludes_pii_routes() {
     let keys = resolve_preset("dashboard").unwrap();
     assert!(keys.contains(&"products:read"));
+    // ADR-87 D2: the stock snapshot is a dashboard read.
+    assert!(keys.contains(&"inventory:view"));
     assert!(keys.contains(&"reports:view"));
     assert!(keys.contains(&"analytics:view"));
     // Dashboard is derived by excluding pii-marked routes (decision 3):
@@ -125,7 +127,7 @@ fn validate_keys_rejects_wildcards_and_malformed_keys() {
 /// Every allowlist key mints individually: read-map keys (minus
 /// `topology:write`, pinned refused above), grantable + read-class
 /// write keys including the three ADR-87 D7 keys, and the pending-read
-/// three the dashboard/audit presets already carry.
+/// exceptions the dashboard/audit presets already carry.
 #[test]
 fn validate_keys_accepts_every_allowlist_key() {
     for key in [
@@ -135,6 +137,7 @@ fn validate_keys_accepts_every_allowlist_key() {
         "reference:read",
         "plan:read",
         "sales:view",
+        "reports:view",
         // Grantable / read-class WRITE_KEY_MAP keys.
         "products:create",
         "inventory:adjust",
@@ -144,8 +147,8 @@ fn validate_keys_accepts_every_allowlist_key() {
         "sales:status_update",
         "products:upload_images",
         "topology:read",
-        // Pending-read exceptions (Phase 1 routes not landed yet).
-        "reports:view",
+        // Pending-read exceptions (Phase 1 routes not landed yet;
+        // reports:view left this list when ADR-87 D3 routed it).
         "analytics:view",
         "audit:view",
     ] {
@@ -158,7 +161,7 @@ fn validate_keys_accepts_every_allowlist_key() {
             "allowlist key {key} must mint"
         );
     }
-    // The order-push pair and the pending-read three together.
+    // The order-push pair and the dashboard/audit read keys together.
     let pair = vec![
         "sales:process".to_string(),
         "sales:override_price".to_string(),
@@ -195,7 +198,15 @@ fn validate_keys_names_only_the_rejected_entries() {
 /// pending-read keys included).
 #[test]
 fn validate_keys_accepts_every_preset_key_list() {
-    for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+    for preset in [
+        TERMINAL_PRESET,
+        DASHBOARD_PRESET,
+        AUDIT_PRESET,
+        ACCOUNTING_PRESET,
+        INVENTORY_SYNC_PRESET,
+        CATALOG_SYNC_PRESET,
+        ECOMMERCE_SYNC_PRESET,
+    ] {
         let owned: Vec<String> = preset.iter().map(|k| k.to_string()).collect();
         assert!(
             validate_keys(&owned).is_ok(),
@@ -241,11 +252,11 @@ fn path_matches_rejects_wrong_segments() {
 
 /// Build a tiny router exercising the read gate directly (loopback mount).
 fn gate_app() -> Router {
-    gate_app_mount(false)
+    gate_app_mount(crate::mount::MountSurface::Loopback)
 }
 
-/// [`gate_app`] on a mount declaring the given tenancy (ADR-75).
-fn gate_app_mount(multi_tenant: bool) -> Router {
+/// [`gate_app`] on a mount declaring the given surface (ADR-75/88).
+fn gate_app_mount(surface: crate::mount::MountSurface) -> Router {
     async fn ok_handler() -> StatusCode {
         StatusCode::OK
     }
@@ -260,7 +271,7 @@ fn gate_app_mount(multi_tenant: bool) -> Router {
         .route("/api/v1/memos/{memo_id}/ack", any)
         .route("/api/sync/status", handler) // not in map → always passes
         .layer(middleware::from_fn_with_state(
-            multi_tenant,
+            surface,
             read_gate_middleware,
         ))
 }
@@ -547,7 +558,10 @@ fn matrix_app() -> Router {
     for entry in READ_KEY_MAP {
         router = router.route(entry.path, handler.clone());
     }
-    router.layer(middleware::from_fn_with_state(false, read_gate_middleware))
+    router.layer(middleware::from_fn_with_state(
+        crate::mount::MountSurface::Loopback,
+        read_gate_middleware,
+    ))
 }
 
 /// Concrete URL for a READ_KEY_MAP path template.
@@ -730,19 +744,21 @@ fn every_read_key_map_entry_names_a_registered_permission() {
 /// never over-broad — but it is a contract the presets' own tests never checked,
 /// because they assert the key LISTS and not what the keys reach.
 ///
-/// The three keys this currently excludes are pinned explicitly below rather than
-/// silently allowed, so that WIRING a reports route is a deliberate edit here:
-/// when `/api/v1/reports*` lands and gains map entries, this list must shrink, and
-/// the assertion makes that visible instead of letting a real grant stay unusable.
+/// The keys this currently excludes are pinned explicitly below rather than
+/// silently allowed, so that wiring their routes is a deliberate edit here:
+/// `reports:view` left the list when ADR-87 D3 routed the daily summary, and
+/// the assertion made that shrink visible instead of letting a real grant
+/// stay pinned as unusable.
 #[test]
 fn preset_keys_that_gate_no_route_are_pinned_explicitly() {
     // Grants that reach no route YET. Every one is a read key for a surface the
-    // API does not serve (reports, analytics and the audit trail are produced by
-    // the cloud server's email bundle, not exposed as read-tier GETs).
-    const NOT_YET_ROUTED: &[&str] = &["reports:view", "analytics:view", "audit:view"];
+    // API does not serve (analytics and the audit trail are produced by the
+    // cloud server's email bundle, not exposed as read-tier GETs).
+    const NOT_YET_ROUTED: &[&str] = &["analytics:view", "audit:view"];
 
     let mut dead: Vec<&str> = Vec::new();
-    for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+    for name in PRESET_NAMES {
+        let preset = resolve_preset(name).unwrap();
         for key in preset {
             if READ_KEY_MAP.iter().any(|e| e.key == *key) {
                 continue;
@@ -860,8 +876,8 @@ fn method_req(method: &str, uri: &str, claims: ApiTokenClaims) -> Request<Body> 
 /// multi-tenant mount, including the terminal memo channel — that
 /// exception belongs to scoped terminal tokens, not to unscoped ones.
 #[tokio::test]
-async fn adr75_legacy_write_refused_on_multi_tenant_mount() {
-    let app = gate_app_mount(true);
+async fn adr75_legacy_write_refused_on_cloud_surface() {
+    let app = gate_app_mount(crate::mount::MountSurface::Cloud);
     for (method, uri) in [
         ("POST", "/api/v1/sales"),
         (
@@ -896,8 +912,8 @@ async fn adr75_legacy_write_refused_on_multi_tenant_mount() {
 
 /// D1 at the gate: legacy reads pass on the multi-tenant mount too.
 #[tokio::test]
-async fn adr75_legacy_read_passes_on_multi_tenant_mount() {
-    let app = gate_app_mount(true);
+async fn adr75_legacy_read_passes_on_cloud_surface() {
+    let app = gate_app_mount(crate::mount::MountSurface::Cloud);
     let resp = app
         .oneshot(req_with_claims("/api/v1/products", claims(None)))
         .await
@@ -910,8 +926,8 @@ async fn adr75_legacy_read_passes_on_multi_tenant_mount() {
 /// memo ACK channel still passes; memo SYNC is admin-only since ADR-87
 /// D7 (it was the broader half of the old terminal-write exception).
 #[tokio::test]
-async fn adr75_scoped_token_unchanged_on_multi_tenant_mount() {
-    let app = gate_app_mount(true);
+async fn adr75_scoped_token_unchanged_on_cloud_surface() {
+    let app = gate_app_mount(crate::mount::MountSurface::Cloud);
     let scoped = || claims(Some(vec!["products:read".into()]));
 
     let read = app
@@ -950,11 +966,12 @@ async fn adr75_scoped_token_unchanged_on_multi_tenant_mount() {
 //
 // Behaviour tests against the existing gate entry point. The probe router
 // registers every mutating route template from lib.rs with an `any` handler,
-// so the gate's verdict is the only thing under test (handler gates such as
-// `require_admin_write` are a later slice and are not modelled here).
+// so the gate's verdict is the only thing under test (the handler gate
+// replacement landed in slice 5 and is pinned in `write_auth_tests`, not
+// modelled here).
 
-/// Probe router carrying all 21 mutating templates plus one unmapped write.
-fn write_gate_app(multi_tenant: bool) -> Router {
+/// Probe router carrying all 22 mutating templates plus one unmapped write.
+fn write_gate_app(surface: crate::mount::MountSurface) -> Router {
     async fn ok_handler() -> StatusCode {
         StatusCode::OK
     }
@@ -969,6 +986,7 @@ fn write_gate_app(multi_tenant: bool) -> Router {
         "/api/v1/sales",
         "/api/v1/sales/{id}/status",
         "/api/v1/images",
+        "/api/v1/images:batch",
         "/api/v1/topology/plan",
         "/api/v1/memos/{memo_id}/ack",
         "/api/v1/tokens",
@@ -986,7 +1004,7 @@ fn write_gate_app(multi_tenant: bool) -> Router {
         router = router.route(path, any.clone());
     }
     router.layer(middleware::from_fn_with_state(
-        multi_tenant,
+        surface,
         read_gate_middleware,
     ))
 }
@@ -1027,7 +1045,7 @@ fn required_of(json: &serde_json::Value) -> Vec<String> {
 /// Every grantable write passes with exactly its listed key(s) — no more.
 #[tokio::test]
 async fn grantable_writes_pass_with_exact_keys() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     for (method, uri, keys) in [
         ("POST", "/api/v1/products", &["products:create"][..]),
         (
@@ -1054,6 +1072,11 @@ async fn grantable_writes_pass_with_exact_keys() {
         ),
         ("PUT", "/api/v1/images", &["products:upload_images"][..]),
         ("POST", "/api/v1/images", &["products:upload_images"][..]),
+        (
+            "POST",
+            "/api/v1/images:batch",
+            &["products:upload_images"][..],
+        ),
     ] {
         let (status, _) = gate_verdict(&app, method, uri, scoped(keys)).await;
         assert_eq!(status, StatusCode::OK, "{method} {uri} with {keys:?}");
@@ -1063,7 +1086,7 @@ async fn grantable_writes_pass_with_exact_keys() {
 /// A missing grantable key is a 403 naming exactly the missing key(s).
 #[tokio::test]
 async fn grantable_write_missing_key_names_required() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     for keys in [&["products:read"][..], &[][..]] {
         let (status, json) = gate_verdict(&app, "POST", "/api/v1/products", scoped(keys)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "claim {keys:?}");
@@ -1076,7 +1099,7 @@ async fn grantable_write_missing_key_names_required() {
 /// names the other, holding neither names both in map order.
 #[tokio::test]
 async fn sales_create_needs_both_keys() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     for (keys, missing) in [
         (&["sales:process"][..], vec!["sales:override_price"]),
         (&["sales:override_price"][..], vec!["sales:process"]),
@@ -1097,7 +1120,7 @@ async fn sales_create_needs_both_keys() {
 /// would satisfy `has_permission` must not satisfy a write.
 #[tokio::test]
 async fn wildcard_claim_does_not_satisfy_a_write() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     for (method, uri, keys, missing) in [
         (
             "POST",
@@ -1134,7 +1157,7 @@ async fn wildcard_claim_does_not_satisfy_a_write() {
 /// Topology plan is read-class despite POST: `topology:read` exactly.
 #[tokio::test]
 async fn topology_plan_is_read_class() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     let (status, _) = gate_verdict(
         &app,
         "POST",
@@ -1157,7 +1180,7 @@ async fn topology_plan_is_read_class() {
 /// the real gate there.
 #[tokio::test]
 async fn memo_ack_passes_gate_for_any_scoped_claim() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     for keys in [&[][..], &["products:read"][..]] {
         let (status, _) =
             gate_verdict(&app, "POST", "/api/v1/memos/memo-1/ack", scoped(keys)).await;
@@ -1169,7 +1192,7 @@ async fn memo_ack_passes_gate_for_any_scoped_claim() {
 /// for sync is closed for scoped tokens.
 #[tokio::test]
 async fn memo_sync_refused_for_scoped_token() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     let (status, json) =
         gate_verdict(&app, "POST", "/api/v1/memos/sync", scoped(TERMINAL_PRESET)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -1181,7 +1204,7 @@ async fn memo_sync_refused_for_scoped_token() {
 /// in-app registry keys for those doors (they are not API scopes).
 #[tokio::test]
 async fn admin_only_writes_refused_even_with_smuggled_keys() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     let smuggled = scoped(&[
         "settings:edit",
         "topology:write",
@@ -1227,7 +1250,7 @@ async fn admin_only_writes_refused_even_with_smuggled_keys() {
 /// An unmapped non-GET fails closed for scoped tokens.
 #[tokio::test]
 async fn unmapped_write_refused_fail_closed() {
-    let app = write_gate_app(false);
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
     let (status, json) = gate_verdict(
         &app,
         "POST",
@@ -1243,8 +1266,8 @@ async fn unmapped_write_refused_fail_closed() {
 /// Scoped write gating is mount-independent: the ADR-75 multi-tenant
 /// refusal is about legacy tokens, not scoped ones.
 #[tokio::test]
-async fn scoped_write_gate_same_on_multi_tenant_mount() {
-    let app = write_gate_app(true);
+async fn scoped_write_gate_same_on_cloud_surface() {
+    let app = write_gate_app(crate::mount::MountSurface::Cloud);
     let (status, _) = gate_verdict(
         &app,
         "POST",
@@ -1267,7 +1290,7 @@ async fn scoped_write_gate_same_on_multi_tenant_mount() {
 /// admin-key gate is their check), refused on multi-tenant.
 #[tokio::test]
 async fn legacy_write_behaviour_unchanged() {
-    let loopback = write_gate_app(false);
+    let loopback = write_gate_app(crate::mount::MountSurface::Loopback);
     for (method, uri) in [
         ("POST", "/api/v1/sales"),
         ("PUT", "/api/v1/settings"),
@@ -1278,7 +1301,7 @@ async fn legacy_write_behaviour_unchanged() {
         assert_eq!(status, StatusCode::OK, "legacy loopback {method} {uri}");
     }
 
-    let multi = write_gate_app(true);
+    let multi = write_gate_app(crate::mount::MountSurface::Cloud);
     for (method, uri) in [
         ("POST", "/api/v1/sales"),
         ("PUT", "/api/v1/settings"),
@@ -1306,11 +1329,14 @@ async fn terminal_preset_carries_upload_images() {
         TERMINAL_PRESET.contains(&"products:upload_images"),
         "terminal preset must carry products:upload_images (ADR-87 D8)"
     );
-    let app = write_gate_app(false);
-    for method in ["PUT", "POST"] {
-        let (status, _) =
-            gate_verdict(&app, method, "/api/v1/images", scoped(TERMINAL_PRESET)).await;
-        assert_eq!(status, StatusCode::OK, "terminal preset {method} images");
+    let app = write_gate_app(crate::mount::MountSurface::Loopback);
+    for (method, uri) in [
+        ("PUT", "/api/v1/images"),
+        ("POST", "/api/v1/images"),
+        ("POST", "/api/v1/images:batch"),
+    ] {
+        let (status, _) = gate_verdict(&app, method, uri, scoped(TERMINAL_PRESET)).await;
+        assert_eq!(status, StatusCode::OK, "terminal preset {method} {uri}");
     }
     for preset in [DASHBOARD_PRESET, AUDIT_PRESET] {
         for write_key in [
@@ -1435,11 +1461,12 @@ fn every_mutating_route_is_classified() {
         mapped.difference(&routed).collect::<Vec<_>>()
     );
     // No duplicates hiding inside the set equality, and the D7 census
-    // counts hold: 21 = 9 grantable + 1 read-class + 1 terminal + 10 admin.
-    assert_eq!(WRITE_KEY_MAP.len(), 21, "D7 census total");
+    // counts hold: 22 = 10 grantable + 1 read-class + 1 terminal + 10 admin
+    // (the tenth grantable is the `images:batch` alias, ADR-87 D8).
+    assert_eq!(WRITE_KEY_MAP.len(), 22, "D7 census total");
     assert_eq!(mapped.len(), WRITE_KEY_MAP.len(), "duplicate map entries");
     for (class, expected) in [
-        (WriteClass::Grantable, 9),
+        (WriteClass::Grantable, 10),
         (WriteClass::ReadClass, 1),
         (WriteClass::TerminalChannel, 1),
         (WriteClass::AdminOnly, 10),
@@ -1524,7 +1551,8 @@ fn every_mutating_route_is_classified() {
             kasirmu_core::permission_registry::is_registered(key),
             "never-grantable list names unregistered key {key} — update the list"
         );
-        for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+        for name in PRESET_NAMES {
+            let preset = resolve_preset(name).unwrap();
             assert!(
                 !preset.contains(key),
                 "preset {preset:?} carries never-grantable key {key}"
@@ -1535,10 +1563,11 @@ fn every_mutating_route_is_classified() {
     // Mint-allowlist shape (ADR-87 D8, enforced at mint by
     // validate_keys): the pending-read exceptions live in production
     // (PENDING_READ_EXCEPTIONS, the same list mint validation reads);
-    // this census grades them. Dashboard/audit carry
-    // reports/analytics/audit reads whose routes Phase 1 has not
-    // landed yet; each exception must still be unrouted and still
-    // carried by a preset, so the list shrinks deliberately when the
+    // this census grades them. Dashboard/audit carry analytics/audit
+    // reads whose routes have not landed yet (reports:view left the
+    // list when ADR-87 D3 routed it); each exception must still be
+    // unrouted and still carried by a preset, so the list shrinks
+    // deliberately when the
     // routes land instead of rotting.
     let read_keys: BTreeSet<&str> = READ_KEY_MAP.iter().map(|e| e.key).collect();
     for (key, reason) in PENDING_READ_EXCEPTIONS {
@@ -1548,16 +1577,17 @@ fn every_mutating_route_is_classified() {
             "pending-read exception {key} is routed now — remove the exception"
         );
         assert!(
-            [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET]
+            PRESET_NAMES
                 .iter()
-                .any(|preset| preset.contains(key)),
+                .any(|name| resolve_preset(name).unwrap().contains(key)),
             "pending-read exception {key} is carried by no preset — remove it"
         );
     }
     // Every preset key passes the same mint validation an explicit
     // list faces — one allowlist, graded here against the presets so
     // explicit mint can never be stricter than preset mint.
-    for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+    for name in PRESET_NAMES {
+        let preset = resolve_preset(name).unwrap();
         for key in preset {
             assert!(
                 validate_keys(&[key.to_string()]).is_ok(),
@@ -1566,4 +1596,129 @@ fn every_mutating_route_is_classified() {
             );
         }
     }
+}
+
+// ── Integration presets (ADR-87 D8, slice 5B) ───────────────────────
+
+/// Exact contents of the four integration presets. `accounting` is
+/// PII-bearing (sales/refunds reads); `ecommerce-sync` deliberately
+/// lacks `sales:view` so an order-push credential cannot bulk-read
+/// customer data, and carries neither half of the order-push pair
+/// (`sales:process` + `sales:override_price` need an explicit grant).
+#[test]
+fn integration_presets_have_exact_contents() {
+    assert_eq!(
+        resolve_preset("accounting"),
+        Some(&["sales:view", "inventory:view", "reports:view"][..])
+    );
+    assert_eq!(
+        resolve_preset("inventory-sync"),
+        Some(&["products:read", "inventory:view", "inventory:adjust"][..])
+    );
+    assert_eq!(
+        resolve_preset("catalog-sync"),
+        Some(
+            &[
+                "products:read",
+                "products:create",
+                "categories:read",
+                "reference:read",
+                "products:upload_images",
+            ][..]
+        )
+    );
+    assert_eq!(
+        resolve_preset("ecommerce-sync"),
+        Some(
+            &[
+                "products:read",
+                "inventory:view",
+                "inventory:adjust",
+                "products:create",
+                "sales:status_update",
+            ][..]
+        )
+    );
+    let ecommerce = resolve_preset("ecommerce-sync").unwrap();
+    for absent in ["sales:view", "sales:process", "sales:override_price"] {
+        assert!(
+            !ecommerce.contains(&absent),
+            "ecommerce-sync must not carry {absent} (ADR-87 D8)"
+        );
+    }
+}
+
+/// Every preset the mint doors name — the three read presets and the
+/// four integration presets — resolves and passes the same mint
+/// allowlist an explicit list faces; and the keys ruled into no
+/// integration preset (`reference:write` is explicit-grant only,
+/// `sales:override_price` pairs only with an explicit
+/// `sales:process`, `topology:write` is never an API scope) appear
+/// in none of them.
+#[test]
+fn every_named_preset_is_mint_allowlisted() {
+    for name in [
+        "terminal",
+        "dashboard",
+        "audit",
+        "accounting",
+        "inventory-sync",
+        "catalog-sync",
+        "ecommerce-sync",
+    ] {
+        let keys = resolve_preset(name).unwrap_or_else(|| panic!("preset {name} must resolve"));
+        let owned: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        assert!(
+            validate_keys(&owned).is_ok(),
+            "preset {name} {keys:?} must pass mint validation"
+        );
+    }
+    for name in [
+        "accounting",
+        "inventory-sync",
+        "catalog-sync",
+        "ecommerce-sync",
+    ] {
+        let keys = resolve_preset(name).unwrap();
+        for forbidden in ["reference:write", "sales:override_price", "topology:write"] {
+            assert!(
+                !keys.contains(&forbidden),
+                "integration preset {name} must not carry {forbidden}"
+            );
+        }
+    }
+}
+
+// ── ADR-87 D8: image-push client path ↔ router contract ─────────────
+
+/// The desktop image-push client posts batches to a path literal in
+/// `platform/sync/src/image_push.rs`; the router must register exactly
+/// that path for POST, classified grantable on
+/// `products:upload_images`. This drift shipped once (client
+/// `images:batch`, router only `images`), so the two sources are
+/// pinned together here rather than by convention.
+#[test]
+fn image_push_client_batch_path_is_registered_and_classified() {
+    let client = include_str!("../../../platform/sync/src/image_push.rs");
+    // The client's batch URL is a `"{}/api/v1/images:batch"` format
+    // literal; extract the path half of the first such literal.
+    let literal = client
+        .split('"')
+        .find(|part| part.ends_with("/api/v1/images:batch"))
+        .expect("image_push.rs must carry the batch path literal");
+    let client_path = literal.strip_prefix("{}").unwrap_or(literal);
+    assert_eq!(client_path, "/api/v1/images:batch");
+
+    let routed = mutating_routes_in_router_source();
+    assert!(
+        routed.contains(&("POST".to_string(), client_path.to_string())),
+        "router must register POST {client_path} for the image-push client; \
+         routed mutating routes: {routed:?}"
+    );
+    let entry = WRITE_KEY_MAP
+        .iter()
+        .find(|e| e.method == "POST" && e.path == client_path)
+        .expect("batch alias must be classified in WRITE_KEY_MAP");
+    assert_eq!(entry.class, WriteClass::Grantable);
+    assert_eq!(entry.keys, &["products:upload_images"]);
 }

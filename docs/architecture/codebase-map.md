@@ -90,8 +90,8 @@ the shape of the workspace rather than its third-party surface.
 | `crates/kasirmu-export` | `kasirmu-export` | Analytics export for kasir.mu: bundle types, CSV writer, report email, SMTP scheduling, cloud warehouse destinations. | `foundation`, `kasirmu-crypto` | yes |
 | `crates/kasirmu-hal` | `kasirmu-hal` | Hardware Abstraction Layer for kasir.mu: barcode scanners, receipt printers, cash drawers, customer displays, weight scales. | `foundation`, `kasirmu-core`, `kasirmu-security` | yes |
 | `crates/kasirmu-lan` | `kasirmu-lan` | Headless LAN event forwarder: broadcasts domain events to KDS tablet peers over TCP (noise-psk-v2 only; v1 removed). | `foundation`, `kasirmu-core` | yes |
-| `crates/kasirmu-license` | `kasirmu-license` | Licence verification and activation client for kasir.mu: RSA signature checks, CRL, server origin attestation. | - | yes |
-| `crates/kasirmu-local-api` | `kasirmu-local-api` | Headless loopback REST API server for the register: embeds the kasirmu-api router on 127.0.0.1 with settings-driven enable/port/secret and per-store audit sink. | `kasirmu-api`, `kasirmu-core`, `platform-core` | yes |
+| `crates/kasirmu-license` | `kasirmu-license` | Licence verification and activation client for kasir.mu: RSA signature checks, CRL, server origin attestation. | `foundation` | yes |
+| `crates/kasirmu-local-api` | `kasirmu-local-api` | Headless loopback REST API server for the register: embeds the kasirmu-api router on 127.0.0.1 with settings-driven enable/port/secret and per-store audit sink. | `foundation`, `kasirmu-api`, `kasirmu-core`, `platform-core` | yes |
 | `crates/kasirmu-logging` | `kasirmu-logging` | Structured logging facade for kasir.mu — context-tagged log records, rolling file or stdout output, log rotation. | - | yes |
 | `crates/kasirmu-lua` | `kasirmu-lua` | mlua runtime and script bindings for kasir.mu — sandboxed Lua plugins and extension scripts. | - | yes |
 | `crates/kasirmu-media` | `kasirmu-media` | Image processing for kasir.mu — thumbnails, compression, auto-crop. Implemented; storage persistence still planned. | - | yes |

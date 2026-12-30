@@ -1,0 +1,1097 @@
+//! Desktop webhook door tests (ADR-89 D9): session/permission gates,
+//! branch-scope not-found shape, audit fail-closed create/update,
+//! best-effort disable/rotate/delete, tier cap on create/enable.
+
+use super::*;
+use crate::commands::testing::seeded_row_reaches_a_paid_tier;
+use tauri::Manager as _;
+
+async fn webhook_app() -> tauri::App<tauri::test::MockRuntime> {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+    // File-backed global DB inside the state's own scratch root:
+    // the ping door (and daemon) open the registry by path on a
+    // dedicated connection, so `db_path` must name the same file
+    // `state.db` wraps — the LAN fixture precedent.
+    let mut state = crate::state::AppState::for_test();
+    let global_path = state
+        .test_scratch
+        .as_ref()
+        .expect("test scratch")
+        .path()
+        .join("global.db");
+    let mut conn = rusqlite::Connection::open(&global_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    state.db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+    state.db_path = global_path;
+    {
+        let db = state.db.lock().await;
+        // Active Free row: the desktop debug upgrade (debug_upgrade=true,
+        // caps-DTO policy) promotes it to Premium in debug builds, so
+        // create/enable pass the cap there and tier-refuse in release.
+        kasirmu_core::migrations::seed_provisioned_baseline(&db);
+        db.execute_batch(
+            "INSERT OR REPLACE INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+                ('store-1', 'One', '', '', 'USD', 'UTC', 0, 'x', 'x'),
+                ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x');
+             INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-editor', 'Editor', 'Settings grant', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('role-reader', 'Reader', 'Read only', '[\"settings:read\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('role-noperm', 'None', 'No grants', '[]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('role-branch', 'Branch', 'Branch settings', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');
+             INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-editor', 'editor', 'hash', 'Editor', 'role-editor', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('user-reader', 'reader', 'hash', 'Reader', 'role-reader', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('user-noperm', 'noperm', 'hash', 'No Perm', 'role-noperm', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+                ('user-branch', 'branch', 'hash', 'Branch', 'role-branch', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+        )
+        .unwrap();
+        kasirmu_core::db::Store::new(&db)
+            .set_assignment(
+                "user-branch",
+                "role-branch",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-1".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+    let mut guard = state.session_store.write().unwrap();
+    for (token, user, role) in [
+        ("editor-token", "user-editor", "role-editor"),
+        ("reader-token", "user-reader", "role-reader"),
+        ("noperm-token", "user-noperm", "role-noperm"),
+        ("branch-token", "user-branch", "role-branch"),
+    ] {
+        guard.insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user.into(),
+                role.into(),
+                "term-1".into(),
+                "store-1".into(),
+                "inst-1".into(),
+                "admin".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    drop(guard);
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+/// Seed an endpoint through the service layer with an explicit cap,
+/// bypassing the tier gate (for doors that are not tier-gated).
+async fn seed(state: &AppState, store_id: &str) -> webhook_doors::CreatedWebhookDto {
+    let db = state.db.lock().await;
+    webhook_doors::create_webhook(
+        &db,
+        store_id,
+        "seeded hook",
+        "https://example.com/hooks/kasir?token=query-secret",
+        "public_https",
+        vec!["sale.completed".into()],
+        "user-editor",
+        &[3099],
+        Some(20),
+        chrono::Utc::now(),
+    )
+    .unwrap()
+}
+
+async fn audit_rows(state: &AppState, store_id: &str) -> Vec<(String, String, String)> {
+    let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+    let conn = conn.lock().await;
+    let mut stmt = conn
+        .prepare("SELECT user_id, action, details FROM audit_log ORDER BY rowid")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// Make every audit insert in the store DB abort.
+async fn block_audit(state: &AppState, store_id: &str) {
+    let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+    let conn = conn.lock().await;
+    conn.execute_batch(
+        "CREATE TRIGGER block_webhook_audit BEFORE INSERT ON audit_log
+         BEGIN SELECT RAISE(ABORT, 'audit blocked'); END;",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn webhook_doors_permission_matrix() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    assert!(
+        list_webhooks_door(&state, "reader-token", "store-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for result in [
+        create_webhook_door(
+            &state,
+            "reader-token",
+            "store-1",
+            "h",
+            "https://example.com/x",
+            "public_https",
+            vec!["ping".into()],
+        )
+        .await
+        .map(|_| ()),
+        update_webhook_door(
+            &state,
+            "reader-token",
+            "any",
+            "h",
+            "https://example.com/x",
+            "public_https",
+            vec!["ping".into()],
+        )
+        .await
+        .map(|_| ()),
+        set_webhook_active_door(&state, "reader-token", "any", false, None)
+            .await
+            .map(|_| ()),
+        rotate_webhook_secret_door(&state, "reader-token", "any")
+            .await
+            .map(|_| ()),
+        delete_webhook_door(&state, "reader-token", "any")
+            .await
+            .map(|_| ()),
+        ping_webhook_door(&state, "reader-token", "any")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+    assert!(matches!(
+        list_webhooks_door(&state, "noperm-token", "store-1").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_webhooks_door(&state, "ghost", "store-1").await,
+        Err(AppError::InvalidSession)
+    ));
+    // Unknown store: permission first, then the existence answer.
+    let err = list_webhooks_door(&state, "editor-token", "ghost-store")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::Invalid(ref m) if m.contains("unknown store")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn webhook_roundtrip_with_audit_and_no_secret_leak() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let created = create_webhook_door(
+        &state,
+        "editor-token",
+        "store-1",
+        "accounting",
+        "https://example.com/hooks?token=query-secret",
+        "public_https",
+        vec!["sale.completed".into()],
+    )
+    .await;
+    if !seeded_row_reaches_a_paid_tier() {
+        // Release: seeded Free row, cap 0, tier refusal naming the tier.
+        let err = created.unwrap_err();
+        assert!(
+            matches!(err, AppError::Invalid(ref m) if m.contains("tier")),
+            "{err:?}"
+        );
+        return;
+    }
+    let created = created.unwrap();
+    assert!(created.secret.starts_with("whsec_"));
+    assert_eq!(created.endpoint.created_by, "user-editor");
+    let id = created.endpoint.id.clone();
+
+    let listed = list_webhooks_door(&state, "reader-token", "store-1")
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].host, "example.com");
+    assert!(
+        !serde_json::to_string(&listed)
+            .unwrap()
+            .contains(&created.secret)
+    );
+
+    let updated = update_webhook_door(
+        &state,
+        "editor-token",
+        &id,
+        "renamed",
+        "https://hooks.example.org/x",
+        "public_https",
+        vec!["ping".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.host, "hooks.example.org");
+
+    let rotated = rotate_webhook_secret_door(&state, "editor-token", &id)
+        .await
+        .unwrap();
+    assert_ne!(rotated.secret, created.secret);
+
+    let disabled =
+        set_webhook_active_door(&state, "editor-token", &id, false, Some("pause".into()))
+            .await
+            .unwrap();
+    assert!(!disabled.active);
+    assert!(matches!(
+        ping_webhook_door(&state, "editor-token", &id).await,
+        Err(AppError::Invalid(_))
+    ));
+    let enabled = set_webhook_active_door(&state, "editor-token", &id, true, None)
+        .await
+        .unwrap();
+    assert!(enabled.active);
+
+    assert!(
+        delete_webhook_door(&state, "editor-token", &id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        list_webhooks_door(&state, "editor-token", "store-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let rows = audit_rows(&state, "store-1").await;
+    let actions: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "local_api.webhook.create",
+            "local_api.webhook.update",
+            "local_api.webhook.rotate",
+            "local_api.webhook.disable",
+            "local_api.webhook.enable",
+            "local_api.webhook.delete",
+        ]
+    );
+    assert!(rows.iter().all(|r| r.0 == "user-editor"));
+    assert!(rows.iter().all(|r| !r.2.contains(&created.secret)
+        && !r.2.contains(&rotated.secret)
+        && !r.2.contains("query-secret")));
+}
+
+#[tokio::test]
+async fn branch_caller_gets_not_found_shape_for_foreign_endpoint() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = seed(&state, "store-b").await;
+    let id = foreign.endpoint.id.clone();
+    // Store-addressed doors: branch refusal is PermissionDenied.
+    assert!(matches!(
+        list_webhooks_door(&state, "branch-token", "store-b").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        create_webhook_door(
+            &state,
+            "branch-token",
+            "store-b",
+            "h",
+            "https://example.com/x",
+            "public_https",
+            vec!["ping".into()]
+        )
+        .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Id-addressed doors: foreign and unknown are the same Invalid.
+    for target in [id.as_str(), "nope"] {
+        for result in [
+            update_webhook_door(
+                &state,
+                "branch-token",
+                target,
+                "h",
+                "https://example.com/x",
+                "public_https",
+                vec!["ping".into()],
+            )
+            .await
+            .map(|_| ()),
+            set_webhook_active_door(&state, "branch-token", target, false, None)
+                .await
+                .map(|_| ()),
+            rotate_webhook_secret_door(&state, "branch-token", target)
+                .await
+                .map(|_| ()),
+            delete_webhook_door(&state, "branch-token", target)
+                .await
+                .map(|_| ()),
+            ping_webhook_door(&state, "branch-token", target)
+                .await
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"),
+                "{target}: {result:?}"
+            );
+        }
+    }
+    // The foreign endpoint survived untouched.
+    let listed = list_webhooks_door(&state, "editor-token", "store-b")
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].active);
+    assert_eq!(listed[0].secret_prefix, foreign.endpoint.secret_prefix);
+}
+
+#[tokio::test]
+async fn create_and_update_fail_closed_on_audit_failure() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    block_audit(&state, "store-1").await;
+
+    // Update: audit failure restores the prior row.
+    let err = update_webhook_door(
+        &state,
+        "editor-token",
+        &seeded.endpoint.id,
+        "renamed",
+        "https://hooks.example.org/x",
+        "public_https",
+        vec!["ping".into()],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    let listed = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "seeded hook");
+    assert_eq!(listed[0].host, "example.com");
+    assert_eq!(listed[0].event_types, ["sale.completed"]);
+
+    if !seeded_row_reaches_a_paid_tier() {
+        return; // create would tier-refuse before audit in release
+    }
+    // Create: audit failure deletes the just-created endpoint.
+    let err = create_webhook_door(
+        &state,
+        "editor-token",
+        "store-1",
+        "second",
+        "https://example.com/y",
+        "public_https",
+        vec!["ping".into()],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    assert_eq!(
+        list_webhooks_door(&state, "editor-token", "store-1")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn disable_rotate_delete_never_blocked_by_audit_failure() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    block_audit(&state, "store-1").await;
+    let rotated = rotate_webhook_secret_door(&state, "editor-token", &seeded.endpoint.id)
+        .await
+        .unwrap();
+    assert_ne!(rotated.secret, seeded.secret);
+    let disabled =
+        set_webhook_active_door(&state, "editor-token", &seeded.endpoint.id, false, None)
+            .await
+            .unwrap();
+    assert!(!disabled.active);
+    assert!(
+        delete_webhook_door(&state, "editor-token", &seeded.endpoint.id)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn enable_consults_tier_cap() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    set_webhook_active_door(&state, "editor-token", &seeded.endpoint.id, false, None)
+        .await
+        .unwrap();
+    let result =
+        set_webhook_active_door(&state, "editor-token", &seeded.endpoint.id, true, None).await;
+    if seeded_row_reaches_a_paid_tier() {
+        assert!(result.unwrap().active, "debug Premium cap admits enable");
+    } else {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(err, AppError::Invalid(ref m) if m.contains("tier")),
+            "{err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn wrappers_carry_visible_gate() {
+    let app = webhook_app().await;
+    assert!(matches!(
+        local_api_create_webhook_scoped(
+            "reader-token".into(),
+            "store-1".into(),
+            "h".into(),
+            "https://example.com/x".into(),
+            "public_https".into(),
+            vec!["ping".into()],
+            app.state(),
+        )
+        .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(
+        local_api_list_webhooks_scoped("reader-token".into(), "store-1".into(), app.state())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        local_api_ping_webhook_scoped("reader-token".into(), "any".into(), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn the_registered_wrappers_refuse_a_caller_without_settings_edit() {
+    // The visible gate lives in the WRAPPER (the registration sweep and the
+    // IPC census read it); a suite that only calls the private *_door bodies
+    // leaves the registered surface dark. Every wrapper refuses a reader
+    // before any work, and an unknown token is its own refusal.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let refused = [
+        local_api_create_webhook_scoped(
+            "reader-token".into(),
+            "store-1".into(),
+            "h".into(),
+            "https://example.com/x".into(),
+            "public_https".into(),
+            vec!["ping".into()],
+            state.clone(),
+        )
+        .await
+        .map(|_| ()),
+        local_api_update_webhook_scoped(
+            "reader-token".into(),
+            "any".into(),
+            "h".into(),
+            "https://example.com/x".into(),
+            "public_https".into(),
+            vec!["ping".into()],
+            state.clone(),
+        )
+        .await
+        .map(|_| ()),
+        local_api_set_webhook_active_scoped(
+            "reader-token".into(),
+            "any".into(),
+            false,
+            None,
+            state.clone(),
+        )
+        .await
+        .map(|_| ()),
+        local_api_rotate_webhook_secret_scoped("reader-token".into(), "any".into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_delete_webhook_scoped("reader-token".into(), "any".into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_ping_webhook_scoped("reader-token".into(), "any".into(), state.clone())
+            .await
+            .map(|_| ()),
+    ];
+    for result in refused {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+    assert!(matches!(
+        local_api_ping_webhook_scoped("ghost".into(), "any".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn the_registered_wrappers_round_trip_the_endpoint_lifecycle() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let created = local_api_create_webhook_scoped(
+        "editor-token".into(),
+        "store-1".into(),
+        "wrapped".into(),
+        "https://example.com/hooks?token=query-secret".into(),
+        "public_https".into(),
+        vec!["sale.completed".into()],
+        state.clone(),
+    )
+    .await;
+    if !seeded_row_reaches_a_paid_tier() {
+        // Release: the seeded Free row has a zero cap, so the wrapper must
+        // surface the tier refusal instead of creating a second endpoint.
+        assert!(
+            matches!(created, Err(AppError::Invalid(ref m)) if m.contains("tier")),
+            "{created:?}"
+        );
+        return;
+    }
+    let created = created.unwrap();
+    assert!(created.secret.starts_with("whsec_"));
+    let id = created.endpoint.id.clone();
+    assert_eq!(created.endpoint.name, "wrapped");
+
+    let listed =
+        local_api_list_webhooks_scoped("reader-token".into(), "store-1".into(), state.clone())
+            .await
+            .expect("settings:read lists the endpoint metadata");
+    assert_eq!(listed.len(), 1);
+    assert!(
+        !serde_json::to_string(&listed)
+            .unwrap()
+            .contains(&created.secret)
+    );
+
+    let updated = local_api_update_webhook_scoped(
+        "editor-token".into(),
+        id.clone(),
+        "renamed".into(),
+        "https://hooks.example.org/x".into(),
+        "public_https".into(),
+        vec!["ping".into()],
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.name, "renamed");
+    assert_eq!(updated.host, "hooks.example.org");
+    assert_eq!(updated.event_types, vec!["ping".to_string()]);
+
+    let paused = local_api_set_webhook_active_scoped(
+        "editor-token".into(),
+        id.clone(),
+        false,
+        Some("quiet hours".into()),
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(!paused.active);
+    assert_eq!(paused.pause_reason.as_deref(), Some("quiet hours"));
+
+    let resumed = local_api_set_webhook_active_scoped(
+        "editor-token".into(),
+        id.clone(),
+        true,
+        None,
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(resumed.active);
+    assert!(resumed.pause_reason.is_none());
+
+    let rotated =
+        local_api_rotate_webhook_secret_scoped("editor-token".into(), id.clone(), state.clone())
+            .await
+            .unwrap();
+    assert_ne!(rotated.secret, created.secret);
+    assert_eq!(rotated.endpoint.id, id);
+
+    assert!(
+        local_api_delete_webhook_scoped("editor-token".into(), id.clone(), state.clone())
+            .await
+            .unwrap()
+    );
+    // A second delete answers the not-found shape rather than false: the id
+    // no longer names an endpoint at all.
+    let again =
+        local_api_delete_webhook_scoped("editor-token".into(), id.clone(), state.clone()).await;
+    assert!(
+        matches!(again, Err(AppError::Invalid(ref m)) if m.contains("not found")),
+        "{again:?}"
+    );
+}
+
+// ── ADR-89 daemon/door slice: real ping, delete-cancels, log, requeue ──
+
+async fn seed_delivery_row(
+    state: &AppState,
+    store_id: &str,
+    delivery_id: &str,
+    endpoint_id: &str,
+    status: &str,
+    created_at: &str,
+) {
+    let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+    let conn = conn.lock().await;
+    conn.execute(
+        "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body, created_at) \
+         VALUES (?1, 'sale.completed', ?2, NULL, ?3, ?4, '{\"id\":\"x\"}', ?4) ON CONFLICT(id) DO NOTHING",
+        rusqlite::params![
+            format!("evt-{delivery_id}"),
+            format!("sale-{delivery_id}"),
+            store_id,
+            created_at
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO webhook_deliveries \
+         (id, endpoint_id, event_id, status, attempts, next_attempt_at, lease_until, \
+          last_error, window_started_at, delivered_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, 1, '2026-12-30T13:00:00.000Z', NULL, \
+                 CASE WHEN ?4 = 'dead_letter' THEN 'http_500' ELSE NULL END, \
+                 ?5, NULL, ?5, ?5)",
+        rusqlite::params![
+            delivery_id,
+            endpoint_id,
+            format!("evt-{delivery_id}"),
+            status,
+            created_at
+        ],
+    )
+    .unwrap();
+}
+
+async fn delivery_status(state: &AppState, store_id: &str, delivery_id: &str) -> String {
+    let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+    let conn = conn.lock().await;
+    conn.query_row(
+        "SELECT status FROM webhook_deliveries WHERE id = ?1",
+        [delivery_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn ping_door_delivers_to_loopback_receiver() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&captured);
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = sock.read(&mut buf).await.unwrap();
+        *sink.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+        sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    // Seed via the service layer (tier-independent), private class.
+    let created = {
+        let db = state.db.lock().await;
+        webhook_doors::create_webhook(
+            &db,
+            "store-1",
+            "local hook",
+            &format!("http://127.0.0.1:{port}/hook?token=query-secret"),
+            "private",
+            vec!["ping".into()],
+            "user-editor",
+            &[3099, 3100],
+            Some(20),
+            chrono::Utc::now(),
+        )
+        .unwrap()
+    };
+    let ping = local_api_ping_webhook_scoped(
+        "editor-token".into(),
+        created.endpoint.id.clone(),
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(ping.validated && ping.delivered, "{ping:?}");
+    assert_eq!(ping.reason, "");
+    let request = captured.lock().unwrap().clone();
+    assert!(request.contains("x-oz-event: ping"), "{request}");
+    assert!(!request.contains(&created.secret));
+    // Audit row is host-only.
+    let rows = audit_rows(&state, "store-1").await;
+    let ping_rows: Vec<_> = rows
+        .iter()
+        .filter(|r| r.1 == "local_api.webhook.ping")
+        .collect();
+    assert_eq!(ping_rows.len(), 1);
+    assert!(ping_rows[0].2.contains("127.0.0.1"), "{}", ping_rows[0].2);
+    assert!(!ping_rows[0].2.contains("query-secret"));
+    assert!(!ping_rows[0].2.contains(&created.secret));
+    // Disabled endpoint refuses; reader refuses before existence.
+    set_webhook_active_door(&state, "editor-token", &created.endpoint.id, false, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ping_webhook_door(&state, "editor-token", &created.endpoint.id).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        ping_webhook_door(&state, "reader-token", &created.endpoint.id).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Other-branch caller: not-found shape, same as unknown.
+    assert!(matches!(
+        ping_webhook_door(&state, "branch-token", "nope").await,
+        Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"
+    ));
+}
+
+#[tokio::test]
+async fn delete_cancels_pending_deliveries_even_when_audit_fails() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-pending",
+        &seeded.endpoint.id,
+        "pending",
+        "2026-12-30T12:00:00.000Z",
+    )
+    .await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-dead",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-30T12:01:00.000Z",
+    )
+    .await;
+    // Audit failure must never block delete (D8) — and cancel runs
+    // before the audit attempt, so it lands regardless.
+    block_audit(&state, "store-1").await;
+    assert!(
+        delete_webhook_door(&state, "editor-token", &seeded.endpoint.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        delivery_status(&state, "store-1", "del-pending").await,
+        "cancelled"
+    );
+    // Dead letters stay for the log; only pending/delivering cancel.
+    assert_eq!(
+        delivery_status(&state, "store-1", "del-dead").await,
+        "dead_letter"
+    );
+}
+
+#[tokio::test]
+async fn delivery_log_door_is_bounded_ordered_and_branch_scoped() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    for i in 0..3 {
+        seed_delivery_row(
+            &state,
+            "store-1",
+            &format!("del-{i}"),
+            &seeded.endpoint.id,
+            "pending",
+            &format!("2026-12-30T12:0{i}:00.000Z"),
+        )
+        .await;
+    }
+    let log = list_webhook_deliveries_door(&state, "reader-token", "store-1", None, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        log.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["del-2", "del-1"]
+    );
+    assert_eq!(log[0].endpoint_id, seeded.endpoint.id);
+    assert_eq!(log[0].event_type, "sale.completed");
+    let json = serde_json::to_string(&log).unwrap();
+    assert!(!json.contains(&seeded.secret), "{json}");
+    assert!(!json.contains("query-secret"), "{json}");
+    // Endpoint filter + wrapper gate.
+    let filtered = local_api_list_webhook_deliveries_scoped(
+        "reader-token".into(),
+        "store-1".into(),
+        Some(seeded.endpoint.id.clone()),
+        None,
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(filtered.len(), 3);
+    assert!(matches!(
+        list_webhook_deliveries_door(&state, "noperm-token", "store-1", None, None).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Branch caller cannot read another branch's log.
+    assert!(matches!(
+        list_webhook_deliveries_door(&state, "branch-token", "store-b", None, None).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn requeue_door_dead_letter_only_audited_and_branch_scoped() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-dead",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-pending",
+        &seeded.endpoint.id,
+        "pending",
+        "2026-12-30T12:00:00.000Z",
+    )
+    .await;
+    // Reader refused before existence; pending is a named refusal.
+    assert!(matches!(
+        requeue_webhook_delivery_door(&state, "reader-token", "del-dead").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    let err = requeue_webhook_delivery_door(&state, "editor-token", "del-pending")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::Invalid(ref m) if m.contains("dead_letter") && m.contains("pending")),
+        "{err:?}"
+    );
+    assert!(matches!(
+        requeue_webhook_delivery_door(&state, "editor-token", "nope").await,
+        Err(AppError::Invalid(ref m)) if m == "webhook delivery not found"
+    ));
+    let requeued = local_api_requeue_webhook_delivery_scoped(
+        "editor-token".into(),
+        "del-dead".into(),
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(requeued.status, "pending");
+    assert_eq!(requeued.attempts, 0);
+    assert_eq!(
+        delivery_status(&state, "store-1", "del-dead").await,
+        "pending"
+    );
+    let rows = audit_rows(&state, "store-1").await;
+    let requeue_rows: Vec<_> = rows
+        .iter()
+        .filter(|r| r.1 == "local_api.webhook.requeue")
+        .collect();
+    assert_eq!(requeue_rows.len(), 1);
+    assert_eq!(requeue_rows[0].0, "user-editor");
+    assert!(
+        requeue_rows[0].2.contains("example.com"),
+        "{}",
+        requeue_rows[0].2
+    );
+    assert!(!requeue_rows[0].2.contains(&seeded.secret));
+    assert!(!requeue_rows[0].2.contains("query-secret"));
+
+    // Foreign branch delivery: same not-found shape as unknown.
+    let foreign = seed(&state, "store-b").await;
+    seed_delivery_row(
+        &state,
+        "store-b",
+        "del-foreign",
+        &foreign.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    assert!(matches!(
+        requeue_webhook_delivery_door(&state, "branch-token", "del-foreign").await,
+        Err(AppError::Invalid(ref m)) if m == "webhook delivery not found"
+    ));
+    assert_eq!(
+        delivery_status(&state, "store-b", "del-foreign").await,
+        "dead_letter"
+    );
+}
+
+#[tokio::test]
+async fn enable_rolls_a_parked_endpoint_back_when_the_audit_write_fails() {
+    // Enable is fail-closed on audit: the transition already happened, so a
+    // failed audit row must restore the PRIOR parked state (including its
+    // pause reason). An endpoint that was already active needs no revert —
+    // it simply stays active while the door still errors.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    let id = seeded.endpoint.id.clone();
+
+    // Park it through the door first (its audit is best-effort and lands).
+    let parked = set_webhook_active_door(
+        &state,
+        "editor-token",
+        &id,
+        false,
+        Some("quiet hours".to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(!parked.active);
+    assert_eq!(parked.pause_reason.as_deref(), Some("quiet hours"));
+
+    block_audit(&state, "store-1").await;
+    let err = set_webhook_active_door(&state, "editor-token", &id, true, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Internal(m) if m.contains("endpoint left as it was")),
+        "{err:?}"
+    );
+    let after = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert!(
+        !after[0].active,
+        "a blocked audit must not leave it enabled"
+    );
+    assert_eq!(after[0].pause_reason.as_deref(), Some("quiet hours"));
+}
+
+#[tokio::test]
+async fn enable_audit_failure_leaves_an_already_active_endpoint_alone() {
+    // The other arm: prior.active == true means there is nothing to revert,
+    // so only the error surfaces.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    let id = seeded.endpoint.id.clone();
+    assert!(seeded.endpoint.active);
+
+    block_audit(&state, "store-1").await;
+    let err = set_webhook_active_door(&state, "editor-token", &id, true, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    let after = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert!(after[0].active, "an active endpoint stays active");
+    assert_eq!(after[0].pause_reason, None);
+}
+
+#[tokio::test]
+async fn update_audit_failure_reports_the_restore_it_could_not_finish() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    {
+        // The endpoint rows live in the GLOBAL db (`create_webhook(&state.db, ..)`),
+        // not the bound store: the store holds the AUDIT row, and only that side is
+        // blocked by `block_audit` below. Abort the RESTORE alone — the forwarded
+        // update writes the NEW name, the restore writes the old one back, and this
+        // trigger fires on the old one.
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_webhook_restore BEFORE UPDATE ON webhook_endpoints_local
+             WHEN NEW.name = 'seeded hook'
+             BEGIN SELECT RAISE(ABORT, 'restore blocked'); END;",
+        )
+        .unwrap();
+    }
+    block_audit(&state, "store-1").await;
+    let err = update_webhook_door(
+        &state,
+        "editor-token",
+        &seeded.endpoint.id,
+        "hook-a2",
+        "https://example.com/hooks/kasir?token=query-secret",
+        "public_https",
+        vec!["sale.completed".into()],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref m)
+            if m.contains("restore failed") && m.contains("audit blocked")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn requeue_stands_when_its_audit_cannot_be_written() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-dead-unaudited",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    let before = audit_rows(&state, "store-1").await.len();
+    block_audit(&state, "store-1").await;
+    // Revocation asymmetry: the requeue is the operator's recovery act, so a
+    // broken audit log must not undo it — the failure is logged, not returned.
+    let requeued = requeue_webhook_delivery_door(&state, "editor-token", "del-dead-unaudited")
+        .await
+        .unwrap();
+    assert_eq!(requeued.status, "pending");
+    assert_eq!(
+        audit_rows(&state, "store-1").await.len(),
+        before,
+        "a blocked audit must not fabricate a row"
+    );
+}

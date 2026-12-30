@@ -329,6 +329,27 @@ fn test_rejects_package_prefix_spoof_and_unknown_app() {
 }
 
 #[test]
+fn test_rejects_case_variant_package_spoof() {
+    // Android package names are case-sensitive: COM.BCA is a different
+    // app that can co-exist with com.bca, so lowercasing before the
+    // allowlist check lets a spoofed app inherit a bank's trust and
+    // auto-confirm a sale. The Kotlin twin matches exactly; so must
+    // this parser.
+    for pkg in ["COM.BCA", "Com.Bca", "ID.DANA", "Id.Co.Bri.Brimo"] {
+        assert!(
+            parse_notification(
+                pkg,
+                Some("BCA mobile"),
+                "QRIS Masuk: Rp 50.000 dari PENIPU",
+                1726400000000
+            )
+            .is_none(),
+            "case-variant package {pkg} must be refused"
+        );
+    }
+}
+
+#[test]
 fn test_exact_real_package_variants_still_parse() {
     // Package variants evidenced by the Android listener fixtures.
     let mybca = parse_notification(
@@ -654,4 +675,180 @@ fn test_non_incoming_qris_texts_never_parse_as_payment() {
     )
     .expect("settled text parses");
     assert_eq!(settled.amount_minor, 50_000);
+}
+
+#[test]
+fn test_wallet_top_up_never_parses_as_payment() {
+    // Twin parity with the Kotlin parser's TOP_UP_REGEX: the owner
+    // funding their own e-wallet is notified with the same
+    // "berhasil"/"diterima"/"saldo masuk" payment keywords and a round
+    // Rp figure, so without the refusal a top-up reads as money
+    // arriving and can auto-confirm a pending sale of that amount
+    // against the owner's own money. Refusing is fail-safe: a settled
+    // payment mentioning a top-up falls back to manual confirmation.
+    for text in [
+        "Top up DANA sebesar Rp 50.000 berhasil",
+        "Top-up OVO Rp 50.000 berhasil, saldo masuk",
+        "Topup GoPay Rp 50.000 diterima",
+        "Isi saldo DANA Rp 50.000 berhasil",
+        "Top\u{00a0}up DANA Rp 50.000 berhasil",
+        "Isi\u{00a0}saldo OVO Rp 50.000 berhasil diterima",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // A settled incoming payment with no top-up phrasing still parses.
+    let incoming = parse_notification(
+        "id.dana",
+        None,
+        "QRIS masuk Rp 50.000 dari BUDI berhasil diterima",
+        1726400000000,
+    )
+    .expect("settled incoming text parses");
+    assert_eq!(incoming.amount_minor, 50_000);
+}
+
+#[test]
+fn test_abbreviated_or_grouped_amounts_never_parse_truncated() {
+    // Twin parity with the Kotlin parser's multiplier / space-grouped /
+    // separator-grouped refusal: the digit capture alone is not the
+    // amount (`Rp50rb` is 50.000, not 50; `50 500 Rp` is 50.500, not
+    // 500), so returning the captured group could auto-confirm a
+    // pending sale of that smaller amount against money that never
+    // matched it. Refusing is fail-safe: manual confirmation.
+    for text in [
+        "QRIS masuk Rp50rb diterima",
+        "QRIS masuk Rp 50 ribu diterima",
+        "QRIS masuk Rp50ribuan diterima",
+        "QRIS masuk Rp 1jt diterima",
+        "QRIS masuk Rp 1,5jt diterima",
+        "QRIS masuk Rp50k diterima",
+        "QRIS masuk Rp 500rb diterima",
+        "QRIS masuk Rp 50\u{00a0}rb diterima",
+        "QRIS masuk Rp 50\u{200b}rb diterima",
+        "QRIS masuk Rp 50 000 diterima",
+        "QRIS masuk Rp 1 500 000 diterima",
+        "QRIS masuk Rp 50\u{00a0}000 diterima",
+        "QRIS masuk 50 500 Rp diterima",
+        "QRIS masuk Rp 5\u{200b}0.000 diterima",
+        "QRIS masuk Rp 50-000 diterima",
+        "QRIS masuk Rp 50/000 diterima",
+        "QRIS masuk Rp 50_000 diterima",
+        "QRIS masuk Rp 5e4 diterima",
+        "QRIS masuk 50/500 Rp diterima",
+    ] {
+        assert_eq!(extract_amount(text), None, "{text}");
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // Plain figures still parse, including a date or the exact-amount
+    // `,-` notation after the figure, and words starting with a
+    // multiplier letter (`masuk`) are not abbreviations.
+    for (text, expected) in [
+        ("QRIS masuk Rp 50.000 15/09 11:20 diterima", 50_000),
+        ("QRIS masuk Rp 50.000,- diterima", 50_000),
+        ("QRIS masuk Rp 50.000-15/09 diterima", 50_000),
+        ("QRIS masuk Rp 50.000 masuk diterima", 50_000),
+        ("QRIS masuk Rp 500 diterima", 500),
+        // A labelled balance figure is set aside, abbreviated or not;
+        // it must not poison the real payment figure after it.
+        ("Saldo Rp50rb. QRIS masuk Rp 25.000 diterima", 25_000),
+    ] {
+        assert_eq!(extract_amount(text), Some(expected), "{text}");
+    }
+}
+
+#[test]
+fn test_obfuscated_reject_phrases_never_parse_as_payment() {
+    // Reject phrases are spelled with ASCII spaces, but a push can
+    // join their words with NBSP/thin space or hide zero-width
+    // format characters inside a word. The payment keyword stays
+    // plain, so without normalisation "transfer\u{00a0}keluar" and
+    // "anda mem\u{200b}bayar" evade the reject list while carrying
+    // "berhasil"/"diterima" and a round figure: money that left (or
+    // never settled) reads as money arriving and can auto-confirm a
+    // pending sale. Refusing is fail-safe: manual confirmation.
+    for text in [
+        "Transfer\u{00a0}keluar Rp 50.000 berhasil",
+        "Transfer ke\u{200b}luar Rp 50.000 berhasil",
+        "Anda\u{2009}membayar Rp 50.000 ke TOKO, transaksi berhasil",
+        "Anda mem\u{200b}bayar Rp 50.000 ke TOKO, transaksi berhasil",
+        "Kamu\u{202f}kirim Rp 50.000 ke BUDI, transfer berhasil",
+        "Pembayaran QRIS Rp 50.000 tidak\u{00a0}diterima",
+        "Pembayaran QRIS Rp 50.000 ga\u{200c}gal",
+        "Top\u{200b}up DANA Rp 50.000 berhasil diterima",
+        "Isi\u{200b}saldo OVO Rp 50.000 berhasil diterima",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text:?} must not confirm a payment"
+        );
+    }
+    // A settled incoming payment still parses when its own words
+    // carry the same characters: normalisation must not refuse
+    // money that did arrive.
+    let incoming = parse_notification(
+        "id.dana",
+        None,
+        "QRIS\u{00a0}masuk Rp 50.000 dari BUDI berhasil diterima",
+        1726400000000,
+    )
+    .expect("settled incoming text parses");
+    assert_eq!(incoming.amount_minor, 50_000);
+}
+
+#[test]
+fn test_outgoing_subject_and_direction_never_parse_as_payment() {
+    // Twin parity with the Kotlin parser's OUTGOING_DIRECTION /
+    // OUTGOING_SPEND / OUTGOING_SUBJECT patterns, which the Rust
+    // side lacked: subject-less outgoing direction ("Transfer
+    // Rp 50.000 ke BUDI berhasil"), spend with no destination
+    // ("Pembayaran PLN ... berhasil"), and anda/kamu with an
+    // auxiliary the reject phrases do not spell ("Anda sudah
+    // membayar ...") carry the pembayaran/berhasil/qris payment
+    // keywords and match no reject phrase, so money that left
+    // read as money arriving and could auto-confirm a pending
+    // sale of that amount. Refusing is fail-safe: manual
+    // confirmation.
+    for text in [
+        "Transfer Rp 50.000 ke BUDI berhasil",
+        "Pembayaran QRIS Rp 50.000 ke TOKO MAJU berhasil",
+        "Dana keluar Rp 50.000, transaksi berhasil",
+        "Payment sent sebesar Rp 50.000 berhasil",
+        "Pembayaran PLN Rp 50.000 berhasil",
+        "Belanja QRIS Rp 50.000 berhasil",
+        "Isi ulang e-money Rp 50.000 berhasil",
+        "Withdraw Rp 50.000 berhasil",
+        "Pembayaran cicilan Rp 50.000 berhasil",
+        "Anda sudah membayar Rp 50.000. Transaksi berhasil.",
+        "Anda telah melakukan pembayaran Rp 50.000 berhasil",
+        "Kamu baru saja mengirim Rp 50.000, transaksi berhasil",
+        "Anda telah berhasil membayar Rp 50.000, transaksi berhasil",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // Settled incoming text still parses: destinations naming the
+    // owner's own account/wallet, a bare trailing "ke saldo", a
+    // payer subject, owner-receiving auxiliaries, and a mere
+    // mention of belanja are not outgoing.
+    for text in [
+        "Pembayaran QRIS Rp 50.000 masuk ke rekening kamu berhasil diterima",
+        "Transaksi Berhasil! Pembayaran Rp 60.000 telah masuk ke OVO Anda.",
+        "Transfer masuk Rp 50.000 diterima ke saldo",
+        "BUDI membayar Rp 50.000, dana masuk diterima",
+        "Anda sudah menerima pembayaran QRIS Rp 50.000 berhasil",
+        "QRIS masuk Rp 50.000 untuk belanja diterima",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_some(),
+            "{text} is settled incoming and must parse"
+        );
+    }
 }

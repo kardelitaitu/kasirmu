@@ -1869,3 +1869,128 @@ fn shortfall_door_duplicate_retail_lines_compose_in_phase_one() {
         assert_eq!(sale_count(&conn), 0);
     }
 }
+
+// ── ADR-89 capture seats (shortfall / voids) ────────────────────
+
+fn webhook_events(conn: &Connection) -> Vec<(String, String, String)> {
+    conn.prepare("SELECT type, entity_id, body FROM webhook_events ORDER BY type, entity_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+#[test]
+fn shortfall_retry_captures_completed_sale_completed_once() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "WH-SHORTFALL-SKU");
+    let sale = single_line_sale("WH-SHORTFALL-SKU", Some("cashier-2"));
+    s.complete_sale_with_resolved_shortfalls(
+        &sale,
+        None,
+        &tender(1000),
+        "cashier-2",
+        None,
+        &[],
+        &[],
+    )
+    .unwrap();
+    let events = webhook_events(&conn);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].0, "sale.completed");
+    assert_eq!(events[0].1, sale.id);
+    let body: serde_json::Value = serde_json::from_str(&events[0].2).unwrap();
+    assert_eq!(body["data"]["status"], "completed");
+}
+
+#[test]
+fn void_sale_captures_sale_voided_from_active() {
+    let conn = fresh();
+    let s = store(&conn);
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("WH-VOID"), 1, price(1000)))
+        .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&sale).unwrap();
+    s.update_sale_status(&sale.id, crate::SaleStatus::Active)
+        .unwrap();
+    assert_eq!(
+        webhook_events(&conn).len(),
+        0,
+        "legacy create + status helper capture nothing"
+    );
+    s.void_sale(&sale.id, "user-2", "customer request").unwrap();
+    let events = webhook_events(&conn);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].0, "sale.voided");
+    assert_eq!(events[0].1, sale.id);
+    let body: serde_json::Value = serde_json::from_str(&events[0].2).unwrap();
+    assert_eq!(body["data"]["from_status"], "active");
+}
+
+#[test]
+fn void_pending_sale_captures_once_and_second_call_adds_no_event() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "WH-VOID-PENDING");
+    let sale = single_line_sale("WH-VOID-PENDING", Some("cashier-1"));
+    s.complete_sale_deduction(&sale, None, &tender(1000), "cashier-1", None)
+        .unwrap();
+    assert_eq!(webhook_events(&conn).len(), 1, "checkout capture");
+    s.void_pending_sale(&sale.id).unwrap();
+    let events = webhook_events(&conn);
+    assert_eq!(events.len(), 2, "{events:?}");
+    let voided = events.iter().find(|e| e.0 == "sale.voided").unwrap();
+    assert_eq!(voided.1, sale.id);
+    let body: serde_json::Value = serde_json::from_str(&voided.2).unwrap();
+    assert_eq!(body["data"]["from_status"], "pending");
+    // Second call: the pending row is gone, so the door refuses
+    // (NotFound) rather than re-voiding; either way no second event.
+    // The CAS rows==0 arm inside is the idempotent-Ok race path.
+    assert!(s.void_pending_sale(&sale.id).is_err());
+    assert_eq!(webhook_events(&conn).len(), 2, "no second voided event");
+}
+
+#[test]
+fn find_stale_pending_sales_judges_instants_and_fails_closed_on_garbage() {
+    // Inclusive boundary (at the expiry instant not yet stale) is the
+    // seam's; here the door-level shapes: past is stale, future and
+    // NULL are not, an unparseable stored expiry is stale (the old
+    // text comparison let `zzz` hold its reservation forever), and an
+    // offset spelling is judged as the instant it names.
+    let conn = fresh();
+    let s = store(&conn);
+    let past = seed_pending_sale(&conn, "STALE-PAST");
+    let future = seed_pending_sale(&conn, "STALE-FUTURE");
+    let never = seed_pending_sale(&conn, "STALE-NULL");
+    let garbage = seed_pending_sale(&conn, "STALE-GARBAGE");
+    let offset = seed_pending_sale(&conn, "STALE-OFFSET");
+    let now = chrono::Utc::now();
+    let fmt =
+        |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    // One hour ago, spelled at +07:00: the text sorts hours ahead of
+    // `now`, the instant is past.
+    let offset_past = (now - chrono::Duration::hours(1))
+        .with_timezone(&chrono::FixedOffset::east_opt(7 * 3600).unwrap())
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, false);
+    for (sale, expiry) in [
+        (&past, Some(fmt(now - chrono::Duration::minutes(1)))),
+        (&future, Some(fmt(now + chrono::Duration::minutes(30)))),
+        (&never, None),
+        (&garbage, Some("zzz".to_string())),
+        (&offset, Some(offset_past)),
+    ] {
+        conn.execute(
+            "UPDATE sales SET pending_expires_at = ?1 WHERE id = ?2",
+            rusqlite::params![expiry, sale.id],
+        )
+        .unwrap();
+    }
+    let mut stale = s.find_stale_pending_sales().unwrap();
+    stale.sort();
+    let mut expected = vec![past.id.clone(), garbage.id.clone(), offset.id.clone()];
+    expected.sort();
+    assert_eq!(stale, expected);
+}

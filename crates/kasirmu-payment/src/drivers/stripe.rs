@@ -30,7 +30,6 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
-use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Env var names as consts: DeepSource RS-W1015 flags string literals
@@ -219,6 +218,24 @@ impl StripePaymentProcessor {
         amount.minor_units
     }
 
+    /// Refuse a charge/refund amount outside `1..=MAX_MINOR_UNITS`
+    /// before any gateway request. Positivity alone let `i64::MAX`
+    /// through: an amount no ledger row may carry (the house ingest
+    /// ceiling, `foundation::money::MAX_MINOR_UNITS`) must become a
+    /// local refusal, not a gateway round-trip whose echo then books
+    /// an overflow-adjacent figure.
+    fn require_stripe_amount(amount: &Money, operation: &str) -> Result<(), PaymentError> {
+        if amount.minor_units <= 0 || amount.minor_units > foundation::money::MAX_MINOR_UNITS {
+            return Err(PaymentError::InvalidAmount(format!(
+                "{operation} amount must be between 1 and {} {} minor units, got {}",
+                foundation::money::MAX_MINOR_UNITS,
+                amount.currency,
+                amount.minor_units
+            )));
+        }
+        Ok(())
+    }
+
     /// Convert a Stripe currency code (lowercase) to a [`foundation::Currency`].
     ///
     /// PA-02: unknown codes are a hard error, not a silent USD fallback —
@@ -229,8 +246,17 @@ impl StripePaymentProcessor {
             .map_err(|_| PaymentError::Network(format!("unknown gateway currency code: {code}")))
     }
 
-    /// Convert Stripe amount + currency code to [`Money`].
+    /// Convert Stripe amount + currency code to [`Money`], refusing
+    /// magnitudes past the house ingest ceiling: a gateway echo is
+    /// untrusted input, and booking `i64::MAX` minor units poisons
+    /// every aggregate that later sums it.
     fn to_money(minor_units: i64, currency: &str) -> Result<Money, PaymentError> {
+        if !foundation::money::minor_within_ceiling(minor_units) {
+            return Err(PaymentError::InvalidResponse(format!(
+                "gateway amount {minor_units} exceeds the maximum of {} minor units",
+                foundation::money::MAX_MINOR_UNITS
+            )));
+        }
         Ok(Money {
             minor_units,
             currency: Self::to_currency(currency)?,
@@ -408,6 +434,26 @@ impl StripePaymentProcessor {
                 intent.id
             )));
         }
+        // Amount bounds hold even with no expected amount (capture /
+        // void / receipt): a succeeded intent echoing zero, a negative,
+        // or an over-ceiling figure must not book it. amount_received
+        // may be 0 before capture, never negative, never above the
+        // authorized amount or the ceiling.
+        if intent.amount <= 0 || intent.amount > foundation::money::MAX_MINOR_UNITS {
+            return Err(PaymentError::InvalidResponse(format!(
+                "intent amount {} is outside 1..={} minor units",
+                intent.amount,
+                foundation::money::MAX_MINOR_UNITS
+            )));
+        }
+        if let Some(received) = intent.amount_received
+            && !(0..=intent.amount).contains(&received)
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "intent amount_received {received} is outside 0..={}",
+                intent.amount
+            )));
+        }
         if let Some(expected) = expected_amount {
             let currency = Self::to_currency(&intent.currency)?;
             if intent.amount != expected.minor_units || currency != expected.currency {
@@ -455,10 +501,11 @@ impl StripePaymentProcessor {
                 )));
             }
         }
-        if refund.amount <= 0 {
+        if refund.amount <= 0 || refund.amount > foundation::money::MAX_MINOR_UNITS {
             return Err(PaymentError::InvalidResponse(format!(
-                "refund amount {} for {transaction_id} is not positive",
-                refund.amount
+                "refund amount {} for {transaction_id} is outside 1..={} minor units",
+                refund.amount,
+                foundation::money::MAX_MINOR_UNITS
             )));
         }
         if let Some(expected) = expected_amount {
@@ -507,7 +554,7 @@ impl StripePaymentProcessor {
 #[async_trait]
 impl PaymentProcessor for StripePaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
-        require_positive_amount(&request.amount, "charge")?;
+        Self::require_stripe_amount(&request.amount, "charge")?;
         let amount_str = Self::to_stripe_amount(&request.amount).to_string();
         let currency_str = String::from_utf8_lossy(&request.amount.currency.0).into_owned();
         let mut form = vec![
@@ -577,7 +624,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
         if let Some(ref a) = amount {
-            require_positive_amount(a, "refund")?;
+            Self::require_stripe_amount(a, "refund")?;
             // The refund form carries bare minor units, which Stripe
             // interprets in the CHARGE currency — a refund stated in
             // another currency would move the wrong value. The original
@@ -590,12 +637,7 @@ impl PaymentProcessor for StripePaymentProcessor {
                 return Err(Self::parse_error(status, &body));
             }
             let intent = Self::parse_intent(&body)?;
-            if intent.id != transaction_id {
-                return Err(PaymentError::InvalidResponse(format!(
-                    "refund lookup returned intent {} for {transaction_id}",
-                    intent.id
-                )));
-            }
+            Self::verify_intent(&intent, Some(transaction_id), None)?;
             let original_currency = Self::to_currency(&intent.currency)?;
             if original_currency != a.currency {
                 return Err(PaymentError::InvalidAmount(format!(

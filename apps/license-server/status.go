@@ -12,6 +12,225 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
+type statusRequest struct {
+	MachineID           string `json:"machine_id,omitempty"`
+	HardwareFingerprint string `json:"hardware_fingerprint,omitempty"`
+	HardwareToken       string `json:"hardware_token,omitempty"`
+	Revoke              bool   `json:"revoke,omitempty"`
+	// ADR #57 §2.1: the APK signing-certificate fingerprint the client
+	// computed. Absent on every platform that cannot produce one (desktop,
+	// or an unpinnable install), which is why this is a plain string and
+	// NOT required — absence is classified as `unknown`, never `mismatch`.
+	BuildFingerprint string `json:"build_fingerprint,omitempty"`
+}
+
+type statusMachineState struct {
+	deviceRevoked    bool
+	revokePerformed  bool
+	hardwareVerified bool
+	hardwareToken    string
+	lastSeenAt       string
+}
+
+func revokeStatusMachineIfRequested(app core.App, machine *core.Record, tenantID string, statusReq statusRequest, deviceRevoked bool) (bool, bool) {
+	revokePerformed := false
+	// If revoke action requested and not already revoked, perform it.
+	if statusReq.Revoke && !deviceRevoked {
+		machine.Set("revoked_at", time.Now().UTC().Format(time.RFC3339))
+		if err := app.Save(machine); err != nil {
+			log.Printf("/status: revoke failed for machine %q: %v", statusReq.MachineID, err)
+		} else {
+			deviceRevoked = true
+			revokePerformed = true
+			log.Printf("/status: machine %q revoked for tenant %q", statusReq.MachineID, tenantID)
+		}
+	}
+	return deviceRevoked, revokePerformed
+}
+
+func verifyStatusHardwareFingerprint(machine *core.Record, statusReq statusRequest, deviceRevoked bool) (bool, bool) {
+	hardwareVerified := true
+	if statusReq.HardwareFingerprint != "" {
+		storedFP := machine.GetString("hardware_fingerprint")
+		if storedFP == "" {
+			// Bind hardware fingerprint on initial report
+			machine.Set("hardware_fingerprint", statusReq.HardwareFingerprint)
+		} else if storedFP != statusReq.HardwareFingerprint {
+			// Mismatch: cloned machine_id or spoofed hardware anchor!
+			log.Printf("/status: hardware fingerprint mismatch for machine %q: stored=%q reported=%q",
+				statusReq.MachineID, storedFP, statusReq.HardwareFingerprint)
+			deviceRevoked = true
+			hardwareVerified = false
+		}
+	}
+	return deviceRevoked, hardwareVerified
+}
+
+func processStatusMachine(app core.App, tenantID string, statusReq statusRequest, statusBodyParsed bool) statusMachineState {
+	deviceRevoked := false
+	revokePerformed := false
+	hardwareVerified := true
+	hardwareToken := ""
+	lastSeenAt := ""
+	if statusBodyParsed && statusReq.MachineID != "" {
+		machines, err := app.FindRecordsByFilter(
+			"tenant_machines",
+			"machine_id = {:machine_id} && tenant_id = {:tenant_id}",
+			"", 1, 0,
+			map[string]any{
+				"machine_id": statusReq.MachineID,
+				"tenant_id":  tenantID,
+			},
+		)
+		if err == nil && len(machines) > 0 {
+			machine := machines[0]
+			revokedAt := machine.GetDateTime("revoked_at").Time()
+			deviceRevoked = !revokedAt.IsZero()
+
+			deviceRevoked, revokePerformed = revokeStatusMachineIfRequested(app, machine, tenantID, statusReq, deviceRevoked)
+
+			// ADR #58 §2.4: periodic machine attestation & hardware fingerprint verification
+			nowUTC := time.Now().UTC()
+			lastSeenAt = nowUTC.Format(time.RFC3339)
+			machine.Set("last_seen_at", nowUTC)
+
+			deviceRevoked, hardwareVerified = verifyStatusHardwareFingerprint(machine, statusReq, deviceRevoked)
+
+			if err := app.Save(machine); err != nil {
+				log.Printf("/status: failed to update machine record %q: %v", statusReq.MachineID, err)
+			}
+
+			if !deviceRevoked && hardwareVerified {
+				hardwareToken = mintHardwareToken(tenantID, statusReq.MachineID, statusReq.HardwareFingerprint, nowUTC.Unix())
+			}
+		} else {
+			// Machine not registered to this tenant.
+			hardwareVerified = false
+		}
+	}
+
+	return statusMachineState{
+		deviceRevoked:    deviceRevoked,
+		revokePerformed:  revokePerformed,
+		hardwareVerified: hardwareVerified,
+		hardwareToken:    hardwareToken,
+		lastSeenAt:       lastSeenAt,
+	}
+}
+
+func statusWithoutActiveSubscription(app core.App, e *core.RequestEvent, tenantID string, subsErr error, state statusMachineState) error {
+	err := subsErr
+	// No ACTIVE subscription: report the latest subscription's
+	// own status (paused/grace_period/expired/revoked), never
+	// the TENANT status. The tenant passed auth above, so its
+	// status is always "active" here — reporting it conflated
+	// the two axes and told clients a paused/expired
+	// subscription was active, which they cached verbatim.
+	// No subscription row at all is a Free tenant: active/free,
+	// never "expired" (which would lock the register).
+	latestStatus := "active"
+	latestTier := "free"
+	var latestExpires, latestGrace string
+	if err == nil {
+		if latest, lerr := app.FindRecordsByFilter(
+			"subscriptions",
+			"tenant_id = {:tenant_id}",
+			"-starts_at", 1, 0,
+			map[string]any{"tenant_id": tenantID},
+		); lerr == nil && len(latest) > 0 {
+			latestStatus = latest[0].GetString("status")
+			if tier := latest[0].GetString("tier_key"); tier != "" {
+				latestTier = tier
+			}
+			latestExpires = latest[0].GetString("expires_at")
+			latestGrace = latest[0].GetString("grace_until")
+		}
+	}
+	if err != nil {
+		// A query failure is not a lifecycle verdict; answering
+		// 200 with an invented status would let clients cache
+		// it. Fail the request instead.
+		log.Printf("/status: subscription query failed for tenant=%q: %v", tenantID, err)
+		return e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "subscription lookup failed",
+		})
+	}
+	log.Printf("/status: tenant=%q has no active subscription (latest status %q)", tenantID, latestStatus)
+	return e.JSON(http.StatusOK, map[string]any{
+		"tenant_id": tenantID,
+		"status":    latestStatus,
+		// The tier is the latest subscription's (free when none
+		// exists, the floor a client can always render);
+		// `active: false` tells the caller nothing paid is live,
+		// and the status above carries the lifecycle verdict the
+		// client caches.
+		"tier":              latestTier,
+		"active":            false,
+		"expires_at":        latestExpires,
+		"grace_until":       latestGrace,
+		"device_revoked":    state.deviceRevoked,
+		"revoke_performed":  state.revokePerformed,
+		"hardware_verified": state.hardwareVerified,
+		"hardware_token":    state.hardwareToken,
+		"last_seen_at":      state.lastSeenAt,
+	})
+}
+
+func authenticateStatusRequest(app core.App, e *core.RequestEvent) (*core.Record, error, bool) {
+	// ── Rate limit: 240 requests per IP per hour (own bucket) ──
+	// /status is still throttled (it used to be unthrottled, letting an
+	// attacker hammer the bcrypt verification in findTenantByAPIKey), but
+	// it now draws on its OWN per-IP budget instead of the 5/hr credential
+	// bucket: an authenticated, UI-driven poll must not drain the
+	// brute-force budget of the unauthenticated lanes — the shipped
+	// Settings screen polls /status every 30s, so sharing the bucket let
+	// one open screen 429 every licence operation for the rest of the
+	// hour. Applied BEFORE auth (like /activate and /renew) so failed
+	// attempts cannot bypass the limiter.
+	clientIP := e.RealIP()
+	if !statusLimiter.allow(clientIP) {
+		return nil, e.JSON(http.StatusTooManyRequests, map[string]any{
+			"error": "rate limit exceeded, try again later",
+		}), true
+	}
+
+	// ── Authenticate via Authorization: Bearer header ────────
+	auth := e.Request.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, bearerPrefix) {
+		log.Printf("/status: missing or malformed Authorization header")
+		e.Response.Header().Set("WWW-Authenticate", `Bearer realm="license"`)
+		return nil, e.JSON(http.StatusUnauthorized, map[string]any{
+			"error": "api_key must be sent in the Authorization: Bearer <api_key> header (body api_key is no longer accepted)",
+		}), true
+	}
+	apiKey := strings.TrimSpace(strings.TrimPrefix(auth, bearerPrefix))
+	if apiKey == "" {
+		log.Printf("/status: empty api_key after Bearer prefix")
+		e.Response.Header().Set("WWW-Authenticate", `Bearer realm="license"`)
+		return nil, e.JSON(http.StatusUnauthorized, map[string]any{
+			"error": "api_key must be sent in the Authorization: Bearer <api_key> header (body api_key is no longer accepted)",
+		}), true
+	}
+
+	// ── Look up tenant by api_key (uniquely indexed) ─────────
+	// The stored key is a bcrypt hash; findTenantByAPIKey resolves the
+	// tenant via the indexed SHA-256 lookup and verifies with bcrypt
+	// (lazily migrating legacy plaintext rows).
+	tenant, err := findTenantByAPIKey(app, apiKey)
+	if err != nil || tenant.GetString("status") != "active" {
+		if err != nil {
+			log.Printf("/status: unknown api_key (tenant lookup failed): %v", err)
+		} else {
+			log.Printf("/status: tenant %q status is %q, not active",
+				tenant.Id, tenant.GetString("status"))
+		}
+		return nil, e.JSON(http.StatusUnauthorized, map[string]any{
+			"error": "invalid api_key or tenant is not active",
+		}), true
+	}
+	return tenant, nil, false
+}
+
 // handleStatus returns the current license status for a tenant.
 //
 // POST /api/v1/license/status
@@ -32,56 +251,9 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 		// Cap request body at 64KB to prevent OOM via oversized JSON payloads (M4 audit).
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 
-		// ── Rate limit: 240 requests per IP per hour (own bucket) ──
-		// /status is still throttled (it used to be unthrottled, letting an
-		// attacker hammer the bcrypt verification in findTenantByAPIKey), but
-		// it now draws on its OWN per-IP budget instead of the 5/hr credential
-		// bucket: an authenticated, UI-driven poll must not drain the
-		// brute-force budget of the unauthenticated lanes — the shipped
-		// Settings screen polls /status every 30s, so sharing the bucket let
-		// one open screen 429 every licence operation for the rest of the
-		// hour. Applied BEFORE auth (like /activate and /renew) so failed
-		// attempts cannot bypass the limiter.
-		clientIP := e.RealIP()
-		if !statusLimiter.allow(clientIP) {
-			return e.JSON(http.StatusTooManyRequests, map[string]any{
-				"error": "rate limit exceeded, try again later",
-			})
-		}
-
-		// ── Authenticate via Authorization: Bearer header ────────
-		auth := e.Request.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, bearerPrefix) {
-			log.Printf("/status: missing or malformed Authorization header")
-			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="license"`)
-			return e.JSON(http.StatusUnauthorized, map[string]any{
-				"error": "api_key must be sent in the Authorization: Bearer <api_key> header (body api_key is no longer accepted)",
-			})
-		}
-		apiKey := strings.TrimSpace(strings.TrimPrefix(auth, bearerPrefix))
-		if apiKey == "" {
-			log.Printf("/status: empty api_key after Bearer prefix")
-			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="license"`)
-			return e.JSON(http.StatusUnauthorized, map[string]any{
-				"error": "api_key must be sent in the Authorization: Bearer <api_key> header (body api_key is no longer accepted)",
-			})
-		}
-
-		// ── Look up tenant by api_key (uniquely indexed) ─────────
-		// The stored key is a bcrypt hash; findTenantByAPIKey resolves the
-		// tenant via the indexed SHA-256 lookup and verifies with bcrypt
-		// (lazily migrating legacy plaintext rows).
-		tenant, err := findTenantByAPIKey(app, apiKey)
-		if err != nil || tenant.GetString("status") != "active" {
-			if err != nil {
-				log.Printf("/status: unknown api_key (tenant lookup failed): %v", err)
-			} else {
-				log.Printf("/status: tenant %q status is %q, not active",
-					tenant.Id, tenant.GetString("status"))
-			}
-			return e.JSON(http.StatusUnauthorized, map[string]any{
-				"error": "invalid api_key or tenant is not active",
-			})
+		tenant, handledErr, handled := authenticateStatusRequest(app, e)
+		if handled {
+			return handledErr
 		}
 		tenantID := tenant.Id
 
@@ -90,84 +262,12 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 		// request body BEFORE the subscription query so these fields are
 		// available in ALL response paths (including fallback when no
 		// active subscription exists).
-		deviceRevoked := false
-		revokePerformed := false
-		hardwareVerified := true
-		hardwareToken := ""
-		lastSeenAt := ""
-		var statusReq struct {
-			MachineID           string `json:"machine_id,omitempty"`
-			HardwareFingerprint string `json:"hardware_fingerprint,omitempty"`
-			HardwareToken       string `json:"hardware_token,omitempty"`
-			Revoke              bool   `json:"revoke,omitempty"`
-			// ADR #57 §2.1: the APK signing-certificate fingerprint the client
-			// computed. Absent on every platform that cannot produce one (desktop,
-			// or an unpinnable install), which is why this is a plain string and
-			// NOT required — absence is classified as `unknown`, never `mismatch`.
-			BuildFingerprint string `json:"build_fingerprint,omitempty"`
-		}
+		var statusReq statusRequest
 		var statusBodyParsed bool
 		if err := json.NewDecoder(e.Request.Body).Decode(&statusReq); err == nil {
 			statusBodyParsed = true
 		}
-		if statusBodyParsed && statusReq.MachineID != "" {
-			machines, err := app.FindRecordsByFilter(
-				"tenant_machines",
-				"machine_id = {:machine_id} && tenant_id = {:tenant_id}",
-				"", 1, 0,
-				map[string]any{
-					"machine_id": statusReq.MachineID,
-					"tenant_id":  tenantID,
-				},
-			)
-			if err == nil && len(machines) > 0 {
-				machine := machines[0]
-				revokedAt := machine.GetDateTime("revoked_at").Time()
-				deviceRevoked = !revokedAt.IsZero()
-
-				// If revoke action requested and not already revoked, perform it.
-				if statusReq.Revoke && !deviceRevoked {
-					machine.Set("revoked_at", time.Now().UTC().Format(time.RFC3339))
-					if err := app.Save(machine); err != nil {
-						log.Printf("/status: revoke failed for machine %q: %v", statusReq.MachineID, err)
-					} else {
-						deviceRevoked = true
-						revokePerformed = true
-						log.Printf("/status: machine %q revoked for tenant %q", statusReq.MachineID, tenantID)
-					}
-				}
-
-				// ADR #58 §2.4: periodic machine attestation & hardware fingerprint verification
-				nowUTC := time.Now().UTC()
-				lastSeenAt = nowUTC.Format(time.RFC3339)
-				machine.Set("last_seen_at", nowUTC)
-
-				if statusReq.HardwareFingerprint != "" {
-					storedFP := machine.GetString("hardware_fingerprint")
-					if storedFP == "" {
-						// Bind hardware fingerprint on initial report
-						machine.Set("hardware_fingerprint", statusReq.HardwareFingerprint)
-					} else if storedFP != statusReq.HardwareFingerprint {
-						// Mismatch: cloned machine_id or spoofed hardware anchor!
-						log.Printf("/status: hardware fingerprint mismatch for machine %q: stored=%q reported=%q",
-							statusReq.MachineID, storedFP, statusReq.HardwareFingerprint)
-						deviceRevoked = true
-						hardwareVerified = false
-					}
-				}
-
-				if err := app.Save(machine); err != nil {
-					log.Printf("/status: failed to update machine record %q: %v", statusReq.MachineID, err)
-				}
-
-				if !deviceRevoked && hardwareVerified {
-					hardwareToken = mintHardwareToken(tenantID, statusReq.MachineID, statusReq.HardwareFingerprint, nowUTC.Unix())
-				}
-			} else {
-				// Machine not registered to this tenant.
-				hardwareVerified = false
-			}
-		}
+		state := processStatusMachine(app, tenantID, statusReq, statusBodyParsed)
 
 		// ── ADR #57 §2.1/§2.2: classify the reported build fingerprint ──
 		//
@@ -199,26 +299,7 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 			map[string]any{"tenant_id": tenantID},
 		)
 		if err != nil || len(subs) == 0 {
-			if err != nil {
-				log.Printf("/status: subscription query failed for tenant=%q: %v", tenantID, err)
-			} else {
-				log.Printf("/status: tenant=%q has no active subscription", tenantID)
-			}
-			return e.JSON(http.StatusOK, map[string]any{
-				"tenant_id": tenantID,
-				"status":    tenant.GetString("status"),
-				// No active subscription means the FREE tier, which is the floor, not an
-				// unknown: a tier a customer cannot be missing is "unknown" to nobody, and
-				// a client rendering that string blank is a bug we already shipped once.
-				// `active: false` below still tells the caller there is nothing paid here.
-				"tier":              "free",
-				"active":            false,
-				"device_revoked":    deviceRevoked,
-				"revoke_performed":  revokePerformed,
-				"hardware_verified": hardwareVerified,
-				"hardware_token":    hardwareToken,
-				"last_seen_at":      lastSeenAt,
-			})
+			return statusWithoutActiveSubscription(app, e, tenantID, err, state)
 		}
 
 		sub := subs[0]
@@ -226,10 +307,10 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 		subStatus := sub.GetString("status")
 
 		log.Printf("/status: tenant=%q tier=%s status=%s active=%v device_revoked=%v revoke_performed=%v hardware_verified=%v",
-			tenantID, tierKey, subStatus, subStatus == "active", deviceRevoked, revokePerformed, hardwareVerified)
+			tenantID, tierKey, subStatus, subStatus == "active", state.deviceRevoked, state.revokePerformed, state.hardwareVerified)
 		return e.JSON(http.StatusOK, map[string]any{
 			"tenant_id":   tenantID,
-			"status":      tenant.GetString("status"),
+			"status":      subStatus,
 			"tier":        tierKey,
 			"active":      subStatus == "active",
 			"expires_at":  sub.GetString("expires_at"),
@@ -240,11 +321,11 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 			// the legacy key would silently report quota 0 to them.
 			"max_locations":     sub.GetInt("max_stores"),
 			"max_stores":        sub.GetInt("max_stores"),
-			"device_revoked":    deviceRevoked,
-			"revoke_performed":  revokePerformed,
-			"hardware_verified": hardwareVerified,
-			"hardware_token":    hardwareToken,
-			"last_seen_at":      lastSeenAt,
+			"device_revoked":    state.deviceRevoked,
+			"revoke_performed":  state.revokePerformed,
+			"hardware_verified": state.hardwareVerified,
+			"hardware_token":    state.hardwareToken,
+			"last_seen_at":      state.lastSeenAt,
 		})
 	}
 }

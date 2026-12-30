@@ -76,7 +76,9 @@ pub fn compute_discount(
             field: "ends_at",
             message: format!("invalid ends_at: {e}"),
         })?;
-        if now > end {
+        // Half-open [starts_at, ends_at): at the end instant the
+        // promotion is already expired, matching get_active_promotions.
+        if now >= end {
             return Err(CoreError::Validation {
                 field: "ends_at",
                 message: "promotion has expired".into(),

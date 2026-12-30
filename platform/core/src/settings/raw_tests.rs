@@ -1897,6 +1897,157 @@ fn origin_lww_policy_refused_stamp_write_writes_nothing() {
     );
 }
 
+/// The funnel enforces the canonical stamp shape it used to only
+/// document: garbage that would win lexicographically, an
+/// offset-spelled newer instant, a second-precision spelling, an
+/// impossible date, and the empty stamp on an ADMITTED key are all
+/// refused `Ok(false)` — nothing stored, existing value and stamp
+/// untouched, no row created. A canonical stamp still lands after
+/// the refusals, so the check refuses spellings, not writes.
+#[test]
+fn origin_lww_noncanonical_stamp_refused_and_not_stored() {
+    let conn = fresh_stamped();
+    seed_stamped(&conn, "race.key", "Winner", Some(T_MID), Some("term-b"));
+    for stamp in [
+        "zzzz-not-a-stamp",
+        "2026-12-25T19:00:00.000+07:00",
+        "2026-12-25T12:00:00Z",
+        "2026-02-30T12:00:00.000Z",
+        "2026-12-25T12:00:60.000Z",
+        "",
+    ] {
+        let landed = Settings::set_with_policy_and_stamp(
+            &conn,
+            "race.key",
+            "Poison",
+            IngestPolicy::RemoteSync,
+            stamp,
+            "term-z",
+        )
+        .unwrap();
+        assert!(!landed, "non-canonical stamp {stamp:?} must be refused");
+        let landed = Settings::set_with_policy_and_stamp(
+            &conn,
+            "absent.key",
+            "Poison",
+            IngestPolicy::RemoteSync,
+            stamp,
+            "term-z",
+        )
+        .unwrap();
+        assert!(!landed, "non-canonical stamp {stamp:?} creates no row");
+    }
+    assert_eq!(
+        Settings::get(&conn, "race.key").unwrap().as_deref(),
+        Some("Winner"),
+        "a refused stamp changes no value"
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, "race.key").unwrap(),
+        Some((T_MID.to_string(), "term-b".to_string())),
+        "a refused stamp must not advance the stored stamp"
+    );
+    assert_eq!(Settings::get(&conn, "absent.key").unwrap(), None);
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "race.key",
+        "Canonical",
+        IngestPolicy::RemoteSync,
+        T_NEW,
+        "term-a",
+    )
+    .unwrap();
+    assert!(landed, "a canonical newer stamp still wins");
+    assert_eq!(
+        Settings::origin_stamp(&conn, "race.key").unwrap(),
+        Some((T_NEW.to_string(), "term-a".to_string()))
+    );
+}
+
+/// Policy refusal precedes stamp validation: a hazard key carrying
+/// the empty stamp the sync door presents for refused keys (or any
+/// garbage) is warn-and-consume `Ok(false)`, never an error and
+/// never stored — validating it would quarantine the item instead
+/// of consuming it.
+#[test]
+fn origin_lww_hazard_key_empty_stamp_still_consumed() {
+    let conn = fresh_stamped();
+    for stamp in ["", "zzzz-not-a-stamp"] {
+        let landed = Settings::set_with_policy_and_stamp(
+            &conn,
+            keys::MACHINE_ID,
+            "from-foreign-source",
+            IngestPolicy::RemoteSync,
+            stamp,
+            "term-z",
+        )
+        .unwrap();
+        assert!(!landed, "hazard key is consumed, stamp {stamp:?} or not");
+    }
+    assert_eq!(Settings::get(&conn, keys::MACHINE_ID).unwrap(), None);
+}
+
+/// A stored non-canonical stamp is poison: garbage sorts after
+/// every canonical stamp, so without healing one such row would
+/// block all future writes forever. The funnel treats it as
+/// unstamped — even an OLD canonical write lands and replaces the
+/// stamp — for garbage, offset-spelled, and shape-canonical but
+/// out-of-range stored stamps alike. Once healed, the canonical
+/// stamp defends normally: a stale write loses and the equal
+/// same-terminal write re-lands.
+#[test]
+fn origin_lww_stored_noncanonical_stamp_healed_by_canonical_write() {
+    let conn = fresh_stamped();
+    for (key, poison) in [
+        ("garbage.key", "zzzz-garbage"),
+        ("offset.key", "2026-12-25T19:00:00.000+07:00"),
+        ("range.key", "9999-99-99T99:99:99.999Z"),
+    ] {
+        seed_stamped(&conn, key, "Poisoned", Some(poison), Some("term-z"));
+        let landed = Settings::set_with_policy_and_stamp(
+            &conn,
+            key,
+            "Healed",
+            IngestPolicy::RemoteSync,
+            T_OLD,
+            "term-a",
+        )
+        .unwrap();
+        assert!(landed, "stored poison {poison:?} must not block healing");
+        assert_eq!(
+            Settings::get(&conn, key).unwrap().as_deref(),
+            Some("Healed")
+        );
+        assert_eq!(
+            Settings::origin_stamp(&conn, key).unwrap(),
+            Some((T_OLD.to_string(), "term-a".to_string())),
+            "healing replaces the poisoned stamp with the canonical one"
+        );
+    }
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "garbage.key",
+        "Stale",
+        IngestPolicy::RemoteSync,
+        "2026-12-25T09:00:00.000Z",
+        "term-z",
+    )
+    .unwrap();
+    assert!(!landed, "the healed stamp defends against stale writes");
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "garbage.key",
+        "Same millisecond",
+        IngestPolicy::RemoteSync,
+        T_OLD,
+        "term-a",
+    )
+    .unwrap();
+    assert!(landed, "the healed equal same-terminal stamp re-lands");
+}
+
 /// The unmigrated fixture shape (no stamp columns) degrades to the
 /// unstamped write instead of erroring: `set` lands, `origin_stamp`
 /// answers `None`, and the stamped door falls back to the plain

@@ -18,12 +18,15 @@
 //! core-bound band: [`exportable_settings_rows`],
 //! [`gate_import_product_batch`] and [`gate_import_user_batch`].
 //!
-//! The package-read band (`read_package_file`, `read_opened_package_file`,
-//! `read_package_reader`, `warn_if_header_unauthenticated`) split out of
-//! `data.rs` on 2026-12-27 to bring that file back under the 1,000-line
-//! per-file budget; it carries the same scan-free property as the rest of
-//! this file (no `pub async fn`, no `tx.execute(`), so the two
-//! `data_tests.rs` source scans needed no widening.
+//! The package-read band (`read_package_file`, `open_package_file`,
+//! `read_opened_package_file`, `opened_package_len`, `read_package_reader`,
+//! `warn_if_header_unauthenticated`) split out of `data.rs` on 2026-12-27
+//! to bring that file back under the 1,000-line per-file budget; it carries
+//! the same scan-free property as the rest of this file (no `pub async fn`,
+//! no `tx.execute(`), so the two `data_tests.rs` source scans needed no
+//! widening. The open is `O_NONBLOCK` on unix and the regular-file verdict
+//! comes from the opened handle, so a FIFO swapped in after the caller's
+//! stat refuses by name instead of blocking in `open`.
 //!
 //! Main items: [`exportable_settings_rows`], [`gate_import_product_batch`],
 //! [`gate_import_user_batch`], and the `export_date_window` wrapper.
@@ -282,9 +285,60 @@ pub(super) fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
     }
     kasirmu_core::kasirpkg::check_package_size(metadata.len())?;
 
-    let file = std::fs::File::open(path)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    let file = open_package_file(path)?;
     read_opened_package_file(path, file)
+}
+
+/// Open the package path read-only without ever blocking in `open`.
+/// Split out of [`read_package_file`] so the open itself is
+/// reachable in a test: the caller stats the path first, but the
+/// path may be swapped between that stat and this open, and the
+/// handle is what will actually be read — so the regular-file
+/// verdict is taken from the opened handle by
+/// [`read_opened_package_file`], not the earlier stat. The open is
+/// `O_NONBLOCK` on unix (mirroring the CLI kasirpkg import door and
+/// the plugin archive door): a plain `File::open` of a FIFO swapped
+/// in after the caller's stat blocks forever waiting for a writer,
+/// before the handle re-stat could refuse it. With `O_NONBLOCK`
+/// that open returns immediately and the re-stat refuses it by
+/// name; a directory or device swapped in refuses the same way, and
+/// regular files ignore the flag, so the normal read is unchanged.
+/// The flag value is spelled per-OS because this crate carries no
+/// `libc` dependency; unlisted Unixes fall back to a plain open and
+/// rely on the handle re-stat.
+pub(super) fn open_package_file(path: &str) -> Result<std::fs::File, BridgeError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NONBLOCK: i32 = 0x0004;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "linux",
+            target_os = "android"
+        )))]
+        const O_NONBLOCK: i32 = 0;
+        options.custom_flags(O_NONBLOCK);
+    }
+    options
+        .open(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
 }
 
 /// The opened-handle half of [`read_package_file`]: re-stat the handle
@@ -296,15 +350,29 @@ pub(super) fn read_opened_package_file(
     path: &str,
     file: std::fs::File,
 ) -> Result<Vec<u8>, BridgeError> {
-    let metadata = file
-        .metadata()
-        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
+    let len = opened_package_len(path, file.metadata())?;
+    read_package_reader(path, file, len)
+}
+
+/// The opened handle's verdict: its length when it is a regular
+/// file, a named refusal otherwise. Split from the opened-file door
+/// so the metadata fault arm is reachable in a test — `fstat` on a
+/// live handle cannot be made to fail by a fixture, but the
+/// decision over its result is pure, and swallowing the fault as
+/// length 0 would hand the bounded reader a capacity hint that
+/// lies about the package it is about to read.
+pub(super) fn opened_package_len(
+    path: &str,
+    metadata: std::io::Result<std::fs::Metadata>,
+) -> Result<u64, BridgeError> {
+    let metadata =
+        metadata.map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
     if !metadata.is_file() {
         return Err(BridgeError::Internal(format!(
             "reading file: {path} is not a regular file"
         )));
     }
-    read_package_reader(path, file, metadata.len())
+    Ok(metadata.len())
 }
 
 /// The bounded read itself, over any reader: at most one byte past

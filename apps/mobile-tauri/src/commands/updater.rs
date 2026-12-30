@@ -128,13 +128,15 @@ pub use foundation::updater::{
 // The download arithmetic is foundation code too; pub(crate) so the sibling
 // tests keep reaching it through super::* exactly as when it lived here.
 pub(crate) use foundation::updater::{
-    download_ended_early, download_exceeded_expected, response_total_bytes,
+    download_ended_early, download_exceeded_expected, parse_content_range_total,
     resume_matches_requested_offset,
 };
-// Only the sibling tests name the parsers directly; production reaches them
-// through resume_matches_requested_offset / response_total_bytes above.
+// Only the sibling tests name the start parser directly; production reaches
+// it through resume_matches_requested_offset above. `response_total_bytes`
+// stays local below: the foundation version takes no expected size, so it
+// cannot apply the download cap or saturate the resumed sum.
 #[cfg(test)]
-pub(crate) use foundation::updater::{parse_content_range_start, parse_content_range_total};
+pub(crate) use foundation::updater::parse_content_range_start;
 
 /// Download progress payload emitted via `update-download-progress`.
 /// camelCase on the wire: the renderer listener (UpdateSettingsCard.tsx) reads
@@ -176,17 +178,22 @@ pub struct PrepareUpdateResult {
 /// Parse a version string into its numeric components.
 ///
 /// One parser for both rules below, so "is there an update" and "is this build
-/// still supported" cannot disagree about what `0.0.42` means.
+/// still supported" cannot disagree about what `0.0.42` means. Trailing zero
+/// components are dropped before the comparison: `0.0.42.0` names the same
+/// release as `0.0.42`, but the parsed vectors would rank the longer one
+/// above its prefix, offering the installed build as its own update (and
+/// reading the same spelling as a floor the current build sits below). The
+/// sign filter keeps a signed component (`+42`, which `u32` parsing alone
+/// accepts) unparseable, as before; parsing itself rejects the rest.
 fn parse_version(v: &str) -> Option<Vec<u32>> {
-    let v = v.trim();
-    let v = v.strip_prefix('v').unwrap_or(v);
-    v.split('.')
-        .map(|part| {
-            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| part.parse::<u32>().ok())
-                .flatten()
-        })
-        .collect()
+    let v = v.trim().strip_prefix('v').unwrap_or(v.trim());
+    let mut parts: Vec<u32> = Vec::new();
+    for p in v.split('.') {
+        parts.push(p.parse().ok().filter(|_| !p.starts_with('+'))?);
+    }
+    // Keep at least one component: an all-zero version is [0], not [].
+    parts.truncate(parts.iter().rposition(|p| *p != 0).map_or(1, |i| i + 1));
+    Some(parts)
 }
 
 /// Compare two semver version strings (e.g. "0.0.41" and "0.0.42").
@@ -318,13 +325,11 @@ async fn dir_entries(dir: &Path) -> Vec<PathBuf> {
 /// delete is not a reason to fail a download the operator asked for.
 async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
     for path in dir_entries(updates_dir).await {
-        if path == keep || path == keep_part {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !is_downloaded_apk(name) {
+        let owned = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_downloaded_apk);
+        if path == keep || path == keep_part || !owned {
             continue;
         }
         if let Err(error) = tokio::fs::remove_file(&path).await {
@@ -386,13 +391,10 @@ pub fn decide_update(
 /// declares none, so the same bound is enforced again on every chunk
 /// before it is buffered -- the buffer can never grow past the cap.
 async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateManifest, AppError> {
-    if response
-        .content_length()
-        .is_some_and(|n| n > MAX_MANIFEST_BYTES)
-    {
-        return Err(AppError::Internal(format!(
-            "Manifest exceeds {MAX_MANIFEST_BYTES} bytes"
-        )));
+    let too_big = || AppError::Internal(format!("Manifest exceeds {MAX_MANIFEST_BYTES} bytes"));
+    let declared = response.content_length();
+    if declared.is_some_and(|n| n > MAX_MANIFEST_BYTES) {
+        return Err(too_big());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -401,9 +403,7 @@ async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateM
         .map_err(|e| AppError::Internal(format!("Failed to fetch update manifest: {e}")))?
     {
         if download_exceeded_expected(body.len() as u64, chunk.len() as u64, MAX_MANIFEST_BYTES) {
-            return Err(AppError::Internal(format!(
-                "Manifest exceeds {MAX_MANIFEST_BYTES} bytes"
-            )));
+            return Err(too_big());
         }
         body.extend_from_slice(&chunk);
     }
@@ -513,20 +513,60 @@ enum RangePlan {
 /// fragment, so writing it as the whole APK would produce a file that only
 /// fails later at the checksum. Refuse it by name instead.
 fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> RangePlan {
-    if status == reqwest::StatusCode::PARTIAL_CONTENT {
-        return if attempted_offset > 0 {
-            RangePlan::Resume
-        } else {
-            RangePlan::Fail { status }
-        };
+    match status {
+        reqwest::StatusCode::PARTIAL_CONTENT if attempted_offset > 0 => RangePlan::Resume,
+        reqwest::StatusCode::RANGE_NOT_SATISFIABLE if attempted_offset > 0 => {
+            RangePlan::ReRequestFromZero
+        }
+        s if s.is_success() && s != reqwest::StatusCode::PARTIAL_CONTENT => {
+            RangePlan::RestartFromZero
+        }
+        _ => RangePlan::Fail { status },
     }
-    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && attempted_offset > 0 {
-        return RangePlan::ReRequestFromZero;
+}
+
+/// The full size of the APK being downloaded, for the progress payload.
+///
+/// A resumed 206 response can omit `Content-Length` (chunked transfer, or a
+/// transparently decoded gzip body, where reqwest reports no length), and the
+/// old arithmetic `initial_offset + content_length.unwrap_or(0)` then returned
+/// the offset already on disk as the total: the card showed 100% and zero
+/// seconds remaining before a single new byte arrived. The total from
+/// `Content-Range` is authoritative for a 206; the content-length sum remains
+/// the fallback for a server that does not send the header. That sum saturates:
+/// a `Content-Length` near `u64::MAX` from a hostile or broken server must not
+/// panic in debug or wrap to a small total in release, where the partial on
+/// disk would read as already complete. `unwrap_or_else` also keeps the sum
+/// unevaluated when `Content-Range` carries a usable total.
+///
+/// An advertised total past the download cap is impossible, not merely
+/// large: the per-chunk cap refuses the body before it can ever reach
+/// that total, so `download_ended_early` would keep even a complete
+/// `.part`, the next attempt would resume past its end, draw a 416, and
+/// discard the good partial -- a loop the checksum never breaks. Such a
+/// total is replaced by the manifest size when that is plausible (so a
+/// genuinely truncated body still keeps its resumable partial), and by
+/// 0 (unknown; the checksum arbitrates) when it is not.
+fn response_total_bytes(
+    is_resumed: bool,
+    initial_offset: u64,
+    content_length: Option<u64>,
+    content_range: Option<&str>,
+    expected_size_bytes: u64,
+) -> u64 {
+    let advertised = match (
+        is_resumed,
+        content_range.and_then(parse_content_range_total),
+    ) {
+        (true, Some(total)) => total,
+        (true, None) => initial_offset.saturating_add(content_length.unwrap_or(0)),
+        (false, _) => content_length.unwrap_or(0),
+    };
+    match advertised {
+        total if total <= download_cap_bytes(expected_size_bytes) => total,
+        _ if (1..=MAX_APK_DOWNLOAD_BYTES).contains(&expected_size_bytes) => expected_size_bytes,
+        _ => 0,
     }
-    if status.is_success() {
-        return RangePlan::RestartFromZero;
-    }
-    RangePlan::Fail { status }
 }
 
 /// Decide whether `available_bytes` can hold an APK download of `apk_size_bytes`.
@@ -562,12 +602,7 @@ fn check_storage(available_bytes: u64, required_bytes: u64) -> Result<(), AppErr
 /// could still complete. A known shortfall is refused with
 /// [`AppError::InsufficientStorage`].
 fn ensure_storage_for_download(updates_dir: &Path, apk_size_bytes: u64) -> Result<(), AppError> {
-    if required_storage_bytes(apk_size_bytes).is_none() {
-        return Ok(());
-    }
-    probe_available_bytes(updates_dir).map_or(Ok(()), |available| {
-        check_download_storage(available, apk_size_bytes)
-    })
+    probe_available_bytes(updates_dir).map_or(Ok(()), |a| check_download_storage(a, apk_size_bytes))
 }
 
 /// Free bytes on the volume holding `dir`, or `None` when the probe fails:
@@ -621,6 +656,25 @@ async fn sha256_file(path: &Path) -> Result<String, AppError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// Whether an existing `.part` is already the whole APK, checksum-proven.
+///
+/// A crash after the last byte but before the rename leaves a complete
+/// partial: resuming it asks for bytes past its end, draws a 416, and the
+/// discard-and-re-request arm then re-downloads bytes already on disk. Hash
+/// it first when its length says it could be complete -- exactly the
+/// advertised size, or any length when no size was advertised (the checksum
+/// arbitrates) -- but never past the download cap, so an absurd advertised
+/// size cannot make an oversized file acceptable. A mismatch is not a
+/// discard: the part may be a resumable prefix under a wrong advertised
+/// size, so the resume/416 flow still decides its fate.
+async fn part_is_complete(part: &Path, offset: u64, size: u64, sha: &str) -> bool {
+    (size == 0 || offset == size)
+        && (1..=download_cap_bytes(size)).contains(&offset)
+        && sha256_file(part)
+            .await
+            .is_ok_and(|d| d.eq_ignore_ascii_case(sha))
+}
+
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
 #[specta::specta]
@@ -662,6 +716,25 @@ pub async fn start_apk_download(
         let _ = tokio::fs::remove_file(&target_path).await;
     }
 
+    // A complete, checksum-proven `.part` (crash before the rename) needs no
+    // request and no new space: rename and return before either gate below
+    // can refuse or discard it.
+    let mut initial_offset = tokio::fs::metadata(&part_path).await.map_or(0, |m| m.len());
+    if part_is_complete(
+        &part_path,
+        initial_offset,
+        expected_size_bytes,
+        &expected_sha256,
+    )
+    .await
+    {
+        tokio::fs::rename(&part_path, &target_path)
+            .await
+            .map_err(|e| AppError::Internal(format!("Rename part to target: {e}")))?;
+        prune_other_apks(&updates_dir, &target_path, &part_path).await;
+        return Ok(target_path.to_string_lossy().to_string());
+    }
+
     // Storage pre-flight: the download must not begin (or truncate an existing
     // `.part`) unless the cache volume can hold the APK plus its headroom.
     // The verified-target return above skips this deliberately: a copy already
@@ -669,13 +742,6 @@ pub async fn start_apk_download(
     ensure_storage_for_download(&updates_dir, expected_size_bytes)?;
 
     let client = build_download_client(DOWNLOAD_READ_TIMEOUT, DOWNLOAD_CONNECT_TIMEOUT)?;
-    let mut initial_offset = 0u64;
-
-    if part_path.exists()
-        && let Ok(metadata) = tokio::fs::metadata(&part_path).await
-    {
-        initial_offset = metadata.len();
-    }
     if download_exceeded_expected(initial_offset, 0, download_cap_bytes(expected_size_bytes)) {
         // A partial already longer than the APK it claims to be a prefix of
         // can never verify; resuming it only asks for an unsatisfiable range.
@@ -762,32 +828,28 @@ pub async fn start_apk_download(
         }
     };
 
-    let mut file = if is_resumed {
-        tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&part_path)
-            .await
-            .map_err(|e| AppError::Internal(format!("Open part file: {e}")))?
+    // A non-resume arm starts the file over, and the byte counter with it: a
+    // leftover offset would report progress above 100% and a negative
+    // remaining time for a download that has not begun.
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).write(true);
+    if is_resumed {
+        options.append(true);
     } else {
-        // Both non-resume arms start the file over, and the byte counter with
-        // it: a leftover offset would report progress above 100% and a
-        // negative remaining time for a download that has not begun.
         initial_offset = 0;
-        tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&part_path)
-            .await
-            .map_err(|e| AppError::Internal(format!("Create part file: {e}")))?
-    };
+        options.truncate(true);
+    }
+    let mut file = options
+        .open(&part_path)
+        .await
+        .map_err(|e| AppError::Internal(format!("Open part file: {e}")))?;
 
     let total_bytes = response_total_bytes(
         is_resumed,
         initial_offset,
         response.content_length(),
         content_range.as_deref(),
+        expected_size_bytes,
     );
 
     let mut received_bytes = initial_offset;
@@ -931,14 +993,13 @@ fn is_pre_update_snapshot(name: &str) -> bool {
 /// `kasirmu_core::db::validate_candidate`: an empty or truncated file left by an
 /// interrupted write must never be reported as a recovery point.
 fn existing_snapshot_is_reusable(candidate: &Path) -> bool {
-    if !candidate.is_file() {
-        return false;
-    }
-    let report = kasirmu_core::db::validate_candidate(candidate);
+    let report = candidate
+        .is_file()
+        .then(|| kasirmu_core::db::validate_candidate(candidate));
     // `is_restorable` alone would accept a zero-byte file: SQLite opens it as
     // an empty database and `PRAGMA integrity_check` answers ok. A snapshot of
     // the store always carries `schema_migrations`, so require a schema id too.
-    report.verdict.is_restorable() && report.candidate_schema.is_some()
+    report.is_some_and(|r| r.verdict.is_restorable() && r.candidate_schema.is_some())
 }
 
 /// Which backup path an attempt may report after `VACUUM INTO`.
@@ -952,21 +1013,35 @@ fn backup_path_for_attempt(
     backup_target: &Path,
     backup_error: Option<&str>,
 ) -> Result<Option<String>, AppError> {
-    if let Some(path) = written {
-        return Ok(Some(path));
-    }
-    if existing_snapshot_is_reusable(backup_target) {
+    let path = if let Some(path) = written {
+        Some(path)
+    } else if existing_snapshot_is_reusable(backup_target) {
         tracing::info!(
             path = %backup_target.display(),
             "reusing the existing pre-update snapshot for this attempt"
         );
-        return Ok(Some(backup_target.to_string_lossy().to_string()));
+        Some(backup_target.to_string_lossy().to_string())
+    } else {
+        if let Some(error) = backup_error {
+            tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
+        }
+        require_pre_update_backup(backup_error)?;
+        None
+    };
+    // ADR-87 D5: this snapshot is a database copy in the cache
+    // directory; it carries no named API keys, whether this attempt
+    // wrote it or reuses one an older build left behind. A strip
+    // failure removes the snapshot and fails the preparation closed,
+    // like a failed VACUUM INTO.
+    if let Some(path) = &path {
+        platform_core::database::wipe_api_keys_in_file(Path::new(path)).map_err(|e| {
+            let _ = std::fs::remove_file(path);
+            AppError::Internal(format!(
+                "stripping API keys from the pre-update snapshot failed: {e}"
+            ))
+        })?;
     }
-    if let Some(error) = backup_error {
-        tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
-    }
-    require_pre_update_backup(backup_error)?;
-    Ok(None)
+    Ok(path)
 }
 
 /// Delete all but the newest `keep` pre-update backups in `backup_dir`.
@@ -1082,9 +1157,7 @@ pub fn check_backup_storage(available_bytes: u64, db_size_bytes: u64) -> Result<
 /// must not block an update the OS could still complete. A known shortfall is
 /// refused with [`AppError::InsufficientStorage`], before `VACUUM INTO` starts.
 fn ensure_storage_for_backup(backup_dir: &Path, db_size_bytes: u64) -> Result<(), AppError> {
-    probe_available_bytes(backup_dir).map_or(Ok(()), |available| {
-        check_backup_storage(available, db_size_bytes)
-    })
+    probe_available_bytes(backup_dir).map_or(Ok(()), |a| check_backup_storage(a, db_size_bytes))
 }
 
 /// A pre-update snapshot, as the pruner and the lookup see it.

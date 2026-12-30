@@ -368,6 +368,38 @@ fn menu_engineering_merge_same_product_different_prices() {
     assert_eq!(result.rows[0].total_margin_minor, 700);
 }
 
+/// Same price, different cost snapshots: the merged row's unit cost must
+/// come from the highest-revenue (price, cost) point (REP-B), not from an
+/// arbitrary line in the SQL group. One unit sold at cost 900, then the
+/// product cost drops to 0 and fifty units sell at the same price, so the
+/// representative unit margin is the full 1000 — reporting 100 would tell
+/// the owner this product barely profits while its total margin says
+/// otherwise. Totals must conserve: margin = revenue - sum(cost x qty).
+#[test]
+fn menu_engineering_unit_cost_comes_from_highest_revenue_cost_point() {
+    let conn = fresh();
+    seed_product(&conn, "COSTSHIFT", 1000, 900);
+    complete_sale(&conn, "COSTSHIFT", 1, 1000);
+    conn.execute(
+        "UPDATE products SET cost_minor = 0 WHERE sku = 'COSTSHIFT'",
+        [],
+    )
+    .unwrap();
+    complete_sale(&conn, "COSTSHIFT", 50, 1000);
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let row = &result.rows[0];
+    assert_eq!(row.total_volume, 51);
+    assert_eq!(row.total_revenue_minor, 51_000);
+    assert_eq!(row.total_margin_minor, 51_000 - 900);
+    assert_eq!(
+        row.unit_cost_minor, 0,
+        "unit cost must be the highest-revenue cost point, not an arbitrary grouped line"
+    );
+    assert_eq!(row.margin_per_unit, 1000);
+}
+
 /// A sale line with `unit_price = 0` (currency zero-boundary) MUST
 /// contribute 0 to revenue. Pins the contract so 100%-discount
 /// promotions and gift card zero-balance sales don't inflate
@@ -1569,4 +1601,114 @@ fn subtract_refunds_refuses_overflowing_margin_delta() {
         }
         other => panic!("expected a validation refusal, got {other:?}"),
     }
+}
+
+/// Rows are documented as sorted by total revenue descending, and that
+/// revenue is the NET figure after refund netting: a product whose
+/// refunds drop it below another product must move below it, or the
+/// sheet (and any top-N read of it) ranks refunded money as sold.
+#[test]
+fn menu_engineering_orders_rows_by_net_revenue_after_refund_netting() {
+    let conn = fresh();
+    seed_product(&conn, "NET-A", 1000, 300);
+    seed_product(&conn, "NET-B", 1000, 300);
+    let sale_a = complete_sale(&conn, "NET-A", 10, 1000);
+    complete_sale(&conn, "NET-B", 5, 1000);
+    let line_a: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            params![sale_a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by) \
+         VALUES ('rf-net-order', ?1, 9000, 'USD', 'damaged', 'u1')",
+        params![sale_a],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) \
+         VALUES ('rfl-net-order', 'rf-net-order', ?1, 'NET-A', 9, 1000, 9000, 'USD')",
+        params![line_a],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    let skus: Vec<&str> = result.rows.iter().map(|r| r.sku.as_str()).collect();
+    assert_eq!(
+        skus,
+        ["NET-B", "NET-A"],
+        "net revenue 5000 must rank above net revenue 1000: {:?}",
+        result
+            .rows
+            .iter()
+            .map(|r| (r.sku.as_str(), r.total_revenue_minor))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Equal-revenue rows must come out in one deterministic order (sku,
+/// then product id, then currency), not in hash-map iteration order:
+/// the same day queried twice must print the same sheet.
+#[test]
+fn merge_same_product_rows_orders_revenue_ties_deterministically() {
+    let rows: Vec<MenuEngineeringRow> = [
+        "TIE-H", "TIE-A", "TIE-F", "TIE-C", "TIE-G", "TIE-B", "TIE-E", "TIE-D",
+    ]
+    .iter()
+    .map(|sku| {
+        let mut row = merge_probe_row(1, 100, 1000);
+        row.product_id = format!("id-{sku}");
+        row.sku = (*sku).to_string();
+        row
+    })
+    .collect();
+
+    let merged = merge_same_product_rows(rows).unwrap();
+    let skus: Vec<&str> = merged.iter().map(|r| r.sku.as_str()).collect();
+    assert_eq!(
+        skus,
+        [
+            "TIE-A", "TIE-B", "TIE-C", "TIE-D", "TIE-E", "TIE-F", "TIE-G", "TIE-H"
+        ]
+    );
+}
+
+/// Twin parity with `kasirmu_core::db::reports`: every core report refuses a
+/// malformed date bound with `CoreError::Validation` at the door
+/// (`check_date_bound`), because SQLite date functions silently NULL garbage.
+/// Menu engineering skipped that gate: garbage bounds surfaced as a database
+/// error from reading the NULL bound, and a non-existent calendar day such
+/// as 2026-02-31 was silently normalised by SQLite to 2026-03-03, so the
+/// report served a different day's money than the one asked for.
+#[test]
+fn menu_engineering_refuses_malformed_date_bounds_as_validation() {
+    let conn = fresh();
+    seed_product(&conn, "COFFEE", 100, 40);
+    // The day SQLite normalises 2026-02-31 into: it must never be served
+    // under the February label.
+    seed_sale_at(&conn, "me-mar3", "COFFEE", "2026-03-03T12:00:00.000Z", 500);
+
+    for (start, end, field) in [
+        ("garbage", "2026-12-09", "start_date"),
+        ("2026-12-09", "2026-13-01", "end_date"),
+        ("2026-02-31", "2026-02-31", "start_date"),
+        ("2026-02-01", "2026-02-29", "end_date"),
+        ("2026-2-01", "2026-02-28", "start_date"),
+    ] {
+        match query_menu_engineering(&conn, start, end) {
+            Err(CoreError::Validation { field: got, .. }) => {
+                assert_eq!(got, field, "bound {start}..{end} must name {field}")
+            }
+            Err(other) => panic!("bound {start}..{end} must refuse as Validation, got {other:?}"),
+            Ok(result) => panic!(
+                "bound {start}..{end} must refuse, got {} rows",
+                result.rows.len()
+            ),
+        }
+    }
+
+    // A real leap day stays legitimate.
+    assert!(query_menu_engineering(&conn, "2028-02-29", "2028-02-29").is_ok());
 }

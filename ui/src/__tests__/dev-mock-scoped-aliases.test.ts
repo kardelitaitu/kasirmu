@@ -33,6 +33,7 @@ import { join, normalize } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { invoke } from '@/dev-mock/tauri-api';
 import { handlers } from '@/dev-mock/core/mockDispatcher';
+import { resetMockTier, setMockTier } from '@/dev-mock/core/mockTier';
 
 // The four that were observed unhandled on the current tree, split by what their
 // BASE handler answers. The rule guarantees only that a handler is found, so names
@@ -171,6 +172,20 @@ const LOCAL_API_CMDS: Array<[string, Record<string, unknown>]> = [
   ['local_api_set_store_scoped', { storeId: 'store-1' }],
   ['local_api_rotate_secret_scoped', {}],
   ['local_api_mint_token_scoped', { label: 'preview' }],
+  ['local_api_create_key_scoped', { name: 'preview', storeId: 'store-1', preset: 'audit', permissions: null, neverExpires: false }],
+  ['local_api_list_keys_scoped', { storeId: 'store-1' }],
+  ['local_api_revoke_key_scoped', { keyId: 'mock-key-1' }],
+  ['local_api_revoke_all_keys_scoped', { storeId: 'store-1' }],
+  ['local_api_create_webhook_scoped', { storeId: 'store-1', name: 'preview', url: 'https://example.com/hook', destinationClass: 'public_https', eventTypes: ['ping'] }],
+  ['local_api_list_webhooks_scoped', { storeId: 'store-1' }],
+  ['local_api_update_webhook_scoped', { endpointId: 'mock-webhook-1', name: 'preview', url: 'https://example.com/hook', destinationClass: 'public_https', eventTypes: ['ping'] }],
+  ['local_api_ping_webhook_scoped', { endpointId: 'mock-webhook-1' }],
+  ['local_api_rotate_webhook_secret_scoped', { endpointId: 'mock-webhook-1' }],
+  ['local_api_set_webhook_active_scoped', { endpointId: 'mock-webhook-1', active: false, pauseReason: null }],
+  ['local_api_delete_webhook_scoped', { endpointId: 'mock-webhook-1' }],
+  ['local_api_list_webhook_deliveries_scoped', { storeId: 'store-1', endpointId: null, limit: 50 }],
+  // requeue is pinned by the lifecycle test below: a bare presence
+  // call correctly refuses (only dead letters requeue).
 ];
 
 // DEV-MOCK-BRAND-SET-SCOPED-NULL-01 (round 15, 2026-12-24). The brand
@@ -656,9 +671,11 @@ describe('dev-mock scoped command aliasing', () => {
     expect(primary.storeId).toBe('store-1');
 
     // Rotating the secret keeps the running server on its port.
-    const rotated = await api<{ running: boolean; port: number }>('local_api_rotate_secret_scoped');
-    expect(rotated.running).toBe(true);
-    expect(rotated.port).toBe(4123);
+    const rotated = await api<{ status: { running: boolean; port: number }; revokedApiKeys: number }>(
+      'local_api_rotate_secret_scoped');
+    expect(rotated.status.running).toBe(true);
+    expect(rotated.status.port).toBe(4123);
+    expect(typeof rotated.revokedApiKeys).toBe('number');
 
     // Minted token has the snake_case shape the panel renders (token.expires_at).
     const token = await api<{ token: string; expires_at: string; token_id: string }>(
@@ -674,6 +691,195 @@ describe('dev-mock scoped command aliasing', () => {
     expect(stopped.enabled).toBe(false);
     expect(stopped.running).toBe(false);
     expect(stopped.baseUrl).toBeNull();
+  });
+
+  it('LAN discovery mock honours the independent toggle (ADR-88 slice 7)', async () => {
+    type Lan = {
+      enabled: boolean; running: boolean;
+      discoveryEnabled: boolean; discoveryRunning: boolean;
+      discoveryError: string | null;
+    };
+    const api = (args: Record<string, unknown> = {}) =>
+      invoke<Lan>('local_api_lan_update_config_scoped', { sessionToken: 'tok', ...args });
+    try {
+      const off = await api({ enabled: false, bind: null, port: 3100, discoveryEnabled: false });
+      expect(off.discoveryEnabled).toBe(false);
+      expect(off.discoveryRunning).toBe(false);
+      expect(off.discoveryError).toBeNull();
+
+      // Intent only: discovery on never starts the listener.
+      const intent = await api({ enabled: false, bind: null, port: 3100, discoveryEnabled: true });
+      expect(intent.enabled).toBe(false);
+      expect(intent.running).toBe(false);
+      expect(intent.discoveryEnabled).toBe(true);
+      expect(intent.discoveryRunning).toBe(false);
+
+      // LAN on with null keeps discovery; now it advertises.
+      const on = await api({ enabled: true, bind: '192.168.1.50', port: 3100, discoveryEnabled: null });
+      expect(on.running).toBe(true);
+      expect(on.discoveryEnabled).toBe(true);
+      expect(on.discoveryRunning).toBe(true);
+
+      // LAN off (discovery omitted) keeps intent, stops advertising.
+      const stopped = await api({ enabled: false, bind: '192.168.1.50', port: 3100 });
+      expect(stopped.running).toBe(false);
+      expect(stopped.discoveryEnabled).toBe(true);
+      expect(stopped.discoveryRunning).toBe(false);
+
+      const status = await invoke<Lan>('local_api_lan_status_scoped', { sessionToken: 'tok' });
+      expect(status.discoveryEnabled).toBe(true);
+      expect(status.discoveryRunning).toBe(false);
+    } finally {
+      await api({ enabled: false, bind: null, port: 3100, discoveryEnabled: false });
+    }
+  });
+
+  // ADR-87 slice 6: the mock's preset table must equal the real
+  // read_tiers presets verbatim (crates/kasirmu-api/src/read_tiers.rs),
+  // or the browser preview offers scopes the door would not grant —
+  // the old table had terminal=[products:read] and a dashboard set
+  // carrying sales:view the real dashboard preset deliberately lacks.
+  it('local API key presets match the real preset sets verbatim', async () => {
+    const expected: Record<string, string[]> = {
+      terminal: ['products:read', 'categories:read', 'reference:read', 'plan:read', 'products:upload_images'],
+      dashboard: ['products:read', 'inventory:view', 'reports:view', 'analytics:view'],
+      audit: ['audit:view', 'reports:view'],
+      accounting: ['sales:view', 'inventory:view', 'reports:view'],
+      'inventory-sync': ['products:read', 'inventory:view', 'inventory:adjust'],
+      'catalog-sync': ['products:read', 'products:create', 'categories:read', 'reference:read', 'products:upload_images'],
+      'ecommerce-sync': ['products:read', 'inventory:view', 'inventory:adjust', 'products:create', 'sales:status_update'],
+    };
+    for (const [preset, permissions] of Object.entries(expected)) {
+      const created = await invoke<{ key: { permissions: string[] } }>(
+        'local_api_create_key_scoped',
+        { sessionToken: 'tok', name: preset, storeId: 'store-1', preset, permissions: null, neverExpires: false, expiresInDays: null },
+      );
+      expect(created.key.permissions, preset).toEqual(permissions);
+    }
+  });
+
+  it('local API key expiry choice mirrors the door (90d, never, conflict, bounds)', async () => {
+    const create = (args: Record<string, unknown>) =>
+      invoke<{ key: { expiresAt: string | null } }>('local_api_create_key_scoped', {
+        sessionToken: 'tok', name: 'expiry', storeId: 'store-1',
+        preset: 'dashboard', permissions: null, neverExpires: false, expiresInDays: null,
+        ...args,
+      });
+    const before = Date.now();
+    const ninety = await create({ expiresInDays: 90 });
+    const lifetimeMs = Date.parse(ninety.key.expiresAt ?? '') - before;
+    expect(lifetimeMs).toBeGreaterThanOrEqual(90 * 24 * 3600_000);
+    expect(lifetimeMs).toBeLessThan(90 * 24 * 3600_000 + 5 * 60_000);
+
+    const never = await create({ neverExpires: true });
+    expect(never.key.expiresAt).toBeNull();
+
+    await expect(create({ neverExpires: true, expiresInDays: 90 })).rejects.toThrow();
+    await expect(create({ expiresInDays: 0 })).rejects.toThrow();
+    await expect(create({ expiresInDays: 3651 })).rejects.toThrow();
+    await expect(create({ preset: 'superuser' })).rejects.toThrow(/unknown/);
+    await expect(create({ permissions: ['sales:view'] })).rejects.toThrow();
+    await expect(create({ preset: null })).rejects.toThrow();
+  });
+
+  it('local API mint mirrors the door scope choice and 1..=24h clamp', async () => {
+    const mint = (args: Record<string, unknown>) =>
+      invoke<{ expires_at: string }>('local_api_mint_token_scoped', {
+        sessionToken: 'tok', label: 'preview', expiryHours: null, preset: null, fullAccess: null,
+        ...args,
+      });
+    await expect(mint({ preset: 'accounting' })).resolves.toBeTruthy();
+    await expect(mint({ fullAccess: true })).resolves.toBeTruthy();
+    await expect(mint({ preset: 'accounting', fullAccess: true })).rejects.toThrow();
+    await expect(mint({ preset: 'superuser' })).rejects.toThrow(/unknown/);
+
+    // Real door clamps expiry_hours to 1..=24 (mint_token_scoped);
+    // it does not reject or honour a longer ask.
+    const before = Date.now();
+    const clamped = await mint({ expiryHours: 720 });
+    const clampedMs = Date.parse(clamped.expires_at) - before;
+    expect(clampedMs).toBeGreaterThanOrEqual(24 * 3600_000);
+    expect(clampedMs).toBeLessThan(24 * 3600_000 + 5 * 60_000);
+
+    const floored = await mint({ expiryHours: 0 });
+    const flooredMs = Date.parse(floored.expires_at) - before;
+    expect(flooredMs).toBeGreaterThanOrEqual(3600_000);
+    expect(flooredMs).toBeLessThan(3600_000 + 5 * 60_000);
+  });
+
+  // ADR-89 D9: the mock mirrors the webhook doors — shown-once
+  // secret, host-only list, cap/tier refusals, unknown store/id,
+  // ping really delivers and lands in the delivery log, and
+  // rotate-secret must not touch webhooks.
+  it('webhook mock lifecycle mirrors the doors', async () => {
+    const create = (args: Record<string, unknown> = {}) =>
+      invoke<{ endpoint: { id: string; host: string; secretPrefix: string; active: boolean }; secret: string }>(
+        'local_api_create_webhook_scoped',
+        { sessionToken: 'tok', storeId: 'store-1', name: 'hook', url: 'https://example.com/h?token=q', destinationClass: 'public_https', eventTypes: ['sale.completed'], ...args },
+      );
+    const created = await create();
+    expect(created.secret.startsWith('whsec_')).toBe(true);
+    expect(created.endpoint.host).toBe('example.com');
+    expect(created.endpoint.secretPrefix).toBe(created.secret.slice(0, 12));
+    const id = created.endpoint.id;
+
+    const listed = await invoke<Array<{ id: string }>>('local_api_list_webhooks_scoped', { sessionToken: 'tok', storeId: 'store-1' });
+    expect(listed.some((w) => w.id === id)).toBe(true);
+    expect(JSON.stringify(listed)).not.toContain(created.secret);
+    await expect(invoke('local_api_list_webhooks_scoped', { sessionToken: 'tok', storeId: 'store-nope' })).rejects.toThrow(/unknown store/);
+    await expect(create({ storeId: 'store-nope' })).rejects.toThrow(/unknown store/);
+    await expect(create({ url: 'http://example.com/h' })).rejects.toThrow();
+    await expect(create({ eventTypes: ['stock.changed'] })).rejects.toThrow();
+
+    const ping = await invoke<{ validated: boolean; delivered: boolean; reason: string }>(
+      'local_api_ping_webhook_scoped', { sessionToken: 'tok', endpointId: id });
+    expect(ping).toEqual({ endpointId: id, validated: true, delivered: true, reason: 'delivered' });
+
+    // The ping materialised a delivery-log row; the log reads by
+    // store, filters by endpoint, and honours the limit.
+    const deliveries = await invoke<Array<{ id: string; endpointId: string; eventType: string; status: string }>>(
+      'local_api_list_webhook_deliveries_scoped',
+      { sessionToken: 'tok', storeId: 'store-1', endpointId: id, limit: 50 });
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toMatchObject({ endpointId: id, eventType: 'ping', status: 'delivered' });
+    await expect(invoke('local_api_list_webhook_deliveries_scoped', {
+      sessionToken: 'tok', storeId: 'store-nope', endpointId: null, limit: null,
+    })).rejects.toThrow(/unknown store/);
+    // Only dead letters requeue: a delivered row and an unknown id refuse.
+    await expect(invoke('local_api_requeue_webhook_delivery_scoped', {
+      sessionToken: 'tok', deliveryId: deliveries[0]?.id,
+    })).rejects.toThrow(/not dead-lettered/);
+    await expect(invoke('local_api_requeue_webhook_delivery_scoped', {
+      sessionToken: 'tok', deliveryId: 'nope',
+    })).rejects.toThrow(/not found/);
+
+    // Rotating the local API secret revokes keys, never webhooks.
+    await invoke('local_api_rotate_secret_scoped', { sessionToken: 'tok' });
+    const afterRotate = await invoke<Array<{ id: string; active: boolean; secretPrefix: string }>>(
+      'local_api_list_webhooks_scoped', { sessionToken: 'tok', storeId: 'store-1' });
+    const kept = afterRotate.find((w) => w.id === id);
+    expect(kept?.active).toBe(true);
+    expect(kept?.secretPrefix).toBe(created.endpoint.secretPrefix);
+
+    const rotated = await invoke<{ secret: string }>('local_api_rotate_webhook_secret_scoped', { sessionToken: 'tok', endpointId: id });
+    expect(rotated.secret).not.toBe(created.secret);
+
+    await invoke('local_api_set_webhook_active_scoped', { sessionToken: 'tok', endpointId: id, active: false, pauseReason: 'pause' });
+    await expect(invoke('local_api_ping_webhook_scoped', { sessionToken: 'tok', endpointId: id })).rejects.toThrow();
+    await expect(invoke('local_api_delete_webhook_scoped', { sessionToken: 'tok', endpointId: 'nope' })).rejects.toThrow(/not found/);
+    await expect(invoke('local_api_delete_webhook_scoped', { sessionToken: 'tok', endpointId: id })).resolves.toBe(true);
+  });
+
+  it('webhook mock cap mirrors the tier table', async () => {
+    try {
+      setMockTier('free');
+      await expect(invoke('local_api_create_webhook_scoped', {
+        sessionToken: 'tok', storeId: 'store-1', name: 'hook',
+        url: 'https://example.com/h', destinationClass: 'public_https', eventTypes: ['ping'],
+      })).rejects.toThrow(/tier/);
+    } finally {
+      resetMockTier();
+    }
   });
 
   it.each(PAYMENT_GATEWAY_CMDS)('payment gateway %s has an explicit handler, not a fall-through null', async (cmd, args) => {

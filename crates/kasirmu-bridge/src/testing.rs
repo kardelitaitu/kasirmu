@@ -123,7 +123,7 @@ pub fn temp_conn() -> Connection {
 /// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:179`)
 /// takes only `(payload, signature_base64)`: no key parameter, and it reads the
 /// key from the build-time `include_str!` of `crates/kasirmu-license/oz-license.key.pub`
-/// (`crates/kasirmu-license/src/lib.rs:61`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:283`) and the
+/// (`crates/kasirmu-license/src/lib.rs:61`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:286`) and the
 /// RSA verify at `crates/kasirmu-license/src/crl.rs:179`. That is the PUBLIC half of a keypair whose PRIVATE half is not
 /// in this checkout — `*.key` is git-ignored (`.gitignore:79`) and
 /// `crates/kasirmu-core/oz-license.key` is absent from disk — so nothing a test
@@ -219,7 +219,7 @@ pub fn temp_conn() -> Connection {
 /// 2. `TenantSubscription::load` returning `Err` — a missing or mis-shaped table
 ///    is indistinguishable from an empty one here (`subscription.rs:438-473`);
 /// 3. `load_public_key()` failing before the signature is ever looked at
-///    (`crates/kasirmu-license/src/crl.rs:283` → the RSA verify at `:170`);
+///    (`crates/kasirmu-license/src/crl.rs:286` → the RSA verify at `:170`);
 /// 4. the base64 decode rejecting the 14 sentinel bytes — the ONE cause this
 ///    fixture vocabulary is actually about (`:398-404`);
 /// 5. a genuine RSA mismatch against the embedded key (`:406-418`).

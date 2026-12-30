@@ -380,7 +380,15 @@ async fn resolve_terminal_credentials(
                         error = %e,
                         "sync bootstrap: could not mirror the device — falling back to a legacy random pairing id"
                     );
-                    legacy_pairing_id(db).await
+                    match legacy_pairing_id(db).await {
+                        Some(id) => id,
+                        // No stable legacy identity: registering under an
+                        // unpersisted id (or over an unreadable stored
+                        // one) would orphan the pairing, so fall back to
+                        // admin-key / open minting like a rejected
+                        // registration does.
+                        None => return None,
+                    }
                 }
             }
         }
@@ -407,7 +415,7 @@ async fn resolve_terminal_credentials(
         .terminal_id
         .unwrap_or_else(|| terminal_id.clone());
     let device_secret = registration.device_secret?;
-    let conn = db.lock().await;
+    let mut conn = db.lock().await;
     // Registration took network time: an operator who configured sync
     // (with its own terminal pairing) while it was in flight wins, so
     // re-ask under the same lock the pairing persist takes — the
@@ -419,12 +427,18 @@ async fn resolve_terminal_credentials(
         );
         return None;
     }
-    if let Err(e) = Settings::set_sync_terminal_id(&conn, &paired_id) {
-        tracing::warn!(error = %e, "persisting terminal pairing id failed");
-        return None;
-    }
-    if let Err(e) = Settings::set_sync_terminal_secret(&conn, &device_secret) {
-        tracing::warn!(error = %e, "persisting terminal device secret failed");
+    // One transaction: a secret write failing after the id landed would
+    // leave (new id, old secret) stored — a mismatched pair that still
+    // resolves, so later launches would reuse it instead of re-pairing.
+    let persisted = (|| -> Result<(), CoreError> {
+        let tx = conn.transaction()?;
+        Settings::set_sync_terminal_id(&tx, &paired_id)?;
+        Settings::set_sync_terminal_secret(&tx, &device_secret)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(e) = persisted {
+        tracing::warn!(error = %e, "persisting terminal pairing failed");
         return None;
     }
     tracing::info!(terminal_id = %paired_id, "paired sync terminal with server");
@@ -436,14 +450,37 @@ async fn resolve_terminal_credentials(
 /// row still needs a stable client_id for the client-credentials mint path —
 /// the claim it produces simply identifies no recipient row, which is the
 /// pre-row-id behaviour this module is migrating away from.
-async fn legacy_pairing_id(db: &Arc<Mutex<Connection>>) -> String {
+///
+/// `None` when no stable id can be had: a stored id that cannot be READ is
+/// not an absent one (minting over it would destroy the stored pairing
+/// before the server accepts a new one, leaving the old secret beside an
+/// unregistered id if registration then fails), and a minted id that cannot
+/// be PERSISTED is not stable (the next launch would mint another and
+/// orphan this registration). The caller falls back to admin-key / open
+/// minting in both cases, as it does for a rejected registration.
+async fn legacy_pairing_id(db: &Arc<Mutex<Connection>>) -> Option<String> {
     let conn = db.lock().await;
     match Settings::get_sync_terminal_id(&conn) {
-        Ok(Some(id)) => id,
-        _ => {
+        Ok(Some(id)) => Some(id),
+        Ok(None) => {
             let id = uuid::Uuid::new_v4().simple().to_string();
-            let _ = Settings::set_sync_terminal_id(&conn, &id);
-            id
+            match Settings::set_sync_terminal_id(&conn, &id) {
+                Ok(()) => Some(id),
+                Err(e) => {
+                    tracing::error!(
+                        error = %e,
+                        "sync bootstrap: legacy pairing id could not be persisted; not registering an unstable id"
+                    );
+                    None
+                }
+            }
+        }
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "sync bootstrap: stored terminal id could not be read; leaving it untouched instead of minting over it"
+            );
+            None
         }
     }
 }

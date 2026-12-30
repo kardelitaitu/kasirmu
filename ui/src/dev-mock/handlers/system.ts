@@ -496,6 +496,320 @@ function stopLocalApi(): void {
   localApiState.baseUrl = null;
 }
 
+interface MockKeyInput {
+  name?: string;
+  storeId?: string;
+  preset?: string | null;
+  permissions?: string[] | null;
+  neverExpires?: boolean;
+  expiresInDays?: number | null;
+  keyId?: string;
+}
+
+// The mint/key-door presets, verbatim from
+// `kasirmu_api::read_tiers` (PRESET_NAMES + resolve_preset) — the
+// preview must offer exactly the scopes the real door grants
+// (ADR-87 slice 6). `accounting` is PII-bearing (sales:view);
+// `ecommerce-sync` deliberately has no sales:view.
+const LOCAL_API_PRESETS: Record<string, readonly string[]> = {
+  terminal: ['products:read', 'categories:read', 'reference:read', 'plan:read', 'products:upload_images'],
+  dashboard: ['products:read', 'inventory:view', 'reports:view', 'analytics:view'],
+  audit: ['audit:view', 'reports:view'],
+  accounting: ['sales:view', 'inventory:view', 'reports:view'],
+  'inventory-sync': ['products:read', 'inventory:view', 'inventory:adjust'],
+  'catalog-sync': ['products:read', 'products:create', 'categories:read', 'reference:read', 'products:upload_images'],
+  'ecommerce-sync': ['products:read', 'inventory:view', 'inventory:adjust', 'products:create', 'sales:status_update'],
+};
+
+interface MockApiKey {
+  id: string;
+  name: string;
+  storeId: string;
+  keyPrefix: string;
+  permissions: string[];
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+  createdBy: string;
+}
+
+const localApiKeys: MockApiKey[] = [];
+
+interface MockWebhookInput {
+  storeId?: unknown;
+  endpointId?: unknown;
+  name?: unknown;
+  url?: unknown;
+  destinationClass?: unknown;
+  eventTypes?: unknown;
+  active?: unknown;
+  pauseReason?: unknown;
+  deliveryId?: unknown;
+  limit?: unknown;
+}
+
+interface MockWebhook {
+  id: string;
+  storeId: string;
+  name: string;
+  url: string;
+  host: string;
+  destinationClass: string;
+  eventTypes: string[];
+  secretPrefix: string;
+  active: boolean;
+  pauseReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  consecutiveDeadLetters: number;
+}
+
+const localApiWebhooks: MockWebhook[] = [];
+let mockWebhookSeq = 0;
+
+interface MockWebhookDelivery {
+  storeId: string;
+  id: string;
+  endpointId: string;
+  eventId: string;
+  eventType: string;
+  entityId: string;
+  status: string;
+  attempts: number;
+  nextAttemptAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const localApiWebhookDeliveries: MockWebhookDelivery[] = [];
+let mockWebhookDeliverySeq = 0;
+
+// ADR-89 D9 cap table, mirroring SubscriptionTier::max_webhook_endpoints.
+const MOCK_WEBHOOK_CAPS: Record<string, number> = {
+  free: 0, plus: 0, pro: 5, premium: 20, enterprise: 20,
+};
+const MOCK_WEBHOOK_EVENTS = ['sale.completed', 'sale.voided', 'refund.created', 'ping'];
+
+function mockWebhookCap(): number {
+  return MOCK_WEBHOOK_CAPS[getMockTier()] ?? 0;
+}
+
+function enforceMockWebhookCap(storeId: string): void {
+  const cap = mockWebhookCap();
+  if (cap <= 0) {
+    throw new Error(
+      'webhooks are not available on the current subscription tier (active webhook endpoint cap is 0); upgrade to Pro or above to register endpoints',
+    );
+  }
+  const active = localApiWebhooks.filter((w) => w.storeId === storeId && w.active).length;
+  if (active + 1 > cap) {
+    throw new Error(
+      `active webhook endpoint cap reached for this store: ${active} active of ${cap} allowed (projected ${active + 1}); disable or delete an endpoint first`,
+    );
+  }
+}
+
+function parseMockWebhookUrl(url: unknown, destinationClass: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(String(url ?? ''));
+  } catch {
+    throw new Error('webhook destination refused: unparseable_url');
+  }
+  const schemeOk = destinationClass === 'public_https'
+    ? parsed.protocol === 'https:'
+    : parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  if (!schemeOk) throw new Error('webhook destination refused: scheme_not_allowed');
+  return parsed;
+}
+
+function resolveMockWebhookEventTypes(raw: unknown): string[] {
+  const eventTypes = Array.isArray(raw) ? [...new Set(raw as string[])] : [];
+  if (eventTypes.length === 0) throw new Error('webhook endpoint must subscribe to at least one event type');
+  const rejected = eventTypes.filter((t) => !MOCK_WEBHOOK_EVENTS.includes(t));
+  if (rejected.length > 0) throw new Error(`event types outside the v1 vocabulary: ${rejected.join(', ')}`);
+  return eventTypes;
+}
+
+function validateMockWebhookInput(input: {
+  name?: unknown; url?: unknown; destinationClass?: unknown; eventTypes?: unknown;
+}): { name: string; url: string; host: string; destinationClass: string; eventTypes: string[] } {
+  const name = String(input.name ?? '').trim();
+  if (!name) throw new Error('invalid webhook endpoint name: must not be empty or contain control characters');
+  const destinationClass = String(input.destinationClass ?? 'public_https');
+  if (destinationClass !== 'public_https' && destinationClass !== 'private') {
+    throw new Error(`unknown destination class: ${destinationClass} (expected public_https or private)`);
+  }
+  const parsed = parseMockWebhookUrl(input.url, destinationClass);
+  const eventTypes = resolveMockWebhookEventTypes(input.eventTypes);
+  return { name, url: parsed.toString(), host: parsed.hostname, destinationClass, eventTypes };
+}
+
+function findMockWebhook(endpointId: unknown): MockWebhook {
+  const webhook = localApiWebhooks.find((w) => w.id === String(endpointId ?? ''));
+  if (!webhook) throw new Error('webhook endpoint not found');
+  return webhook;
+}
+
+function mockWebhookSecret(): string {
+  mockWebhookSeq += 1;
+  return `whsec_${mockWebhookSeq.toString(16).padStart(64, '0')}`;
+}
+
+
+// ── LAN mode (ADR-88) mock ───────────────────────────────────────────────
+// Mirrors lan_doors DTO + door refusals: free cannot enable, bind
+// must be a private literal, identity minted on enable/export only
+// (status never generates), rotate changes the fingerprint.
+interface MockLanState {
+  enabled: boolean;
+  running: boolean;
+  discoveryEnabled: boolean;
+  bind: string | null;
+  port: number;
+  fingerprint: string | null;
+  fingerprintSha256: string | null;
+  certExpiresAt: string | null;
+  lastError: string | null;
+}
+
+const localApiLanState: MockLanState = {
+  enabled: false,
+  running: false,
+  discoveryEnabled: false,
+  bind: null,
+  port: 3100,
+  fingerprint: null,
+  fingerprintSha256: null,
+  certExpiresAt: null,
+  lastError: null,
+};
+let mockLanCertSeq = 0;
+
+function mockLanTierAccess(): 'none' | 'read' | 'read_write' {
+  const tier = getMockTier();
+  if (tier === 'plus') return 'read';
+  if (tier === 'pro' || tier === 'premium' || tier === 'enterprise') return 'read_write';
+  return 'none';
+}
+
+function snapshotLocalApiLan() {
+  const access = mockLanTierAccess();
+  return {
+    enabled: localApiLanState.enabled,
+    running: localApiLanState.running,
+    discoveryEnabled: localApiLanState.discoveryEnabled,
+    // Intent only while the listener is off (ADR-88 D8); the mock
+    // advertiser never fails, so discoveryError stays null.
+    discoveryRunning: localApiLanState.discoveryEnabled && localApiLanState.running,
+    discoveryError: null,
+    bind: localApiLanState.bind,
+    port: localApiLanState.port,
+    suggestedBind: '192.168.1.50',
+    baseUrl: localApiLanState.running
+      ? `https://${localApiLanState.bind}:${localApiLanState.port}/api/v1`
+      : null,
+    storeId: localApiState.storeId,
+    fingerprint: localApiLanState.fingerprint,
+    fingerprintSha256: localApiLanState.fingerprintSha256,
+    certExpiresAt: localApiLanState.certExpiresAt,
+    certExpiryState: localApiLanState.fingerprint ? 'ok' : 'none',
+    identityError: null,
+    lastError: localApiLanState.lastError,
+    tier: getMockTier(),
+    tierAccess: access,
+    tierRefusal:
+      access === 'none'
+        ? 'LAN mode requires a paid plan; the current plan does not include LAN access — upgrade the plan to enable LAN mode'
+        : access === 'read'
+          ? 'LAN reads are included in the current plan; LAN writes require the Pro plan or above'
+          : null,
+  };
+}
+
+function mockLanMintIdentity(): void {
+  mockLanCertSeq += 1;
+  const hex = mockLanCertSeq.toString(16).padStart(64, '0');
+  localApiLanState.fingerprintSha256 = hex;
+  localApiLanState.fingerprint = (hex.match(/.{2}/g) ?? []).join(':').toUpperCase();
+  localApiLanState.certExpiresAt = new Date(
+    Date.now() + 5 * 365 * 24 * 3600 * 1000,
+  ).toISOString();
+}
+
+function isPrivateIpv4(parts: number[]): boolean {
+  if (parts.length !== 4) return false;
+  if (!parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 172) return (parts[1] ?? -1) >= 16 && (parts[1] ?? -1) <= 31;
+  return parts[0] === 192 && parts[1] === 168;
+}
+
+function validateMockLanBind(bind: unknown): string {
+  const value = typeof bind === 'string' ? bind.trim() : '';
+  const parts = value.split('.').map(Number);
+  if (!isPrivateIpv4(parts)) {
+    throw new Error(
+      `LAN bind address ${value || '(empty)'} is not a private IP literal; enter the private IP address of the shop-LAN interface`,
+    );
+  }
+  return value;
+}
+
+// Mirror api_key_doors::create_key refusals (ADR-87 slice 6):
+// exactly one scope choice, known preset, and an expiry choice
+// that is never-expire XOR a 1..=3650-day lifetime (365 default).
+function resolveMockKeyPermissions(input: MockKeyInput): string[] {
+  const preset = typeof input.preset === 'string' ? input.preset.trim() : null;
+  const explicit = Array.isArray(input.permissions) ? (input.permissions as string[]) : null;
+  if (preset !== null && explicit !== null) {
+    throw new Error('choose a preset or an explicit permission list, not both');
+  }
+  if (preset === null && explicit === null) {
+    throw new Error('choose a preset or an explicit permission list');
+  }
+  if (preset === null) return explicit as string[];
+  const resolved = LOCAL_API_PRESETS[preset];
+  if (!resolved) {
+    throw new Error(
+      `unknown API key preset: ${preset} (expected one of ${Object.keys(LOCAL_API_PRESETS).join(', ')})`,
+    );
+  }
+  return [...resolved];
+}
+
+function resolveMockKeyExpiresAt(input: MockKeyInput): string | null {
+  const expiresInDays = typeof input.expiresInDays === 'number' ? input.expiresInDays : null;
+  if (input.neverExpires && expiresInDays !== null) {
+    throw new Error('choose never-expire or an expiry in days, not both');
+  }
+  if (expiresInDays !== null && (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 3650)) {
+    throw new Error(`expires_in_days must be between 1 and 3650, got ${expiresInDays}`);
+  }
+  if (input.neverExpires) return null;
+  return new Date(Date.now() + (expiresInDays ?? 365) * 24 * 3600_000).toISOString();
+}
+
+function validateMockLanPort(port: number): void {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 3099) {
+    throw new Error(`LAN port ${port} is not usable; choose a port between 1024 and 65535 other than the loopback port`);
+  }
+}
+
+function assertMockLanEnableAllowed(bind: string | null): void {
+  if (!bind) throw new Error('LAN mode needs a bind address; enter the private IP address of the shop-LAN interface');
+  if (mockLanTierAccess() === 'none') {
+    throw new Error(
+      'LAN mode requires a paid plan; the current plan does not include LAN access — upgrade the plan to enable LAN mode',
+    );
+  }
+}
+
 const localApiHandlers: Record<string, MockHandler> = {
   'local_api_status_scoped': () => snapshotLocalApi(),
   'local_api_set_enabled_scoped': (payload) => {
@@ -536,11 +850,279 @@ const localApiHandlers: Record<string, MockHandler> = {
     }
     return snapshotLocalApi();
   },
-  'local_api_rotate_secret_scoped': () => snapshotLocalApi(),
-  'local_api_mint_token_scoped': (payload) => {
-    const raw = (payload ?? {}) as { label?: string; expiryHours?: number; args?: { label?: string; expiryHours?: number } };
+  'local_api_rotate_secret_scoped': () => {
+    const revokedApiKeys = localApiKeys.filter((k) => k.revokedAt === null).length;
+    for (const k of localApiKeys) k.revokedAt ??= new Date().toISOString();
+    return { status: snapshotLocalApi(), revokedApiKeys };
+  },
+  'local_api_create_key_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
+    const input: MockKeyInput = raw.args ?? raw;
+    const permissions = resolveMockKeyPermissions(input);
+    const expiresAt = resolveMockKeyExpiresAt(input);
+    const id = `mock-key-${localApiKeys.length + 1}`;
+    const key = {
+      id,
+      name: String(input.name ?? ''),
+      storeId: String(input.storeId ?? localApiState.storeId),
+      keyPrefix: 'kasir_mock00',
+      permissions,
+      createdAt: new Date().toISOString(),
+      expiresAt,
+      revokedAt: null as string | null,
+      lastUsedAt: null,
+      createdBy: 'mock-user',
+    };
+    localApiKeys.push(key);
+    return { key, plaintext: `kasir_${'0'.repeat(64)}` };
+  },
+  'local_api_list_keys_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
+    const input: MockKeyInput = raw.args ?? raw;
+    return localApiKeys.filter((k) => k.storeId === String(input.storeId ?? ''));
+  },
+  'local_api_revoke_key_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
+    const input: MockKeyInput = raw.args ?? raw;
+    const key = localApiKeys.find((k) => k.id === String(input.keyId ?? ''));
+    if (!key || key.revokedAt !== null) return false;
+    key.revokedAt = new Date().toISOString();
+    return true;
+  },
+  'local_api_revoke_all_keys_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
+    const input: MockKeyInput = raw.args ?? raw;
+    let count = 0;
+    for (const k of localApiKeys) {
+      if (k.storeId === String(input.storeId ?? '') && k.revokedAt === null) {
+        k.revokedAt = new Date().toISOString();
+        count += 1;
+      }
+    }
+    return count;
+  },
+  'local_api_create_webhook_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
     const input = raw.args ?? raw;
-    const hours = typeof input.expiryHours === 'number' && input.expiryHours > 0 ? input.expiryHours : 24;
+    const storeId = String(input.storeId ?? '').trim() || primaryStoreId();
+    if (!getMockStores().some((st) => st.id === storeId)) {
+      throw new Error(`unknown store: ${storeId}`);
+    }
+    const valid = validateMockWebhookInput(input);
+    enforceMockWebhookCap(storeId);
+    const secret = mockWebhookSecret();
+    const now = new Date().toISOString();
+    const endpoint: MockWebhook = {
+      id: `mock-webhook-${mockWebhookSeq}`,
+      storeId,
+      ...valid,
+      secretPrefix: secret.slice(0, 12),
+      active: true,
+      pauseReason: null,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: 'mock-user',
+      lastSuccessAt: null,
+      lastFailureAt: null,
+      consecutiveDeadLetters: 0,
+    };
+    localApiWebhooks.push(endpoint);
+    return { endpoint: { ...endpoint }, secret };
+  },
+  'local_api_list_webhooks_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const storeId = String(input.storeId ?? '').trim() || primaryStoreId();
+    if (!getMockStores().some((st) => st.id === storeId)) {
+      throw new Error(`unknown store: ${storeId}`);
+    }
+    return localApiWebhooks.filter((w) => w.storeId === storeId).map((w) => ({ ...w }));
+  },
+  'local_api_update_webhook_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    Object.assign(webhook, validateMockWebhookInput(input), { updatedAt: new Date().toISOString() });
+    return { ...webhook };
+  },
+  'local_api_set_webhook_active_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    const active = Boolean(input.active);
+    if (active && !webhook.active) enforceMockWebhookCap(webhook.storeId);
+    webhook.active = active;
+    webhook.pauseReason = active ? null : (typeof input.pauseReason === 'string' ? input.pauseReason : null);
+    webhook.updatedAt = new Date().toISOString();
+    return { ...webhook };
+  },
+  'local_api_rotate_webhook_secret_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    const secret = mockWebhookSecret();
+    webhook.secretPrefix = secret.slice(0, 12);
+    webhook.updatedAt = new Date().toISOString();
+    return { endpoint: { ...webhook }, secret };
+  },
+  'local_api_delete_webhook_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    for (const d of localApiWebhookDeliveries) {
+      if (d.endpointId === webhook.id && (d.status === 'pending' || d.status === 'delivering')) {
+        d.status = 'cancelled';
+        d.nextAttemptAt = null;
+        d.updatedAt = new Date().toISOString();
+      }
+    }
+    localApiWebhooks.splice(localApiWebhooks.indexOf(webhook), 1);
+    return true;
+  },
+  'local_api_ping_webhook_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    if (!webhook.active) throw new Error('webhook endpoint is disabled; enable it before pinging');
+    validateMockWebhookInput(webhook);
+    // Real delivery through the engine (ADR-89 D2/D7): the ping
+    // materialises a delivery-log row like a money event. The mock
+    // receiver always accepts, so the row lands delivered and the
+    // endpoint health stamps move.
+    const now = new Date().toISOString();
+    mockWebhookDeliverySeq += 1;
+    localApiWebhookDeliveries.unshift({
+      storeId: webhook.storeId,
+      id: `mock-delivery-${mockWebhookDeliverySeq}`,
+      endpointId: webhook.id,
+      eventId: `evt_mock_${mockWebhookDeliverySeq}`,
+      eventType: 'ping',
+      entityId: webhook.id,
+      status: 'delivered',
+      attempts: 1,
+      nextAttemptAt: null,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    webhook.lastSuccessAt = now;
+    webhook.consecutiveDeadLetters = 0;
+    webhook.updatedAt = now;
+    return { endpointId: webhook.id, validated: true, delivered: true, reason: 'delivered' };
+  },
+  'local_api_list_webhook_deliveries_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const storeId = String(input.storeId ?? '').trim() || primaryStoreId();
+    if (!getMockStores().some((st) => st.id === storeId)) {
+      throw new Error(`unknown store: ${storeId}`);
+    }
+    const endpointId = input.endpointId == null ? null : String(input.endpointId);
+    const rows = localApiWebhookDeliveries.filter(
+      (d) => d.storeId === storeId && (endpointId === null || d.endpointId === endpointId),
+    );
+    const limit = input.limit == null ? rows.length : Number(input.limit);
+    return rows.slice(0, Math.max(0, limit)).map(({ storeId: _storeId, ...d }) => d);
+  },
+  'local_api_requeue_webhook_delivery_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const delivery = localApiWebhookDeliveries.find(
+      (d) => d.id === String(input.deliveryId ?? ''),
+    );
+    if (!delivery) throw new Error('webhook delivery not found');
+    if (delivery.status !== 'dead_letter') {
+      throw new Error(`webhook delivery is not dead-lettered (status: ${delivery.status}); only dead_letter deliveries can be requeued`);
+    }
+    // Fresh attempt count and retry window from the requeue (D7).
+    delivery.status = 'pending';
+    delivery.attempts = 0;
+    delivery.nextAttemptAt = new Date().toISOString();
+    delivery.updatedAt = new Date().toISOString();
+    return { ...delivery };
+  },
+  'local_api_lan_status_scoped': () => snapshotLocalApiLan(),
+  'local_api_lan_update_config_scoped': (payload) => {
+    const raw = (payload ?? {}) as {
+      enabled?: unknown; bind?: unknown; port?: unknown;
+      discoveryEnabled?: unknown;
+      args?: {
+        enabled?: unknown; bind?: unknown; port?: unknown;
+        discoveryEnabled?: unknown;
+      };
+    };
+    const input = raw.args ?? raw;
+    const enabled = Boolean(input.enabled);
+    const port = Number(input.port ?? 3100);
+    validateMockLanPort(port);
+    const bind = input.bind == null || input.bind === '' ? null : validateMockLanBind(input.bind);
+    if (enabled) {
+      assertMockLanEnableAllowed(bind);
+      if (!localApiLanState.fingerprint) mockLanMintIdentity();
+      localApiLanState.enabled = true;
+      localApiLanState.running = true;
+      localApiLanState.lastError = null;
+    } else {
+      localApiLanState.enabled = false;
+      localApiLanState.running = false;
+      localApiLanState.lastError = null;
+    }
+    localApiLanState.bind = bind;
+    localApiLanState.port = port;
+    // null/omitted keeps the persisted discovery toggle; only a
+    // boolean flips it, and only after the save validated above.
+    if (typeof input.discoveryEnabled === 'boolean') {
+      localApiLanState.discoveryEnabled = input.discoveryEnabled;
+    }
+    return snapshotLocalApiLan();
+  },
+  'local_api_lan_rotate_identity_scoped': () => {
+    if (!localApiLanState.bind) {
+      throw new Error('no LAN bind address is stored; enter and save the bind address before rotating the certificate');
+    }
+    mockLanMintIdentity();
+    return snapshotLocalApiLan();
+  },
+  'local_api_lan_export_cert_scoped': () => {
+    if (!localApiLanState.fingerprint) {
+      if (!localApiLanState.bind) {
+        throw new Error('no LAN certificate exists yet and no bind address is stored; enter and save the bind address first');
+      }
+      mockLanMintIdentity();
+    }
+    return {
+      certPem: '-----BEGIN CERTIFICATE-----\nMOCKLAN\n-----END CERTIFICATE-----\n',
+      fingerprint: localApiLanState.fingerprint,
+      fingerprintSha256: localApiLanState.fingerprintSha256,
+      certExpiresAt: localApiLanState.certExpiresAt,
+    };
+  },
+  'local_api_mint_token_scoped': (payload) => {
+    const raw = (payload ?? {}) as {
+      label?: string;
+      expiryHours?: number | null;
+      preset?: string | null;
+      fullAccess?: boolean | null;
+      args?: { label?: string; expiryHours?: number | null; preset?: string | null; fullAccess?: boolean | null };
+    };
+    const input = raw.args ?? raw;
+    // Mirror resolve_mint_permissions: preset XOR fullAccess, unknown
+    // preset refused; neither defaults to dashboard (nothing to echo
+    // in the token shape). Expiry clamps to 1..=24h like
+    // mint_token_scoped — a longer ask is shortened, not honoured.
+    const preset = typeof input.preset === 'string' ? input.preset : null;
+    if (preset !== null && input.fullAccess === true) {
+      throw new Error('choose a preset or full access, not both');
+    }
+    if (preset !== null && !LOCAL_API_PRESETS[preset]) {
+      throw new Error(
+        `unknown preset: ${preset} (expected one of ${Object.keys(LOCAL_API_PRESETS).join(', ')})`,
+      );
+    }
+    const hours =
+      typeof input.expiryHours === 'number' && Number.isFinite(input.expiryHours)
+        ? Math.min(24, Math.max(1, input.expiryHours))
+        : 24;
     return {
       // A browser mock holds no signing secret; the token is an opaque placeholder
       // with the shape the panel renders (token / expires_at / token_id).

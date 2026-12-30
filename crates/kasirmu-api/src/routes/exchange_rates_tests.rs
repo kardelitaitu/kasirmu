@@ -14,7 +14,7 @@ fn state() -> AppState {
         admin_key: None,
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -396,4 +396,65 @@ fn store_error_response_maps_validation_and_conflict() {
         field: "pair",
     });
     assert_eq!(resp.status(), StatusCode::CONFLICT);
+}
+
+/// Twin of the modules-currency canonical-date fix: the validator
+/// accepts non-padded spellings ("2026-8-1"), and the repository
+/// stores them canonically, so the duplicate pre-check must compare
+/// canonical forms too. Padded first, then the non-padded spelling of
+/// the same date is a 409 duplicate — not a 500 from the unique
+/// constraint the pre-check failed to foresee.
+#[tokio::test]
+async fn create_non_padded_spelling_of_existing_date_is_409() {
+    let s = state();
+    let resp = create_rate(
+        State(s.clone()),
+        empty_headers(),
+        admin_claims(),
+        Json(create("USD", "IDR", 16_000_000, Some("2026-08-01"))),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let resp = create_rate(
+        State(s.clone()),
+        empty_headers(),
+        admin_claims(),
+        Json(create("USD", "IDR", 16_500_000, Some("2026-8-1"))),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        resp.status(),
+        StatusCode::CONFLICT,
+        "non-padded spelling of an existing date is the same row"
+    );
+    // And a fresh non-padded date is stored/returned canonically and
+    // cannot shadow a newer December rate in latest selection.
+    let resp = create_rate(
+        State(s.clone()),
+        empty_headers(),
+        admin_claims(),
+        Json(create("USD", "IDR", 15_900_000, Some("2026-7-1"))),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(json_body(resp).await["effective_date"], "2026-07-01");
+    let resp = create_rate(
+        State(s.clone()),
+        empty_headers(),
+        admin_claims(),
+        Json(create("USD", "IDR", 16_900_000, Some("2026-12-01"))),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let resp = latest_rate(State(s), Path(("USD".into(), "IDR".into())))
+        .await
+        .into_response();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let latest = json_body(resp).await;
+    assert_eq!(latest["rate_millionths"], 16_900_000);
+    assert_eq!(latest["effective_date"], "2026-12-01");
 }

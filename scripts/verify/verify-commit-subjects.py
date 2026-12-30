@@ -35,6 +35,24 @@ enforcing nothing.
 The exemption list (Merge/Revert/fixup!/squash!/amend!, and an empty subject) is
 extracted from the same `case` block for the same reason.
 
+TRUE MERGE COMMITS
+==================
+
+A commit with two or more parents is exempt whatever its subject says, graded
+by the parent list (`%P`) in the corpus, never by a subject prefix. The prefix
+test alone rejected b73920fc, a real reconcile merge whose subject was written
+as `merge: reconcile origin/0.0.44 (PR #183) into local 0.0.44 pin` instead of
+git's default `Merge ...` -- a descriptive subject on a machine-shaped commit,
+permanently red in every PR range containing it. Parent count cannot be
+claimed by wording: the only way to earn the exemption is to actually merge,
+and a single-parent commit carrying that same `merge: ...` subject still
+fails. Exempted merges are counted and reported, like the bot subjects below.
+The hook mirrors this from the state it can see before the commit exists:
+MERGE_HEAD present means the concluding commit gets two parents. It cannot
+also exempt amending a merge commit -- commit-msg receives only the message
+file, so that is indistinguishable from a new commit on top of the merge,
+and exempting it would wave through the new commit's subject as well.
+
 BOT-GENERATED SUBJECTS
 ======================
 
@@ -277,25 +295,33 @@ def hook_intro(root=None) -> str | None:
 
 
 def _grade_subjects(out, skip_before, exemptions, pattern):
-    """Grade one `git log` corpus: (total, bad, offenders, grandfathered, bot).
+    """Grade one `git log` corpus.
 
-    Exempt and bot-generated subjects are counted in `total`, never skipped
-    silently: the report must show how much of the corpus each exemption
-    actually covered.
+    Returns (total, bad, offenders, grandfathered, bot, merges). Exempt,
+    bot-generated and true-merge subjects are counted in `total`, never
+    skipped silently: the report must show how much of the corpus each
+    exemption actually covered.
     """
-    total = bad = grandfathered = bot_exempt = 0
+    total = bad = grandfathered = bot_exempt = merge_exempt = 0
     offenders: list[str] = []
     for line in out.splitlines():
-        if line.count("\x00") < 4:
+        if line.count("\x00") < 5:
             continue
-        sha, author_email, committer_email, subject, co_author_field = \
-            line.split("\x00", 4)
+        sha, parents, author_email, committer_email, subject, \
+            co_author_field = line.split("\x00", 5)
         co_authors = tuple(v.strip() for v in co_author_field.split("\x01")
                            if v.strip())
         if skip_before and sha in skip_before:
             grandfathered += 1
             continue
         total += 1
+        # A TRUE merge (2+ parents, octopus included) is exempt whatever
+        # its subject says -- see "TRUE MERGE COMMITS" in the docstring.
+        # Graded on parent count alone: a single-parent commit whose
+        # subject merely starts `merge:` falls through and still fails.
+        if len(parents.split()) >= 2:
+            merge_exempt += 1
+            continue
         if matches_exemption(subject, exemptions):
             continue
         if is_bot_subject(author_email, committer_email, subject, co_authors):
@@ -306,7 +332,7 @@ def _grade_subjects(out, skip_before, exemptions, pattern):
         if not pattern.match(subject):
             bad += 1
             offenders.append((sha[:8], subject))
-    return total, bad, offenders, grandfathered, bot_exempt
+    return total, bad, offenders, grandfathered, bot_exempt, merge_exempt
 
 
 def check_range(rng: str, floor: str | None = "auto", root=None) -> tuple[int, int, list[str], list[str]]:
@@ -332,17 +358,19 @@ def check_range(rng: str, floor: str | None = "auto", root=None) -> tuple[int, i
             raise GitUnreadable(f"the pre-rule commit set (`git rev-list {floor}`)")
         skip_before = {l.strip() for l in listing.splitlines() if l.strip()}
 
-    out = git("log", "--format=%H%x00%ae%x00%ce%x00%s%x00"
+    out = git("log", "--format=%H%x00%P%x00%ae%x00%ce%x00%s%x00"
               "%(trailers:key=Co-authored-by,valueonly,separator=%x01)",
               rng, root=root)
     if out is None:
         raise GitUnreadable(f"the commit corpus in the range `{rng}`")
-    total, bad, offenders, grandfathered, bot_exempt = _grade_subjects(
-        out, skip_before, exemptions, pattern)
+    total, bad, offenders, grandfathered, bot_exempt, merge_exempt = \
+        _grade_subjects(out, skip_before, exemptions, pattern)
 
     notes = []
     if grandfathered:
         notes.append(f"{grandfathered} pre-rule commit(s) skipped")
+    if merge_exempt:
+        notes.append(f"{merge_exempt} true merge commit(s) exempted")
     if bot_exempt:
         notes.append(f"{bot_exempt} bot-generated subject(s) exempted")
     detail = f" ({'; '.join(notes)})" if notes else ""
@@ -888,6 +916,103 @@ def _ladder_body() -> int:
                      suggestion + "\nCo-authored-by: T <t@example.test>"],
                     identities=[None, (human, "noreply@github.com")])
     rung("rung 14: the bot as one of several co-authors exits 1", rc, 1)
+
+    # RUNGS 15-18 -- true merges are graded by parent count, not subject.
+    # Rung 15 is the b73920fc shape: a real merge whose subject was written
+    # by hand as `merge: reconcile ...` instead of git's `Merge ...`.
+    # Rung 16 is its control: the SAME subject on a single-parent commit
+    # must still fail, so the exemption cannot be claimed by wording.
+    # Rung 17 proves octopus (3 parents) counts, not just exactly two.
+    # Rung 18 proves grandfathering is unchanged by the new corpus field
+    # (the bot pin's unchanged behaviour is rungs 7-14 above).
+    def fresh_repo(with_hook=True):
+        g = Path(tempfile.mkdtemp())
+        subprocess.run([_git_exe(), "init", "-q"], cwd=g, capture_output=True, check=True)
+        subprocess.run([_git_exe(), "config", "user.email", "t@example.test"],
+                       cwd=g, capture_output=True, check=True)
+        subprocess.run([_git_exe(), "config", "user.name", "T"],
+                       cwd=g, capture_output=True, check=True)
+        if with_hook:
+            (g / ".githooks").mkdir()
+            (g / ".githooks" / "commit-msg").write_text(fixture_hook, encoding="utf-8")
+        return g
+
+    def commit(g, msg):
+        subprocess.run([_git_exe(), "add", "-A"], cwd=g, capture_output=True, check=True)
+        subprocess.run([_git_exe(), "commit", "-q", "--allow-empty", "-m", msg],
+                       cwd=g, capture_output=True, check=True)
+        return subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def git_in(g, *args):
+        subprocess.run([_git_exe(), *args], cwd=g, capture_output=True, check=True)
+
+    def run_repo(g, rng):
+        out, err = io.StringIO(), io.StringIO()
+        rc = None
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = main(argv=["--range", rng], root=g)
+            except SystemExit as exc:
+                rc = f"SystemExit({exc})"
+        return rc, out.getvalue() + err.getvalue()
+
+    custom_merge = "merge: reconcile origin/x into local pin"
+    g = fresh_repo()
+    floor = commit(g, floor_subject)
+    base_branch = subprocess.run(
+        [_git_exe(), "rev-parse", "--abbrev-ref", "HEAD"], cwd=g,
+        capture_output=True, text=True, check=True).stdout.strip()
+    git_in(g, "checkout", "-q", "-b", "side")
+    commit(g, "feat(side): side work")
+    git_in(g, "checkout", "-q", base_branch)
+    commit(g, "feat(main): main work")
+    git_in(g, "merge", "-q", "--no-ff", "-m", custom_merge, "side")
+    head = subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
+                          capture_output=True, text=True, check=True).stdout.strip()
+    rc, text = run_repo(g, f"{floor}..{head}")
+    rung("rung 15: a true merge with a custom subject exits 0", rc, 0)
+    rung("rung 15: and is counted and reported, not skipped",
+         "3 commit(s) checked" in text
+         and "1 true merge commit(s) exempted" in text
+         and "0 non-conforming" in text, True)
+
+    rc, text = run([floor_subject, custom_merge])
+    rung("rung 16: the same subject on a single-parent commit exits 1", rc, 1)
+    rung("rung 16: the report names the offender", custom_merge in text, True)
+
+    g = fresh_repo()
+    floor = commit(g, floor_subject)
+    base_branch = subprocess.run(
+        [_git_exe(), "rev-parse", "--abbrev-ref", "HEAD"], cwd=g,
+        capture_output=True, text=True, check=True).stdout.strip()
+    for branch in ("side-a", "side-b"):
+        git_in(g, "checkout", "-q", "-b", branch, floor)
+        commit(g, f"feat({branch}): side work")
+    git_in(g, "checkout", "-q", base_branch)
+    commit(g, "feat(main): main work")
+    git_in(g, "merge", "-q", "-m", "octopus nonsense subject",
+           "side-a", "side-b")
+    head = subprocess.run([_git_exe(), "rev-parse", "HEAD"], cwd=g,
+                          capture_output=True, text=True, check=True).stdout.strip()
+    rc, text = run_repo(g, f"{floor}..{head}")
+    rung("rung 17: an octopus merge with a bad subject exits 0", rc, 0)
+    rung("rung 17: and is counted and reported, not skipped",
+         "4 commit(s) checked" in text
+         and "1 true merge commit(s) exempted" in text, True)
+
+    g = fresh_repo(with_hook=False)
+    commit(g, "bad pre-rule subject")
+    (g / ".githooks").mkdir()
+    (g / ".githooks" / "commit-msg").write_text(fixture_hook, encoding="utf-8")
+    commit(g, floor_subject)
+    commit(g, "feat(y): fine")
+    rc, text = run_repo(g, "HEAD")
+    rung("rung 18: grandfathering still skips pre-rule commits", rc, 0)
+    rung("rung 18: and reports the skipped count",
+         "1 commit(s) checked" in text
+         and "2 pre-rule commit(s) skipped" in text
+         and "0 non-conforming" in text, True)
 
     if failures:
         print(f"verify-commit-subjects ladder: {failures}/{cases} rung(s) FAILED", file=sys.stderr)

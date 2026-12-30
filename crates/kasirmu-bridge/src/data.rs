@@ -64,13 +64,13 @@ use helpers::{
     validate_contained_path, validate_new_output_path, validate_overwrite_output_path,
     warn_if_header_unauthenticated, write_new_file,
 };
-// `data_tests.rs` names `read_opened_package_file` and `read_package_reader`
-// through `use super::*` to drive the re-stat and bounded-read refusals
-// directly; the production caller is `read_package_file` in
-// `data/helpers.rs`, so an unconditional import here would be unused in
-// the lib build.
+// The rest of the package-read band is named only by `data_tests.rs`
+// through `use super::*`; production reaches it through
+// `read_package_file` alone.
 #[cfg(test)]
-use helpers::{read_opened_package_file, read_package_reader};
+use helpers::{
+    open_package_file, opened_package_len, read_opened_package_file, read_package_reader,
+};
 
 // ── Commands ──────────────────────────────────────────────────────
 
@@ -574,36 +574,6 @@ async fn export_data_direct(
         size_bytes,
         types: data_types_for_result,
     })
-}
-
-// Merge note: main moved the package-read doors to `data/helpers.rs`
-// while the local slice extracted the verdict below from
-// `read_opened_package_file` so the metadata fault arm is reachable in
-// a test. It is kept `#[cfg(test)]` here so `data_tests.rs` still
-// names it through `use super::*`; the production door in helpers
-// carries the same checks inline until the extraction is ported
-// there and wired through it.
-
-/// The opened handle's verdict: its length when it is a regular
-/// file, a named refusal otherwise. Split from the opened-file door
-/// so the metadata fault arm is reachable in a test — `fstat` on a
-/// live handle cannot be made to fail by a fixture, but the
-/// decision over its result is pure, and swallowing the fault as
-/// length 0 would hand the bounded reader a capacity hint that
-/// lies about the package it is about to read.
-#[cfg(test)]
-fn opened_package_len(
-    path: &str,
-    metadata: std::io::Result<std::fs::Metadata>,
-) -> Result<u64, BridgeError> {
-    let metadata =
-        metadata.map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
-    if !metadata.is_file() {
-        return Err(BridgeError::Internal(format!(
-            "reading file: {path} is not a regular file"
-        )));
-    }
-    Ok(metadata.len())
 }
 
 /// Import preview.

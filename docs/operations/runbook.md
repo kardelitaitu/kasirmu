@@ -96,7 +96,7 @@ or drain the container.
 | `health_checks_total` / `health_check_failures_total` | counter | Health endpoint hits / DB-ping failures. A rising failure count = DB unreachable. |
 | `health_db_latency_micros` | histogram | DB ping latency. |
 | `sync_pushes_total{outcome}` | counter | Pushed items, by `accepted` / `conflict` / `rejected`. |
-| `sync_anchor_expired_total` | counter | 410 `anchor_expired` responses (client `since` older than the pruned window). |
+| `sync_anchor_expired_total` | counter | 410 `anchor_expired` responses (client `since` older than the pruned window, or a garbage, pre-2000, or more-than-300-seconds-future pull anchor/cursor — a recoverable re-anchor, not an empty page that silently skips the stream). |
 | `sync_pull_row_decode_failures_total` | counter | Rows that failed to decode during pull — **schema drift between server and store**. Any increase is a bug, not noise (SYNC-10). |
 | `sync_push_duration_ms` / `sync_pull_duration_ms` / `sync_batch_size_bytes` | histogram | Sync latency + payload size. |
 | `db_connection_contention_seconds{handler}` | histogram | DB lock acquisition time per handler. High p99 = pool starvation. |
@@ -371,6 +371,8 @@ data is exposed:
 | `/api/v1/tokens` | 30/min per client IP |
 | License activate/renew/status | 5/hr per IP (persisted to SQLite — survives restarts) |
 
+Sync timestamps are bounded and canonicalized at ingest: envelope, location, snapshot, and materialize stamps must parse as RFC 3339 at or after 2000-01-01 and at most 300 seconds in the future on cloud ingest (24 hours on snapshot import), and are stored as canonical UTC-millisecond `Z` so offset or second-precision spellings cannot misorder last-writer-wins. A settings item whose LWW envelope stamp is not believed is refused per item; a snapshot carrying an unbelieved stamp is refused whole.
+
 The sync limiter and snapshot cache are **per-process** (in-memory); scaling
 past one sync instance requires moving both to a shared store (Redis) — see
 the growth path in `docs/records/superseded/2026-09-29-2026-08-15-unify-auth-and-sync.md`.
@@ -540,7 +542,7 @@ Web admin access is an email match against this variable (`admin_dashboard.go:87
 3. Confirm `OZ_ADMIN_KEY` is present — it is break-glass for the **API only** (`admin_dashboard.go:65`, `addon_admin.go:263` authenticate by key), and `website/public/admin/login.js` is session-only, so key-only recovery does not restore the dashboard.
 4. Treat `OZ_ADMIN_EMAIL` as write-once: it must never change after first boot, because a mid-session env change silently re-scopes who is admin.
 
-Sessions are in-memory and per-process (`web_otp.go:13-19`), so a restart drops admin sessions; revoking a tenant also drops its web sessions immediately, an admin email rename drops sessions and pending OTP codes, and admin auth requires the tenant row to be `status=active`. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP. Credential rotation does revoke: set-password drops every other web session for the tenant (keeping the rotating one) and reset-password drops all prior sessions before issuing the fresh one (`c77266a4d`); exchange codes are stored only as SHA-256 hashes and, when minted by `exchange-issue`, are bound to the originating session: consume refuses with the same uniform 401 as an unknown or expired code when the tenant is no longer `status=active`, the originating login's absolute deadline has passed, or the origin session has been logged out, rotated, or expired inside the code's 30-second TTL (Google-OAuth codes carry no origin binding — no web session exists yet — and remain plain 30-second bearer codes; the origin session is not revoked on consume, so sibling codes stay consumable while it lives). Consume validates before burning: no refusal spends the code — only the successful atomic take does, which is also the single-use gate for racing consumers — so a code refused for a suspended tenant, a dead origin, a tenant-lookup database failure (honest 500, never a 401 oracle; a missing tenant row is the uniform 401), or an entropy failure (500) can still be honoured on retry inside its TTL. `exchange-issue` likewise refuses a missing/non-active tenant with the uniform session 401 before the store ceiling, mint budget, and session touch (database failure: 500), so retrying while suspended neither burns budget nor keeps the session alive; exchange-code minting is bounded per tenant (20 per 15 minutes, keyed by the validated session's tenant, 429 past it, already-minted codes stay consumable while their origin session lives) and process-wide (5,000 pending codes, 503 at the ceiling without spending the tenant's budget; tenant erasure drops the limiter entry); sliding refresh is capped at 30 days from issuance and exchange successors inherit the original deadline (`22ea742f0`), with the 30-second exchange code itself the remaining bearer residual. Password login refuses while `email_verified=false` and first inbox proof clears any pre-verification hash (`89f2ec4bd`), so a planted pre-hijack password never works. Subscription pause refuses a non-active tenant on both arms, mirroring resume: the API-key arm (`POST /api/v1/license/pause`) answers the same uniform 401 `invalid API key` as an unknown key (after body validation and the per-IP limiter), and the web arm (`POST /api/v1/web/subscription/pause`) answers 403 `tenant account is suspended or revoked` before its limiter and months validation. A suspended/revoked tenant therefore cannot freeze the paid period and bank expiry credit a later resume would pay out; the subscription and its pause fields are untouched by the refusal. Resume is likewise snapshot-guarded (`resumeSubscription` in `apps/license-server/resume.go`, `eaae8f2f3`): before crediting a pause it re-reads the subscription row under the per-tenant lock and refuses unless the row is still `paused` in the same pause window the caller saw (`paused_at`/`paused_until` within 2 s, absorbing storage-precision truncation). The daily auto-resume scanner queries before taking that lock, so a snapshot taken before a manual resume, renewal, and re-pause is refused and logged instead of cancelling the new pause and rewinding `expires_at` over the paid renewal; the new pause is then resumed from a fresh snapshot once its own window passes. Manual API-key and web resumes fetch inside the lock, so their behaviour is unchanged.
+Sessions are in-memory and per-process (`web_otp.go:13-19`), so a restart drops admin sessions; revoking a tenant also drops its web sessions immediately, an admin email rename drops sessions and pending OTP codes, and admin auth requires the tenant row to be `status=active`. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP. Credential rotation does revoke: set-password drops every other web session for the tenant (keeping the rotating one) and reset-password drops all prior sessions before issuing the fresh one (`c77266a4d`); exchange codes are stored only as SHA-256 hashes and, when minted by `exchange-issue`, are bound to the originating session: consume refuses with the same uniform 401 as an unknown or expired code when the tenant is no longer `status=active`, the originating login's absolute deadline has passed, or the origin session has been logged out, rotated, or expired inside the code's 30-second TTL (Google-OAuth codes carry no origin binding — no web session exists yet — and remain plain 30-second bearer codes; the origin session is not revoked on consume, so sibling codes stay consumable while it lives). Consume validates before burning: no refusal spends the code — only the successful atomic take does, which is also the single-use gate for racing consumers — so a code refused for a suspended tenant, a dead origin, a tenant-lookup database failure (honest 500, never a 401 oracle; a missing tenant row is the uniform 401), or an entropy failure (500) can still be honoured on retry inside its TTL. `exchange-issue` likewise refuses a missing/non-active tenant with the uniform session 401 before the store ceiling, mint budget, and session touch (database failure: 500), so retrying while suspended neither burns budget nor keeps the session alive; exchange-code minting is bounded per tenant (20 per 15 minutes, keyed by the validated session's tenant, 429 past it, already-minted codes stay consumable while their origin session lives) and process-wide (5,000 pending codes, 503 at the ceiling without spending the tenant's budget; tenant erasure drops the limiter entry); sliding refresh is capped at 30 days from issuance and exchange successors inherit the original deadline (`22ea742f0`), with the 30-second exchange code itself the remaining bearer residual. Password login refuses while `email_verified=false` and first inbox proof clears any pre-verification hash (`89f2ec4bd`), so a planted pre-hijack password never works. Subscription pause refuses a non-active tenant on both arms, mirroring resume: the API-key arm (`POST /api/v1/license/pause`) answers the same uniform 401 `invalid API key` as an unknown key (after body validation and the per-IP limiter), and the web arm (`POST /api/v1/web/subscription/pause`) answers 403 `tenant account is suspended or revoked` before its limiter and months validation. A suspended/revoked tenant therefore cannot freeze the paid period and bank expiry credit a later resume would pay out; the subscription and its pause fields are untouched by the refusal. Resume is likewise snapshot-guarded (`resumeSubscription` in `apps/license-server/resume.go`, `eaae8f2f3`): before crediting a pause it re-reads the subscription row under the per-tenant lock and refuses unless the row is still `paused` in the same pause window the caller saw (`paused_at`/`paused_until` within 2 s, absorbing storage-precision truncation). The daily auto-resume scanner queries before taking that lock, so a snapshot taken before a manual resume, renewal, and re-pause is refused and logged instead of cancelling the new pause and rewinding `expires_at` over the paid renewal; the new pause is then resumed from a fresh snapshot once its own window passes. Manual API-key and web resumes fetch inside the lock, so their behaviour is unchanged. Pause is likewise snapshot-guarded (`pauseSubscription`, `0b2e6184c`): the API-key arm fetches under the per-tenant lock and the shared core re-reads the row, refusing unless it is still `active` and pausing the fresh row, so a concurrent renewal, web pause, or revoke is never rewound, moved, or resurrected; refusal answers 500 `failed to pause subscription`.
 
 > **PocketBase generic API is superuser-only (2026-12-26, `c2b0d20a9`).**
 > A boot sweep normalizes every non-system collection to nil API rules
@@ -682,9 +684,7 @@ curl -s -X POST "$BASE/api/v1/desktop/link/email/consume" -H 'Content-Type: appl
 #   admin key: the account is linked, the device simply holds no sync credential.
 ```
 
-Then finish **one real sign-in in a browser** and confirm the account portal lists it under *Sign-in methods* — that is the only check that exercises Google itself. Two
-failures to expect, and what each means:
-
+Then finish **one real sign-in in a browser** and confirm the account portal lists it under *Sign-in methods* — that is the only check that exercises Google itself. Two failures to expect, and what each means:
 
 - `redirect_uri_mismatch` from Google: the callback for **this** host **and this flow** is not
   registered. With `OZ_GOOGLE_REDIRECT_URI` pinned to the web callback (`DEPLOY.md` section 7b)
@@ -895,7 +895,7 @@ Both Tauri apps initialise logging near the top of their `setup` closure
 resolves `app.path().app_log_dir()`, runs the LOG-2 writability pre-flight and
 starts an hourly rolling file sink with 30-day retention; if the directory
 cannot be prepared it reports on stderr and falls back to stdout rather than
-going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1284`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
+going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1427`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
 
 | Client | Log directory |
 |---|---|
@@ -1155,7 +1155,7 @@ SELECT key,
   FROM settings
  WHERE key IN ('sync_api_key','sync.auth_token','sync_terminal_secret',
                'pg_sync.password','redis.url','rate_sync.api_key','lan_server.psk',
-               'local_api.secret','smtp_config','license.api_key','license.payload',
+               'local_api.secret','local_api.lan_tls_key','smtp_config','license.api_key','license.payload',
                'license.signature','license.tenant_id','license.phone',
                'stripe.api_key','square.api_key','midtrans.server_key')
  ORDER BY form DESC, key;
@@ -1174,7 +1174,7 @@ the inverted class.
 **2. Read the rung, not the column.** Three rungs, and the middle one is weaker
 than it sounds:
 
-- **`NOT-SHAPED`** → cleartext. Certain.
+- **`NOT-SHAPED`** → cleartext, unless it carries a `.<16-hex>.<payload>` tail: a damaged envelope (corrupted brand/version segment) the reader fails closed on — re-save through the owning surface, do not treat it as cleartext.
 - **`V2-SHAPED`** → sealed in envelope v2; the key-id names the derivation that
   wrote it. A malformed v2 value still fails closed on read — shape alone is not
   proof it authenticates.
@@ -1236,13 +1236,13 @@ are not.** `set_sync_api_key` is called from command lanes both shells reach
 the sync daemon (`platform/sync/src/daemon.rs:628`, `Settings::set_sync_api_key` with an `unwrap_or(false)` fallback), from terminal auth
 (`crates/kasirmu-core/src/sync_auth.rs:521`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
-pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:415`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :415; the anchor word on that line belongs to the previous clause -->
-`crates/kasirmu-bridge/src/sync.rs:292`. Those three keys have a walkable ladder.
+pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:428`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-12-29; cites the set_sync_terminal_secret call at :428; the anchor word on that line belongs to the previous clause -->
+`crates/kasirmu-bridge/src/sync.rs:292`. The terminal id and secret persist in one transaction: a failed write leaves the previous pairing untouched, returns no credentials, and the terminal re-pairs on a later launch rather than reusing a half-written pair. Those three keys have a walkable ladder.
 `set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:786`) and
 `set_lan_server_psk` (`platform/core/src/settings/typed.rs:923`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
-`crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
+`crates/kasirmu-core/tests/integration/credential_storage_form.rs:291` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
 is `platform/core/src/settings/typed.rs:789` <!-- dead-ref: ok: verified 2026-12-29; :789 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
 `platform/core/src/settings/typed.rs:934`, inside setters nobody invokes, while both
@@ -1282,7 +1282,6 @@ an envelope shape, not a conversion any of the four surfaces above performs.
   the purge safe to run at all.
 - **Do not bulk-rewrite values in SQL** for tidiness. Step 3 is one credential at a
   time precisely so that a mistaken save costs one credential.
-
 
 ---
 
@@ -1460,7 +1459,7 @@ what actually shipped.
 
 The desktop and tablet stores are one SQLite file each, and **every app start runs the
 migration runner before anything else** — `migrations::run` is called from `AppState::new`
-before a UI exists (desktop `apps/desktop-tauri/src/state.rs:329`, tablet
+before a UI exists (desktop `apps/desktop-tauri/src/state.rs:419`, tablet
 `apps/mobile-tauri/src/state.rs:177`, the `Tickets` doc comment). "Upgrading" this product therefore means "opening the
 database with a newer build", and the runner is the only component that touches live data
 before the app can refuse anything.
@@ -1539,15 +1538,15 @@ first one.
 1. **Quit the app completely** — not just close the window. The snapshot is taken by the app's
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
-   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1065`, tablet
-   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:640`). The bundle identifier is `mu.kasir.app`
+   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1154`, tablet
+   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:638`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
    `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `state.rs:1067-1073`), so an old
    install's data follows the identifier change by copy. A non-absolute app-data resolution is refused outright; the database is never opened relative to the launch working directory. The same refusal applies to the media cache root: product-image/avatar doors refuse instead of reading, writing, or evicting under a launch-CWD-relative directory.
 
-An unregistered terminal's hardware profile is keyed by the literal `unknown` identity. A bound terminal id that is blank, control-carrying, or path-shaped registers no hardware profile at startup (warning logged, id not logged) rather than falling back to the unregistered profile — check the terminal registration row if a printer does not register. If the tablet refuses to boot citing a non-absolute database/app-data directory, do not work around it by launching from another directory: the refusal prevents plugins, store databases, caches, and profiles from being read or written relative to the launch directory. Fix the app-data resolution and restart. Tablet session TTL settings above 366 days are clamped to 366 days. Product-image download runs only with an absolute cache directory, a canonical http(s) sync base URL, and a usable API key; the client follows no redirects and honours no environment proxy, so the sync bearer token cannot be re-aimed after validation. At desktop startup a blank or control-carrying `COMPUTERNAME` does not shadow `HOSTNAME`, and padded values are trimmed before the terminal lookup. The interval daemons wired in each shell's `setup_daemons::configure` skip missed ticks instead of bursting on wake: after sleep or Android doze, one due sweep runs promptly and the cadence resumes at the next boundary, so a long sleep never replays hundreds of redundant sweeps against the database. Startup timing is per daemon — trash purge and audit-chain verification (hourly, both shells) sweep immediately at boot; session cleanup and memo expiry (5 minutes), audit retention (15 minutes), and desktop-only KDS health (1 minute) and topology revision retention (5 minutes) first run after one full period. Daemons delegated to other crates (sync, image push, email reports, ledger prune) keep their own scheduling and are not covered by this rule.
+An unregistered terminal's hardware profile is keyed by the literal `unknown` identity. A bound terminal id that is blank, control-carrying, or path-shaped registers no hardware profile at startup (warning logged, id not logged) rather than falling back to the unregistered profile — check the terminal registration row if a printer does not register. If the tablet refuses to boot citing a non-absolute database/app-data directory, do not work around it by launching from another directory: the refusal prevents plugins, store databases, caches, and profiles from being read or written relative to the launch directory. Fix the app-data resolution and restart. Session TTL (`session.ttl_seconds`, both shells) is always bounded: a missing, unparseable, or non-positive value defaults to 86,400 seconds (24 hours) — no value, including 0, disables session expiry — and a value above 366 days is clamped to 366 days. Product-image download runs only with an absolute cache directory, a canonical http(s) sync base URL, and a usable API key; the client follows no redirects and honours no environment proxy, so the sync bearer token cannot be re-aimed after validation. At desktop startup a blank or control-carrying `COMPUTERNAME` does not shadow `HOSTNAME`, and padded values are trimmed before the terminal lookup. The interval daemons wired in each shell's `setup_daemons::configure` skip missed ticks instead of bursting on wake: after sleep or Android doze, one due sweep runs promptly and the cadence resumes at the next boundary, so a long sleep never replays hundreds of redundant sweeps against the database. Startup timing is per daemon — trash purge and audit-chain verification (hourly, both shells) sweep immediately at boot; session cleanup and memo expiry (5 minutes), audit retention (15 minutes), and desktop-only KDS health (1 minute) and topology revision retention (5 minutes) first run after one full period. Daemons delegated to other crates (sync, image push, email reports, ledger prune) keep their own scheduling and are not covered by this rule.
 3. **Free the disk** — see the 3× note above.
 4. **Take an independent copy anyway.** The app's own snapshot is taken at boot, which is
    already *inside* the upgrade; an off-machine copy is the only thing that survives a failure
@@ -1562,7 +1561,7 @@ An unregistered terminal's hardware profile is keyed by the literal `unknown` id
    ```bash
    sqlite3 "$DB" "SELECT id, applied_at FROM schema_migrations ORDER BY applied_at DESC LIMIT 1;"
    ```
-   (columns `id, applied_at, checksum` — `platform/core/src/database/migrations.rs:310-314`.)
+   (columns `id, applied_at, checksum` — `platform/core/src/database/migrations.rs:320-324`.)
 
 ### 10.4 After the upgrade
 
@@ -1579,7 +1578,7 @@ through a normal business day **and** a fresh `<db>.backup.db` exists from the n
 archive it off-machine rather than deleting it.
 
 **If it failed**, the app refuses to boot — a migration error propagates out of
-`AppState::new` (`apps/desktop-tauri/src/state.rs:323`). Do **not** re-run the upgrade and
+`AppState::new` (impl at `apps/desktop-tauri/src/state.rs:372`). Do **not** re-run the upgrade and
 do not keep re-opening the app. Quit it, then restore:
 
 ```bash
@@ -1698,16 +1697,16 @@ at `apps/desktop-tauri/tests/gate_audit.rs:117-121`.
 > runtime behaviour, the thing that makes the wrapper gate observable.
 
 **Which role has to hold `SETTINGS_EDIT` to request a restore.** The permission keys are
-`settings:read` and `settings:edit` (`platform/core/src/rbac.rs:479`, `:481`). Of the built-in
+`SETTINGS_READ` (`settings:read`, `platform/core/src/rbac.rs:479`) and `SETTINGS_EDIT` (`settings:edit`, `platform/core/src/rbac.rs:481`). Of the built-in
 role presets (`platform/core/src/rbac_presets.rs`), the roles that carry `SETTINGS_EDIT` are:
 
 | Role | `SETTINGS_EDIT`? | Evidence |
 |---|---|---|
 | **Owner** | yes — via the `["*"]` wildcard grant | `permissions: &["*"]` at `rbac_presets.rs:75` |
 | **Manager** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:109` |
-| **Admin** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:249` |
-| Staff | **no** — the preset grants neither key | `builtin_roles::STAFF` at `rbac_presets.rs:169-202` |
-| Auditor | **no** — `SETTINGS_READ` only, deliberately | `rbac_presets.rs:327` |
+| **Admin** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:267` |
+| Staff | **no** — the preset grants neither key | `builtin_roles::STAFF` at `rbac_presets.rs:176` |
+| Auditor | **no** — `SETTINGS_READ` only, deliberately | `permissions::SETTINGS_READ` at `rbac_presets.rs:349` |
 
 **COORDINATES RE-MEASURED 2026-10-25 (round 223).** Every line reference in the table above was
 stale, and the verdicts were all still correct — which is the dangerous combination, because a
@@ -1857,7 +1856,7 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
   WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:803-948`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:812-963`). Those are plain filesystem operations with
   **no retry and no wait**: a failure before the rename removes the staged candidate and
   leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
   read-only directory, a permissions problem — rolls the swap back from

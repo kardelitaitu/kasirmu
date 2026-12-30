@@ -42,6 +42,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use kasirmu_core::db::Store;
+use kasirmu_core::db::sales::SaleOrigin;
 use kasirmu_core::{Cart, CartLine, CoreError, Money, Sale, SaleStatus, Sku};
 
 use crate::AppState;
@@ -428,7 +429,9 @@ pub async fn create_sale(
         }
     }
 
-    match store.create_sale_for_tenant(&sale, tenant_id) {
+    // ADR-89 D3: the API door is an originator seat (SQLite arm only;
+    // the PG arm above is cloud-suppressed and captures nothing).
+    match store.create_sale_for_tenant(&sale, tenant_id, SaleOrigin::Api) {
         Ok(()) => {
             if key.is_none()
                 && let Err(e) = note_unguarded_sqlite(&db, tenant_id, &sale.id)

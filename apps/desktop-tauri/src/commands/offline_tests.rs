@@ -333,3 +333,80 @@ async fn every_queue_door_refuses_a_session_without_sync_manage() {
     let invalid = list_all_offline_scoped("not-a-session".into(), state.clone()).await;
     assert!(matches!(invalid, Err(AppError::InvalidSession)));
 }
+
+/// The handwritten `list_remote_failures_scoped` door is the one offline
+/// read whose gate lives in this shell rather than the bridge, and its rows
+/// carry retained payloads. A holder trashed or deactivated after login
+/// must not keep reading them on a live session: the door gate has to read
+/// the live roster, not just the session's role snapshot.
+#[tokio::test]
+async fn list_remote_failures_refuses_a_trashed_or_deactivated_holder() {
+    let (app, _dir) = offline_state();
+    let state = app.state::<crate::state::AppState>();
+    let token = OFFLINE_TOKEN.to_string();
+
+    {
+        let conn = store_conn(&state);
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .record_remote_failure("remote-trashed", "complete_sale", "{}", "permanent", 1)
+            .unwrap();
+    }
+
+    // Live control: the owner reads the retained failure.
+    let live = offline_ok(
+        "list_remote_failures_scoped live",
+        list_remote_failures_scoped(token.clone(), state.clone()).await,
+    );
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].item_id, "remote-trashed");
+
+    // Trashed after login (deleted_at set, is_active still 1) refuses.
+    state
+        .db
+        .lock()
+        .await
+        .execute(
+            "UPDATE users SET deleted_at = '2026-12-30T00:00:00.000Z' WHERE id = 'user-offline'",
+            [],
+        )
+        .unwrap();
+    let trashed = list_remote_failures_scoped(token.clone(), state.clone()).await;
+    assert!(
+        matches!(trashed, Err(AppError::PermissionDenied(_))),
+        "a trashed-but-active holder must not list remote failures, got {trashed:?}"
+    );
+
+    // Deactivated (restored from trash, is_active = 0) also refuses.
+    state
+        .db
+        .lock()
+        .await
+        .execute(
+            "UPDATE users SET deleted_at = NULL, is_active = 0 WHERE id = 'user-offline'",
+            [],
+        )
+        .unwrap();
+    let deactivated = list_remote_failures_scoped(token.clone(), state.clone()).await;
+    assert!(
+        matches!(deactivated, Err(AppError::PermissionDenied(_))),
+        "a deactivated holder must not list remote failures, got {deactivated:?}"
+    );
+
+    // Restored, the same holder reads again — the refusals above were the
+    // roster state, not a broken store.
+    state
+        .db
+        .lock()
+        .await
+        .execute(
+            "UPDATE users SET is_active = 1 WHERE id = 'user-offline'",
+            [],
+        )
+        .unwrap();
+    let restored = offline_ok(
+        "list_remote_failures_scoped restored",
+        list_remote_failures_scoped(token, state.clone()).await,
+    );
+    assert_eq!(restored.len(), 1);
+}

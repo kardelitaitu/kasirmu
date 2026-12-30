@@ -22,7 +22,7 @@
 //! that client follows no redirects — a 302 is a delivery failure, so a
 //! public host cannot bounce a request onto an internal one.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -792,104 +792,12 @@ impl std::fmt::Display for BlockedDestination {
 
 /// True when the request may leave the server: a global unicast address.
 ///
-/// The check is on the parsed IpAddr, never on a host string: the URL parser
-/// normalises numeric forms (http://2130706433/ is 127.0.0.1) and a prefix test
-/// on text is spoofable. IPv4-mapped IPv6 (::ffff:a.b.c.d) is judged as the
-/// embedded IPv4, and the IPv4-embedding transition prefixes (6to4, NAT64) are
-/// judged by the target they encode.
+/// The classifier lives in foundation (ADR-89 D5) so the cloud sender and
+/// the local webhook sender share one verdict table instead of two copies
+/// that can drift; foundation preserves this module's original ranges,
+/// including judging IPv4-mapped/6to4/NAT64 by the embedded IPv4.
 fn is_public_unicast(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => is_public_v4(v4),
-            None => is_public_v6(v6),
-        },
-    }
-}
-
-/// Non-public IPv4 ranges as `(network, prefix length)`: this-host, private,
-/// CGNAT, loopback, link-local, documentation, benchmark, multicast and
-/// reserved space. The last entry is 224.0.0.0/3, covering both the
-/// 224.0.0.0/4 multicast block and 240.0.0.0/4 reserved (incl. broadcast).
-const NON_PUBLIC_V4_RANGES: &[(u32, u8)] = &[
-    (0x0000_0000, 8),  // 0.0.0.0/8 "this network"
-    (0x0a00_0000, 8),  // 10.0.0.0/8
-    (0x6440_0000, 10), // 100.64.0.0/10 CGNAT
-    (0x7f00_0000, 8),  // 127.0.0.0/8 loopback
-    (0xa9fe_0000, 16), // 169.254.0.0/16 link-local (cloud metadata)
-    (0xac10_0000, 12), // 172.16.0.0/12
-    (0xc000_0000, 24), // 192.0.0.0/24 IETF protocol assignments
-    (0xc000_0200, 24), // 192.0.2.0/24 TEST-NET-1
-    (0xc0a8_0000, 16), // 192.168.0.0/16
-    (0xc612_0000, 15), // 198.18.0.0/15 benchmark
-    (0xc633_6400, 24), // 198.51.100.0/24 TEST-NET-2
-    (0xcb00_7100, 24), // 203.0.113.0/24 TEST-NET-3
-    (0xe000_0000, 3),  // 224.0.0.0/3 multicast + reserved
-];
-
-/// True unless `ip` falls in one of [`NON_PUBLIC_V4_RANGES`].
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let addr = u32::from(ip);
-    !NON_PUBLIC_V4_RANGES.iter().any(|&(network, prefix)| {
-        let mask = u32::MAX << (32 - u32::from(prefix));
-        addr & mask == network
-    })
-}
-
-/// Non-public IPv6: unspecified, loopback, ULA, link-local, multicast and the
-/// documentation prefix, plus transition prefixes whose embedded IPv4 target is
-/// non-public.
-fn is_public_v6(ip: Ipv6Addr) -> bool {
-    if ip.is_unspecified() || ip.is_loopback() {
-        return false;
-    }
-    let s = ip.segments();
-    if v6_non_public_prefix(&s) {
-        return false;
-    }
-    if let Some(v4) = v6_embedded_v4(&s) {
-        return is_public_v4(v4);
-    }
-    true
-}
-
-/// Prefixes that are never a public webhook destination: ULA, link-local,
-/// multicast, documentation, local-use NAT64, IPv4-compatible, Teredo.
-fn v6_non_public_prefix(s: &[u16; 8]) -> bool {
-    (s[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
-        || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
-        || (s[0] & 0xff00) == 0xff00 // ff00::/8 multicast
-        || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
-        // 64:ff9b:1::/48 local-use NAT64 (RFC 8215): embedding format
-        // depends on the translator, so no address in it can be vetted.
-        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1)
-        // ::/96 deprecated IPv4-compatible range.
-        || (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
-        // Teredo 2001:0000::/32 tunnelling prefix.
-        || (s[0] == 0x2001 && s[1] == 0)
-}
-
-/// Transition prefixes carrying an embedded IPv4 target: 6to4
-/// (2002::/16, target in bits 16..48) and NAT64 (64:ff9b::/96, target
-/// in the last 32 bits).
-fn v6_embedded_v4(s: &[u16; 8]) -> Option<Ipv4Addr> {
-    if s[0] == 0x2002 {
-        return Some(Ipv4Addr::new(
-            (s[1] >> 8) as u8,
-            s[1] as u8,
-            (s[2] >> 8) as u8,
-            s[2] as u8,
-        ));
-    }
-    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
-        return Some(Ipv4Addr::new(
-            (s[6] >> 8) as u8,
-            s[6] as u8,
-            (s[7] >> 8) as u8,
-            s[7] as u8,
-        ));
-    }
-    None
+    foundation::webhook_destination::is_public_unicast(ip)
 }
 
 /// True when host is an IP literal (no DNS involved, so nothing to pin).

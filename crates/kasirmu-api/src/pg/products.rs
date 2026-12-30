@@ -73,7 +73,7 @@ pub struct ProductPage {
 ///
 /// Invariant: this must stay the ONLY place that decides which qty wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProductStock {
+pub(crate) enum ProductStock {
     /// No `stock_summary` row at all: report the aggregate, including a NULL
     /// one (a product with neither table row has unknown stock, not zero).
     NoLocationRows(Option<i64>),
@@ -82,7 +82,7 @@ enum ProductStock {
 }
 
 /// Resolve [`ProductStock`] into the `stock_qty` a `ProductWithDetails` carries.
-fn product_stock_qty(stock: ProductStock) -> Option<i64> {
+pub(crate) fn product_stock_qty(stock: ProductStock) -> Option<i64> {
     match stock {
         ProductStock::NoLocationRows(aggregate) => aggregate,
         ProductStock::LocationRows(sum) => Some(sum),

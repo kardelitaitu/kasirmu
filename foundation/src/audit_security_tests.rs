@@ -171,7 +171,8 @@ fn every_constructor_action_is_in_the_readable_allow_list() {
             e.action
         );
     }
-    assert_eq!(SECURITY_ACTIONS.len(), 12);
+    assert_eq!(SECURITY_ACTIONS.len(), 13);
+    assert!(SECURITY_ACTIONS.contains(&SECURITY_ACTION_LOCAL_API_LAN));
     let unique: std::collections::HashSet<_> = SECURITY_ACTIONS.iter().collect();
     assert_eq!(unique.len(), SECURITY_ACTIONS.len(), "no duplicate actions");
 }

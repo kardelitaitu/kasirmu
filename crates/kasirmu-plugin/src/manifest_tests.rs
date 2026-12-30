@@ -662,3 +662,30 @@ fn fifo_manifest_is_refused_instead_of_blocking() {
         "expected Manifest refusal, got {err:?}"
     );
 }
+
+/// Twin parity: the serde spelling of a permission must be the canonical
+/// `domain:action` name every other surface uses (Display,
+/// `permission_from_str`, the grants file, the signed digest). A second
+/// accepted spelling (`cart-read` via kebab-case) is an alternate name
+/// one parser honours and the others refuse -- the smuggling shape the
+/// duplicate-key and unknown-field refusals exist to close.
+#[test]
+fn permission_serde_spelling_is_the_canonical_name() {
+    for name in ALL_PERMISSION_NAMES {
+        let variant = permission_from_str(name).expect("canonical name parses");
+        assert_eq!(
+            serde_json::to_string(&variant).unwrap(),
+            format!("\"{name}\""),
+            "{name} must serialise as itself"
+        );
+        let back: Permission =
+            serde_json::from_str(&format!("\"{name}\"")).expect("canonical name deserialises");
+        assert_eq!(back, variant, "{name}");
+    }
+    for alias in ["cart-read", "tax-write", "system-time"] {
+        assert!(
+            serde_json::from_str::<Permission>(&format!("\"{alias}\"")).is_err(),
+            "alternate spelling {alias} must refuse"
+        );
+    }
+}

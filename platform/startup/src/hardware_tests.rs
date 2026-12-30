@@ -88,8 +88,11 @@ fn kitchen_and_main_printers_get_distinct_ids() {
         }"#,
     ));
     assert_eq!(cfg.printers.len(), 2);
-    assert_eq!(cfg.printers[0].id, MAIN_PRINTER_ID);
-    assert_eq!(cfg.printers[1].id, KITCHEN_PRINTER_ID);
+    // Literal ids, not the constants: the receipt/KDS paths look up
+    // exactly these strings, and asserting MAIN_PRINTER_ID against
+    // itself let "default" -> "main" survive mutation.
+    assert_eq!(cfg.printers[0].id, "default");
+    assert_eq!(cfg.printers[1].id, "kitchen");
 }
 
 #[test]
@@ -445,6 +448,20 @@ async fn wireless_transports_map_to_their_own_targets() {
     let report = register_card_terminals(&registry, &rows).await;
     assert!(report.ok(), "{report}");
     assert_eq!(report.registered_count(), 3, "two rows + the default alias");
+    // The count alone let tcp -> Bluetooth survive: a network terminal
+    // registered as Bluetooth is unreachable at its IP address.
+    assert_eq!(
+        terminal_connection(&rows[0]),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Wireless {
+            target: WirelessTarget::Bluetooth("00:11:22:33:44:55".into()),
+        })
+    );
+    assert_eq!(
+        terminal_connection(&rows[1]),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Wireless {
+            target: WirelessTarget::Network("10.0.0.9:9500".into()),
+        })
+    );
 }
 
 #[tokio::test]

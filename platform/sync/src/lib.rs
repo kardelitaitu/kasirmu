@@ -551,6 +551,31 @@ fn snapshot_barcode(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// One snapshot row's stamps, bounded and canonicalized.
+///
+/// Snapshot stamps land verbatim in local `created_at` / `updated_at`
+/// columns and are compared as text thereafter, so a garbage,
+/// offset-spelled, or far-future stamp poisons every later
+/// comparison on this terminal. Absent stays absent (legacy rows);
+/// present must parse, sit at/after the floor, and not be beyond
+/// the future skew tolerance — and `created_at` must not postdate
+/// `updated_at`. Refusal is whole-snapshot, like the duplicate and
+/// currency guards: a server serving one poisoned row cannot be
+/// trusted for the rest of the baseline. Mirrored in core
+/// `validate_snapshot`.
+fn snapshot_stamps_are_bounded(
+    row: &str,
+    stamps: &[(&str, Option<&str>)],
+) -> Result<(), SyncError> {
+    foundation::timestamp::bounded_stamps(stamps)
+        .map_err(|(field, fault)| SyncError::Replication(format!("snapshot {row} {field} {fault}")))
+}
+
+/// The canonical spelling to store for a validated snapshot stamp.
+fn canonical_snapshot_stamp(stamp: Option<&str>) -> Option<String> {
+    foundation::timestamp::canonical_optional_stamp(stamp)
+}
+
 /// Import a server snapshot into the local store (P-3 Step 5).
 ///
 /// Upserts products (by SKU), tax rates (by ID, with their scope and validity
@@ -657,6 +682,14 @@ pub(crate) fn import_snapshot(
                 p.sku
             )));
         }
+        snapshot_stamps_are_bounded(
+            &format!("product '{}'", p.sku),
+            &[
+                ("created_at", p.created_at.as_deref()),
+                ("updated_at", p.updated_at.as_deref()),
+                ("price_updated_at", p.price_updated_at.as_deref()),
+            ],
+        )?;
     }
     let mut seen_tax_rate_ids = std::collections::HashSet::new();
     for r in &snapshot.tax_rates {
@@ -690,6 +723,13 @@ pub(crate) fn import_snapshot(
                 r.id, r.rate_bps
             )));
         }
+        snapshot_stamps_are_bounded(
+            &format!("tax rate '{}'", r.id),
+            &[
+                ("created_at", r.created_at.as_deref()),
+                ("updated_at", r.updated_at.as_deref()),
+            ],
+        )?;
     }
     let mut seen_usernames = std::collections::HashSet::new();
     let mut seen_user_ids = std::collections::HashSet::new();
@@ -716,6 +756,13 @@ pub(crate) fn import_snapshot(
                 u.username
             )));
         }
+        snapshot_stamps_are_bounded(
+            &format!("user '{}'", u.username),
+            &[
+                ("created_at", u.created_at.as_deref()),
+                ("updated_at", u.updated_at.as_deref()),
+            ],
+        )?;
     }
 
     let conn = store.conn();
@@ -774,9 +821,9 @@ pub(crate) fn import_snapshot(
                 currency,
                 p.category_id.as_deref(),
                 barcode.as_deref(),
-                p.created_at.as_deref(),
-                p.updated_at.as_deref(),
-                p.price_updated_at.as_deref(),
+                canonical_snapshot_stamp(p.created_at.as_deref()).as_deref(),
+                canonical_snapshot_stamp(p.updated_at.as_deref()).as_deref(),
+                canonical_snapshot_stamp(p.price_updated_at.as_deref()).as_deref(),
                 now,
                 p.track_serial as i64,
                 p.store_id.as_deref(),
@@ -877,8 +924,8 @@ pub(crate) fn import_snapshot(
                 r.rate_bps,
                 r.is_default as i64,
                 r.is_inclusive as i64,
-                r.created_at.as_deref(),
-                r.updated_at.as_deref(),
+                canonical_snapshot_stamp(r.created_at.as_deref()).as_deref(),
+                canonical_snapshot_stamp(r.updated_at.as_deref()).as_deref(),
                 now,
                 r.legal_entity_id.as_deref(),
                 r.location_id.as_deref(),
@@ -958,8 +1005,8 @@ pub(crate) fn import_snapshot(
                 u.display_name,
                 u.role_id,
                 u.is_active as i64,
-                u.created_at.as_deref(),
-                u.updated_at.as_deref(),
+                canonical_snapshot_stamp(u.created_at.as_deref()).as_deref(),
+                canonical_snapshot_stamp(u.updated_at.as_deref()).as_deref(),
                 now,
             ])
             .map_err(|e| SyncError::Replication(format!("upsert user: {e}")))?;

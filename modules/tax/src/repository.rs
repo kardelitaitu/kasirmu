@@ -43,6 +43,29 @@ fn exact_bool(field: &'static str, value: i64) -> Result<bool, TaxError> {
     }
 }
 
+/// Project a stored rate exactly: only the authoring bound
+/// `0..=MAX_TAX_RATE_BPS` (TAX-04) is a rate. The schema CHECK
+/// floors the column at 0 but caps nothing, so a foreign or sync
+/// writer can store an extreme positive rate constraint-clean,
+/// and a negative rate arrives via tampered/restored material.
+/// Vending either would hand a consumer a rate the authoring door
+/// rejects — pricing from it charges tax nobody authored (or
+/// negates it), the same repricing class [`exact_bool`] refuses
+/// for the flag columns.
+fn bounded_rate_bps(value: i64) -> Result<i64, TaxError> {
+    if (0..=kasirmu_core::db::tax::MAX_TAX_RATE_BPS).contains(&value) {
+        Ok(value)
+    } else {
+        Err(TaxError::validation(
+            "rate_bps",
+            format!(
+                "0..={} bps, got {value}",
+                kasirmu_core::db::tax::MAX_TAX_RATE_BPS
+            ),
+        ))
+    }
+}
+
 impl<'a> TaxRepository<'a> {
     /// Create a new `TaxRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -71,7 +94,7 @@ impl<'a> TaxRepository<'a> {
                 Ok(TaxRate {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                    rate_bps: row.get(2)?,
+                    rate_bps: bounded_rate_bps(row.get(2)?)?,
                     is_default: exact_bool("is_default", row.get(3)?)?,
                     is_inclusive: exact_bool("is_inclusive", row.get(4)?)?,
                     created_at: row.get(5)?,
@@ -98,7 +121,7 @@ impl<'a> TaxRepository<'a> {
                 Ok(TaxRate {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                    rate_bps: row.get(2)?,
+                    rate_bps: bounded_rate_bps(row.get(2)?)?,
                     is_default: exact_bool("is_default", row.get(3)?)?,
                     is_inclusive: exact_bool("is_inclusive", row.get(4)?)?,
                     created_at: row.get(5)?,

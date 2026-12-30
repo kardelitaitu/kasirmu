@@ -65,17 +65,33 @@ pub struct CreateTokenRequest {
     /// Device secret paired with `client_id` (ADR sync-auth-hardening P3).
     #[serde(default)]
     pub client_secret: Option<String>,
-    /// Read-tier preset name (terminal/dashboard/audit) — admin-key path
-    /// only. Terminal client-credentials always bind the `terminal` preset
-    /// server-side and cannot self-elevate via this field.
+    /// Scope preset name (one of
+    /// `crate::read_tiers::PRESET_NAMES`) — admin-key path only.
+    /// Terminal client-credentials always bind the `terminal`
+    /// preset server-side and cannot self-elevate via this field.
     #[serde(default)]
-    pub read_preset: Option<String>,
+    pub preset: Option<String>,
     /// Explicit permission list — admin-key path only, validated
     /// against the ADR-87 D8 mint allowlist (read keys, grantable
     /// write keys, pending-read exceptions; anything else is a 422
-    /// naming the rejected keys). Overrides `read_preset` when both
-    /// are present (fine-grained control). Terminal
-    /// client-credentials cannot set this field.
+    /// naming the rejected keys). Mutually exclusive with `preset`
+    /// and with `full_access: true`. Terminal client-credentials
+    /// cannot set this field.
+    #[serde(default)]
+    pub permissions: Option<Vec<String>>,
+    /// Explicit legacy full-access opt-in (ADR-87 D9 Stage A):
+    /// `true` alone mints a token with no `permissions` claim.
+    /// Combined with any scope field it is a 422 conflict; absent
+    /// or `false` with no scope field defaults to the `dashboard`
+    /// preset instead of legacy.
+    #[serde(default)]
+    pub full_access: Option<bool>,
+    /// Deprecated alias of `preset`. May repeat it only with the
+    /// identical value; a differing duplicate is a 422 conflict.
+    #[serde(default)]
+    pub read_preset: Option<String>,
+    /// Deprecated alias of `permissions`. May repeat it only with
+    /// the identical list; a differing duplicate is a 422 conflict.
     #[serde(default)]
     pub read_permissions: Option<Vec<String>>,
 }
@@ -114,6 +130,24 @@ const OZ_TERMINAL_READ_TIER_ENV: &str = "OZ_TERMINAL_READ_TIER";
 /// short-circuits on the first differing byte. The fixed HMAC key is fine
 /// here: the admin key is not attacker-chosen secret input to the MAC, the
 /// hashing exists only to make the equality check data-independent.
+/// [`admin_key_authorised`] on a declared surface (ADR-88 D5):
+/// on LAN the admin factor authorises nothing — scope is the
+/// only authority, the install secret must never be a
+/// LAN-presentable credential, and a `None` configured key must
+/// never read as dev-open there. Other surfaces keep the
+/// existing semantics exactly.
+pub fn admin_key_authorised_on(
+    surface: crate::mount::MountSurface,
+    headers: &HeaderMap,
+    configured: Option<&str>,
+) -> bool {
+    surface.admin_factor_allowed() && admin_key_authorised(headers, configured)
+}
+
+/// The admin-key comparison itself; see the doc block above
+/// [`admin_key_authorised_on`] for the dev-mode semantics and
+/// the constant-time construction. Prefer the surface-aware
+/// wrapper at handler call sites.
 pub fn admin_key_authorised(headers: &HeaderMap, configured: Option<&str>) -> bool {
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
@@ -167,11 +201,12 @@ pub fn admin_key_authorised(headers: &HeaderMap, configured: Option<&str>) -> bo
 /// Returns `Ok(())` to proceed, or the error response to short-circuit.
 #[allow(clippy::result_large_err)]
 pub fn require_admin_write(
+    surface: crate::mount::MountSurface,
     headers: &HeaderMap,
     claims: &ApiTokenClaims,
     configured: Option<&str>,
 ) -> Result<(), Response> {
-    if !admin_key_authorised(headers, configured) {
+    if !admin_key_authorised_on(surface, headers, configured) {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_admin_key"})),
@@ -342,8 +377,8 @@ pub async fn create_token_handler(
             .into_response();
     }
 
-    // Resolve read-tier permissions (spec 0047 F2).
-    let permissions = match resolve_read_permissions(&body) {
+    // Resolve mint scope (ADR-87 D8/D9 Stage A).
+    let permissions = match resolve_mint_permissions(&body) {
         Ok(perms) => perms,
         Err((code, error, rejected)) => {
             // The refusal names the rejected keys (ADR-87 D8): they
@@ -378,59 +413,114 @@ pub async fn create_token_handler(
     }
 }
 
-/// Resolve the read-tier permissions for an admin-key mint (spec 0047 F2).
-///
-/// Rules:
-/// - Neither field → `None` (legacy full-read).
-/// - `read_permissions` set → validates each key against the ADR-87
-///   D8 mint allowlist; any key outside it (unregistered, wildcard,
-///   or a registered in-app key that is not an API scope) → 422
-///   `unknown_permission`, naming the rejected keys.
-/// - Only `read_preset` set → resolves the preset; unknown preset → 422
-///   `unknown_preset`. Preset lists are server-side and pass the same
-///   allowlist by construction (census-graded), so they are not
-///   re-validated here.
-/// - Both set → `read_permissions` wins (fine-grained overrides the named
-///   preset), after validating the list.
-///
-/// Returns `Ok(None)` when the caller should mint a full-read token, or
-/// `Err((StatusCode, error_code, rejected_keys))` to short-circuit the
-/// response (`rejected_keys` empty when the refusal names no key).
-/// Refusal from [`resolve_read_permissions`]: status, error code, rejected keys.
-type ReadPermissionRefusal = (StatusCode, &'static str, Vec<String>);
+// Mint-scope refusal: `(status, error_code, rejected_keys)`, the
+// tuple `resolve_mint_permissions` returns to short-circuit the
+// response (rejected keys empty when the refusal names no key).
+type MintScopeRefusal = (StatusCode, &'static str, Vec<String>);
 
-fn resolve_read_permissions(
+/// Resolve the mint scope for an admin-key mint (ADR-87 D8/D9
+/// Stage A). Exactly one scope choice may be expressed:
+///
+/// - `preset` (or its deprecated alias `read_preset`) → that
+///   preset's key list; unknown name → 422 `unknown_preset`.
+/// - `permissions` (or alias `read_permissions`) → the explicit
+///   list, validated against the D8 mint allowlist; any key
+///   outside it → 422 `unknown_permission` naming the rejected
+///   keys, and an explicitly empty list → 422
+///   `empty_permissions`.
+/// - `full_access: true` alone → `None` (legacy full access, the
+///   explicit warned opt-in).
+/// - Nothing, or `full_access: false` alone → the `dashboard`
+///   read preset. Stage A ends scopeless-equals-legacy at this
+///   door; re-minting scripts that want legacy must say so.
+///
+/// Any combination of two choices — preset + list under any
+/// naming, `full_access: true` + any scope field, or an alias
+/// repeating its primary field with a different value — is a 422
+/// `conflicting_scope_fields` and mints nothing: a scope written
+/// two ways is a scope nobody reviewed, and silently picking a
+/// winner is how the old explicit-list-overrides-preset rule
+/// could widen a token past what one of the two fields said. An
+/// alias repeating the identical value is accepted.
+///
+/// Returns `Ok(None)` only for the explicit legacy opt-in, or
+/// `Err((StatusCode, error_code, rejected_keys))` to short-circuit
+/// the response (`rejected_keys` empty when the refusal names no
+/// key).
+fn resolve_mint_permissions(
     body: &CreateTokenRequest,
-) -> Result<Option<Vec<String>>, ReadPermissionRefusal> {
-    match (&body.read_permissions, &body.read_preset) {
-        (Some(keys), _) => {
-            let owned: Vec<String> = keys.clone();
-            if let Err(rejected) = crate::read_tiers::validate_keys(&owned) {
-                tracing::warn!(
-                    ?rejected,
-                    "token mint rejected permission(s) outside the mint allowlist"
-                );
-                return Err((
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "unknown_permission",
-                    rejected,
-                ));
-            }
-            Ok(Some(owned))
+) -> Result<Option<Vec<String>>, MintScopeRefusal> {
+    let conflict = || {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "conflicting_scope_fields",
+            Vec::new(),
+        )
+    };
+    // Merge each deprecated alias into its primary field; a
+    // differing duplicate is a conflict, an identical one is the
+    // same choice stated twice.
+    let preset = match (&body.preset, &body.read_preset) {
+        (Some(primary), Some(alias)) if primary != alias => return Err(conflict()),
+        (Some(primary), _) => Some(primary.as_str()),
+        (None, alias) => alias.as_deref(),
+    };
+    let permissions = match (&body.permissions, &body.read_permissions) {
+        (Some(primary), Some(alias)) if primary != alias => return Err(conflict()),
+        (Some(primary), _) => Some(primary),
+        (None, alias) => alias.as_ref(),
+    };
+    if preset.is_some() && permissions.is_some() {
+        return Err(conflict());
+    }
+    if body.full_access == Some(true) && (preset.is_some() || permissions.is_some()) {
+        return Err(conflict());
+    }
+    if let Some(keys) = permissions {
+        if keys.is_empty() {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "empty_permissions",
+                Vec::new(),
+            ));
         }
-        (None, Some(preset)) => match crate::read_tiers::resolve_preset(preset) {
+        if let Err(rejected) = crate::read_tiers::validate_keys(keys) {
+            tracing::warn!(
+                ?rejected,
+                "token mint rejected permission(s) outside the mint allowlist"
+            );
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unknown_permission",
+                rejected,
+            ));
+        }
+        return Ok(Some(keys.clone()));
+    }
+    if let Some(preset) = preset {
+        return match crate::read_tiers::resolve_preset(preset) {
             Some(keys) => Ok(Some(keys.iter().map(|k| k.to_string()).collect())),
             None => {
-                tracing::warn!(preset, "token mint rejected unknown read preset");
+                tracing::warn!(preset, "token mint rejected unknown preset");
                 Err((
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "unknown_preset",
                     Vec::new(),
                 ))
             }
-        },
-        (None, None) => Ok(None),
+        };
     }
+    if body.full_access == Some(true) {
+        // The explicit legacy opt-in (ADR-87 D9 Stage A).
+        return Ok(None);
+    }
+    // Scopeless default: the dashboard read preset, never legacy.
+    Ok(Some(
+        crate::read_tiers::DASHBOARD_PRESET
+            .iter()
+            .map(|k| k.to_string())
+            .collect(),
+    ))
 }
 
 /// Warn once if the `OZ_TERMINAL_READ_TIER=full` escape hatch is set

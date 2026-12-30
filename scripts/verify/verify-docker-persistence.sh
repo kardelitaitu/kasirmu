@@ -235,7 +235,7 @@ pass "cloud healthy"
 # Create a product via the API.
 TOKEN=$(curl -sf -X POST "http://localhost:$CLOUD_PORT/api/v1/tokens" \
     -H "Content-Type: application/json" \
-    -d '{"label":"persist-verify","expiry_hours":1}' | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['token']['token'])")
+    -d '{"label":"persist-verify","expiry_hours":1,"full_access":true}' | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['token']['token'])")
 PRODUCT_ID=$(curl -sf -X POST "http://localhost:$CLOUD_PORT/api/v1/products" \
     -H "Content-Type: application/json" \
     -H "Authorization: Bearer $TOKEN" \
@@ -259,7 +259,7 @@ for i in $(seq 1 30); do
 done
 TOKEN2=$(curl -sf -X POST "http://localhost:$CLOUD_PORT/api/v1/tokens" \
     -H "Content-Type: application/json" \
-    -d '{"label":"persist-verify-2","expiry_hours":1}' | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['token']['token'])")
+    -d '{"label":"persist-verify-2","expiry_hours":1,"full_access":true}' | "$PYTHON" -c "import sys,json; print(json.load(sys.stdin)['token']['token'])")
 if curl -sf "http://localhost:$CLOUD_PORT/api/v1/products/PERSIST-VERIFY-001" \
     -H "Authorization: Bearer $TOKEN2" | grep -q "Persistence Probe"; then
     pass "cloud product survived restart"

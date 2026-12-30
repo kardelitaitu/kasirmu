@@ -93,9 +93,17 @@ pub fn refuse_expired_card_at(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), GiftCardRefusal> {
     if let Some(expiry) = expiry_date
-        && now
-            > chrono::DateTime::parse_from_rfc3339(expiry)
-                .unwrap_or(chrono::DateTime::UNIX_EPOCH.into())
+        && crate::time_verdict::deadline_verdict(
+            now,
+            chrono::DateTime::parse_from_rfc3339(expiry)
+                .map_or(chrono::DateTime::UNIX_EPOCH, |ts| {
+                    ts.with_timezone(&chrono::Utc)
+                }),
+            // Inclusive: the card is still redeemable AT its expiry
+            // instant; refusal starts one tick later.
+            crate::time_verdict::Boundary::Inclusive,
+        )
+        .is_expired()
     {
         return Err(GiftCardRefusal::validation(
             "expiry_date",

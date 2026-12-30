@@ -1086,6 +1086,44 @@ fn restore_over_a_live_destination_keeps_its_pre_restore_snapshot() {
     );
 }
 
+/// The schema probe behind CLI-RESTORE-FRESH-SNAPSHOT-01 counts user
+/// tables, nothing else: the live-destination fixture is a fully migrated
+/// store, which also carries indexes and `sqlite_sequence`, so counting
+/// either of those instead of user tables survived mutation testing. A
+/// destination holding one bare user table — no index, no AUTOINCREMENT
+/// ledger — is a live store whose pre-restore snapshot must be kept.
+#[test]
+fn restore_over_a_bare_table_destination_keeps_its_pre_restore_snapshot() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-bare-table");
+    let backup_path = dir.path().join("backup.db");
+    write_store_snapshot(&backup_path, "backup");
+    let db_path = dir.path().join("live.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
+            .unwrap();
+    }
+
+    let conn = Connection::open(&db_path).unwrap();
+    let (_report, destination_was_empty) =
+        super::restore_database(conn, backup_path.to_str().unwrap()).unwrap();
+    assert!(
+        !destination_was_empty,
+        "a destination holding a user table is not empty, index or no index"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    assert!(
+        snapshot.exists(),
+        "the bare-table destination's snapshot must survive at {}",
+        snapshot.display()
+    );
+    let snap = Connection::open(&snapshot).unwrap();
+    let value: String = snap
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "live", "the snapshot holds the replaced data");
+}
+
 // ── CLI-READ-GHOST-01: a read lane must not create the database ──────
 
 /// CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` is refused before the

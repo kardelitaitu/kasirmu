@@ -633,6 +633,7 @@ const GUARD_MARKERS: &[&str] = &[
     "authorize_tax_scope",
     "authorize_stored_tax_scope",
     "require_queue_read_permission",
+    "require_table_read",
 ];
 
 /// Does this text name a permission?

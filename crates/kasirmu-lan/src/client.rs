@@ -123,6 +123,30 @@ impl LanEvent {
     }
 }
 
+/// Classify the first frame/line read while awaiting the discovery
+/// response, for both transports.
+///
+/// Usually it is the discovery response. But nothing guarantees that:
+/// a forwarder with no discovery payload configured never answers the
+/// discover (phase 1 is skipped), so the first frame back is a replayed
+/// or live broadcast event, and a heartbeat ping can also win the race.
+/// The cleartext arm always forwarded a non-discovery first line as an
+/// event; the noise arm consumed it as the unparseable discovery
+/// response and dropped it, losing exactly one event per (re)connect.
+/// One shared classifier keeps the twins from drifting apart again:
+/// discovery parses as [`LanEvent::Discovery`], empty/ping frames are
+/// noise (`None`), anything else is delivered as the event it is.
+fn discovery_reply_event(text: &str) -> Option<LanEvent> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed == r#"{"type":"ping"}"# {
+        return None;
+    }
+    if let Ok(resp) = serde_json::from_str::<KdsDiscoverResponse>(trimmed) {
+        return Some(LanEvent::Discovery(resp));
+    }
+    Some(LanEvent::parse(trimmed))
+}
+
 /// Control handle for a running LAN client background task.
 #[derive(Clone)]
 pub struct LanClientHandle {
@@ -318,8 +342,13 @@ async fn handle_connection(
         // fresh-salt churn on later reconnects.
         v2_cache.mark_proven();
         *established = true;
-        if let Ok(resp) = serde_json::from_slice::<KdsDiscoverResponse>(&pt[..n]) {
-            let _ = event_tx.send(LanEvent::Discovery(resp));
+        // The first frame is not necessarily the discovery response
+        // (see `discovery_reply_event`): deliver whatever it actually
+        // is instead of eating a real event.
+        if let Ok(text) = std::str::from_utf8(&pt[..n])
+            && let Some(event) = discovery_reply_event(text)
+        {
+            let _ = event_tx.send(event);
         }
 
         // Continuous read and uplink loop
@@ -389,10 +418,8 @@ async fn handle_connection(
         })?;
         let trimmed = resp_line.trim();
         *established = !trimmed.is_empty();
-        if let Ok(resp) = serde_json::from_str::<KdsDiscoverResponse>(trimmed) {
-            let _ = event_tx.send(LanEvent::Discovery(resp));
-        } else if !trimmed.is_empty() && trimmed != r#"{"type":"ping"}"# {
-            let _ = event_tx.send(LanEvent::parse(trimmed));
+        if let Some(event) = discovery_reply_event(trimmed) {
+            let _ = event_tx.send(event);
         }
 
         loop {

@@ -53,7 +53,7 @@ fn test_app_seeded() -> Router {
         admin_key: None,
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -693,7 +693,7 @@ fn test_app_with_roles() -> Router {
         admin_key: None,
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -1040,7 +1040,7 @@ async fn memo_sync_refuses_a_terminal_token_when_device_credentials_are_disabled
         api_secret: String::default(),
         // The embedder has opted OUT of device credentials.
         allow_terminal_credentials: false,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -1634,10 +1634,10 @@ async fn a_status_flip_to_voided_is_refused_with_the_audited_path_named() {
 
 // ── ADR-75: legacy full-write is a loopback fact, not a cloud one ───
 
-/// The cloud mount: same router, `multi_tenant: true`.
-fn test_app_multi_tenant() -> Router {
+/// The cloud surface: same router, `MountSurface::Cloud`.
+fn test_app_cloud() -> Router {
     let mut state = AppState::test(fresh_conn());
-    state.multi_tenant = true;
+    state.surface = crate::mount::MountSurface::Cloud;
     router(state)
 }
 
@@ -1658,8 +1658,8 @@ const ADR75_SALE_BODY: &str = r#"{
 /// route) and topology publish are all refused for a legacy token,
 /// naming the scoped-token remedy — no route-by-route check involved.
 #[tokio::test]
-async fn adr75_multi_tenant_mount_refuses_legacy_writes() {
-    let app = test_app_multi_tenant();
+async fn adr75_cloud_surface_refuses_legacy_writes() {
+    let app = test_app_cloud();
     let token = legacy_token();
     let cases: Vec<(&str, Request<Body>)> = vec![
         (
@@ -1698,8 +1698,8 @@ async fn adr75_multi_tenant_mount_refuses_legacy_writes() {
 
 /// D1: full read stays full read on the multi-tenant mount.
 #[tokio::test]
-async fn adr75_multi_tenant_mount_keeps_legacy_full_read() {
-    let app = test_app_multi_tenant();
+async fn adr75_cloud_surface_keeps_legacy_full_read() {
+    let app = test_app_cloud();
     let token = legacy_token();
     let resp = app
         .oneshot(auth_get("/api/v1/products", &token))
@@ -1762,7 +1762,7 @@ async fn adr75_loopback_mount_keeps_legacy_full_write() {
 /// `insufficient_scope` — the local mint must not become a cloud write
 /// credential.
 #[tokio::test]
-async fn adr75_local_token_writes_on_loopback_not_on_multi_tenant() {
+async fn adr75_local_token_writes_on_loopback_not_on_cloud() {
     let local_token = auth::create_token("local-script", Some(1), None, None)
         .unwrap()
         .token;
@@ -1788,7 +1788,7 @@ async fn adr75_local_token_writes_on_loopback_not_on_multi_tenant() {
         resp.status()
     );
 
-    let resp = test_app_multi_tenant()
+    let resp = test_app_cloud()
         .oneshot(auth_post_json(
             "/api/v1/sales",
             &local_token,
@@ -1882,7 +1882,7 @@ fn build_serve_state_opens_migrates_and_creates_image_dir() {
     assert!(db_path.is_file(), "database file must be created");
     // The standalone door may bind past loopback: legacy tokens are
     // read-only here (ADR-75).
-    assert!(state.multi_tenant);
+    assert_eq!(state.surface, crate::mount::MountSurface::Cloud);
     assert!(state.allow_terminal_credentials);
     assert_eq!(state.admin_key.as_deref(), Some("operator-key"));
     assert_eq!(state.api_secret, "signing-secret");
@@ -2073,7 +2073,7 @@ async fn bind_and_serve_refuses_an_occupied_port() {
 // scoping, admin gating and error mapping are pinned on the branch
 // production actually serves.
 //
-// Mount shape note: `multi_tenant` stays false here. On a multi-tenant
+// Mount shape note: surface stays Loopback here. On the cloud surface
 // mount the read gate refuses every legacy-token write and every
 // read-tier-token write outside the memo channel, so the master-data
 // write handlers are unreachable there by policy (ADR-75); what is

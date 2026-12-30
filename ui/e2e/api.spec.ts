@@ -223,6 +223,10 @@ test.describe('Exchange Rates API', () => {
         label: 'e2e-rates',
         expiry_hours: 1,
         tenant_id: 'default',
+        // ADR-87 D9 Stage A: scopeless mint defaults to the
+        // dashboard preset, which cannot write exchange rates;
+        // this suite needs the explicit legacy opt-in.
+        full_access: true,
       }),
     });
     if (resp.ok) {

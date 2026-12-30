@@ -240,3 +240,145 @@ fn checkpoint_payload_and_wire_constants_are_pinned() {
     assert_eq!(AUDIT_KEYED_HASH_PREFIX, "h1:");
     assert_eq!(AUDIT_HEAD_CHECKPOINT_KEY, "audit.chain.head.v1");
 }
+
+#[test]
+fn entry_hash_is_sha256_of_the_canonical_payload_for_varied_inputs() {
+    // Twin parity: the legacy SHA-256 chain (`compute_audit_entry_hash`)
+    // and the keyed HMAC chain (over `audit_hash_payload`) must cover
+    // exactly the same bytes, or a field could be covered by one chain
+    // and rewritable under the other. The known-answer pins tie the two
+    // at two points; this ties them across empty, unicode, separator-
+    // bearing, and long inputs.
+    use sha2::{Digest, Sha256};
+    let long = "x".repeat(4096);
+    type Case<'a> = (
+        Option<&'a str>,
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        &'a str,
+        &'a str,
+        &'a str,
+    );
+    let cases: [Case; 5] = [
+        (None, "", "", "", None, None, "", "", ""),
+        (
+            Some("h1:abc"),
+            "id-\u{00e9}",
+            "user-\u{1f600}",
+            "sale.void",
+            Some("sale"),
+            Some("sale-9"),
+            "d\u{00e9}tails \u{2014} \u{00fc}",
+            "ok",
+            "2026-12-27T10:00:00Z",
+        ),
+        (
+            Some("prev|with|pipes"),
+            "id|1",
+            "user|1",
+            "a|b",
+            Some("t|t"),
+            Some("t|i"),
+            "details|here",
+            "o|k",
+            "2026|12|27",
+        ),
+        (
+            Some(""),
+            "id",
+            "user",
+            "act",
+            Some(""),
+            Some(""),
+            "d",
+            "ok",
+            "t",
+        ),
+        (
+            Some(&long),
+            &long,
+            "user",
+            "act",
+            Some("sale"),
+            Some(&long),
+            &long,
+            "ok",
+            "t",
+        ),
+    ];
+    for (prev, id, user, action, tt, ti, details, outcome, created) in cases {
+        let payload = audit_hash_payload(prev, id, user, action, tt, ti, details, outcome, created);
+        let expected = hex::encode(Sha256::digest(payload.as_bytes()));
+        assert_eq!(
+            compute_audit_entry_hash(prev, id, user, action, tt, ti, details, outcome, created),
+            expected,
+            "legacy hash must be SHA-256 of the canonical payload"
+        );
+    }
+}
+
+#[test]
+fn hazard_pipe_boundary_shift_preserves_payload_and_hash() {
+    // HAZARD PIN, not a desired contract: fields are pipe-joined without
+    // escaping or length prefixes, so moving a `|` across an adjacent
+    // field boundary yields the identical payload — and therefore the
+    // identical legacy hash and the identical keyed HMAC. An attacker
+    // with write access to `audit_log` but without the install key can,
+    // for a row whose free-text details already contain a `|`, move text
+    // across the details/outcome boundary this way and
+    // verification still passes, checkpoint included. Closing this
+    // needs a versioned, unambiguous payload format plus dual-verify
+    // migration in the core audit walk; until then this pin keeps the
+    // weakness measured instead of rediscovered. Invert it when the
+    // versioned format lands.
+    let original = audit_hash_payload(
+        Some("prevhash"),
+        "id-1",
+        "user-1",
+        "sale.void",
+        Some("sale"),
+        Some("sale-9"),
+        "refund|approved",
+        "ok",
+        "2026-12-27T10:00:00Z",
+    );
+    let shifted = audit_hash_payload(
+        Some("prevhash"),
+        "id-1",
+        "user-1",
+        "sale.void",
+        Some("sale"),
+        Some("sale-9"),
+        "refund",
+        "approved|ok",
+        "2026-12-27T10:00:00Z",
+    );
+    assert_eq!(original, shifted);
+    assert_eq!(
+        compute_audit_entry_hash(
+            Some("prevhash"),
+            "id-1",
+            "user-1",
+            "sale.void",
+            Some("sale"),
+            Some("sale-9"),
+            "refund|approved",
+            "ok",
+            "2026-12-27T10:00:00Z",
+        ),
+        compute_audit_entry_hash(
+            Some("prevhash"),
+            "id-1",
+            "user-1",
+            "sale.void",
+            Some("sale"),
+            Some("sale-9"),
+            "refund",
+            "approved|ok",
+            "2026-12-27T10:00:00Z",
+        )
+    );
+}

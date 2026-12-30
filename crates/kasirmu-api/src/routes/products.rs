@@ -24,7 +24,7 @@ use kasirmu_core::{CoreError, ProductWithDetails};
 
 use crate::AppState;
 use crate::auth::ApiTokenClaims;
-use crate::routes::tokens::require_admin_write;
+use crate::routes::write_auth::authorize_grantable_write;
 
 // ── Error mapping ─────────────────────────────────────────────────────
 
@@ -294,13 +294,27 @@ pub async fn create_product(
     Extension(claims): Extension<ApiTokenClaims>,
     Json(body): Json<CreateProductRequest>,
 ) -> Response {
-    // D1 residual (API-4): product creation mutates money-relevant master
-    // data — gate on the operator admin key + reject terminal credentials.
-    if let Err(resp) = require_admin_write(&headers, &claims, state.admin_key.as_deref()) {
+    let initial_stock = body.initial_stock.unwrap_or(0);
+    // ADR-87 D6/D7: scope replaces the admin factor on this grantable
+    // route (`products:create`); a stocked create is also a stock
+    // write the gate cannot see in the body, so `initial_stock > 0`
+    // additionally requires `inventory:adjust` from a scoped
+    // credential. Legacy keeps the admin factor; terminal identity
+    // is denied either way (see `routes::write_auth`).
+    let required_keys: &[&str] = if initial_stock > 0 {
+        &["products:create", "inventory:adjust"]
+    } else {
+        &["products:create"]
+    };
+    if let Err(resp) = authorize_grantable_write(
+        state.surface,
+        &headers,
+        &claims,
+        state.admin_key.as_deref(),
+        required_keys,
+    ) {
         return resp;
     }
-
-    let initial_stock = body.initial_stock.unwrap_or(0);
     let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
 
     if let Some(pool) = &state.pg {
@@ -415,9 +429,16 @@ pub async fn patch_stock(
     Path(sku): Path<String>,
     Json(body): Json<PatchStockRequest>,
 ) -> Response {
-    // D1 residual (API-4): stock adjustment mutates money-relevant master
-    // data — gate on the operator admin key + reject terminal credentials.
-    if let Err(resp) = require_admin_write(&headers, &claims, state.admin_key.as_deref()) {
+    // ADR-87 D6/D7: `inventory:adjust` scope replaces the admin
+    // factor; legacy keeps it, terminal identity is denied
+    // (see `routes::write_auth`).
+    if let Err(resp) = authorize_grantable_write(
+        state.surface,
+        &headers,
+        &claims,
+        state.admin_key.as_deref(),
+        &["inventory:adjust"],
+    ) {
         return resp;
     }
 

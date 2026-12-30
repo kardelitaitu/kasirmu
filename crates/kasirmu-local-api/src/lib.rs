@@ -35,8 +35,9 @@
 //! themselves live on the GLOBAL DB (device-level). CORS is
 //! fail-closed (empty allowlist): local scripts are curl/Python/Node,
 //! not browser pages. `GET /api/openapi.json` serves
-//! `kasirmu_api::spec::local_spec()` — the shared contract with every
-//! operation tagged `x-oz-scope: "both"`.
+//! `kasirmu_api::spec::local_spec()` — the shared contract
+//! (`x-oz-scope: "both"`) plus the local-only operations
+//! (`x-oz-scope: "local"`, ADR-87 D3).
 
 #![deny(unsafe_code)]
 
@@ -50,11 +51,24 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+pub mod api_key_doors;
+pub mod api_keys;
 mod audit;
+pub mod lan;
+pub mod lan_discovery;
+pub mod lan_doors;
+pub mod tls_identity;
+pub mod webhook_destination;
+pub mod webhook_doors;
+pub mod webhooks;
 
 #[cfg(test)]
 pub(crate) use audit::{AlwaysFails, AuditTarget};
 pub use audit::{StoreAuditSink, await_audit_writers};
+pub use lan::{
+    DEFAULT_LAN_PORT, LanApiHandle, LanConfig, LanSettings, LocalApiServers, read_lan_settings,
+    start_lan, start_lan_with_discovery, suggested_bind, validate_lan_config, validate_lan_save,
+};
 
 /// Settings key: "1" enables the local API (default off).
 pub const SETTINGS_ENABLED: &str = "local_api.enabled";
@@ -211,6 +225,18 @@ pub fn open_api_store_connection(
     db_manager: &StoreDatabaseManager,
     store_id: &str,
 ) -> Result<(Arc<Mutex<Connection>>, PathBuf), String> {
+    let (conn, path) = open_store_connection(db_manager, store_id)?;
+    Ok((Arc::new(Mutex::new(conn)), path))
+}
+
+/// Owned-connection twin of [`open_api_store_connection`] for
+/// callers that drive a connection directly rather than sharing
+/// it (the ADR-89 webhook daemon drains each store on its own
+/// connection, so no shell lock is held across a network send).
+pub fn open_store_connection(
+    db_manager: &StoreDatabaseManager,
+    store_id: &str,
+) -> Result<(Connection, PathBuf), String> {
     db_manager
         .open_store(store_id)
         .map_err(|e| format!("preparing store db {store_id}: {e}"))?;
@@ -219,14 +245,27 @@ pub fn open_api_store_connection(
     let path = db_manager
         .checked_store_db_path(store_id)
         .map_err(|e| format!("preparing store db {store_id}: {e}"))?;
-    let conn = Connection::open(&path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+    let conn = open_wal_connection(&path)?;
+    Ok((conn, path))
+}
+
+/// A dedicated WAL connection to the GLOBAL database file — the
+/// webhook registry's home — for callers that must not hold the
+/// shell's `state.db` lock across network sends (ADR-89 daemon
+/// and ping door). Same pragmas as the store connections.
+pub fn open_global_connection(global_db_path: &std::path::Path) -> Result<Connection, String> {
+    open_wal_connection(global_db_path)
+}
+
+fn open_wal_connection(path: &std::path::Path) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(|e| format!("enabling FK on {}: {e}", path.display()))?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(|e| format!("enabling WAL on {}: {e}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| format!("setting busy_timeout on {}: {e}", path.display()))?;
-    Ok((Arc::new(Mutex::new(conn)), path))
+    Ok(conn)
 }
 
 /// The validated claims of a request's bearer token, or `None` when the
@@ -338,75 +377,36 @@ async fn mark_single_tenant(
     next.run(req).await
 }
 
-/// The host names this loopback surface answers to.
-///
-/// THE HAZARD is DNS rebinding, and the loopback BIND does not stop it. Binding
-/// `127.0.0.1` keeps a remote machine out, but not a browser on this machine: a
-/// page served from `attacker.example` whose A record is re-pointed at
-/// 127.0.0.1 can then fetch `http://attacker.example:3099/...`, the packet
-/// arrives here with `Host: attacker.example`, and the browser treats the
-/// answer as same-origin with the attacker's page. Validating the Host against
-/// the names this service is FOR is what separates the two.
-///
-/// The list is exact: the two literal loopback addresses and the conventional
-/// name. A LAN address, `0.0.0.0`, a trailing attacker domain, or any name that
-/// merely contains one of these is not a match.
-///
-/// There is deliberately NO escape hatch. `start_with_audit` binds
-/// 127.0.0.1 unconditionally, so a non-loopback dev bind would need its own
-/// listener anyway, and an env flag here could only weaken a check the product
-/// never needs to relax.
-const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
+// The host names this loopback surface answers to.
+//
+// THE HAZARD is DNS rebinding, and the loopback BIND does not stop it. Binding
+// `127.0.0.1` keeps a remote machine out, but not a browser on this machine: a
+// page served from `attacker.example` whose A record is re-pointed at
+// 127.0.0.1 can then fetch `http://attacker.example:3099/...`, the packet
+// arrives here with `Host: attacker.example`, and the browser treats the
+// answer as same-origin with the attacker's page. Validating the Host against
+// the names this service is FOR is what separates the two.
+//
+// The list is exact: the two literal loopback addresses and the conventional
+// name. A LAN address, `0.0.0.0`, a trailing attacker domain, or any name that
+// merely contains one of these is not a match.
+//
+// There is deliberately NO escape hatch. `start_with_audit` binds
+// 127.0.0.1 unconditionally, so a non-loopback dev bind would need its own
+// listener anyway, and an env flag here could only weaken a check the product
+// never needs to relax.
 
-/// Split an HTTP `Host` value into its name and optional port.
-///
-/// Returns `None` for a value that is not a well-formed host (a bare
-/// unbracketed IPv6 literal, an unterminated bracket, or trailing garbage after
-/// the closing bracket), so the caller's allow-list decision stays fail-closed.
-fn split_host_port(value: &str) -> Option<(&str, Option<&str>)> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    if value.starts_with('[') {
-        let close = value.find(']')?;
-        let name = &value[..=close];
-        return match &value[close + 1..] {
-            "" => Some((name, None)),
-            rest => Some((name, Some(rest.strip_prefix(':')?))),
-        };
-    }
-    match value.matches(':').count() {
-        0 => Some((value, None)),
-        1 => {
-            let (name, port) = value.split_once(':')?;
-            Some((name, Some(port)))
-        }
-        // RFC 3986 requires brackets around an IPv6 literal in a Host header.
-        _ => None,
-    }
-}
-
-/// True when `value` names this service: a loopback host, optionally with a
-/// port, compared case-insensitively.
-///
-/// A single trailing dot (`localhost.`) is the absolute-DNS spelling of the
-/// same name and is accepted; matching stays exact, so
-/// `localhost.evil.example` does not.
+/// True when `value` names this service: a loopback host,
+/// optionally with a port. Delegates to the shared allowlist
+/// logic ([`kasirmu_api::mount::host_allowed`]) so loopback and
+/// LAN guards cannot drift in what a well-formed Host is.
 fn is_loopback_host(value: &str) -> bool {
-    let Some((name, port)) = split_host_port(value) else {
-        return false;
-    };
-    if port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
-        return false;
-    }
-    let lowered = name.to_ascii_lowercase();
-    let name = lowered.strip_suffix('.').unwrap_or(&lowered);
-    LOOPBACK_HOSTS.contains(&name)
+    kasirmu_api::mount::host_allowed(&kasirmu_api::mount::loopback_host_allowlist(), value)
 }
 
 /// Refuse any request whose Host (or HTTP/2 `:authority`) is not one of
-/// [`LOOPBACK_HOSTS`].
+/// the loopback allowlist
+/// ([`kasirmu_api::mount::loopback_host_allowlist`]).
 ///
 /// Layered OUTSIDE the router, so it runs before routing: an unrouteable path is
 /// refused by the same rule, and nothing downstream (auth, CORS, handlers) ever
@@ -556,31 +556,102 @@ pub fn load_or_create_secret(conn: &Connection) -> Result<String, String> {
     Ok(secret)
 }
 
-/// Replace the persisted per-install secret with a fresh one and return
-/// it. Every token minted under the old key stops validating
+/// The outcome of [`rotate_secret`]: the fresh secret (backend-only,
+/// never crosses IPC) and how many named API keys the rotation
+/// revoked — the count ADR-87 D5's confirm copy names, surfaced to
+/// the IPC layer for logging until the key UI (4C) carries it.
+pub struct RotatedSecret {
+    /// The fresh per-install secret.
+    pub secret: String,
+    /// Live API keys this rotation transitioned to revoked.
+    pub revoked_api_keys: usize,
+}
+
+impl std::fmt::Debug for RotatedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the secret itself: a stray `{:?}` in a log line must
+        // not leak the credential rotation just minted.
+        f.debug_struct("RotatedSecret")
+            .field("secret", &"<redacted>")
+            .field("revoked_api_keys", &self.revoked_api_keys)
+            .finish()
+    }
+}
+
+/// Replace the persisted per-install secret with a fresh one and
+/// revoke every live named API key (ADR-87 D5), returning both.
+/// Every token minted under the old key stops validating
 /// immediately, and the operator `X-Admin-Key` changes with it — the
 /// UI must warn before calling this (review MED-2: rotation is also
 /// the recovery path when a backup carrying the old secret leaked).
-pub fn rotate_secret(conn: &Connection) -> Result<String, String> {
+///
+/// The secret write and the key revoke-all are ONE transaction on
+/// the global DB (`conn` is the global connection, where `api_keys`
+/// is authoritative): a failed rotation changes neither, and a
+/// landed one never leaves keys alive under a secret the operator
+/// believes they killed. This is deliberately separate from the
+/// JWT revoke-all (`kasirmu_api::revocation`), which records a
+/// token cutoff and does not touch `api_keys`; rotation does both
+/// halves that apply to it — new secret plus key revoke-all.
+pub fn rotate_secret(conn: &Connection) -> Result<RotatedSecret, String> {
     let secret = new_secret();
-    kasirmu_core::Settings::set_local_api_secret(conn, &secret)
+    let tx = conn
+        .unchecked_transaction()
         .map_err(|e| format!("persisting {SETTINGS_SECRET}: {e}"))?;
-    tracing::info!("local API: signing secret rotated — previously minted tokens are invalid");
-    Ok(secret)
+    kasirmu_core::Settings::set_local_api_secret(&tx, &secret)
+        .map_err(|e| format!("persisting {SETTINGS_SECRET}: {e}"))?;
+    let revoked_api_keys = api_keys::revoke_all_on(&tx, chrono::Utc::now())
+        .map_err(|e| format!("revoking API keys on secret rotation: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("persisting {SETTINGS_SECRET}: {e}"))?;
+    tracing::info!(
+        revoked_api_keys,
+        "local API: signing secret rotated — previously minted tokens are invalid and live API keys are revoked"
+    );
+    Ok(RotatedSecret {
+        secret,
+        revoked_api_keys,
+    })
 }
 
-/// Mint an API token signed with the local secret.
+/// Resolve the desktop mint door's scope choice (ADR-87 D9
+/// Stage A), mirroring the HTTP mint: a named `preset` wins its
+/// key list, `full_access: true` alone is the explicit legacy
+/// opt-in (`None`), and neither defaults to the `dashboard` read
+/// preset — scopeless no longer means legacy at either door.
+/// Naming both a preset and full access, or an unknown preset,
+/// is a caller error (`Err`, mapped to the IPC `Invalid` kind).
+pub fn resolve_mint_permissions(
+    preset: Option<&str>,
+    full_access: Option<bool>,
+) -> Result<Option<&'static [&'static str]>, String> {
+    match (preset, full_access) {
+        (Some(_), Some(true)) => Err("choose a preset or full access, not both".to_string()),
+        (Some(name), _) => kasirmu_api::read_tiers::resolve_preset(name)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "unknown preset: {name} (expected one of {})",
+                    kasirmu_api::read_tiers::PRESET_NAMES.join(", ")
+                )
+            }),
+        (None, Some(true)) => Ok(None),
+        (None, _) => Ok(Some(kasirmu_api::read_tiers::DASHBOARD_PRESET)),
+    }
+}
+
+/// Mint an API token signed with the local secret, carrying
+/// `permissions` as its scope claim (`None` = legacy, no claim).
 ///
-/// `expiry_hours` is clamped to `1..=MAX_TOKEN_HOURS`. The token carries
-/// no `permissions` claim (legacy) — on this loopback-only bind the
-/// operator is the tenant, so it is full-read/full-write here; on the
-/// multi-tenant cloud mount the same token is read-only (ADR-75).
-/// Master-data writes still additionally require
-/// `X-Admin-Key: <secret>` (the operator tier, D1).
-pub fn mint_token(
+/// `expiry_hours` is clamped to `1..=MAX_TOKEN_HOURS`. Callers
+/// resolve the scope choice through [`resolve_mint_permissions`]
+/// so the Stage A dashboard default and the explicit legacy
+/// opt-in live in one place.
+pub fn mint_token_scoped(
     secret: &str,
     label: &str,
     expiry_hours: Option<i64>,
+    permissions: Option<&[&str]>,
 ) -> Result<kasirmu_api::auth::TokenResponse, String> {
     let hours = expiry_hours
         .unwrap_or(DEFAULT_TOKEN_HOURS)
@@ -590,8 +661,113 @@ pub fn mint_token(
     } else {
         label.trim()
     };
-    kasirmu_api::auth::create_token_full(label, Some(hours), None, None, None, Some(secret))
-        .map_err(|e| format!("minting local API token: {e}"))
+    let permissions: Option<Vec<String>> =
+        permissions.map(|keys| keys.iter().map(|k| k.to_string()).collect());
+    kasirmu_api::auth::create_token_full(
+        label,
+        Some(hours),
+        None,
+        None,
+        permissions.as_deref(),
+        Some(secret),
+    )
+    .map_err(|e| format!("minting local API token: {e}"))
+}
+
+/// Mint a legacy API token signed with the local secret.
+///
+/// The token carries no `permissions` claim — on this
+/// loopback-only bind the operator is the tenant, so it is
+/// full-read/full-write here; on the multi-tenant cloud mount
+/// the same token is read-only (ADR-75). Master-data writes
+/// still additionally require `X-Admin-Key: <secret>` (the
+/// operator tier, D1). Kept for existing callers; the desktop
+/// mint door goes through [`mint_token_scoped`] with
+/// [`resolve_mint_permissions`], where legacy is the explicit
+/// `full_access` opt-in rather than the default.
+pub fn mint_token(
+    secret: &str,
+    label: &str,
+    expiry_hours: Option<i64>,
+) -> Result<kasirmu_api::auth::TokenResponse, String> {
+    mint_token_scoped(secret, label, expiry_hours, None)
+}
+
+/// Named API key mount for [`start_with_audit_and_keys`] (ADR-87 D4):
+/// where the authoritative key table lives (the GLOBAL database file)
+/// and which store this server serves (the binding every key is
+/// checked against, fail-closed).
+#[derive(Debug, Clone)]
+pub struct ApiKeyMount {
+    /// Path to the global database file holding `api_keys`.
+    pub global_db_path: PathBuf,
+    /// Store this server serves; keys bound elsewhere refuse.
+    pub store_id: String,
+}
+
+impl ApiKeyMount {
+    /// Mount keys from the global DB file, bound to `store_id`.
+    pub fn new(global_db_path: PathBuf, store_id: &str) -> Self {
+        Self {
+            global_db_path,
+            store_id: store_id.to_string(),
+        }
+    }
+}
+
+/// [`kasirmu_api::api_key_auth::ApiKeyVerifier`] over the global DB's
+/// [`api_keys::ApiKeyStore`], on its dedicated WAL connection. No
+/// positive cache: every verify is one index seek, so revocation
+/// lands on the next request (D4). Store failures fail closed as
+/// `Unknown` — a broken key table grants nothing.
+struct StoreApiKeyVerifier {
+    store: Arc<api_keys::ApiKeyStore>,
+}
+
+impl kasirmu_api::api_key_auth::ApiKeyVerifier for StoreApiKeyVerifier {
+    fn verify(
+        &self,
+        presented: &str,
+        served_store_id: Option<&str>,
+    ) -> kasirmu_api::api_key_auth::ApiKeyOutcome {
+        use kasirmu_api::api_key_auth::ApiKeyOutcome;
+        // Binding first, for every known outcome: a revoked/expired
+        // key bound to another store answers WrongStore (wire:
+        // invalid_token), never a code that oracles which store the
+        // key belongs to. Unknown served store refuses every key.
+        let bound_to_served = |store_id: &str| served_store_id == Some(store_id);
+        match self.store.verify(presented, chrono::Utc::now()) {
+            Ok(api_keys::VerifyOutcome::Valid(key)) if bound_to_served(&key.store_id) => {
+                ApiKeyOutcome::Valid(kasirmu_api::api_key_auth::VerifiedApiKey {
+                    key_id: key.id,
+                    name: key.name,
+                    permissions: key.permissions,
+                })
+            }
+            Ok(api_keys::VerifyOutcome::Valid(_)) => ApiKeyOutcome::WrongStore,
+            Ok(api_keys::VerifyOutcome::Revoked(id)) if bound_to_served(&id.store_id) => {
+                ApiKeyOutcome::Revoked
+            }
+            Ok(api_keys::VerifyOutcome::Revoked(_)) => ApiKeyOutcome::WrongStore,
+            Ok(api_keys::VerifyOutcome::Expired(id)) if bound_to_served(&id.store_id) => {
+                ApiKeyOutcome::Expired
+            }
+            Ok(api_keys::VerifyOutcome::Expired(_)) => ApiKeyOutcome::WrongStore,
+            Ok(api_keys::VerifyOutcome::Unknown) => ApiKeyOutcome::Unknown,
+            Err(e) => {
+                tracing::warn!(error = %e, "local API: API key verification failed; refusing");
+                ApiKeyOutcome::Unknown
+            }
+        }
+    }
+
+    fn touch(&self, key_id: &str) {
+        // Throttled inside the store; called off the request path by
+        // the middleware, and a failure here never fails a request.
+        if let Err(e) = self.store.touch_if_stale(key_id, chrono::Utc::now()) {
+            tracing::warn!(error = %e, "local API: API key last_used touch failed");
+        }
+    }
 }
 
 /// Binds `127.0.0.1:port` and serve the `kasirmu-api` router until the
@@ -618,7 +794,8 @@ pub async fn start(
 }
 
 /// [`start`] with the write-audit sink (the merchant-visible record of
-/// API mutations; see [`StoreAuditSink`]).
+/// API mutations; see [`StoreAuditSink`]). No API key mount: `kasir_`
+/// bearers refuse as `invalid_token` on this form.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_with_audit(
     db: Arc<Mutex<Connection>>,
@@ -627,6 +804,38 @@ pub async fn start_with_audit(
     secret: String,
     port: u16,
     audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+) -> Result<LocalApiHandle, String> {
+    start_inner(db, db_path, image_dir, secret, port, audit, None).await
+}
+
+/// [`start_with_audit`] with named API keys accepted (ADR-87 D4): the
+/// verifier opens the global DB at `keys.global_db_path` on its own
+/// WAL connection and checks every key's binding against
+/// `keys.store_id`, fail-closed. The desktop app uses this form;
+/// opening the key store failing refuses the start rather than
+/// serving a surface where keys silently do not work.
+#[allow(clippy::too_many_arguments)]
+pub async fn start_with_audit_and_keys(
+    db: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
+    image_dir: PathBuf,
+    secret: String,
+    port: u16,
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    keys: ApiKeyMount,
+) -> Result<LocalApiHandle, String> {
+    start_inner(db, db_path, image_dir, secret, port, audit, Some(keys)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_inner(
+    db: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
+    image_dir: PathBuf,
+    secret: String,
+    port: u16,
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    keys: Option<ApiKeyMount>,
 ) -> Result<LocalApiHandle, String> {
     // LOCALAPI-EMPTY-SECRET-01: an EMPTY secret is not a weak secret, it is two
     // failures at once. `admin_key: Some("")` makes `admin_key_authorised` accept
@@ -644,6 +853,27 @@ pub async fn start_with_audit(
                 .to_owned(),
         );
     }
+
+    // Open the key store BEFORE binding: a mount that promises keys
+    // but cannot read the global DB refuses to start (fail closed,
+    // surfaced to the operator) instead of serving JWT-only silently.
+    let api_keys = match keys {
+        Some(mount) => {
+            let store = api_keys::ApiKeyStore::open(&mount.global_db_path).map_err(|e| {
+                format!(
+                    "opening API key store at {}: {e}",
+                    mount.global_db_path.display()
+                )
+            })?;
+            Some(kasirmu_api::api_key_auth::ApiKeyAuth {
+                verifier: Arc::new(StoreApiKeyVerifier {
+                    store: Arc::new(store),
+                }),
+                served_store_id: Some(mount.store_id),
+            })
+        }
+        None => None,
+    };
 
     // Bind BEFORE building the router so the self-documenting
     // /api/openapi.json handler can advertise the actual port
@@ -671,9 +901,10 @@ pub async fn start_with_audit(
         // terminal secret must not become a local-API credential the
         // operator never minted (review MED-5).
         allow_terminal_credentials: false,
-        // ADR-75: loopback-only bind — the operator is the tenant, so a
-        // legacy (unscoped) local token keeps full write on this mount.
-        multi_tenant: false,
+        // ADR-75/ADR-88 D4: loopback-only bind — the operator is the
+        // tenant, so a legacy (unscoped) local token keeps full write
+        // on this surface.
+        surface: kasirmu_api::mount::MountSurface::Loopback,
         // Fail-closed: no browser origin may call the local API. Local
         // scripts (curl/Python/Node) do not send CORS preflights.
         cors_origins: Vec::new(),
@@ -683,16 +914,26 @@ pub async fn start_with_audit(
     // exist before the image routes can write to it.
     std::fs::create_dir_all(&api_state.image_dir)
         .map_err(|e| format!("creating image dir {}: {e}", api_state.image_dir.display()))?;
-    // The shared OpenAPI document (every operation `x-oz-scope: "both"`)
-    // served locally — scripts can discover the contract from the
+    // The OpenAPI document (shared `x-oz-scope: "both"` operations
+    // plus local-only `"local"` ones, ADR-87 D3) served locally —
+    // scripts can discover the contract from the
     // running server instead of the repo docs. Built once with the
     // actual bound port and registered INSIDE router()'s layer scope
     // (review MED-4: routes appended to the returned Router escape the
     // CORS/security-headers/trace layers).
-    let app = kasirmu_api::router_with_openapi(
+    let app = kasirmu_api::router_with_options(
         api_state,
-        Some(kasirmu_api::spec::local_spec(bound_port)),
-        audit,
+        kasirmu_api::RouterOptions {
+            openapi_json: Some(kasirmu_api::spec::local_spec(bound_port)),
+            audit,
+            api_keys,
+            // This embedder layers its own loopback Host guard
+            // outside the router (below); the parameterised guard
+            // is the LAN embedder's (ADR-88 D5).
+            host_allowlist: None,
+            lan_tier: None,
+            lan_rate_limiter: None,
+        },
     )
     // C34: the embedded surface must not let a request write a tenant value
     // its OWN boot check will reject. Applied here (outside the router) so it
@@ -782,6 +1023,27 @@ pub struct LocalApiStatus {
     pub store_id: String,
 }
 
+/// Wire result of secret rotation: the resulting status plus how
+/// many live named API keys the rotation revoked (ADR-87 D5 — the
+/// count the confirm copy names, carried in the return since 4C
+/// instead of only the log).
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalApiRotateResult {
+    /// Status after rotation (restarted when it was running).
+    pub status: LocalApiStatus,
+    /// Live API keys this rotation transitioned to revoked.
+    pub revoked_api_keys: u32,
+}
+
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "e2e_adr87_tests.rs"]
+mod e2e_adr87_tests;
+
+#[cfg(test)]
+#[path = "e2e_adr89_tests.rs"]
+mod e2e_adr89_tests;

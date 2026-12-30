@@ -1676,6 +1676,12 @@ step "holder liveness self-test" "$PYTHON scripts/verify/verify-holder-liveness.
 # (PG twin parity) plus projection read sites; baseline shrink-only.
 step "boolean reads" "$PYTHON scripts/verify/verify-boolean-reads.py" "$PYTHON" scripts/verify/verify-boolean-reads.py
 step "boolean reads self-test" "$PYTHON scripts/verify/verify-boolean-reads.py --self-test" "$PYTHON" scripts/verify/verify-boolean-reads.py --self-test
+# Time-verdicts census: expiry/window/freshness boundary spellings
+# (inclusive picker vs exclusive memo/session) belong in
+# foundation::time_verdict with the boundary named; hand-rolled
+# comparisons are baselined shrink-only.
+step "time verdicts" "$PYTHON scripts/verify/verify-time-verdicts.py" "$PYTHON" scripts/verify/verify-time-verdicts.py
+step "time verdicts self-test" "$PYTHON scripts/verify/verify-time-verdicts.py --self-test" "$PYTHON" scripts/verify/verify-time-verdicts.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

@@ -1449,3 +1449,188 @@ fn subscribe_gated_allows_a_granted_module() {
     kernel.event_bus().publish(&GatedEvent).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+// ── Mutation-survivor pins (Coding Agent #3, 2026-12-30) ──────
+
+#[derive(Debug)]
+struct StopOrderService {
+    id: &'static str,
+    log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl Service for StopOrderService {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn start(&mut self) -> ModuleResult {
+        Ok(())
+    }
+    fn stop(&mut self) -> ModuleResult {
+        self.log.lock().unwrap().push(self.id);
+        Ok(())
+    }
+}
+
+/// Services stop in reverse registration order, mirroring start order
+/// so a later service never outlives one it was layered on.
+/// (Mutation survivor: forward-order service shutdown.)
+#[test]
+fn stop_all_stops_services_in_reverse_registration_order() {
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    for id in ["svc-a", "svc-b", "svc-c"] {
+        kernel.register_service(Box::new(StopOrderService {
+            id,
+            log: std::sync::Arc::clone(&log),
+        }));
+    }
+    kernel.start_all().expect("start succeeds");
+    kernel.stop_all().expect("stop succeeds");
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["svc-c", "svc-b", "svc-a"],
+        "services must stop last-registered first"
+    );
+}
+
+#[derive(Debug)]
+struct StopOrderModule {
+    id: &'static str,
+    deps: &'static [&'static str],
+    log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl Module for StopOrderModule {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn dependencies(&self) -> &'static [&'static str] {
+        self.deps
+    }
+    fn on_stop(&mut self) -> ModuleResult {
+        self.log.lock().unwrap().push(self.id);
+        Ok(())
+    }
+}
+
+/// Modules stop in reverse dependency order: a dependent is torn down
+/// before the module it depends on. The chain alpha <- beta <- gamma
+/// has exactly one topological order, so the stop order is exact.
+/// (Mutation survivor: forward-order module shutdown.)
+#[test]
+fn stop_all_stops_modules_in_reverse_dependency_order() {
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut kernel = Kernel::new();
+    for (id, deps) in [
+        ("gamma", &["beta"][..]),
+        ("alpha", &[][..]),
+        ("beta", &["alpha"][..]),
+    ] {
+        kernel
+            .register(Box::new(StopOrderModule {
+                id,
+                deps,
+                log: std::sync::Arc::clone(&log),
+            }))
+            .unwrap();
+    }
+    kernel.start_all().expect("start succeeds");
+    kernel.stop_all().expect("stop succeeds");
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["gamma", "beta", "alpha"],
+        "dependents must stop before their dependencies"
+    );
+}
+
+/// A gated subscription is owned by its module, not anonymous: it is
+/// counted under the module and removed when the kernel stops, so a
+/// stopped module stops receiving events. (Mutation survivor: gated
+/// subscription registered anonymously, escaping unsubscribe.)
+#[test]
+fn subscribe_gated_handler_is_owned_by_the_module_and_removed_on_stop() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    kernel.declare_capabilities(
+        "sales",
+        crate::capability::ModuleCapabilities::none()
+            .grant(crate::capability::Capability::parse("read:sales").expect("valid capability")),
+    );
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    kernel
+        .subscribe_gated(
+            "sales",
+            "test.gated",
+            "read:sales",
+            Box::new(CountingHandler(std::sync::Arc::clone(&calls))),
+        )
+        .expect("the granted capability subscribes");
+    assert_eq!(
+        kernel.event_bus().handler_count_for_module("sales"),
+        1,
+        "the gated handler is owned by sales, not anonymous"
+    );
+    kernel.event_bus().publish(&GatedEvent).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    kernel.start_all().expect("start succeeds");
+    kernel.stop_all().expect("stop succeeds");
+    assert_eq!(
+        kernel.event_bus().handler_count_for_module("sales"),
+        0,
+        "stopping the kernel removes the module's gated handler"
+    );
+    kernel.event_bus().publish(&GatedEvent).unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a stopped module must not receive further events"
+    );
+}
+
+#[derive(Debug)]
+struct LoadCountingModule {
+    loads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Module for LoadCountingModule {
+    fn id(&self) -> &'static str {
+        "counter"
+    }
+    fn on_load(&mut self) -> ModuleResult {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// `load_all` documents itself idempotent across accidental double
+/// calls because re-running `on_load` double-registers event-bus
+/// handlers. That guard must also hold after `start_all`: a started
+/// module has already loaded, so a stray `load_all` must not re-run
+/// its `on_load` (or demote it back to Loaded).
+#[test]
+fn load_all_after_start_does_not_re_run_on_load() {
+    let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(LoadCountingModule {
+            loads: std::sync::Arc::clone(&loads),
+        }))
+        .unwrap();
+    kernel.start_all().expect("start succeeds");
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    assert_eq!(kernel.module_status("counter"), Some(ModuleStatus::Started));
+
+    kernel.load_all().expect("stray load_all is a no-op");
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        1,
+        "on_load must not re-run for a started module"
+    );
+    assert_eq!(
+        kernel.module_status("counter"),
+        Some(ModuleStatus::Started),
+        "a stray load_all must not demote a started module"
+    );
+}

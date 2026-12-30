@@ -27,6 +27,15 @@
 //! 6. **Preview parity** — `compute_cart_tax` (live preview) agrees with
 //!    `compute_sale_tax` (receipt) on the same lines, so the customer is
 //!    never quoted one tax and charged another.
+//! 7. **Breakdown stamps + Lua overrides** — each breakdown row stamps
+//!    the rate that actually produced it (`rate_id`, `rate_bps`,
+//!    `is_inclusive`, rounding provenance) and `tax_rate_id` keeps the
+//!    FIRST rate; a Lua override line conserves exactly like a DB line
+//!    (exclusive override tax joins the collectible total, inclusive
+//!    override tax never does). Added after a mutation sweep
+//!    (2026-12-29) found the Lua arm's line-tax, exclusive-tracking and
+//!    breakdown `tax_minor`, plus the DB arm's `rate_bps` stamp and
+//!    first-rate `tax_rate_id`, unpinned by this suite.
 //!
 //! Deterministic seeded loops instead of proptest: `modules-tax` has no
 //! proptest dev-dependency, and a fixed seed keeps failures reproducible
@@ -166,6 +175,66 @@ fn breakdown_sums(sale: &Sale) -> (i128, i128) {
     (exclusive, inclusive)
 }
 
+/// Every breakdown row must stamp the rate that produced it, in order,
+/// with the exact oracle amount for that rate — a compensating pair of
+/// wrong rows must not hide inside a correct line sum. `tax_rate_id`
+/// keeps the FIRST rate's id (`None` for a Lua override line, whose
+/// breakdown row carries a null `rate_id`).
+fn assert_breakdown_stamps(
+    line: &SaleLine,
+    expected: &[(Option<&str>, i64, bool)],
+    base: i64,
+    mode: RoundingMode,
+) {
+    assert_eq!(
+        line.tax_rate_id.as_deref(),
+        expected.first().and_then(|(id, _, _)| *id),
+        "tax_rate_id must keep the first applicable rate"
+    );
+    if expected.is_empty() {
+        assert!(
+            line.tax_breakdown_json.is_none(),
+            "no rates must stamp no breakdown"
+        );
+        return;
+    }
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(line.tax_breakdown_json.as_deref().unwrap()).unwrap();
+    assert_eq!(rows.len(), expected.len(), "one breakdown row per rate");
+    for (row, (rate_id, bps, inclusive)) in rows.iter().zip(expected) {
+        assert_eq!(
+            row["rate_id"].as_str(),
+            *rate_id,
+            "breakdown rate_id stamp: {row}"
+        );
+        assert_eq!(
+            row["rate_bps"].as_i64(),
+            Some(*bps),
+            "rate_bps stamp: {row}"
+        );
+        assert_eq!(
+            row["is_inclusive"].as_bool(),
+            Some(*inclusive),
+            "is_inclusive stamp: {row}"
+        );
+        assert_eq!(
+            i128::from(row["tax_minor"].as_i64().unwrap()),
+            oracle_tax(base, *bps, *inclusive, mode),
+            "per-rate tax_minor must match the oracle, not just sum right: {row}"
+        );
+        assert_eq!(
+            row["rounding"].as_str(),
+            Some(mode.wire_name()),
+            "rounding stamp: {row}"
+        );
+        assert_eq!(
+            row["rounding_source"].as_str(),
+            Some("preference"),
+            "no statutory directive was authored in these fixtures: {row}"
+        );
+    }
+}
+
 /// The conservation + collectible identities every taxed sale must hold,
 /// whatever rates produced it.
 fn assert_conservation(sale: &Sale, initial_total: i64, tip: i64, service: i64) {
@@ -253,7 +322,7 @@ fn single_rate_allocation_conserves_over_seeded_sweep() {
 
         let conn = fresh_db();
         let store = Store::new(&conn);
-        store
+        let sweep_rate = store
             .create_tax_rate("Sweep VAT", bps, true, inclusive)
             .unwrap();
 
@@ -268,6 +337,12 @@ fn single_rate_allocation_conserves_over_seeded_sweep() {
                 oracle_tax(*base, bps, inclusive, mode),
                 "case {case}: line tax oracle mismatch base={base} bps={bps} \
                  inclusive={inclusive} mode={mode:?}"
+            );
+            assert_breakdown_stamps(
+                line,
+                &[(Some(sweep_rate.id.as_str()), bps, inclusive)],
+                *base,
+                mode,
             );
             if inclusive {
                 // Extraction: net + tax == gross, tax never exceeds gross,
@@ -358,7 +433,7 @@ fn mixed_rates_conserve_and_match_oracle_over_seeded_sweep() {
 
         let conn = fresh_db();
         let store = Store::new(&conn);
-        store
+        let default = store
             .create_tax_rate("Default VAT", default_rate.0, true, default_rate.1)
             .unwrap();
         let mut mixed_ids = Vec::new();
@@ -391,6 +466,21 @@ fn mixed_rates_conserve_and_match_oracle_over_seeded_sweep() {
                 expected,
                 "case {case}: mixed-rate line tax oracle mismatch sku={sku} base={base}"
             );
+            if *sku == "SKU-MIX" {
+                let stamps: Vec<(Option<&str>, i64, bool)> = mixed_ids
+                    .iter()
+                    .zip(&mixed)
+                    .map(|(id, (bps, incl))| (Some(id.as_str()), *bps, *incl))
+                    .collect();
+                assert_breakdown_stamps(line, &stamps, *base, mode);
+            } else {
+                assert_breakdown_stamps(
+                    line,
+                    &[(Some(default.id.as_str()), default_rate.0, default_rate.1)],
+                    *base,
+                    mode,
+                );
+            }
         }
         assert_conservation(&sale, subtotal, tip, service);
 
@@ -482,4 +572,78 @@ fn many_tiny_lines_round_per_line_within_invoice_bound() {
     assert_eq!(sale.tax_total.minor_units, 500);
     assert_eq!(sale.total.minor_units, 3000);
     assert_conservation(&sale, 2500, 0, 0);
+}
+
+// ── 5. Lua override lines conserve like DB lines ─────────────────────
+
+#[test]
+fn lua_override_allocation_conserves_and_stamps_breakdown() {
+    // Mutation survivors this pins (2026-12-29 sweep): dropping the Lua
+    // arm's line-tax accumulation, inverting its exclusive tracking, or
+    // stamping a wrong breakdown `tax_minor` all passed this suite,
+    // because no test here drove an override. The collectible identity
+    // in `assert_conservation` is the detector: exclusive override tax
+    // must join the total, inclusive override tax must never be added.
+    for mode in [RoundingMode::HalfUp, RoundingMode::Truncate] {
+        for (lua_bps, lua_inclusive) in [
+            (1500i64, false),
+            (1000, false), // 5-minor line is the exact 0.5 tie under HalfUp
+            (1000, true),
+            (2500, true),
+            (0, false),
+        ] {
+            let conn = fresh_db();
+            let store = Store::new(&conn);
+            // A DB default the override must WIN over on SKU-LUA lines,
+            // and which still prices the plain line.
+            let default = store
+                .create_tax_rate("Default VAT", 500, true, false)
+                .unwrap();
+
+            let spec: [(&str, i64); 3] = [("SKU-LUA", 3335), ("SKU-LUA", 5), ("SKU-PLAIN", 10_000)];
+            let subtotal: i64 = spec.iter().map(|(_, b)| b).sum();
+            let (tip, service) = (70i64, 30i64);
+            let mut sale = make_sale(&spec, subtotal, tip, service);
+            store
+                .compute_sale_tax(
+                    &mut sale,
+                    &[("SKU-LUA".to_string(), lua_bps, lua_inclusive)],
+                    mode,
+                )
+                .unwrap();
+
+            for (line, (sku, base)) in sale.lines.iter().zip(&spec) {
+                if *sku == "SKU-LUA" {
+                    assert_eq!(
+                        i128::from(line.tax_amount.minor_units),
+                        oracle_tax(*base, lua_bps, lua_inclusive, mode),
+                        "lua line tax oracle sku={sku} base={base} bps={lua_bps} \
+                         inclusive={lua_inclusive} mode={mode:?}"
+                    );
+                    assert_breakdown_stamps(line, &[(None, lua_bps, lua_inclusive)], *base, mode);
+                    let rows: Vec<serde_json::Value> =
+                        serde_json::from_str(line.tax_breakdown_json.as_deref().unwrap()).unwrap();
+                    assert_eq!(
+                        rows[0]["rate_source"].as_str(),
+                        Some("lua_override"),
+                        "override provenance stamp: {}",
+                        rows[0]
+                    );
+                } else {
+                    assert_eq!(
+                        i128::from(line.tax_amount.minor_units),
+                        oracle_tax(*base, 500, false, mode),
+                        "plain line keeps the DB default beside an override"
+                    );
+                    assert_breakdown_stamps(
+                        line,
+                        &[(Some(default.id.as_str()), 500, false)],
+                        *base,
+                        mode,
+                    );
+                }
+            }
+            assert_conservation(&sale, subtotal, tip, service);
+        }
+    }
 }

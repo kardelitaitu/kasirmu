@@ -527,15 +527,97 @@ async fn the_legacy_pairing_id_is_a_uuid_persisted_once() {
     let conn = migrations::fresh_db();
     let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
 
-    let first = legacy_pairing_id(&db).await;
+    let first = legacy_pairing_id(&db).await.unwrap();
     assert_eq!(first.len(), 32, "simple UUID: 32 hex characters, no dashes");
     assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
 
-    let second = legacy_pairing_id(&db).await;
+    let second = legacy_pairing_id(&db).await.unwrap();
     assert_eq!(
         first, second,
         "the second call re-reads the persisted id instead of minting a new one; \
          a new id every launch would orphan every earlier recipient row"
+    );
+}
+
+#[tokio::test]
+async fn legacy_pairing_id_read_error_does_not_mint_and_overwrite() {
+    // A stored id that cannot be read (here: a BLOB where text belongs, so
+    // the typed read fails) is not an absent id. Minting a replacement and
+    // overwriting the row destroys whatever pairing was stored before the
+    // server has accepted a new one -- and a failed registration then
+    // leaves the old secret paired with a brand-new, unregistered id.
+    let conn = migrations::fresh_db();
+    Settings::set_sync_terminal_id(&conn, "stored-pairing-id").unwrap();
+    conn.execute(
+        "UPDATE settings SET value = X'00FF' WHERE key = 'sync_terminal_id'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        Settings::get_sync_terminal_id(&conn).is_err(),
+        "premise: the stored id must be unreadable for this test"
+    );
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    assert_eq!(
+        legacy_pairing_id(&db).await,
+        None,
+        "an unreadable stored id yields no legacy identity to register"
+    );
+
+    let conn = db.lock().await;
+    assert!(
+        Settings::get_sync_terminal_id(&conn).is_err(),
+        "a read error must leave the stored row untouched, not mint and \
+         overwrite it"
+    );
+    let kind: String = conn
+        .query_row(
+            "SELECT typeof(value) FROM settings WHERE key = 'sync_terminal_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kind, "blob",
+        "the unreadable stored value survives verbatim"
+    );
+}
+
+#[tokio::test]
+async fn legacy_pairing_id_persist_failure_hands_out_no_unstable_id() {
+    // A minted id that cannot be persisted must not be handed out: the
+    // caller would register it with the server, and the next launch --
+    // finding nothing stored -- would mint a different one and orphan
+    // that registration (and its recipient rows). No id at all lets the
+    // caller fall back to admin-key / open minting instead.
+    let conn = migrations::fresh_db();
+    conn.execute(
+        "CREATE TRIGGER refuse_terminal_id_insert
+         BEFORE INSERT ON settings
+         WHEN NEW.key = 'sync_terminal_id'
+         BEGIN SELECT RAISE(ABORT, 'forced persist failure'); END",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "premise: no id is stored yet, so the mint path is taken"
+    );
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    assert_eq!(
+        legacy_pairing_id(&db).await,
+        None,
+        "an unpersistable minted id is not a stable pairing identity"
+    );
+
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "nothing was stored by the failed mint"
     );
 }
 
@@ -640,4 +722,267 @@ async fn operator_pairing_saved_during_registration_is_never_clobbered() {
         Some("operator-key")
     );
     assert!(!Settings::is_sync_enabled(&conn).unwrap());
+}
+
+#[tokio::test]
+async fn a_failed_secret_persist_never_leaves_a_half_written_pairing() {
+    // Re-pairing writes the new terminal id and its device secret as two
+    // separate settings writes. If the secret write fails after the id
+    // landed, the stored pair becomes (new id, OLD secret): the new id
+    // resolves to a real row, so every later launch reuses that mismatched
+    // pair and client-credentials minting fails forever instead of
+    // re-pairing. The pairing persist must be atomic — both writes land
+    // or neither does, leaving the previous pair intact for a retry.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    {
+        // The stale pairing being replaced: its id names no terminal row,
+        // so the bootstrap re-pairs under the device's mirrored row.
+        let conn = db.try_lock().unwrap();
+        Settings::set_sync_terminal_id(&conn, "0123456789abcdef0123456789abcdef").unwrap();
+        Settings::set_sync_terminal_secret(&conn, "old-secret").unwrap();
+    }
+    let server_db = db.clone();
+    let task = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 16 * 1024];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_string();
+            let body = match path.as_str() {
+                "/health" => r#"{"status":"ok"}"#.to_string(),
+                "/api/v1/terminals" => {
+                    // The secret write will fail at persist time (disk /
+                    // DB fault modelled as an aborting trigger installed
+                    // while registration is in flight, after the stored
+                    // pairing was read); the id write is unaffected.
+                    let conn = server_db.lock().await;
+                    conn.execute_batch(
+                        "CREATE TRIGGER fail_secret_insert BEFORE INSERT ON settings \
+                         WHEN NEW.key = 'sync_terminal_secret' \
+                         BEGIN SELECT RAISE(ABORT, 'secret write failed'); END; \
+                         CREATE TRIGGER fail_secret_update BEFORE UPDATE ON settings \
+                         WHEN NEW.key = 'sync_terminal_secret' \
+                         BEGIN SELECT RAISE(ABORT, 'secret write failed'); END;",
+                    )
+                    .unwrap();
+                    drop(conn);
+                    let terminal_id = request
+                        .split("\r\n\r\n")
+                        .nth(1)
+                        .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+                        .and_then(|v| v["terminal_id"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    format!(
+                        "{{\"terminal_id\":\"{terminal_id}\",\"device_secret\":\"new-secret\"}}"
+                    )
+                }
+                _ => r#"{"token":{"token":"jwt-fallback","expires_at":null,"token_id":"t9"}}"#
+                    .to_string(),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            if path == "/api/v1/tokens" {
+                break;
+            }
+        }
+    });
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    task.abort();
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("0123456789abcdef0123456789abcdef"),
+        "a failed secret persist must roll the new terminal id back too — \
+         the previous pairing stays intact so the next launch re-pairs"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("old-secret"),
+        "the previous secret must survive the failed re-pair untouched"
+    );
+}
+
+/// A three-request loopback sync server: /health answers ok, then
+/// /api/v1/terminals answers register_status (2xx carries a device secret),
+/// and any remaining path answers token_json. Used by the failure-arm tests
+/// that must reach the network and then refuse to persist.
+async fn spawn_sync_server(
+    register_status: u16,
+    token_json: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 16 * 1024];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or_default();
+            let (status, body) = if path == "/health" {
+                (200u16, "{\"status\":\"ok\"}".to_string())
+            } else if path == "/api/v1/terminals" {
+                if (200..300).contains(&register_status) {
+                    (
+                        register_status,
+                        "{\"terminal_id\":\"server-row\",\"device_secret\":\"dev-secret-xyz\"}"
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        register_status,
+                        "{\"error\":\"registration refused\"}".to_string(),
+                    )
+                }
+            } else {
+                (200u16, token_json.to_string())
+            };
+            let response = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    (url, task)
+}
+
+#[tokio::test]
+async fn a_settings_read_failure_never_provisions_over_the_install() {
+    // The boot guard answers "configured" on a READ error: provisioning over an
+    // install it cannot inspect could clobber a production URL. Nothing listens
+    // at 127.0.0.1:1, so reaching the probe at all would fail the test's timing,
+    // not just its assertions.
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    {
+        let conn = db.try_lock().unwrap();
+        conn.execute("DROP TABLE settings", []).unwrap();
+    }
+
+    auto_provision_local_sync_with_url(db.clone(), "http://127.0.0.1:1").await;
+
+    let conn = db.try_lock().unwrap();
+    // The same helper answers the re-read after a probe: unreadable is
+    // "configured", so a later write can never be justified by a failed read.
+    assert!(
+        !sync_still_unconfigured(&conn),
+        "an unreadable settings table must read as configured, never as absent"
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_registration_falls_back_to_the_open_mint() {
+    // A dev server without /api/v1/terminals support answers 500: the bootstrap
+    // must keep working by minting without client credentials - and store no
+    // half-pairing (no terminal id, no device secret) beside the URL.
+    let (url, server) = spawn_sync_server(
+        500,
+        r#"{"token":{"token":"jwt-open","expires_at":null,"token_id":"t2"}}"#,
+    )
+    .await;
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some(url.as_str())
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("jwt-open")
+    );
+    assert!(Settings::is_sync_enabled(&conn).unwrap());
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "a rejected registration must not persist a terminal id"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn).unwrap(),
+        None,
+        "a rejected registration must not persist a device secret"
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_stored_secret_is_repaired_by_a_fresh_pairing() {
+    // A secret that has ciphertext shape but decrypts under no derivation is
+    // NOT an absent pairing: it is logged and the terminal re-pairs under the
+    // current row. Collapsing the decrypt error into None without re-pairing
+    // would leave the operator minting with no credentials at all.
+    // A ciphertext from ANOTHER at-rest domain has the same shape but derives
+    // under a different key, so it fails closed exactly like a corrupted one.
+    let ciphertext = kasirmu_core::crypto::encrypt_lan_psk("old-secret").unwrap();
+
+    let (url, server) = spawn_sync_server(
+        200,
+        r#"{"token":{"token":"jwt-paired","expires_at":null,"token_id":"t3"}}"#,
+    )
+    .await;
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    {
+        let conn = db.try_lock().unwrap();
+        Settings::set_sync_terminal_id(&conn, "terminal-unreadable").unwrap();
+        let written = conn
+            .execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_terminal_secret', ?1)",
+                [&ciphertext],
+            )
+            .unwrap();
+        assert_eq!(written, 1, "the unreadable secret fixture must be stored");
+        assert!(
+            Settings::get_sync_terminal_secret(&conn).is_err(),
+            "the fixture must fail closed before the pairing runs"
+        );
+    }
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let conn = db.try_lock().unwrap();
+    // The bootstrap re-paired and stored the NEW secret over the unreadable one.
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("dev-secret-xyz"),
+        "an unreadable stored secret must be replaced by the fresh pairing"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("server-row"),
+        "the server's canonical pairing id wins"
+    );
 }

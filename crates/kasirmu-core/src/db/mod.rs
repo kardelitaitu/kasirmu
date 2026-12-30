@@ -177,6 +177,8 @@ pub mod terminal_overrides;
 pub mod terminal_profiles;
 /// Terminal CRUD (registration, status).
 pub mod terminals;
+/// Transactional outbound-webhook event capture (ADR-89 D2/D3).
+pub mod webhook_capture;
 /// Workspace CRUD.
 pub mod workspaces;
 
@@ -295,6 +297,11 @@ impl Store<'_> {
     /// destination path is handled as a filesystem path by the API rather
     /// than being interpolated into a `VACUUM INTO` SQL statement.
     ///
+    /// ADR-87 D5: the snapshot carries no `api_keys` rows — the copy is
+    /// stripped before promotion (see `write_verified_snapshot`), so a
+    /// backup file can never transplant a credential into another
+    /// install. The live database's keys are untouched.
+    ///
     /// C8 (durability): the snapshot is written to a temporary file in the
     /// destination's own directory, integrity-checked, and only then promoted.
     /// A failure at any point leaves the previous snapshot untouched, and the
@@ -408,22 +415,13 @@ impl Store<'_> {
                     temp_path.display()
                 ))
             })?;
-            // rusqlite 0.31: `Backup::new` takes the two distinct connections;
-            // `run_to_completion` copies the whole source database in chunks.
-            // 512 pages (~2 MB) per chunk with a 10 ms pause yields to concurrent
-            // writers between chunks (the online-backup contract) without the
-            // ~250 ms × chunks sleep that made small backups take ~18 s.
-            let backup = rusqlite::backup::Backup::new(self.conn, &mut dst).map_err(|e| {
-                CoreError::Internal(format!(
-                    "failed to start online backup to '{dest_str}': {e}"
-                ))
+            // ADR-87 D5: the copy is stripped of named API keys as
+            // part of the snapshot operation itself (never the live
+            // database), so no unstripped snapshot exists at any
+            // name a restore or export could pick up.
+            platform_core::database::backup_stripped(self.conn, &mut dst).map_err(|e| {
+                CoreError::Internal(format!("online backup to '{dest_str}' failed: {e}"))
             })?;
-            backup
-                .run_to_completion(512, std::time::Duration::from_millis(10), None)
-                .map_err(|e| {
-                    CoreError::Internal(format!("online backup to '{dest_str}' failed: {e}"))
-                })?;
-            drop(backup); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
             // Verify the SNAPSHOT, not the live database: a copy that came out
             // truncated must never be promoted over a good generation.

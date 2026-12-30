@@ -147,6 +147,8 @@ async fn fetch_crl_success_error_and_transport() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let request_lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = std::sync::Arc::clone(&request_lines);
     let task = tokio::spawn(async move {
         for (status, body) in [
             (200, r#"{"payload":"{}","signature":"c2ln"}"#.to_string()),
@@ -156,8 +158,19 @@ async fn fetch_crl_success_error_and_transport() {
             let Ok((mut sock, _)) = listener.accept().await else {
                 return;
             };
-            let mut buf = [0_u8; 2048];
-            let _ = sock.read(&mut buf).await;
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match sock.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let request = String::from_utf8_lossy(&buf);
+            captured
+                .lock()
+                .unwrap()
+                .push(request.lines().next().unwrap_or_default().to_string());
             let resp = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -172,6 +185,12 @@ async fn fetch_crl_success_error_and_transport() {
     assert!(err.to_string().contains("500"), "{err}");
     assert!(fetch_license_crl(Some(&base)).await.is_err());
     task.abort();
+    // Every fetch is a GET of the CRL path exactly; the trailing slash
+    // on the first base URL must not double the path separator.
+    assert_eq!(
+        request_lines.lock().unwrap().as_slice(),
+        ["GET /api/v1/license/crl HTTP/1.1"; 3]
+    );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead = format!("http://{}", listener.local_addr().unwrap());
@@ -284,4 +303,208 @@ fn license_signature_with_explicit_pem_verifies_and_refuses_forgeries() {
     assert!(verify_license_signature_with_pem(payload, &sig, "not a pem").is_err());
     // The debug BOOTSTRAP_FREE sentinel is not honoured on this door.
     assert!(verify_license_signature_with_pem(payload, "BOOTSTRAP_FREE", &pem).is_err());
+}
+
+#[test]
+fn crl_cache_decision_future_same_second_and_unparseable() {
+    let cached = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-09-22T07:00:00Z".into(),
+        entries: vec![],
+        revoked_tenants: vec!["tenant-a".into()],
+        revoked_devices: vec![],
+    };
+    let mut incoming = cached.clone();
+    incoming.revoked_tenants = vec!["tenant-b".into()];
+    // 2027-01-15, after every non-future issued_at below.
+    let now = 1_800_000_000i64;
+    // Same instant: union, stored — a same-second replay cannot drop
+    // tenant-a, and tenant-b lands.
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a", "tenant-b"]);
+    // Older: cached wins, nothing stored.
+    incoming.issued_at = "2026-09-22T06:59:59Z".into();
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a"]);
+    // Future-dated: union enforced now, never cached as the floor.
+    incoming.issued_at = "2027-06-01T00:00:00Z".into();
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a", "tenant-b"]);
+    // Unparseable issued_at: same enforce-but-do-not-cache answer,
+    // with and without a cache.
+    incoming.issued_at = "not-a-date".into();
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a", "tenant-b"]);
+    let (effective, store) = crl_cache_decision(None, &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-b"]);
+    // Genuinely newer: replaces, so un-revocation still lands.
+    incoming.issued_at = "2026-09-22T07:00:01Z".into();
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-b"]);
+}
+
+/// Merging is the monotone union behind the same-instant and
+/// future-dated cache decisions: it must keep every revocation either
+/// list named (hash entries and legacy cleartext entries alike),
+/// dedupe only true repeats, and keep the base issuer/issued_at.
+/// Legacy entries carry an empty `key_hash`, so deduping on that field
+/// alone collapses distinct cleartext revocations into one.
+#[test]
+fn merge_crl_payloads_keeps_every_revocation_and_dedupes_repeats() {
+    let hash_a = hex::encode(<Sha256 as sha2::Digest>::digest(b"KEY-HASH-A"));
+    let hash_b = hex::encode(<Sha256 as sha2::Digest>::digest(b"KEY-HASH-B"));
+    let entry = |key: &str, key_hash: &str| CrlEntry {
+        key: key.into(),
+        key_hash: key_hash.into(),
+        tenant_id: None,
+        revoked_at: "2026-01-01T00:00:00Z".into(),
+        reason: None,
+    };
+    let base = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-01-01T00:00:00Z".into(),
+        entries: vec![entry("", &hash_a), entry("KEY-LEGACY-A", "")],
+        revoked_tenants: vec!["tenant-a".into(), "tenant-shared".into()],
+        revoked_devices: vec!["device-a".into()],
+    };
+    let other = CrlPayload {
+        issuer: "other".into(),
+        issued_at: "2026-01-02T00:00:00Z".into(),
+        entries: vec![
+            // True repeats: same hash, same legacy key, and the legacy
+            // cleartext form of a hash the base already names.
+            entry("", &hash_a),
+            entry("KEY-LEGACY-A", ""),
+            entry("KEY-HASH-A", ""),
+            // Distinct revocations that must survive the union.
+            entry("", &hash_b),
+            entry("KEY-LEGACY-B", ""),
+        ],
+        revoked_tenants: vec!["tenant-shared".into(), "tenant-b".into()],
+        revoked_devices: vec!["device-b".into(), "device-a".into()],
+    };
+
+    let merged = merge_crl_payloads(&base, &other);
+
+    assert_eq!(merged.issuer, "kasir.mu");
+    assert_eq!(merged.issued_at, "2026-01-01T00:00:00Z");
+    assert_eq!(
+        merged
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.key_hash.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("", hash_a.as_str()),
+            ("KEY-LEGACY-A", ""),
+            ("", hash_b.as_str()),
+            ("KEY-LEGACY-B", ""),
+        ]
+    );
+    for key in ["KEY-HASH-A", "KEY-HASH-B", "KEY-LEGACY-A", "KEY-LEGACY-B"] {
+        assert!(
+            is_revoked_in_crl_payload(&merged, Some(key), None, None),
+            "{key} lost in merge"
+        );
+    }
+    assert_eq!(
+        merged.revoked_tenants,
+        vec!["tenant-a", "tenant-shared", "tenant-b"]
+    );
+    assert_eq!(merged.revoked_devices, vec!["device-a", "device-b"]);
+}
+
+/// The future-skew tolerance is a boundary, not a mood: a CRL issued
+/// exactly 300 seconds (`CRL_FUTURE_SKEW_TOLERANCE_SECS`) ahead of the local clock
+/// is still cacheable, one second further is enforced-but-never-
+/// cached, and a CRL issued right now is ordinary. Pinning all three
+/// fixes the tolerance value and the comparison direction together.
+#[test]
+fn crl_cache_decision_future_skew_boundary_is_exact() {
+    let now = 1_800_000_000i64;
+    let at = |offset: i64| CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: chrono::DateTime::from_timestamp(now + offset, 0)
+            .expect("timestamp in range")
+            .to_rfc3339(),
+        entries: vec![],
+        revoked_tenants: vec!["tenant-b".into()],
+        revoked_devices: vec![],
+    };
+
+    for offset in [0, 300] {
+        let incoming = at(offset);
+        let (effective, store) = crl_cache_decision(None, &incoming, now);
+        assert!(store, "issued_at now+{offset}s must be cacheable");
+        assert_eq!(effective, incoming);
+    }
+
+    let incoming = at(301);
+    let (effective, store) = crl_cache_decision(None, &incoming, now);
+    assert!(!store, "one second past the tolerance must not cache");
+    // Enforced for this call even though it may not become the floor.
+    assert_eq!(effective.revoked_tenants, vec!["tenant-b"]);
+}
+
+/// The signed payload's list fields are optional on the wire (an
+/// issuer with nothing revoked may omit them), and an entry's absent
+/// tenant/reason stay absent when the payload is re-serialised for
+/// the local cache — never explicit nulls a stricter reader refuses.
+#[test]
+fn crl_payload_omitted_lists_default_and_none_fields_stay_omitted() {
+    let parsed: CrlPayload =
+        serde_json::from_str(r#"{"issuer":"kasir.mu","issued_at":"2026-01-01T00:00:00Z"}"#)
+            .expect("payload with omitted lists parses");
+    assert!(parsed.entries.is_empty());
+    assert!(parsed.revoked_tenants.is_empty());
+    assert!(parsed.revoked_devices.is_empty());
+    assert!(!is_revoked_in_crl_payload(
+        &parsed,
+        Some("KEY-GOOD"),
+        Some("tenant-good"),
+        Some("device-good")
+    ));
+
+    let entry = CrlEntry {
+        key: String::new(),
+        key_hash: "abc123".into(),
+        tenant_id: None,
+        revoked_at: "2026-01-01T00:00:00Z".into(),
+        reason: None,
+    };
+    let json = serde_json::to_string(&entry).unwrap();
+    assert!(
+        !json.contains("tenant_id"),
+        "null tenant_id emitted: {json}"
+    );
+    assert!(!json.contains("reason"), "null reason emitted: {json}");
+    let round_tripped: CrlEntry = serde_json::from_str(&json).unwrap();
+    assert_eq!(round_tripped, entry);
+}
+
+/// A legacy entry may omit `key_hash` entirely, not merely send it
+/// empty: the cleartext is present and the digest is derived from
+/// it. Refusing the whole signed payload over the absent field
+/// would drop every revocation the list carries.
+#[test]
+fn crl_legacy_entry_without_key_hash_field_still_revokes() {
+    let json = r#"{"issuer":"kasir.mu","issued_at":"2026-01-01T00:00:00Z","entries":[{"key":"KEY-LEGACY-ONLY","revoked_at":"2026-01-01T00:00:00Z"}]}"#;
+    let parsed: CrlPayload = serde_json::from_str(json).expect("legacy entry parses");
+    assert!(is_revoked_in_crl_payload(
+        &parsed,
+        Some("KEY-LEGACY-ONLY"),
+        None,
+        None
+    ));
+    assert!(
+        !serde_json::to_string(&parsed)
+            .unwrap()
+            .contains("KEY-LEGACY-ONLY")
+    );
 }

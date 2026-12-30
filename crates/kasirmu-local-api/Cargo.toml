@@ -16,15 +16,35 @@ specta = { workspace = true }
 kasirmu-api = { workspace = true }
 kasirmu-core = { workspace = true }
 platform-core = { workspace = true }
+# The identity seam (trim/blank/control) for key store_id/created_by validation.
+foundation = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rand = { workspace = true }
+# SHA-256 hex for stored API-key digests (ADR-87 D4); same pair kasirmu-api uses.
+sha2 = { workspace = true }
+hex = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
+# ADR-88 D3 LAN TLS identity (tls_identity.rs): certificate generation,
+# the rustls server config and its tokio acceptor; base64 decodes the
+# stored PEM rows back to DER.
+rcgen = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+base64 = { workspace = true }
+# ADR-88 D8 opt-in mDNS discovery advertiser (lan_discovery.rs); the
+# workspace mdns-sd the legacy terminal advertiser already uses.
+mdns-sd = { workspace = true }
+# ADR-89 D5 destination shape validation (webhook_destination.rs).
+url = { workspace = true }
+# ADR-89 D5/D6 sender: pinned per-request client + t=,v1= HMAC signing.
+reqwest = { workspace = true }
+hmac = { workspace = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }

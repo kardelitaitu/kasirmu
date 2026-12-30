@@ -176,6 +176,62 @@ fn require_no_owner_mint(conn: &Connection, users: &Option<Vec<serde_json::Value
     Ok(())
 }
 
+/// Open the package path and refuse a non-regular opened handle.
+///
+/// Split out of [`read_package_file`] so the open itself is reachable
+/// in a test: the caller stats the path first, but the path may be
+/// swapped between that stat and this open, and the handle is what
+/// will actually be read — so the regular-file verdict is taken from
+/// the opened handle, not the earlier stat. The open is
+/// `O_NONBLOCK` on unix (mirroring the export door and the plugin
+/// archive door): a plain `File::open` of a FIFO swapped in after
+/// the caller's stat blocks forever waiting for a writer, before
+/// the handle re-stat could refuse it. With `O_NONBLOCK` that open
+/// returns immediately and the re-stat refuses it by name; a
+/// directory or device swapped in refuses the same way, and regular
+/// files ignore the flag, so the normal read is unchanged.
+pub(super) fn open_package_file(input: &str) -> Result<(std::fs::File, std::fs::Metadata)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NONBLOCK: i32 = 0x0004;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "linux",
+            target_os = "android"
+        )))]
+        const O_NONBLOCK: i32 = 0;
+        options.custom_flags(O_NONBLOCK);
+    }
+    let file = options
+        .open(input)
+        .with_context(|| format!("reading {input}"))?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("reading {input}"))?;
+    if !metadata.is_file() {
+        anyhow::bail!("reading {input}: not a regular file");
+    }
+    Ok((file, metadata))
+}
+
 /// Read a `.kasirpkg` file through a bounded reader.
 ///
 /// The package cap is enforced BEFORE the body is materialised: the
@@ -196,15 +252,7 @@ fn read_package_file(input: &str) -> Result<Vec<u8>> {
     kasirmu_core::kasirpkg::check_package_size(metadata.len())
         .with_context(|| format!("reading {input}"))?;
 
-    let file = std::fs::File::open(input).with_context(|| format!("reading {input}"))?;
-    // Re-stat the opened handle: the path may have been swapped since
-    // the first stat, and the handle is what will actually be read.
-    let metadata = file
-        .metadata()
-        .with_context(|| format!("reading {input}"))?;
-    if !metadata.is_file() {
-        anyhow::bail!("reading {input}: not a regular file");
-    }
+    let (file, metadata) = open_package_file(input)?;
     let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
     let mut data = Vec::with_capacity(metadata.len().min(cap) as usize);
     file.take(cap + 1)

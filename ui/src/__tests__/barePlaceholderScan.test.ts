@@ -119,12 +119,39 @@ describe('findBarePlaceholders', () => {
     expect(findBarePlaceholders(src)).toEqual([{ line: 4, ident: 'real.missing' }]);
   });
 
+  it('flags a bare reference to an attribute-only message', () => {
+    // Defined is not enough: a message with only attributes has a null
+    // VALUE, so { real } renders the literal "{real}" ("No value" in
+    // the real runtime, verified against @fluent/bundle) -- the same
+    // defect scanAttributeOnlyGetString guards for getString readers,
+    // one level down inside the bundle. { real.title } stays legitimate.
+    const src = [
+      'real =',
+      '    .title = Boss',
+      'bad = { real }',
+      'ok = { real.title }',
+    ].join('\n');
+    expect(findBarePlaceholders(src)).toEqual([{ line: 3, ident: 'real' }]);
+  });
+
+  it('flags a sibling-file bare reference to an attribute-only message', () => {
+    // The sibling-file union must carry value-presence too: a shared
+    // attribute-only message excuses { shared.title }, never { shared }.
+    const hits = scanLocaleSources({
+      'src/locales/a.ftl': 'cta = { shared } and { shared.title }',
+      'src/locales/b.ftl': 'shared =\n    .title = Shared',
+    });
+    expect(hits).toEqual([
+      { file: 'src/locales/a.ftl', line: 1, ident: 'shared' },
+    ]);
+  });
+
   it('ignores a reference to a message defined elsewhere in the same locale bundle', () => {
     // Production joins every domain file of a locale into ONE bundle
     // (i18n/index.ts), so a reference to a message defined in a sibling
     // file resolves at runtime — flagging it would block a legitimate
     // reference. The known-messages map carries sibling ids + attributes.
-    const known = new Map([['retry', new Set(['label'])]]);
+    const known = new Map([['retry', { attributes: new Set(['label']), hasValue: true }]]);
     expect(findBarePlaceholders('cta = { retry } now', known)).toEqual([]);
     expect(findBarePlaceholders('cta = { retry.label } now', known)).toEqual([]);
     expect(findBarePlaceholders('cta = { retry.missing } now', known)).toEqual([

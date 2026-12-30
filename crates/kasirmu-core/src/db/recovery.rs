@@ -583,6 +583,14 @@ pub fn candidate_sha256(path: &Path) -> Result<String, CoreError> {
 /// before it is renamed into place, so a failed snapshot never leaves a
 /// half-written file where the previous good one was.
 ///
+/// ADR-87 D5 note: this snapshot is deliberately NOT stripped of
+/// `api_keys`. It is the local rollback source beside the live
+/// database (owner-only, same directory), not an export; stripping
+/// it would destroy the install's keys on a FAILED restore attempt.
+/// The transplant door is closed where it matters — restoring FROM
+/// this snapshot goes through `restore_from`, which wipes the
+/// staged copy before promotion.
+///
 /// Degradation is deliberate: a live file SQLite cannot read at all
 /// (SQLITE_NOTADB -- the corrupt database that is usually WHY someone is
 /// restoring) is copied byte for byte, because refusing to restore a corrupt
@@ -836,7 +844,13 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
         // crashed terminal may hold its newest commits only in its -wal
         // sidecar, which validation judged but a byte copy of the main file
         // would silently drop, restoring the last checkpoint instead.
-        copy_through_wal(candidate, &temporary).map_err(|e| {
+        // ADR-87 D5: the staged copy is stripped of named API keys
+        // as it is made. The candidate may be a transplant (another
+        // install's database, an old backup from before snapshots
+        // were stripped); its hashes must not authenticate here.
+        // The candidate file itself is untouched, and a candidate
+        // without the table (pre-api_keys backup) strips to zero.
+        platform_core::database::copy_stripped(candidate, &temporary).map_err(|e| {
             CoreError::Internal(format!(
                 "failed to stage the candidate '{}' at '{}': {e}",
                 candidate.display(),

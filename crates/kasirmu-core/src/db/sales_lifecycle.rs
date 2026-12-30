@@ -13,6 +13,7 @@
 use super::*;
 use crate::AuditEntry;
 use crate::SaleStatus;
+use foundation::{time_verdict::Boundary, timestamp::expired_stored_deadline_ids};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 // Cross-vertical write contract for this core-owned path: Phase 5 P5.1, checked by
@@ -329,7 +330,7 @@ impl Store<'_> {
         // NEGATIVE-CHARGE-UNDERCHARGE-01: this door also inserts the sale row
         // directly; a negative tip/service charge would otherwise be stored and
         // would reduce the amount collected without a grant.
-        crate::db::sales::validate_sale_charges(sale)?;
+        crate::validate_sale_charges(sale)?;
 
         use crate::inventory_transaction::InventoryTransactionId;
         use crate::sale_deduction::ResolvedShortfall;
@@ -843,6 +844,9 @@ impl Store<'_> {
         // transaction spanning completion and is NOT wired - it keeps relying
         // on the handler. See the note there.
         Store::enqueue_sale_outbox_in_tx(&tx, sale)?;
+        // ADR-89 D3: webhook capture at the same originator seat; the
+        // retry row is terminal 'completed' on write (SF-01).
+        super::super::webhook_capture::capture_sale_completed_in_tx(&tx, sale, "completed")?;
 
         // ── AUDIT LOG IN-TX (PCI 10.2.1) ──────────────────────────────
         // Same seat and same contract as the main checkout door
@@ -1133,6 +1137,11 @@ impl Store<'_> {
         // voided sale never leaves a ghost ticket on the kitchen board.
         self.cancel_kds_orders_for_sale_in_tx(&tx, sale_id)?;
 
+        // ADR-89 D3: capture only here, after the CAS rows==1 arm; the
+        // rows==0 idempotent arm returned Ok above with no event, and
+        // a stock-credit failure earlier rolls back before this seat.
+        super::super::webhook_capture::capture_sale_voided_in_tx(&tx, sale_id, "pending")?;
+
         // MSL-18: this reversal used to write NO audit row, which contradicted
         // the module invariant one line above it ("voids write audit entries")
         // and its own sibling `void_sale`, which records `sale.void` with the
@@ -1174,28 +1183,40 @@ impl Store<'_> {
 
     /// Find all pending sales whose `pending_expires_at` is in the past.
     ///
-    /// ADR-20 §6: uses the partial index `idx_sales_pending_expires` (created
-    /// by migration 096) for efficient lookups. A sale is considered "stale"
-    /// when `pending_expires_at < <now>`, where the 30-min expiry window was set
-    /// at creation time in `complete_sale_deduction`.
-    ///
-    /// The threshold is computed in Rust with `chrono::SecondsFormat::Millis` —
-    /// the same shape the column stores — and passed as a bound, so the
-    /// comparison is text-to-text in one format. An earlier form compared against
-    /// SQL-side `datetime('now')`, whose output is `YYYY-MM-DD HH:MM:SS` (a space
-    /// at index 10) while the column is `…T…Z`; `' '` sorts below `'T'`, so the
-    /// two shapes did not compare like for like. The Rust threshold is what keeps
-    /// that from coming back.
+    /// ADR-20 §6: a sale is considered "stale" once its 30-min expiry
+    /// window (set at creation time in `complete_sale_deduction`) has
+    /// fully passed. The verdict is judged in Rust through the
+    /// time-verdict seam — the seam cannot run in SQL — over the
+    /// pending rows carrying a stamped expiry (the partial index
+    /// `idx_sales_pending_expires` from migration 096 still bounds the
+    /// candidate scan to that set; there is no LIMIT for the filter
+    /// to interact with). Boundary is Inclusive, preserving the
+    /// former SQL spelling exactly: at the expiry instant itself the
+    /// sale is NOT yet stale, one tick later it is. A NULL expiry is
+    /// never stale. An unparseable stored expiry IS stale: the old
+    /// text comparison let a garbage value sorting above `now` (say
+    /// `zzz`) hold its stock reservation forever, so failing closed
+    /// hands the row to the reaper instead. `now` is truncated to
+    /// milliseconds, the precision the column stores and the former
+    /// text threshold carried, so the boundary tick does not move.
     pub fn find_stale_pending_sales(&self) -> Result<Vec<String>, CoreError> {
-        let now_rfc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis())
+            .unwrap_or_else(chrono::Utc::now);
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM sales \
-             WHERE status = 'pending' \
-               AND pending_expires_at IS NOT NULL \
-               AND pending_expires_at < ?1",
+            "SELECT id, pending_expires_at FROM sales \
+             WHERE status = 'pending' AND pending_expires_at IS NOT NULL",
         )?;
-        let rows = stmt.query_map(rusqlite::params![now_rfc], |row| row.get(0))?;
-        rows.map(|r| r.map_err(CoreError::from)).collect()
+        let candidates: Vec<(String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()
+            .map_err(CoreError::from)?;
+        // Inclusive: at the expiry instant not yet stale. NULL rows
+        // never reach here; a garbage expiry judges expired.
+        Ok(expired_stored_deadline_ids(
+            candidates,
+            now,
+            Boundary::Inclusive,
+        ))
     }
 
     /// Auto-void all stale pending sales whose `pending_expires_at` has passed.
@@ -1297,6 +1318,8 @@ impl Store<'_> {
         // conditional - the `rows == 0` branch above rolls back before this
         // point, so a lost race writes no queue row.
         Store::enqueue_void_sale_outbox_in_tx(&tx, sale_id)?;
+        // ADR-89 D3: capture only after the CAS above succeeded.
+        super::super::webhook_capture::capture_sale_voided_in_tx(&tx, sale_id, "active")?;
 
         tx.commit()?;
 

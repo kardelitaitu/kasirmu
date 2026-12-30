@@ -34,6 +34,12 @@ The background sync daemon stays in each shell because it depends on that shell'
   failure there is non-fatal.
 - **`rate_sync` is inert until `rate_sync.enabled` is on** (default `0`), so an
   untouched install makes no network call. It is started by both shells.
+- **`rate_sync` refuses a Frankfurter response that does not answer the
+  request:** `amount` must be exactly 1 (no `amount` parameter is sent, so
+  rates are per-unit) and `base` must match the configured base currency
+  (trimmed, case-insensitive); otherwise the whole response is refused,
+  nothing is stored, and the daemon status records the mismatch with
+  `rates_updated` 0.
 - **Optional features stay off by default.** The WhatsApp handlers are behind
   `whatsapp-notifications`, and no shell enables it.
 - `#![deny(unsafe_code)]` at the crate root. An earlier crate-level lint allow was

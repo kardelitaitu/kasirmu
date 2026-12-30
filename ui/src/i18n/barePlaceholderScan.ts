@@ -10,6 +10,8 @@
 // scan plus a repo-wide scan over every locale bundle, wired into the
 // i18n lint gate so a bare placeholder can never ship again.
 
+import { FluentResource } from '@fluent/bundle';
+
 export interface BarePlaceholderHit {
   file: string;
   line: number;
@@ -22,16 +24,43 @@ export interface BarePlaceholderHit {
  *  it from the scan (the runtime renders the literal `{customer}`). */
 const BARE_PLACEHOLDER = /\{\s*([a-zA-Z][\w-]*)(?:\.([\w-]+))?\s*\}/g;
 
-/** Message id → attribute names defined for it. */
-export type KnownMessages = ReadonlyMap<string, ReadonlySet<string>>;
+/** A defined message: its attribute names, and whether it has a VALUE.
+ *  An attribute-only message (`key =` then an indented `.attr = …`)
+ *  has a null value, so a bare `{ key }` reference renders the literal
+ *  `{key}` ("No value" in the real runtime) even though the message
+ *  is defined — only `{ key.attr }` resolves. Value-presence must
+ *  therefore travel with the attribute set, or the scan excuses that
+ *  defect. */
+export interface DefinedMessage {
+  attributes: ReadonlySet<string>;
+  hasValue: boolean;
+}
 
-/** The messages (and their attributes) one FTL source defines, via the
- *  real Fluent parser — a message the parser drops as junk defines
- *  nothing at runtime either, so it must not excuse a reference. */
-function definedMessages(source: string): Map<string, Set<string>> {
-  const defined = new Map<string, Set<string>>();
-  for (const [id, contract] of messageDeclaredVars(source)) {
-    defined.set(id, new Set(contract.attributes.keys()));
+/** Message id → what is defined for it. */
+export type KnownMessages = ReadonlyMap<string, DefinedMessage>;
+
+/** The messages (attributes + value-presence) one FTL source defines,
+ *  via the real Fluent parser — a message the parser drops as junk
+ *  defines nothing at runtime either, so it must not excuse a
+ *  reference. A duplicated id merges (attributes union, value if any
+ *  definition carries one), matching the bundle-union reading below. */
+function definedMessages(
+  source: string,
+): Map<string, { attributes: Set<string>; hasValue: boolean }> {
+  const defined = new Map<string, { attributes: Set<string>; hasValue: boolean }>();
+  for (const entry of new FluentResource(source).body) {
+    const id = entry?.id;
+    if (typeof id !== 'string') continue; // Junk entries
+    const existing = defined.get(id);
+    if (existing) {
+      for (const attr of Object.keys(entry.attributes ?? {})) existing.attributes.add(attr);
+      existing.hasValue = existing.hasValue || entry.value != null;
+    } else {
+      defined.set(id, {
+        attributes: new Set(Object.keys(entry.attributes ?? {})),
+        hasValue: entry.value != null,
+      });
+    }
   }
   return defined;
 }
@@ -42,9 +71,11 @@ function definedMessages(source: string): Map<string, Set<string>> {
  * `knownMessages`, the sibling files production joins into the same
  * locale bundle (`i18n/index.ts`) — is a legitimate message reference
  * and is ignored, provided any attribute it names is also defined
- * (an unknown attribute renders literally, like an unknown message).
- * Anything else is the round-150 defect (renders literally in the
- * real runtime).
+ * (an unknown attribute renders literally, like an unknown message)
+ * and, for a bare reference, the message actually has a value (an
+ * attribute-only message renders `{ident}` literally — see
+ * DefinedMessage). Anything else is the round-150 defect (renders
+ * literally in the real runtime).
  */
 export function findBarePlaceholders(
   source: string,
@@ -60,14 +91,19 @@ export function findBarePlaceholders(
     // documenting `{created}` vs `{  }` — is not the defect.
     const lineStart = source.lastIndexOf('\n', match.index - 1) + 1;
     if (source[lineStart] === '#') continue;
-    const attrs = own.get(ident) ?? knownMessages?.get(ident);
+    const ownEntry = own.get(ident);
+    const knownEntry = knownMessages?.get(ident);
     // Attribute sets merge across the bundle: a message defined in
     // both this file and a sibling contributes both attribute sets.
     const knownAttrs = new Set([
-      ...(own.get(ident) ?? []),
-      ...(knownMessages?.get(ident) ?? []),
+      ...(ownEntry?.attributes ?? []),
+      ...(knownEntry?.attributes ?? []),
     ]);
-    if (attrs !== undefined && (attr === undefined || knownAttrs.has(attr))) continue;
+    const resolves =
+      attr !== undefined
+        ? knownAttrs.has(attr)
+        : ownEntry?.hasValue === true || knownEntry?.hasValue === true;
+    if (resolves) continue;
     hits.push({
       line: source.slice(0, match.index).split('\n').length,
       ident: attr === undefined ? ident : ident + '.' + attr,
@@ -151,13 +187,19 @@ export function loadLocalizedSites(): Map<string, LocalizedSite[]> {
 }
 
 /** Merge the defined messages of several sources into one bundle map. */
-function mergeDefined(sources: Iterable<string>): Map<string, Set<string>> {
-  const merged = new Map<string, Set<string>>();
+function mergeDefined(
+  sources: Iterable<string>,
+): Map<string, { attributes: Set<string>; hasValue: boolean }> {
+  const merged = new Map<string, { attributes: Set<string>; hasValue: boolean }>();
   for (const source of sources) {
-    for (const [id, attrs] of definedMessages(source)) {
+    for (const [id, entry] of definedMessages(source)) {
       const existing = merged.get(id);
-      if (existing) for (const attr of attrs) existing.add(attr);
-      else merged.set(id, new Set(attrs));
+      if (existing) {
+        for (const attr of entry.attributes) existing.attributes.add(attr);
+        existing.hasValue = existing.hasValue || entry.hasValue;
+      } else {
+        merged.set(id, { attributes: new Set(entry.attributes), hasValue: entry.hasValue });
+      }
     }
   }
   return merged;
@@ -174,7 +216,7 @@ export function scanLocaleSources(
   sources: Record<string, string>,
 ): BarePlaceholderHit[] {
   const entries = Object.entries(sources);
-  const byLocale = new Map<boolean, Map<string, Set<string>>>();
+  const byLocale = new Map<boolean, ReturnType<typeof mergeDefined>>();
   for (const isId of [false, true]) {
     byLocale.set(
       isId,
@@ -214,8 +256,6 @@ export function scanLocaleFiles(): BarePlaceholderHit[] {
 // REAL `@fluent/bundle` parser — value and per-attribute separately)
 // and each statically-readable `<Localized>` site's `vars` keys, and
 // reports any mismatch. Runs in the same i18n gate.
-
-import { FluentResource } from '@fluent/bundle';
 
 export interface LocalizedSite {
   /** The FTL message id (string-literal `id` only). */

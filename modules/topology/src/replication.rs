@@ -361,11 +361,15 @@ pub fn get_local_topology_watermark(
 
 // ── Verification Pipeline ──────────────────────────────────────────────
 
-/// Verify cryptographic signature, tenant containment, and semantic graph invariants.
-pub fn verify_remote_topology_revision<'a>(
-    item: &'a RemoteTopologyRevision,
+/// Tenant/org/branch containment (I5): a revision outside this
+/// terminal's boundary is refused whole. Checked before the
+/// duplicate shortcut in `apply_single_replicated_revision` as well
+/// as here, so a stale cross-boundary replay is never reported as a
+/// successful idempotent skip.
+fn check_revision_containment(
+    item: &RemoteTopologyRevision,
     config: &TopologyReplicationConfig,
-) -> Result<(&'a str, Vec<Value>, Vec<Value>), TopologyReplicationError> {
+) -> Result<(), TopologyReplicationError> {
     // 1. Tenant containment check (I5 & T1)
     if item.tenant_id != config.tenant_id {
         return Err(TopologyReplicationError::TenantMismatch {
@@ -391,6 +395,16 @@ pub fn verify_remote_topology_revision<'a>(
             received: item.branch_id.clone(),
         });
     }
+
+    Ok(())
+}
+
+/// Verify cryptographic signature, tenant containment, and semantic graph invariants.
+pub fn verify_remote_topology_revision<'a>(
+    item: &'a RemoteTopologyRevision,
+    config: &TopologyReplicationConfig,
+) -> Result<(&'a str, Vec<Value>, Vec<Value>), TopologyReplicationError> {
+    check_revision_containment(item, config)?;
 
     // 4. Diagram presence (deflated revisions cannot be applied)
     let diagram = item
@@ -478,6 +492,11 @@ pub fn apply_single_replicated_revision(
     item: &RemoteTopologyRevision,
     config: &TopologyReplicationConfig,
 ) -> Result<RevisionApplyOutcome, TopologyReplicationError> {
+    // 0. Containment before idempotence: a stale revision from
+    // outside the tenant/org/branch boundary is refused, never
+    // skipped as a duplicate (I5 precedes I4).
+    check_revision_containment(item, config)?;
+
     let local_watermark = get_local_topology_watermark(conn, &item.branch_id)?;
 
     // 1. Monotonic ordering and idempotency check (I4 & T5)

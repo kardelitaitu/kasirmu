@@ -2,13 +2,65 @@
 num: 87
 area: api
 title: "ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network"
-status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; implementation slices follow, none claimed done
+status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices 1-7 landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist + integration presets + image batch alias, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL, D4/D5 API keys incl. IPC doors, handler gate replacement, unified mint with dashboard default (see implementation note); remaining: Phase 3 (LAN, webhooks); final verification landed 2026-12-29 (bf707be82)
 ---
 
 # ADR-87: The local API becomes a scoped integration surface
 
 **Status:** ACCEPTED (2026-12-29) — the owner approved the Phase 1 + Phase 2 plan and its
-defaults on 2026-12-29. This record is that decision; no slice below is claimed implemented.
+defaults on 2026-12-29. This record is that decision. Implementation note
+(2026-12-29): landed the same day — D7 three keys (`098ce5937`, registry 101
+keys / 17 sensitive, in no staff preset; `products:upload_images` also in the
+API terminal preset), D6 `WRITE_KEY_MAP` census 21 = 9 grantable + 1
+read-class + 1 terminal channel + 10 admin-only (`4bdaeabe9`), D8 mint
+allowlist (`2f5b65908`), D1 sales/refunds lists with both-engine indexes
+(`b68abaf4a`, `c566d8078`, OpenAPI `4adc04705`), and D2 stock snapshot
+(`146a3f675`, OpenAPI `48d972d95`; `inventory:view`, carried by the
+`dashboard` preset and mintable), and D3 daily summary (`f03c8095b`,
+OpenAPI `6aaa948ec`; `SCOPE_LOCAL`, local mount only, cloud 404). D4/D5
+backend landed 2026-12-29: schema + store (`7abeb808d`, SQLite and
+regenerated Postgres twin — DDL presence only, cloud key auth still absent
+and `kasir_…` bearers invalid on the cloud mount), key-auth door with
+scoped claims (`a3297513c`), global-DB verification with fail-closed store
+binding wired into the desktop local API (`9a78eddb6`), and D5 lifecycle —
+rotation revokes all live keys in the same transaction as the secret
+write, backup/restore/pre-migration copies are stripped of key rows,
+write-audit rows carry `key_id` (`b27c32e49`), and the D4
+mint/list/revoke IPC doors (`53a9fae53`; IPC-only mint, so no HTTP door
+creates a key). Slice 5 landed 2026-12-29: the handler gate replacement
+(`5172941fa` — on the grantable master-data routes scope replaces the
+install-secret admin factor, so a scoped token or API key writes with
+no `X-Admin-Key`, while a legacy token keeps that factor and terminal
+identity stays refused on master-data writes), the four integration presets
+`accounting` / `inventory-sync` / `catalog-sync` / `ecommerce-sync` on
+every mint door (`e1ffa0fad`), the unified mint (`c51faa761` — one of
+`preset`, `permissions`, or `full_access: true`, scopeless defaulting to
+the `dashboard` preset per D9 Stage A, deprecated `read_preset` /
+`read_permissions` aliases must agree), and the image batch alias
+(`eb2234105` — `POST /api/v1/images:batch` registered to the batch
+handler the push client already posts to, census now 22 = 10 grantable
++ 1 read-class + 1 terminal channel + 10 admin-only, client path pinned
+to the router by contract test; paired-terminal image push works). The
+unpaired sync fallback mints with explicit `full_access: true`
+(`9ae39343a`), so the dashboard default does not silently narrow the
+operator sync credential. Slice 6 UI landed 2026-12-29
+(`7b6b1ce8f`, `b830e164d`, `068132041` — API keys panel with
+create/list/revoke/revoke-all and shown-once plaintext, preset picker
+with explicit choice for keys and `dashboard` default for tokens,
+full-access acknowledgement gate, 90/365/never key expiry choice,
+rotation copy naming the revoked-key count, stale 30-day token hint
+corrected to the 24-hour cap, en/id parity). Slice 7 docs/OpenAPI
+landed 2026-12-29 (`e4978d49f` — every operation in the base/cloud and
+local documents carries generated `x-auth-class`,
+`x-required-permissions`, `x-admin-key`, and `x-legacy-full-access`
+extensions checked both directions against `READ_KEY_MAP` /
+`WRITE_KEY_MAP` and the admin census, mutation-proven, with
+`apiKeyAuth` advertised only on the local document; `8d638d261` +
+`e1bafb3b8` — EXTENDING scoped-integration truth and worked curl/Python
+recipes for the four integration presets; wiki Local-API pages updated
+locally, unpublished). Cloud-only operations merged by the cloud server
+(sync, webhooks, docs, payment) do not yet carry the auth extensions;
+`annotate_auth` is exported for that census. Final verification landed 2026-12-29 (bf707be82): a committed end-to-end test drives a real loopback mount with real global/store SQLite files through key creation, sales/refunds/stock/daily reads, scoped writes without the admin key, refusal taxonomy, revocation, rotation, wrong-store and cloud-mount refusals; the EXTENDING accounting recipe ran verbatim against the same mount shape. Phase 1+2 verdict: good with residuals — cloud-only operations still lack auth extensions, D9 Stage B/C and the OZ_TERMINAL_READ_TIER escape hatch remain release-train work, tier gating is undecided, and the wiki pages are unpublished until this branch merges. Not yet landed: Phase 3 (LAN exposure, webhooks).
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api lanes own enforcement
 **Related:** ADR-75 (legacy token full access is loopback-only; this record decides its §5
@@ -65,11 +117,12 @@ router registers the batch handler at `POST /api/v1/images`
 ## 2. Decision — Phase 1: read integration and named API keys
 
 **D1 — Sales and refunds lists.** `GET /api/v1/sales` and `GET /api/v1/refunds`, both-scope
-(SQLite and Postgres twins), gated by `sales:view` and marked PII. Query: `since`/`until` on
-`updated_at` as `[since, until)`, status filter, limit clamped `1..=500`, and an opaque keyset
-cursor over `(updated_at, id)` — never OFFSET, never a bare sale id, because a row's
-`updated_at` can move between pages. Lines for a page come from one batched query. A
-`(tenant_id, updated_at, id)` index lands on both engines. The contract is documented as
+(SQLite and Postgres twins), gated by `sales:view` and marked PII. Query: `since`/`until` as
+`[since, until)` — sales on `updated_at`, refunds on `created_at` (append-only,
+no status; a `status` parameter is refused) — status filter on sales, limit
+clamped `1..=500`, and an opaque keyset cursor over `(timestamp, id)` — never OFFSET, never a bare sale id, because a row's
+`updated_at` can move between pages. Lines for a page come from one batched query. Indexes land on both engines: `sales(tenant_id, updated_at, id)` and
+`refunds(tenant_id, created_at, id)`. The contract is documented as
 at-least-once with overlap re-read: `updated_at` is app-maintained with no trigger and some
 writers do not bump it, so integrators restart each poll slightly before their watermark and
 upsert by `id`. No free-tier history cap applies to the API list; reading one's own data is
@@ -150,8 +203,11 @@ semantics. Existing registry keys for some of these (`staff:create`, `settings:e
 `topology:write`, `terminals:register`) exist for in-app roles and are explicitly **not**
 reused as API scopes.
 
-**D8 — Mint is an allowlist, presets name the integrations.** Mint accepts only keys in the
-read map or the grantable write map; wildcards stay rejected and pinned. Presets:
+**D8 — Mint is an allowlist, presets name the integrations.** Mint accepts only
+read-map keys except `topology:write`, grantable or read-class write-map keys,
+and the pending-read exceptions `reports:view` / `analytics:view` /
+`audit:view` until their routes land (17 distinct keys once D2 landed);
+wildcards stay rejected and pinned, and refusal names the rejected keys. Presets:
 `accounting` (sales/refunds/stock/daily reads, PII-bearing and labelled so),
 `inventory-sync`, `catalog-sync`, and `ecommerce-sync` — the last deliberately without
 `sales:view`, so an order-push key cannot bulk-read customer data unless the operator adds
@@ -201,9 +257,10 @@ surface is re-minting scripts, and each stage says so in its release note.
   fails the build instead of shipping fail-open, which is how two GET routes once shipped
   unmapped.
 - The key table lands by the shared migration registry in every database file (global, each
-  store, cloud SQLite) and is authoritative only in the global one; Postgres gets no DDL
-  while cloud key auth is absent, and `kasir_…` bearers are simply invalid on the cloud
-  mount.
+  store, cloud SQLite) and is authoritative only in the global one; the Postgres twin
+  regenerates with the table present but empty — DDL presence, not a cloud auth
+  surface — while cloud key auth is absent, and `kasir_…` bearers are simply invalid
+  on the cloud mount.
 - Scripts that re-mint legacy tokens break at Stage B/C by design, with the remedy named in
   the refusal. Paired-terminal image push, broken today, starts working under D8 — a
   behaviour change to call out in the release note, not smuggle in.

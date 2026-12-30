@@ -13,7 +13,7 @@ fn state_with_admin_key(key: Option<&str>) -> AppState {
         admin_key: key.map(|s| s.to_owned()),
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -28,6 +28,9 @@ fn request_body() -> CreateTokenRequest {
         tenant_id: None,
         client_id: None,
         client_secret: None,
+        preset: None,
+        permissions: None,
+        full_access: None,
         read_preset: None,
         read_permissions: None,
     }
@@ -50,6 +53,9 @@ fn body_with_credentials(label: &str, client_id: &str, client_secret: &str) -> C
         tenant_id: None,
         client_id: Some(client_id.into()),
         client_secret: Some(client_secret.into()),
+        preset: None,
+        permissions: None,
+        full_access: None,
         read_preset: None,
         read_permissions: None,
     }
@@ -214,6 +220,9 @@ async fn create_token_defaults_expiry() {
         tenant_id: None,
         client_id: None,
         client_secret: None,
+        preset: None,
+        permissions: None,
+        full_access: None,
         read_preset: None,
         read_permissions: None,
     };
@@ -240,6 +249,11 @@ fn create_token_request_deserialization() {
     assert_eq!(req.label, "my-token");
     assert_eq!(req.expiry_hours, Some(12));
     assert_eq!(req.tenant_id, None);
+    assert_eq!(req.preset, None);
+    assert_eq!(req.permissions, None);
+    assert_eq!(req.full_access, None);
+    assert_eq!(req.read_preset, None);
+    assert_eq!(req.read_permissions, None);
 }
 
 #[test]
@@ -302,6 +316,9 @@ async fn admin_mint_with_read_preset_carries_permissions() {
         tenant_id: Some("tenant-a".into()),
         client_id: None,
         client_secret: None,
+        preset: None,
+        permissions: None,
+        full_access: None,
         read_preset: Some("dashboard".into()),
         read_permissions: None,
     };
@@ -330,6 +347,9 @@ async fn admin_mint_with_unknown_preset_returns_422() {
         tenant_id: None,
         client_id: None,
         client_secret: None,
+        preset: None,
+        permissions: None,
+        full_access: None,
         read_preset: Some("superuser".into()),
         read_permissions: None,
     };
@@ -351,6 +371,9 @@ async fn admin_mint_with_unknown_permission_returns_422() {
         tenant_id: None,
         client_id: None,
         client_secret: None,
+        preset: None,
+        permissions: None,
+        full_access: None,
         read_preset: None,
         read_permissions: Some(vec!["products:read".into(), "not:a_key".into()]),
     };
@@ -435,15 +458,12 @@ async fn admin_mint_accepts_allowlisted_write_and_pending_read_keys() {
     );
 }
 
-/// Preset minting is unchanged by the allowlist: each named preset
-/// still mints and carries exactly its server-side key list.
+/// Every named preset — read and integration alike — mints and
+/// carries exactly its server-side key list.
 #[tokio::test]
 async fn admin_mint_each_preset_carries_its_key_list() {
-    for (name, preset) in [
-        ("terminal", crate::read_tiers::TERMINAL_PRESET),
-        ("dashboard", crate::read_tiers::DASHBOARD_PRESET),
-        ("audit", crate::read_tiers::AUDIT_PRESET),
-    ] {
+    for name in crate::read_tiers::PRESET_NAMES {
+        let preset = crate::read_tiers::resolve_preset(name).unwrap();
         let mut body = request_body();
         body.read_preset = Some(name.into());
         let response = create_token_handler(
@@ -517,6 +537,9 @@ fn body_with_tenant(label: &str, tenant: &str) -> CreateTokenRequest {
         tenant_id: Some(tenant.into()),
         client_id: None,
         client_secret: None,
+        preset: None,
+        permissions: None,
+        full_access: None,
         read_preset: None,
         read_permissions: None,
     }
@@ -561,6 +584,9 @@ async fn single_tenant_surface_still_mints_without_a_foreign_tenant() {
             tenant_id: tenant.map(|t| t.to_string()),
             client_id: None,
             client_secret: None,
+            preset: None,
+            permissions: None,
+            full_access: None,
             read_preset: None,
             read_permissions: None,
         };
@@ -721,42 +747,6 @@ async fn terminal_credentials_disabled_refuses_even_valid_credentials() {
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["error"], "terminal_credentials_disabled");
     assert!(json.get("token").is_none(), "no token may be minted");
-}
-
-/// An explicit permission list is the fine-grained control: it wins over
-/// the named preset entirely, so an unknown preset name alongside a valid
-/// list neither widens nor blocks the mint — the claims carry exactly the
-/// list the operator wrote.
-#[tokio::test]
-async fn admin_mint_explicit_permissions_override_the_preset() {
-    let body = CreateTokenRequest {
-        label: "fine-grained".into(),
-        expiry_hours: Some(1),
-        tenant_id: None,
-        client_id: None,
-        client_secret: None,
-        read_preset: Some("superuser".into()),
-        read_permissions: Some(vec!["products:read".into()]),
-    };
-    let resp = create_token_handler(
-        State(state_with_admin_key(None)),
-        HeaderMap::new(),
-        None,
-        Json(body),
-    )
-    .await
-    .into_response();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let claims = crate::auth::validate_token(json["token"]["token"].as_str().unwrap())
-        .await
-        .unwrap();
-    assert_eq!(
-        claims.permissions.expect("explicit list must be carried"),
-        vec!["products:read".to_string()],
-        "the explicit list, not any preset, decides the scope"
-    );
 }
 
 /// A blank or oversized jti names no token this server minted: refuse it
@@ -930,7 +920,8 @@ async fn terminal_mint_floors_a_non_positive_expiry_at_one_hour() {
 }
 
 /// A terminal credential binds the `terminal` preset and its registered
-/// tenant server-side: read-tier fields and a tenant claim in the body are
+/// tenant server-side: scope fields (primary, alias, and the
+/// full-access opt-in alike) and a tenant claim in the body are
 /// the admin door's vocabulary and must not widen a device token, however
 /// the caller spells them.
 #[tokio::test]
@@ -942,8 +933,11 @@ async fn terminal_mint_cannot_self_elevate_via_body_fields() {
     }
     let mut body = body_with_credentials("pos-terminal", "term-1", "device-secret-abc");
     body.tenant_id = Some("someone-elses-store".into());
+    body.preset = Some("accounting".into());
+    body.permissions = Some(vec!["sales:view".into(), "reports:view".into()]);
+    body.full_access = Some(true);
     body.read_preset = Some("dashboard".into());
-    body.read_permissions = Some(vec!["sales:view".into(), "reports:view".into()]);
+    body.read_permissions = Some(vec!["sales:view".into()]);
     let resp = create_token_handler(State(state), HeaderMap::new(), None, Json(body))
         .await
         .into_response();
@@ -991,5 +985,249 @@ async fn half_a_terminal_credential_pair_does_not_open_the_terminal_path() {
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["error"], "invalid_admin_key");
         assert!(json.get("token").is_none(), "no token may be minted");
+    }
+}
+
+/// ADR-87 D4 pin: `POST /api/v1/tokens` mints JWTs only. There is
+/// no HTTP door that creates a named API key — a script holding
+/// the admin key must not be able to create a persistent
+/// credential; key mint/list/revoke are IPC-only. Even an
+/// admin-key mint with a preset writes no `api_keys` row and the
+/// returned credential is never `kasir_`-shaped.
+#[tokio::test]
+async fn token_mint_never_creates_an_api_key() {
+    let state = state_with_admin_key(Some("sekret"));
+    let mut body = request_body();
+    body.read_preset = Some("dashboard".into());
+    let response = create_token_handler(
+        State(state.clone()),
+        request_with_header(Some("sekret")),
+        None,
+        Json(body),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let minted = json["token"]["token"].as_str().unwrap();
+    assert!(
+        !minted.starts_with("kasir_"),
+        "HTTP mint must never return a named API key"
+    );
+    let db = state.db.lock().await;
+    let keys: i64 = db
+        .query_row("SELECT COUNT(*) FROM api_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(keys, 0, "HTTP mint must not write api_keys rows");
+}
+
+// ── Unified mint scope fields (ADR-87 D8/D9 Stage A, slice 5C) ──────
+//
+// Bodies are built from JSON so the wire field names themselves are
+// pinned: `preset` / `permissions` / `full_access` are primary,
+// `read_preset` / `read_permissions` deprecated aliases.
+
+async fn mint_json(mut body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    body["label"] = serde_json::json!("unified-mint");
+    let body: CreateTokenRequest = serde_json::from_value(body).unwrap();
+    let resp = create_token_handler(
+        State(state_with_admin_key(None)),
+        HeaderMap::new(),
+        None,
+        Json(body),
+    )
+    .await
+    .into_response();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 8192).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn minted_permissions(json: &serde_json::Value) -> Option<Vec<String>> {
+    crate::auth::validate_token(json["token"]["token"].as_str().unwrap())
+        .await
+        .unwrap()
+        .permissions
+}
+
+fn dashboard_permissions() -> Option<Vec<String>> {
+    Some(
+        crate::read_tiers::DASHBOARD_PRESET
+            .iter()
+            .map(|k| k.to_string())
+            .collect(),
+    )
+}
+
+/// Stage A (ADR-87 D9): a scopeless admin mint defaults to the
+/// `dashboard` read preset instead of legacy full access;
+/// `full_access: false` alone is the same scopeless request.
+#[tokio::test]
+async fn scopeless_mint_defaults_to_dashboard_preset() {
+    for body in [
+        serde_json::json!({}),
+        serde_json::json!({"full_access": false}),
+    ] {
+        let (status, json) = mint_json(body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            minted_permissions(&json).await,
+            dashboard_permissions(),
+            "scopeless mint {body} must carry the dashboard preset"
+        );
+    }
+}
+
+/// Legacy full access survives Stage A only as the explicit,
+/// warned opt-in: `full_access: true` alone mints `permissions:
+/// None`.
+#[tokio::test]
+async fn full_access_true_alone_mints_legacy() {
+    let (status, json) = mint_json(serde_json::json!({"full_access": true})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(minted_permissions(&json).await, None);
+}
+
+/// Primary fields mint exactly what they name, under the same
+/// allowlist/preset validation as the deprecated aliases.
+#[tokio::test]
+async fn primary_preset_and_permissions_fields_mint() {
+    let (status, json) = mint_json(serde_json::json!({"preset": "accounting"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        minted_permissions(&json).await,
+        Some(vec![
+            "sales:view".to_string(),
+            "inventory:view".to_string(),
+            "reports:view".to_string(),
+        ])
+    );
+
+    let (status, json) =
+        mint_json(serde_json::json!({"permissions": ["sales:view", "inventory:adjust"]})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        minted_permissions(&json).await,
+        Some(vec![
+            "sales:view".to_string(),
+            "inventory:adjust".to_string()
+        ])
+    );
+
+    let (status, json) = mint_json(serde_json::json!({"preset": "superuser"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json["error"], "unknown_preset");
+
+    let (status, json) = mint_json(serde_json::json!({"permissions": ["sales:void"]})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json["error"], "unknown_permission");
+    assert_eq!(json["rejected"], serde_json::json!(["sales:void"]));
+}
+
+/// Preset + explicit list is a conflict under every naming — the
+/// old "explicit list silently overrides the preset" rule is gone,
+/// because a scope the caller wrote two ways is a scope nobody
+/// reviewed. No token is minted.
+#[tokio::test]
+async fn preset_and_permissions_together_conflict_422() {
+    for body in [
+        serde_json::json!({"preset": "dashboard", "permissions": ["products:read"]}),
+        serde_json::json!({"read_preset": "dashboard", "permissions": ["products:read"]}),
+        serde_json::json!({"preset": "dashboard", "read_permissions": ["products:read"]}),
+        serde_json::json!({"read_preset": "superuser", "read_permissions": ["products:read"]}),
+    ] {
+        let (status, json) = mint_json(body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(json["error"], "conflicting_scope_fields", "{body}");
+        assert!(
+            json.get("token").is_none(),
+            "no token may be minted: {body}"
+        );
+    }
+}
+
+/// The deprecated aliases may repeat the primary field only with
+/// the identical value; a differing duplicate is a conflict, never
+/// a silent winner.
+#[tokio::test]
+async fn alias_duplicates_must_agree() {
+    let (status, json) =
+        mint_json(serde_json::json!({"preset": "dashboard", "read_preset": "dashboard"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(minted_permissions(&json).await, dashboard_permissions());
+
+    let (status, json) = mint_json(serde_json::json!({
+        "permissions": ["products:read"],
+        "read_permissions": ["products:read"],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        minted_permissions(&json).await,
+        Some(vec!["products:read".to_string()])
+    );
+
+    for body in [
+        serde_json::json!({"preset": "dashboard", "read_preset": "audit"}),
+        serde_json::json!({
+            "permissions": ["products:read"],
+            "read_permissions": ["sales:view"],
+        }),
+    ] {
+        let (status, json) = mint_json(body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(json["error"], "conflicting_scope_fields", "{body}");
+        assert!(
+            json.get("token").is_none(),
+            "no token may be minted: {body}"
+        );
+    }
+}
+
+/// `full_access: true` combined with any scope field is a
+/// conflict: the caller must choose legacy or scoped, explicitly.
+#[tokio::test]
+async fn full_access_true_with_any_scope_conflicts_422() {
+    for body in [
+        serde_json::json!({"full_access": true, "preset": "dashboard"}),
+        serde_json::json!({"full_access": true, "read_preset": "dashboard"}),
+        serde_json::json!({"full_access": true, "permissions": ["products:read"]}),
+        serde_json::json!({"full_access": true, "read_permissions": ["products:read"]}),
+    ] {
+        let (status, json) = mint_json(body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(json["error"], "conflicting_scope_fields", "{body}");
+        assert!(
+            json.get("token").is_none(),
+            "no token may be minted: {body}"
+        );
+    }
+    // `full_access: false` alongside a scope is not a conflict.
+    let (status, json) =
+        mint_json(serde_json::json!({"full_access": false, "preset": "audit"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        minted_permissions(&json).await,
+        Some(vec!["audit:view".to_string(), "reports:view".to_string()])
+    );
+}
+
+/// An explicitly empty permission list names no scope at all:
+/// refused, rather than minting a token that can do nothing (or,
+/// worse, falling through to a default the caller did not ask for).
+#[tokio::test]
+async fn empty_permissions_list_is_422() {
+    for body in [
+        serde_json::json!({"permissions": []}),
+        serde_json::json!({"read_permissions": []}),
+    ] {
+        let (status, json) = mint_json(body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(json["error"], "empty_permissions", "{body}");
+        assert!(
+            json.get("token").is_none(),
+            "no token may be minted: {body}"
+        );
     }
 }

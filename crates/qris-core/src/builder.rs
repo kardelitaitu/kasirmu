@@ -33,6 +33,8 @@ pub struct QrisBuilder {
     guid: Option<String>,
     merchant_pan: Option<String>,
     criteria: Option<String>,
+    // Unknown sub-tags of slot 0, carried through from_payload
+    extra_sub_tags: Vec<(u8, String)>,
     extra_accounts: Vec<MerchantAccountInfo>,
 
     // Payment / transaction fields
@@ -62,7 +64,7 @@ impl QrisBuilder {
 
     /// Pre-fill the builder from an existing [`QrisPayload`] for mutation.
     pub fn from_payload(mut p: QrisPayload) -> Self {
-        let (nmid, guid, merchant_pan, criteria, extra_accounts) =
+        let (nmid, guid, merchant_pan, criteria, extra_sub_tags, extra_accounts) =
             if !p.merchant_accounts.is_empty() {
                 let first = p.merchant_accounts.remove(0);
                 (
@@ -70,10 +72,11 @@ impl QrisBuilder {
                     Some(first.guid),
                     first.merchant_pan,
                     first.criteria,
+                    first.extra_sub_tags,
                     p.merchant_accounts,
                 )
             } else {
-                (None, None, None, None, Vec::new())
+                (None, None, None, None, Vec::new(), Vec::new())
             };
 
         Self {
@@ -81,6 +84,7 @@ impl QrisBuilder {
             guid,
             merchant_pan,
             criteria,
+            extra_sub_tags,
             extra_accounts,
             merchant_category_code: Some(p.merchant_category_code),
             currency: Some(p.currency),
@@ -265,24 +269,77 @@ impl QrisBuilder {
     ///   merchant name/city past the EMVCo 25/15-character caps (refused,
     ///   never silently truncated)
     /// - [`QrisError::InvalidAmount`] — amount string is not a valid decimal
-    pub fn build(self) -> Result<QrisPayload, QrisError> {
+    pub fn build(mut self) -> Result<QrisPayload, QrisError> {
+        let (nmid, merchant_name, merchant_city, merchant_category_code) =
+            self.take_required_fields()?;
+        self.validate_optional_and_typed(&merchant_name, &nmid)?;
+        self.validate_extra_accounts()?;
+        self.validate_extra_vecs(&nmid)?;
+        self.validate_amount_and_tip()?;
+        let initiation = if self.amount.is_some() {
+            InitiationMethod::Dynamic
+        } else {
+            InitiationMethod::Static
+        };
+
+        let guid = self.guid.unwrap_or_else(|| "ID.CO.QRIS.WWW".to_string());
+        let currency = self.currency.unwrap_or_else(|| "360".to_string());
+        let country_code = self.country_code.unwrap_or_else(|| "ID".to_string());
+
+        let mut merchant_accounts = vec![MerchantAccountInfo {
+            tag: TAG_MERCHANT_INFO_START,
+            guid,
+            merchant_pan: self.merchant_pan,
+            nmid,
+            criteria: self.criteria,
+            extra_sub_tags: self.extra_sub_tags,
+        }];
+        merchant_accounts.extend(self.extra_accounts);
+
+        let additional_data = if self.additional_data.is_empty() {
+            None
+        } else {
+            Some(self.additional_data)
+        };
+
+        Ok(QrisPayload {
+            initiation,
+            merchant_accounts,
+            merchant_category_code,
+            currency,
+            amount: self.amount,
+            tip: self.tip,
+            country_code,
+            merchant_name,
+            merchant_city,
+            postal_code: self.postal_code,
+            additional_data,
+            extra: self.extra,
+        })
+    }
+
+    fn take_required_fields(&mut self) -> Result<(String, String, String, String), QrisError> {
         // Empty strings are missing values, and malformed MCC/currency/
         // country would build payloads the strict parser (and scanners)
         // refuse — refuse them here, where the caller can fix the input.
         let nmid = self
             .nmid
+            .take()
             .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingNmid)?;
         let merchant_name = self
             .merchant_name
+            .take()
             .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MERCHANT_NAME))?;
         let merchant_city = self
             .merchant_city
+            .take()
             .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MERCHANT_CITY))?;
         let merchant_category_code = self
             .merchant_category_code
+            .take()
             .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MCC))?;
         crate::nmid::NmidInfo::parse(&nmid)?;
@@ -290,14 +347,14 @@ impl QrisBuilder {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_MERCHANT_NAME,
                 value: merchant_name,
-                reason: "merchant name must carry text and be at most 25 characters",
+                reason: "merchant name must carry visible text and be at most 25 characters",
             });
         }
         if !crate::validate::is_valid_merchant_city(&merchant_city) {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_MERCHANT_CITY,
                 value: merchant_city,
-                reason: "merchant city must carry text and be at most 15 characters",
+                reason: "merchant city must carry visible text and be at most 15 characters",
             });
         }
         if !crate::validate::is_valid_mcc(&merchant_category_code) {
@@ -334,20 +391,17 @@ impl QrisBuilder {
                 reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
             });
         }
+        Ok((nmid, merchant_name, merchant_city, merchant_category_code))
+    }
 
+    fn validate_optional_and_typed(
+        &self,
+        merchant_name: &str,
+        nmid: &str,
+    ) -> Result<(), QrisError> {
         // Optional fields set to "" are missing values, not values: they
         // used to emit empty sub-tags a reader cannot distinguish from
         // absent. Refuse where the caller can fix the input.
-        fn refuse_empty(value: &Option<String>, tag: u8) -> Result<(), QrisError> {
-            match value {
-                Some(v) if v.is_empty() => Err(QrisError::InvalidTagValue {
-                    tag,
-                    value: v.clone(),
-                    reason: "optional field must not be empty when set",
-                }),
-                _ => Ok(()),
-            }
-        }
         refuse_empty(&self.merchant_pan, TAG_MERCHANT_INFO_START)?;
         refuse_empty(&self.criteria, TAG_MERCHANT_INFO_START)?;
         if let Some(pc) = &self.postal_code
@@ -356,7 +410,7 @@ impl QrisBuilder {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_POSTAL_CODE,
                 value: pc.clone(),
-                reason: "postal code must be 1-10 characters",
+                reason: "postal code must be 1-10 visible characters",
             });
         }
         for field in [
@@ -372,6 +426,48 @@ impl QrisBuilder {
             refuse_empty(field, TAG_ADDITIONAL_DATA)?;
         }
 
+        // Typed fields get the serializer's 99-BYTE ceiling too, not
+        // just their shape/character caps: a 25-char merchant name
+        // of four-byte chars is 100 bytes, GUID/PAN/NMID/criteria
+        // and the additional-data labels have no byte cap in their
+        // shape checks, and nested_overflow_error suppresses itself
+        // when a sub-tag is itself unemittable.
+        refuse_unemittable(TAG_MERCHANT_NAME, merchant_name)?;
+        if let Some(g) = &self.guid {
+            refuse_unemittable(SUB_TAG_GUID, g)?;
+            refuse_display_control(SUB_TAG_GUID, g)?;
+        }
+        if let Some(pan) = &self.merchant_pan {
+            refuse_unemittable(0x01, pan)?;
+            refuse_display_control(0x01, pan)?;
+        }
+        refuse_unemittable(SUB_TAG_NMID, nmid)?;
+        if let Some(criteria) = &self.criteria {
+            refuse_unemittable(0x03, criteria)?;
+            refuse_display_control(0x03, criteria)?;
+        }
+        for (sub, field) in [
+            (SUB_TAG_BILL_NUMBER, &self.additional_data.bill_number),
+            (SUB_TAG_MOBILE_NUMBER, &self.additional_data.mobile_number),
+            (SUB_TAG_STORE_LABEL, &self.additional_data.store_label),
+            (SUB_TAG_LOYALTY_NUMBER, &self.additional_data.loyalty_number),
+            (
+                SUB_TAG_REFERENCE_LABEL,
+                &self.additional_data.reference_label,
+            ),
+            (SUB_TAG_CUSTOMER_LABEL, &self.additional_data.customer_label),
+            (SUB_TAG_TERMINAL_LABEL, &self.additional_data.terminal_label),
+            (SUB_TAG_PURPOSE, &self.additional_data.purpose),
+        ] {
+            if let Some(value) = field {
+                refuse_unemittable(sub, value)?;
+                refuse_display_control(sub, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_extra_accounts(&self) -> Result<(), QrisError> {
         // Extra merchant accounts are emitted unchecked no longer: a bad
         // NMID, missing GUID, duplicate/reserved slot tag, or a known
         // sub-tag smuggled through extra_sub_tags would build a payload
@@ -398,6 +494,17 @@ impl QrisBuilder {
             crate::nmid::NmidInfo::parse(&account.nmid)?;
             refuse_empty(&account.merchant_pan, account.tag)?;
             refuse_empty(&account.criteria, account.tag)?;
+            refuse_unemittable(SUB_TAG_GUID, &account.guid)?;
+            refuse_display_control(SUB_TAG_GUID, &account.guid)?;
+            if let Some(pan) = &account.merchant_pan {
+                refuse_unemittable(0x01, pan)?;
+                refuse_display_control(0x01, pan)?;
+            }
+            refuse_unemittable(SUB_TAG_NMID, &account.nmid)?;
+            if let Some(criteria) = &account.criteria {
+                refuse_unemittable(0x03, criteria)?;
+                refuse_display_control(0x03, criteria)?;
+            }
             if account
                 .extra_sub_tags
                 .iter()
@@ -405,8 +512,116 @@ impl QrisBuilder {
             {
                 return Err(QrisError::DuplicateTag(account.tag));
             }
+            for (t, v) in &account.extra_sub_tags {
+                refuse_unemittable(*t, v)?;
+                refuse_display_control(*t, v)?;
+            }
+            let mut slot_fields: Vec<(u8, &str)> = vec![(SUB_TAG_GUID, &account.guid)];
+            if let Some(pan) = &account.merchant_pan {
+                slot_fields.push((0x01, pan));
+            }
+            slot_fields.push((SUB_TAG_NMID, &account.nmid));
+            if let Some(criteria) = &account.criteria {
+                slot_fields.push((0x03, criteria));
+            }
+            slot_fields.extend(
+                account
+                    .extra_sub_tags
+                    .iter()
+                    .map(|(t, value)| (*t, value.as_str())),
+            );
+            refuse_nested_overflow(account.tag, &slot_fields)?;
         }
+        Ok(())
+    }
 
+    fn validate_extra_vecs(&self, nmid: &str) -> Result<(), QrisError> {
+        // The extra vecs carried through from_payload were emitted
+        // unchecked, unlike validate(): a known tag there duplicates
+        // the typed field (a second amount 54 after the real one --
+        // first-vs-last ambiguous for the payer, refused by strict
+        // parse), a repeated unknown tag likewise fails re-parse, and
+        // a tag past 99 cannot be emitted at all. Slot 0 unknown
+        // sub-tags are now preserved instead of silently dropped, so
+        // they get the same known/unemittable refusal as extra slots,
+        // as do additional-data extra sub-tags.
+        for (t, v) in &self.extra_sub_tags {
+            if matches!(*t, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
+                return Err(QrisError::DuplicateTag(*t));
+            }
+            refuse_unemittable(*t, v)?;
+            refuse_display_control(*t, v)?;
+        }
+        for (t, v) in &self.additional_data.extra {
+            if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(t) {
+                return Err(QrisError::DuplicateTag(*t));
+            }
+            refuse_unemittable(*t, v)?;
+            refuse_display_control(*t, v)?;
+        }
+        // Nested aggregates: slot 0 and tag 62 must each fit their
+        // outer two-digit length as a whole, not just per sub-tag.
+        {
+            let mut slot_fields: Vec<(u8, &str)> = vec![(
+                SUB_TAG_GUID,
+                self.guid.as_deref().unwrap_or("ID.CO.QRIS.WWW"),
+            )];
+            if let Some(pan) = &self.merchant_pan {
+                slot_fields.push((0x01, pan));
+            }
+            slot_fields.push((SUB_TAG_NMID, nmid));
+            if let Some(criteria) = &self.criteria {
+                slot_fields.push((0x03, criteria));
+            }
+            slot_fields.extend(
+                self.extra_sub_tags
+                    .iter()
+                    .map(|(t, value)| (*t, value.as_str())),
+            );
+            refuse_nested_overflow(TAG_MERCHANT_INFO_START, &slot_fields)?;
+        }
+        {
+            let mut ad_fields: Vec<(u8, &str)> = Vec::new();
+            for (sub, field) in [
+                (SUB_TAG_BILL_NUMBER, &self.additional_data.bill_number),
+                (SUB_TAG_MOBILE_NUMBER, &self.additional_data.mobile_number),
+                (SUB_TAG_STORE_LABEL, &self.additional_data.store_label),
+                (SUB_TAG_LOYALTY_NUMBER, &self.additional_data.loyalty_number),
+                (
+                    SUB_TAG_REFERENCE_LABEL,
+                    &self.additional_data.reference_label,
+                ),
+                (SUB_TAG_CUSTOMER_LABEL, &self.additional_data.customer_label),
+                (SUB_TAG_TERMINAL_LABEL, &self.additional_data.terminal_label),
+                (SUB_TAG_PURPOSE, &self.additional_data.purpose),
+            ] {
+                if let Some(value) = field {
+                    ad_fields.push((sub, value));
+                }
+            }
+            ad_fields.extend(
+                self.additional_data
+                    .extra
+                    .iter()
+                    .map(|(t, value)| (*t, value.as_str())),
+            );
+            refuse_nested_overflow(TAG_ADDITIONAL_DATA, &ad_fields)?;
+        }
+        let mut seen_extra_tags: Vec<u8> = Vec::new();
+        for (t, v) in &self.extra {
+            let known = matches!(*t, TAG_PAYLOAD_FORMAT | TAG_INITIATION_METHOD)
+                || (TAG_MERCHANT_INFO_START..=TAG_CRC).contains(t);
+            if known || seen_extra_tags.contains(t) {
+                return Err(QrisError::DuplicateTag(*t));
+            }
+            seen_extra_tags.push(*t);
+            refuse_unemittable(*t, v)?;
+            refuse_display_control(*t, v)?;
+        }
+        Ok(())
+    }
+
+    fn validate_amount_and_tip(&self) -> Result<(), QrisError> {
         // Validate amount/tip strings in wire format, so builder output
         // always satisfies the strict parser.
         if let Some(ref a) = self.amount
@@ -423,50 +638,55 @@ impl QrisBuilder {
             }
             _ => {}
         }
-
-        let initiation = if self.amount.is_some() {
-            InitiationMethod::Dynamic
-        } else {
-            InitiationMethod::Static
-        };
-
-        let guid = self.guid.unwrap_or_else(|| "ID.CO.QRIS.WWW".to_string());
-        let currency = self.currency.unwrap_or_else(|| "360".to_string());
-        let country_code = self.country_code.unwrap_or_else(|| "ID".to_string());
-
-        let mut merchant_accounts = vec![MerchantAccountInfo {
-            tag: TAG_MERCHANT_INFO_START,
-            guid,
-            merchant_pan: self.merchant_pan,
-            nmid,
-            criteria: self.criteria,
-            extra_sub_tags: Vec::new(),
-        }];
-        merchant_accounts.extend(self.extra_accounts);
-
-        let additional_data = if self.additional_data.is_empty() {
-            None
-        } else {
-            Some(self.additional_data)
-        };
-
-        Ok(QrisPayload {
-            initiation,
-            merchant_accounts,
-            merchant_category_code,
-            currency,
-            amount: self.amount,
-            tip: self.tip,
-            country_code,
-            merchant_name,
-            merchant_city,
-            postal_code: self.postal_code,
-            additional_data,
-            extra: self.extra,
-        })
+        // Leading zeros keep amount/tip values in range at any
+        // length, so their shape checks do not bound byte length.
+        if let Some(a) = &self.amount {
+            refuse_unemittable(TAG_AMOUNT, a)?;
+        }
+        match &self.tip {
+            Some(Tip::Fixed { amount }) => refuse_unemittable(TAG_FEE_FIXED, amount)?,
+            Some(Tip::Percentage { percent }) => refuse_unemittable(TAG_FEE_PERCENT, percent)?,
+            _ => {}
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 #[path = "builder_tests.rs"]
 mod tests;
+
+fn refuse_empty(value: &Option<String>, tag: u8) -> Result<(), QrisError> {
+    match value {
+        Some(v) if v.is_empty() => Err(QrisError::InvalidTagValue {
+            tag,
+            value: v.clone(),
+            reason: "optional field must not be empty when set",
+        }),
+        _ => Ok(()),
+    }
+}
+fn refuse_display_control(tag: u8, value: &str) -> Result<(), QrisError> {
+    // Shared with parse/validate()/the serializer: no free-text
+    // value may carry control, bidi-override or invisible
+    // format characters (see validate::contains_display_control).
+    match crate::validate::display_control_error(tag, value) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+fn refuse_unemittable(tag: u8, value: &str) -> Result<(), QrisError> {
+    // Shared with validate(): tag and value byte length must
+    // each fit the two-digit wire fields, or the built
+    // payload cannot be serialised at all.
+    match crate::validate::unemittable_error(tag, value) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+fn refuse_nested_overflow(outer_tag: u8, fields: &[(u8, &str)]) -> Result<(), QrisError> {
+    match crate::validate::nested_overflow_error(outer_tag, fields) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}

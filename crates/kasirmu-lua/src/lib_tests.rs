@@ -1881,6 +1881,35 @@ fn validate_order_non_string_entry_fails_closed() {
     ));
 }
 
+/// Validation errors cross in the order the hook listed them, and
+/// an empty-string entry still counts as an error: a hook that
+/// refuses with `""` must not read as "order is valid" because the
+/// entry was skipped as blank, and the cashier-facing list must
+/// not be silently reordered at the parse site.
+#[test]
+fn validate_order_preserves_error_order_and_empty_entry_still_refuses() {
+    let lua = runtime();
+    lua.load_str("function validate_order(_, _, _) return { 'first', 'second', 'third' } end")
+        .unwrap();
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec![
+            "first".to_string(),
+            "second".to_string(),
+            "third".to_string()
+        ]
+    );
+
+    let lua = runtime();
+    lua.load_str("function validate_order(_, _, _) return { '' } end")
+        .unwrap();
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec![String::new()],
+        "an empty-string entry is still a refusal, not a valid order"
+    );
+}
+
 #[test]
 fn nested_invocation_guards_share_the_outermost_budget() {
     // Nested invocations (a load inside a hook, an event callback
@@ -3094,6 +3123,88 @@ fn expensive_stdlib_calls_check_the_hook_deadline_before_running() {
     );
 }
 
+/// The deadline doors must cover every stdlib C call whose cost
+/// scales with a plugin-controlled input size, not only the
+/// constructors guarded first (`string.format`/`rep`,
+/// `table.concat`). The counting hook fires every 1 000
+/// instructions, so a loop of unguarded C calls runs far past the
+/// hook deadline before any check: measured with a zero hook
+/// budget, a loop of `os.date` over a 100 KB format string ran
+/// about 2.1 s past the deadline, `utf8.len` over a 1 MB string
+/// about 550 ms, and `string.upper`/`lower`/`reverse`,
+/// `string.unpack`, and `table.insert`/`remove` at the head of a
+/// 128K-entry table each about 200-290 ms — the same overshoot
+/// class the format/rep/concat doors already close. Each door
+/// below checks the invocation deadline before delegating, so
+/// the overshoot is the single call in flight. A zero hook
+/// budget makes the first call already past deadline, while the
+/// few instructions before it never trip the counting hook.
+#[test]
+fn size_scaled_stdlib_calls_check_the_hook_deadline_before_running() {
+    for (name, call) in [
+        ("string.upper", "local s = string.upper('abc')"),
+        ("method upper", "local s = ('abc'):upper()"),
+        ("string.lower", "local s = string.lower('ABC')"),
+        ("string.reverse", "local s = string.reverse('abc')"),
+        ("string.sub", "local s = string.sub('abc', 2)"),
+        ("string.byte", "local b = string.byte('abc', 1, 3)"),
+        ("string.pack", "local s = string.pack('b', 1)"),
+        ("string.packsize", "local n = string.packsize('b')"),
+        ("string.unpack", "local b = string.unpack('b', '\\1')"),
+        ("string.dump", "local s = string.dump(function() end)"),
+        ("table.insert", "local t = {1} table.insert(t, 1, 0)"),
+        ("table.remove", "local t = {1} local v = table.remove(t, 1)"),
+        ("table.unpack", "local v = table.unpack({1, 2})"),
+        ("utf8.len", "local n = utf8.len('abc')"),
+        ("utf8.codepoint", "local c = utf8.codepoint('abc', 1, 3)"),
+        ("utf8.offset", "local p = utf8.offset('abc', 2)"),
+        ("os.date", "local s = os.date('!%Y', 0)"),
+    ] {
+        let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+        lua.load_str(&format!(
+            "function validate_order(lines, total_minor, currency) \
+               {call} return {{}} \
+             end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            result.is_err(),
+            "a {name} call past the hook deadline must abort, got {result:?}"
+        );
+    }
+    // Ordinary use is unaffected inside budget, including
+    // multi-return doors and a guarded function passed as a
+    // `gsub` replacement.
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(string.upper('aBc') == 'ABC') \
+         assert(('aBc'):lower() == 'abc') \
+         assert(string.reverse('abc') == 'cba') \
+         assert(string.sub('abc', 2) == 'bc') \
+         local b1, b2, b3 = string.byte('abc', 1, 3) \
+         assert(b1 == 97 and b2 == 98 and b3 == 99) \
+         assert(string.pack('b', 65) == 'A') \
+         assert(string.packsize('b') == 1) \
+         local v, pos = string.unpack('b', 'A') \
+         assert(v == 65 and pos == 2) \
+         assert(type(string.dump(function() end)) == 'string') \
+         local t = {2, 3} table.insert(t, 1, 1) \
+         assert(t[1] == 1 and table.remove(t, 1) == 1) \
+         local u1, u2 = table.unpack(t) assert(u1 == 2 and u2 == 3) \
+         assert(utf8.len('abc') == 3) \
+         local c1, c2 = utf8.codepoint('ab', 1, 2) \
+         assert(c1 == 97 and c2 == 98) \
+         assert(utf8.offset('abc', 2) == 2) \
+         assert(os.date('!%Y', 0) == '1970') \
+         assert(string.gsub('ab', '.', string.upper) == 'AB')",
+    );
+    assert!(
+        result.is_ok(),
+        "legitimate size-scaled stdlib use must work: {result:?}"
+    );
+}
+
 /// `table.move` is the other unbounded stdlib C loop: it copies
 /// element by element in C, nils included, executing no Lua
 /// instructions, and its range is an explicit argument no memory
@@ -3311,6 +3422,20 @@ fn mutation_pin_memory_cap_binds_before_instruction_limit() {
         result.is_err(),
         "allocating past the 10 MiB cap must refuse, got {result:?}"
     );
+    // Retained allocation just past the cap: 212 x 50,000 bytes
+    // held in a table is 10.6 MB retained, over 10 MiB, so a cap
+    // loosened even to 11 MiB would admit it. (A single
+    // string.rep cannot probe this: its buffer doubling transiently
+    // exceeds even an 11 MiB cap, so the 11,000,000 probe above
+    // survives that loosening.)
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {} for i = 1, 212 do t[i] = string.rep('x', 50000) end assert(#t == 212)",
+    );
+    assert!(
+        result.is_err(),
+        "retaining just past the 10 MiB cap must refuse, got {result:?}"
+    );
     let lua = runtime();
     let result = lua.load_str("local s = string.rep('x', 5000000) assert(#s == 5000000)");
     assert!(
@@ -3403,5 +3528,377 @@ fn mutation_pin_money_handoff_is_float_for_tax_and_validate() {
         lua.validate_order_in_env(&env, &[], 1000, "USD")
             .unwrap()
             .is_empty()
+    );
+}
+
+/// Duplicate pricing-hook registration must replace, never stack.
+///
+/// Twin of the `oz.on` bridge dedupe (`bridge.rs` register_for) and the
+/// plugin manager's `oz.register_hook` dedupe: those registries make an
+/// exact duplicate an idempotent no-op so a handler cannot double-fire
+/// its discount. The legacy pricing hooks have no registry — one slot
+/// per env/globals — so the equivalent money invariant is that loading
+/// the same pricing script twice (double-load / reload) yields exactly
+/// one discount and one tax override at the stated values, and a later
+/// redefinition replaces the earlier one outright instead of combining
+/// with it. Pinned on both doors (per-plugin env and shared globals)
+/// and both pricing hooks, since a stacking regression on either
+/// would silently double a discount or tax rate at checkout.
+#[test]
+fn duplicate_pricing_hook_definition_replaces_never_stacks() {
+    let script = "function apply_discount() \
+                    return { percent = 10, label = \"promo\" } end \
+                  function calc_line_tax() \
+                    return { rate_bps = 500, is_inclusive = false } end";
+
+    // Per-plugin env door: identical script loaded twice.
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(script, &env).unwrap();
+    lua.load_str_in_env(script, &env).unwrap();
+    let discount = lua.apply_discount_in_env(&env, &[]).unwrap().unwrap();
+    assert_eq!(
+        discount.percent, 10,
+        "double-loaded discount hook must apply once, not stack to 20"
+    );
+    assert_eq!(discount.label.as_deref(), Some("promo"));
+    let tax = lua
+        .calc_line_tax_in_env(&env, "SKU", 1, 10_000, "IDR")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tax.rate_bps, 500,
+        "double-loaded tax hook must apply once, not stack to 1000"
+    );
+    assert!(!tax.is_inclusive);
+
+    // Redefinition replaces outright: the new values are the whole
+    // answer, never combined with the previous definition.
+    lua.load_str_in_env(
+        "function apply_discount() return { percent = 25 } end \
+         function calc_line_tax() \
+           return { rate_bps = 1100, is_inclusive = true } end",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        lua.apply_discount_in_env(&env, &[])
+            .unwrap()
+            .unwrap()
+            .percent,
+        25,
+        "redefined discount replaces the old one, not 10 + 25"
+    );
+    let tax = lua
+        .calc_line_tax_in_env(&env, "SKU", 1, 10_000, "IDR")
+        .unwrap()
+        .unwrap();
+    assert_eq!(tax.rate_bps, 1100, "redefined tax replaces, not 500 + 1100");
+    assert!(tax.is_inclusive);
+
+    // Shared-globals door: same double-load, same single application.
+    let lua = runtime();
+    lua.load_str(script).unwrap();
+    lua.load_str(script).unwrap();
+    assert_eq!(
+        lua.apply_discount(&[]).unwrap().unwrap().percent,
+        10,
+        "global discount hook double-load must not stack"
+    );
+    assert_eq!(
+        lua.calc_line_tax("SKU", 1, 10_000, "IDR")
+            .unwrap()
+            .unwrap()
+            .rate_bps,
+        500,
+        "global tax hook double-load must not stack"
+    );
+}
+
+/// A failed load must roll back promptly however many top-level
+/// keys the target already holds. The restore used to test every
+/// current key against every snapshot key (a linear scan per key),
+/// so a plugin env that had accumulated 30 000 globals across
+/// earlier loads froze the till for ~34 s in uninterruptible Rust
+/// on the next failed reload — no instruction or deadline budget
+/// can fire inside that loop. Rollback must be linear in the key
+/// count, and exact for non-string keys too.
+#[test]
+fn failed_load_rollback_is_prompt_with_many_existing_keys() {
+    let lua = runtime();
+    // Accumulate globals across loads, as a long-lived plugin env
+    // does; each load stays inside the instruction budget.
+    for chunk in 0..6 {
+        let first = chunk * 5000 + 1;
+        let last = first + 4999;
+        lua.load_str(&format!("for i = {first}, {last} do _G['k' .. i] = i end"))
+            .unwrap();
+    }
+    lua.load_str(
+        "_G[true] = 'bool' _G[1.5] = 'float' \
+         key_table = {} _G[key_table] = 'table-key'",
+    )
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let result = lua.load_str(
+        "k1 = 'overwritten' k30000 = nil added_by_failed_load = 1 \
+         _G[true] = nil _G[1.5] = 'changed' _G[key_table] = nil \
+         error('boom')",
+    );
+    assert!(result.is_err(), "the load must fail: {result:?}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "rollback over 30k existing keys must be prompt, took {:?}",
+        started.elapsed()
+    );
+
+    let globals = lua.inner().globals();
+    assert_eq!(globals.get::<i64>("k1").unwrap(), 1, "overwrite restored");
+    assert_eq!(
+        globals.get::<i64>("k30000").unwrap(),
+        30000,
+        "deletion restored"
+    );
+    assert!(
+        matches!(
+            globals.get::<mlua::Value>("added_by_failed_load").unwrap(),
+            mlua::Value::Nil
+        ),
+        "key added by the failed load must not stay live"
+    );
+    assert_eq!(globals.get::<String>(true).unwrap(), "bool");
+    assert_eq!(globals.get::<String>(1.5).unwrap(), "float");
+    let key_table: mlua::Table = globals.get("key_table").unwrap();
+    assert_eq!(
+        globals.get::<String>(key_table).unwrap(),
+        "table-key",
+        "table-keyed entry restored"
+    );
+}
+
+// ── Non-string rollback keys, poisoned-guard retry, frontier ──────
+
+/// Rollback identity for the key types a plugin env can hold beyond
+/// strings: integer and function keys are reachable from Lua itself,
+/// and thread/userdata/light-userdata keys can be planted by the
+/// host. A failed load that overwrites, deletes and adds such keys
+/// must restore the env exactly — keying any of these by value
+/// instead of identity (or not at all) would delete a pre-existing
+/// entry or leave the failed load's entry live.
+#[test]
+fn failed_load_rollback_restores_non_string_keys() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    let inner = lua.inner();
+    let key_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let added_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let key_thread = inner.create_thread(key_fn.clone()).unwrap();
+    let key_userdata = inner.create_any_userdata(7_i64).unwrap();
+    env.raw_set(42_i64, "integer").unwrap();
+    env.raw_set(key_fn.clone(), "function").unwrap();
+    env.raw_set(key_thread.clone(), "thread").unwrap();
+    env.raw_set(key_userdata.clone(), "userdata").unwrap();
+    env.raw_set(mlua::Value::NULL, "light-userdata").unwrap();
+    // Reachable from the script so it can delete/add function keys.
+    env.raw_set("key_fn", key_fn.clone()).unwrap();
+    env.raw_set("added_fn", added_fn.clone()).unwrap();
+
+    let result = lua.load_str_in_env(
+        "_ENV[42] = 'overwritten' _ENV[99] = 'added' \
+         _ENV[key_fn] = nil _ENV[added_fn] = 'added' \
+         error('boom')",
+        &env,
+    );
+    assert!(result.is_err(), "the load must fail: {result:?}");
+    assert_eq!(
+        env.raw_get::<String>(42_i64).unwrap(),
+        "integer",
+        "overwritten integer-keyed entry restored"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>(99_i64).unwrap(),
+            mlua::Value::Nil
+        ),
+        "integer key added by the failed load must not stay live"
+    );
+    assert_eq!(
+        env.raw_get::<String>(key_fn).unwrap(),
+        "function",
+        "deleted function-keyed entry restored"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>(added_fn).unwrap(),
+            mlua::Value::Nil
+        ),
+        "function key added by the failed load must not stay live"
+    );
+    assert_eq!(env.raw_get::<String>(key_thread).unwrap(), "thread");
+    assert_eq!(env.raw_get::<String>(key_userdata).unwrap(), "userdata");
+    assert_eq!(
+        env.raw_get::<String>(mlua::Value::NULL).unwrap(),
+        "light-userdata"
+    );
+}
+
+/// The `snapshot_key` identity contract behind that rollback:
+/// integers key by value (and stay distinct from the float spelling),
+/// reference types key by object identity under distinct type tags
+/// (so same-address objects of different types cannot collide in the
+/// rollback set), and values that cannot be table keys yield `None`
+/// for the caller's linear fallback.
+#[test]
+fn snapshot_key_distinguishes_key_types_by_identity() {
+    let lua = runtime();
+    let inner = lua.inner();
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) == snapshot_key(&mlua::Value::Integer(42)),
+        "integer keys compare by value"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) != snapshot_key(&mlua::Value::Integer(43)),
+        "distinct integers are distinct keys"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Integer(42)) != snapshot_key(&mlua::Value::Number(42.0)),
+        "the integer and float spellings are distinct snapshot keys"
+    );
+
+    let first_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    let second_fn = inner.create_function(|_, ()| Ok(())).unwrap();
+    assert!(
+        snapshot_key(&mlua::Value::Function(first_fn.clone()))
+            == snapshot_key(&mlua::Value::Function(first_fn.clone())),
+        "the same function object is the same key"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Function(first_fn.clone()))
+            != snapshot_key(&mlua::Value::Function(second_fn.clone())),
+        "distinct function objects are distinct keys, whatever their bodies"
+    );
+
+    let thread = inner.create_thread(second_fn).unwrap();
+    let userdata = inner.create_any_userdata(1_i64).unwrap();
+    for (value, tag) in [
+        (mlua::Value::NULL, 1_u8),
+        (mlua::Value::Function(first_fn), 3),
+        (mlua::Value::Thread(thread), 4),
+        (mlua::Value::UserData(userdata), 5),
+    ] {
+        assert!(
+            matches!(
+                snapshot_key(&value),
+                Some(SnapshotKey::Reference(actual, _)) if actual == tag
+            ),
+            "reference key must carry its type tag {tag}"
+        );
+    }
+
+    assert!(
+        snapshot_key(&mlua::Value::Nil).is_none(),
+        "nil cannot be a table key and must take the fallback"
+    );
+    assert!(
+        snapshot_key(&mlua::Value::Error(Box::new(mlua::Error::RuntimeError(
+            "boom".to_string()
+        ))))
+        .is_none(),
+        "a Rust-side error value has no key identity"
+    );
+}
+
+/// A deadline breach detected by a stdlib guard (not the counting
+/// hook) poisons the invocation: catching that error with `pcall`
+/// must not buy a fresh budget — the next guarded call refuses as
+/// budget-exceeded, even though too few instructions ran for the
+/// counting hook to fire. Without the poison check, a `pcall` retry
+/// loop of guarded calls would run past the deadline indefinitely
+/// in sub-hook-interval slices.
+#[test]
+fn guarded_call_after_caught_deadline_breach_stays_poisoned() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order() \
+           local _, err1 = pcall(string.match, 'CIG-001', '^CIG') \
+           local _, err2 = pcall(string.match, 'CIG-001', '^CIG') \
+           return { tostring(err1), tostring(err2) } \
+         end",
+    )
+    .unwrap();
+    let errors = lua.validate_order(&[], 0, "USD").unwrap();
+    assert_eq!(
+        errors.len(),
+        2,
+        "both guarded calls must refuse: {errors:?}"
+    );
+    assert!(
+        errors[0].contains("deadline exceeded"),
+        "the first guarded call names the deadline: {}",
+        errors[0]
+    );
+    assert!(
+        errors[1].contains("invocation budget exceeded"),
+        "a retry after the caught breach must stay poisoned: {}",
+        errors[1]
+    );
+    // The runtime stays usable once the guard drops.
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+/// The same guard-detected poison, through the other door: after a
+/// caught breach, plain Lua work must still abort at the next
+/// counting-hook interval with the budget message — the poison flag
+/// is what the hook reads, since the guard itself installs no
+/// poison hook.
+#[test]
+fn hook_aborts_after_caught_guard_deadline_breach() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order() \
+           pcall(string.match, 'CIG-001', '^CIG') \
+           local s = 0 for i = 1, 100000 do s = s + i end \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("work after a caught guard breach must abort at the hook");
+    assert!(
+        err.to_string().contains("invocation budget exceeded"),
+        "the hook must report the poisoned budget, got: {err}"
+    );
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+/// A frontier pattern with no following set (`%f` at the end of the
+/// pattern, or before a non-set byte) must estimate without
+/// consuming the next byte, then delegate to the real matcher,
+/// which refuses it as malformed — catchably, with the runtime
+/// usable afterwards.
+#[test]
+fn malformed_frontier_pattern_estimates_and_refuses_catchably() {
+    // One quantified item, unanchored: (20 + 1)^2 plus the scan term.
+    assert_eq!(pattern_work_estimate(20, br"%f", false), 21 * 21 + 40);
+    assert_eq!(pattern_work_estimate(20, br"%fx", false), 21 * 21 + 60);
+    // Anchored, the same malformed frontier pays one subject factor.
+    assert_eq!(pattern_work_estimate(20, br"^%f", false), 21 + 3);
+
+    let lua = runtime();
+    let result = lua.load_str(
+        "local ok, err = pcall(string.match, 'x', '%f') \
+         assert(not ok) \
+         assert(tostring(err):find('%f', 1, true)) \
+         assert(('CIG-001'):match('^CIG') == 'CIG')",
+    );
+    assert!(
+        result.is_ok(),
+        "a malformed frontier pattern must refuse catchably: {result:?}"
     );
 }

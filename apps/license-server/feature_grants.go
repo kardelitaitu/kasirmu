@@ -233,6 +233,25 @@ func handleAdminSetFeatureGrants(app core.App) func(e *core.RequestEvent) error 
 			cleaned[k] = v
 		}
 
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin renew/tier-override
+		// hold, and re-fetch the subscription under it: this handler
+		// saves the whole record and re-signs from its fields, so
+		// the unlocked fetch above (existence + tenant id only) let
+		// a concurrent subscription write — renewal expiry, tier
+		// quotas, pause — land between fetch and save and be
+		// overwritten by the stale snapshot, with the re-signed
+		// payload enshrining the stale values. Mirrors
+		// handleAdminRenew (admin_dashboard.go).
+		unlock := tenantLocks.lock(sub.GetString("tenant_id"))
+		defer unlock()
+
+		fresh, err := app.FindRecordById("subscriptions", subID)
+		if err != nil {
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "subscription not found"})
+		}
+		sub = fresh
+
 		// Persist the canonical source. Store exactly what was requested so a
 		// re-POST of the same map is idempotent (same persisted value).
 		sub.Set("feature_grants", cleaned)

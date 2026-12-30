@@ -415,6 +415,8 @@ is not implemented.
 | 8.7 | Mark as "Served" | Ticket removes from board or moves to "Completed" | ☐ |
 | 8.8 | Pull-to-refresh | Pull down on ticket list → reloads from server | ☐ |
 | 8.9 | Replicate a ticket with zero, negative, or overflowing line quantities | Ticket is refused whole and does not appear in the queue | ☐ |
+| 8.10 | Replicate a placed ticket whose line status is not `pending`, or a discovered ticket with a header/line status outside pending/preparing/ready/served/cancelled | Ticket is refused whole and does not appear in the queue; known mid-progress or terminal statuses in a discovered snapshot are still adopted | ☐ |
+| 8.11 | Replicate a placed ticket with `display_number` 0 or negative, or a discovered ticket with a non-positive `display_number` or negative `prep_time_seconds` | Ticket is refused whole and does not appear in the queue; an absent `display_number` (legacy) and prep time 0 are still accepted | ☐ |
 
 **Pass criteria:** KDS is fully touch-operable with large tap targets,
 ticket management works end-to-end, pull-to-refresh works.

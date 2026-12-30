@@ -43,3 +43,22 @@ fn constants_are_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<&str>();
 }
+
+#[test]
+fn session_ttl_never_immortal_and_never_overflows() {
+    assert_eq!(effective_session_ttl_seconds(3600), 3600);
+    assert_eq!(
+        effective_session_ttl_seconds(0),
+        DEFAULT_SESSION_TTL_SECONDS
+    );
+    assert_eq!(
+        effective_session_ttl_seconds(-5),
+        DEFAULT_SESSION_TTL_SECONDS
+    );
+    assert_eq!(
+        effective_session_ttl_seconds(i64::MAX),
+        MAX_SESSION_TTL_SECONDS
+    );
+    assert_eq!(session_expiry_from(0, 1_000), 1_000 + 86_400);
+    assert_eq!(session_expiry_from(i64::MAX, 1_000), 1_000 + 366 * 86_400);
+}

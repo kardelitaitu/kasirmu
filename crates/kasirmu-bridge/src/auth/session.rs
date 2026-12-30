@@ -74,8 +74,10 @@ pub struct HasUsersResult {
 /// Result of session_keepalive — the refreshed expiry timestamp.
 #[derive(Debug, Serialize, specta::Type)]
 pub struct SessionKeepaliveResult {
-    /// Refreshed unix expiry (seconds). None when sessions have no
-    /// TTL (development mode) — the frontend can stop pinging then.
+    /// Refreshed unix expiry (seconds). Always `Some`: no TTL value
+    /// disables expiry (non-positive falls back to 24h), so a
+    /// keepalive can never clear a session into immortality. The
+    /// `Option` is the existing wire shape.
     pub expires_at: Option<i64>,
 }
 
@@ -324,12 +326,13 @@ pub async fn destroy_session(ctx: &BridgeCtx<'_>, session_token: &str) -> Result
 /// Refresh the current session's TTL so long-lived screens (analytics,
 /// reports, dashboards) keep the session alive during active use.
 ///
-/// ADR #7: extends expires_at to now + session.ttl_seconds for a still-valid
-/// session, identical to the expiry create_session assigns. Returns
-/// InvalidSession when the token is unknown or already expired (matching
-/// resolve_session), so the frontend hears about a dead session through the
-/// same typed error as any command. Sessions without an expiry (development
-/// mode) are a no-op and return expires_at: None.
+/// ADR #7: extends expires_at to now + the effective session TTL for a
+/// still-valid session, identical to the expiry create_session assigns.
+/// Returns InvalidSession when the token is unknown or already expired
+/// (matching resolve_session), so the frontend hears about a dead
+/// session through the same typed error as any command. The effective
+/// TTL is always bounded (non-positive config falls back to 24h), so
+/// keepalive stamps an expiry even onto a legacy no-expiry entry.
 ///
 /// The holder is re-read live before extension, as `refresh_picker_ticket`
 /// re-reads before minting: map-only extension let a dead account ping its
@@ -399,10 +402,9 @@ pub(super) fn session_keepalive_with_clock(
                         .into(),
                 ));
             };
-            let expires_at =
-                (ctx.session_ttl_seconds > 0).then(|| now_ts + ctx.session_ttl_seconds);
-            entry.expires_at = expires_at;
-            expires_at
+            let expires_at = ctx.session_expiry_from(now_ts);
+            entry.expires_at = Some(expires_at);
+            Some(expires_at)
         }
     };
     if evict {

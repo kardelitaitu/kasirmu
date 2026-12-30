@@ -590,3 +590,60 @@ fn snapshot_tax_window_applicability() {
     assert!(!snapshot_tax_window_is_applicable(Some("2026-02-30"), None));
     assert!(!snapshot_tax_window_is_applicable(None, Some("")));
 }
+
+#[test]
+fn divide_by_one_is_identity_at_range_ends() {
+    // Divisor 1 is inside the strictly-positive contract: every
+    // numerator divides exactly, including the range ends a tax base
+    // could carry after a checked multiplication. A guard tightened
+    // to `divisor > 1` would refuse (debug-panic on) this legitimate
+    // shape instead of returning the numerator unchanged.
+    for mode in [RoundingMode::HalfUp, RoundingMode::Truncate] {
+        assert_eq!(mode.divide(i64::MAX, 1), Some(i64::MAX));
+        assert_eq!(mode.divide(i64::MIN, 1), Some(i64::MIN));
+        assert_eq!(mode.divide(-5, 1), Some(-5));
+        assert_eq!(mode.divide(0, 1), Some(0));
+    }
+}
+
+#[test]
+fn halfup_odd_divisor_overflow_guard_uses_floor_half() {
+    // The historical refusal boundary is `numerator + divisor / 2`
+    // with truncating (floor, for a positive divisor) division. The
+    // even-divisor threshold pin cannot distinguish floor from ceil:
+    // with divisor 9999 the guard adds 4999, so MAX - 4999 still
+    // divides and one minor unit past it refuses. A ceil-half guard
+    // would refuse the first case too, rejecting a computable
+    // near-MAX tax base one unit earlier than the recorded boundary.
+    assert_eq!(
+        RoundingMode::HalfUp.divide(i64::MAX - 4_999, 9_999),
+        Some(922_429_446_630_140)
+    );
+    assert_eq!(RoundingMode::HalfUp.divide(i64::MAX - 4_998, 9_999), None);
+}
+
+#[test]
+fn halfup_huge_divisor_negative_numerator_rounds_without_doubling() {
+    // With a near-MAX divisor and a negative numerator the Euclidean
+    // remainder is itself near MAX, so the round-up check must not
+    // double it (`remainder * 2` overflows: panic in debug, wrap in
+    // release, either way a wrong or crashed tax quotient on a
+    // credit-note-scale reversal). The implementation compares
+    // `remainder >= divisor - remainder` instead; these quotients
+    // are all just past -1 or just short of it, so nearest is -1.
+    assert_eq!(RoundingMode::HalfUp.divide(i64::MIN, i64::MAX), Some(-1));
+    assert_eq!(
+        RoundingMode::HalfUp.divide(-i64::MAX, i64::MAX - 1),
+        Some(-1)
+    );
+    assert_eq!(
+        RoundingMode::HalfUp.divide(-(i64::MAX - 1), i64::MAX),
+        Some(-1)
+    );
+    // Truncate on the same shapes stays toward zero, not floor.
+    assert_eq!(RoundingMode::Truncate.divide(i64::MIN, i64::MAX), Some(-1));
+    assert_eq!(
+        RoundingMode::Truncate.divide(-(i64::MAX - 1), i64::MAX),
+        Some(0)
+    );
+}

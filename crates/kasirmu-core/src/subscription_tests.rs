@@ -762,9 +762,16 @@ fn lifecycle_state_paused_status() {
 #[test]
 fn lifecycle_state_server_written_grace_and_expired_statuses() {
     // Midtrans writes grace_period on failed payment; admin tooling
-    // reads/writes expired — both map directly.
+    // reads/writes expired. Grace is bounded by the expiry date: a
+    // paid grace row with no expiry cannot be measured and fails
+    // closed as Expired, never Grace forever.
     assert_eq!(
         state_sub(SubscriptionTier::Plus, "grace_period", None).lifecycle_state(),
+        SubscriptionLifecycleState::Expired
+    );
+    let recent = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+    assert_eq!(
+        state_sub(SubscriptionTier::Plus, "grace_period", Some(recent)).lifecycle_state(),
         SubscriptionLifecycleState::Grace
     );
     assert_eq!(
@@ -891,6 +898,50 @@ fn allows_workspace_type_grace_expired_ignores_stored_list() {
     assert!(!sub.is_within_grace_period());
     assert!(!sub.allows_workspace_type("kds"));
     assert!(sub.allows_workspace_type("store-pos")); // Free default
+}
+
+/// Workspace types are part of the same licence verdict as tier/state:
+/// a rolled-back wall clock inside grace must not re-allow a bundle
+/// workspace type once the ledger proves grace has lapsed. Free types
+/// stay allowed; an unreadable ledger fails closed to Free types.
+#[test]
+fn allows_workspace_type_for_connection_judges_at_ledger_time() {
+    use crate::migrations;
+    let conn = migrations::fresh_db();
+    let wall_now = chrono::Utc::now();
+    // Plus grace is 14 days: expired 7 days ago is Grace on the wall
+    // clock; the ledger, 40 days ahead, proves grace lapsed.
+    let sub = TenantSubscription {
+        tenant_id: "default".into(),
+        tier: SubscriptionTier::Plus,
+        status: "active".into(),
+        expires_at: Some((wall_now - chrono::Duration::days(7)).to_rfc3339()),
+        max_locations: 1,
+        max_pos_instances: 2,
+        allowed_types_json: r#"["store-pos","kds"]"#.into(),
+        signature: "BOOTSTRAP_FREE".into(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
+    };
+    assert!(sub.allows_workspace_type("kds"), "wall clock is in grace");
+    let ledger_now = wall_now + chrono::Duration::days(40);
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at) VALUES ('s1', 'completed', 1000, 'USD', 1, ?1, ?1)",
+        rusqlite::params![ledger_now.to_rfc3339()],
+    )
+    .unwrap();
+    assert!(
+        !sub.allows_workspace_type_for_connection(&conn, "kds"),
+        "ledger-proven grace lapse must revoke the bundle type"
+    );
+    assert!(sub.allows_workspace_type_for_connection(&conn, "store-pos"));
+    let bare = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(
+        !sub.allows_workspace_type_for_connection(&bare, "kds"),
+        "unreadable ledger fails closed to Free types"
+    );
+    assert!(sub.allows_workspace_type_for_connection(&bare, "store-pos"));
 }
 
 #[test]
@@ -1192,6 +1243,20 @@ fn supports_qris_per_tier() {
     assert!(SubscriptionTier::Pro.supports_qris());
     assert!(SubscriptionTier::Premium.supports_qris());
     assert!(SubscriptionTier::Enterprise.supports_qris());
+}
+
+#[test]
+#[allow(deprecated)] // OneTime cap is part of the ADR-89 D9 table
+fn max_webhook_endpoints_per_tier() {
+    assert_eq!(SubscriptionTier::Free.max_webhook_endpoints(), Some(0));
+    assert_eq!(SubscriptionTier::OneTime.max_webhook_endpoints(), Some(0));
+    assert_eq!(SubscriptionTier::Plus.max_webhook_endpoints(), Some(0));
+    assert_eq!(SubscriptionTier::Pro.max_webhook_endpoints(), Some(5));
+    assert_eq!(SubscriptionTier::Premium.max_webhook_endpoints(), Some(20));
+    assert_eq!(
+        SubscriptionTier::Enterprise.max_webhook_endpoints(),
+        Some(20)
+    );
 }
 
 #[test]
@@ -2406,6 +2471,54 @@ fn test_trial_expired_deadline_terminates_grace_and_lifecycle() {
     assert!(!sub_active.pos_read_only());
 }
 
+/// A trial flag without a usable deadline must fail closed, not fall
+/// back to contract expiry plus tier grace: the producer always emits
+/// `trial_ends_at` for a trial, so malformed/absent/empty/wrongly-typed
+/// is corrupt signed data. Likewise a valid past trial deadline governs
+/// even when `expires_at` is absent (no perpetual-licence bypass), while
+/// a valid future deadline with no contract expiry stays active.
+#[test]
+fn trial_without_usable_deadline_fails_closed() {
+    let now = chrono::DateTime::parse_from_rfc3339("2027-01-15T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    for payload in [
+        r#"{"is_trial":true,"trial_ends_at":"not-a-date"}"#,
+        r#"{"is_trial":true}"#,
+        r#"{"is_trial":true,"trial_ends_at":""}"#,
+        r#"{"is_trial":true,"trial_ends_at":123}"#,
+    ] {
+        let mut sub = sub_with_payload(payload);
+        sub.expires_at = Some("2027-03-01T00:00:00Z".into());
+        assert!(sub.is_trial(), "{payload}");
+        assert!(!sub.is_within_grace_period_at(now), "{payload}");
+        assert_eq!(
+            sub.effective_tier_at(now),
+            SubscriptionTier::Free,
+            "{payload}"
+        );
+        assert_eq!(
+            sub.lifecycle_state_at(now),
+            SubscriptionLifecycleState::Expired,
+            "{payload}"
+        );
+        assert!(sub.pos_read_only_at(now), "{payload}");
+    }
+    let past = sub_with_payload(r#"{"is_trial":true,"trial_ends_at":"2027-01-01T00:00:00Z"}"#);
+    assert_eq!(past.expires_at, None);
+    assert!(!past.is_within_grace_period_at(now));
+    assert_eq!(
+        past.lifecycle_state_at(now),
+        SubscriptionLifecycleState::Expired
+    );
+    let future = sub_with_payload(r#"{"is_trial":true,"trial_ends_at":"2027-02-01T00:00:00Z"}"#);
+    assert!(future.is_within_grace_period_at(now));
+    assert_eq!(
+        future.lifecycle_state_at(now),
+        SubscriptionLifecycleState::Active
+    );
+}
+
 // ── Debug redaction (credential fields never printed) ────────
 
 /// The three secret fields must never reach `Debug` output under either
@@ -2462,8 +2575,8 @@ fn debug_redacts_credential_fields_but_keeps_the_row_readable() {
 }
 // -- The two date engines: what they really promise ---------------------
 //
-// `lifecycle_state_at` (subscription.rs:1100) and `is_within_grace_period_at`
-// (:750) are PARALLEL implementations over the same fields, and the doc
+// `lifecycle_state_at` (subscription.rs:1128) and `is_within_grace_period_at`
+// (:752) are PARALLEL implementations over the same fields, and the doc
 // paragraph at :1070 records that it used to claim the two can never disagree
 // with `effective_tier`.
 //
@@ -2476,11 +2589,12 @@ fn debug_redacts_credential_fields_but_keeps_the_row_readable() {
 //     `paused` are their own states (:1069-1071), because callers must tell a
 //     billing outcome from an abuse verdict (ADR #58 section 2.1).
 //
-// This test pins the honest contract: the grace engine and `effective_tier`
-// agree on every cell, and `lifecycle_state` agrees with them on every status
-// EXCEPT the two documented carve-outs.
+// This test pins the honest contract: the grace engine, `effective_tier`
+// and `lifecycle_state` agree on whether the grant stands on every cell.
+// The two former carve-outs (`grace_period` reported unbounded, unknown
+// statuses answered on the date alone) are closed.
 #[test]
-fn lifecycle_state_and_grace_period_agree_except_for_the_documented_carve_outs() {
+fn lifecycle_state_and_grace_period_agree_on_every_cell() {
     let now = chrono::Utc::now();
     let day = chrono::Duration::days(1);
     let iso =
@@ -2563,30 +2677,19 @@ fn lifecycle_state_and_grace_period_agree_except_for_the_documented_carve_outs()
                     state,
                     SubscriptionLifecycleState::Active | SubscriptionLifecycleState::Grace
                 );
+                // No carve-outs remain: `grace_period` is bounded by the
+                // same expiry-plus-grace deadline in both engines, and
+                // an unrecognised status fails closed in both
+                // (`Unavailable` / not within grace) instead of the
+                // grace engine answering on the date alone.
                 if state_is_usable != within_grace {
-                    // Two statuses are left where the engines answer
-                    // differently, and both are by design:
-                    //
-                    //   - `grace_period`: the server SAYS the row is in grace.
-                    //     The lifecycle state reports that straight through,
-                    //     while the date arithmetic knows nothing about the
-                    //     status and may answer false once the date lapses.
-                    //   - anything unrecognized: the lifecycle state fails
-                    //     CLOSED to `Unavailable`, while the grace engine is a
-                    //     bool with no failure channel and answers on the date
-                    //     alone. That asymmetry is the point — `Unavailable` is
-                    //     how a caller learns the row did not parse.
-                    assert!(
-                        status == "grace_period" || status == "something_else",
-                        "{ctx}"
-                    );
                     carve_outs += 1;
                 }
             }
         }
     }
     assert_eq!(checked, 7 * 6 * 6, "the matrix must be walked in full");
-    assert!(carve_outs > 0, "the carve-outs must be exercised");
+    assert_eq!(carve_outs, 0, "the engines must agree on every cell");
 }
 
 /// MSL-13: the server's explicit `expired` verdict is ignored by the grace
@@ -2649,8 +2752,9 @@ fn lifecycle_state_as_str_is_the_wire_form_not_the_status_column_vocabulary() {
 
     // The column vocabulary, pinned at the reader. `grace` is NOT a status the
     // server writes, so it fails closed to Unavailable -- correctly.
+    let recent = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
     assert_eq!(
-        state_sub(SubscriptionTier::Plus, "grace_period", None).lifecycle_state(),
+        state_sub(SubscriptionTier::Plus, "grace_period", Some(recent)).lifecycle_state(),
         SubscriptionLifecycleState::Grace,
     );
     assert_eq!(

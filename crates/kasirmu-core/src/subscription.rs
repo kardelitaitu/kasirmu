@@ -16,6 +16,8 @@ next: none | perf: N/A
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
+
 use crate::error::CoreError;
 // The workspace-type consts are used by `subscription::tier` alone; the row type
 // and the lifecycle/quota code below need none of them.
@@ -778,10 +780,14 @@ impl TenantSubscription {
         // so match its spelling-normalised form: exact-lowercase matching
         // let a verdict spelled `Expired` keep the paid tier, while the
         // revoked checks already read the same verdict case-insensitively.
-        if matches!(
-            self.status.trim().to_ascii_lowercase().as_str(),
-            "canceled" | "revoked" | "expired" | "paused"
-        ) {
+        // Only the two grant-carrying statuses reach the date engine.
+        // Every other spelling — the four verdicts above, a tenant-axis
+        // value (`suspended`) conflated into this column, or anything
+        // unrecognised — fails closed, matching `lifecycle_state_at`'s
+        // `Unavailable`. Answering on the date alone let an unknown
+        // status with a future expiry keep the paid tier.
+        let status = self.status.trim().to_ascii_lowercase();
+        if !matches!(status.as_str(), "active" | "grace_period") {
             return false;
         }
 
@@ -790,28 +796,26 @@ impl TenantSubscription {
             return true;
         }
 
-        // No expiry — lifetime/perpetual license.
+        if self.trial_lapsed_or_unreadable_at(now) {
+            return false;
+        }
+        // No expiry — lifetime/perpetual license, but only for an
+        // `active` row. A `grace_period` row with no expiry cannot be
+        // bounded, so it must not read as perpetual grace.
         let Some(expires_at) = &self.expires_at else {
-            return true;
+            return status == "active";
         };
-
         let expiry = match chrono::DateTime::parse_from_rfc3339(expires_at) {
             Ok(dt) => dt.with_timezone(&chrono::Utc),
             Err(_) => return false, // Unparseable expiry → assume expired
         };
 
-        // When marked as a trial with an explicit trial_ends_at, the trial deadline
-        // strictly governs offline validity (0 offline grace days post-trial).
-        if self
-            .trial_ends_at_datetime()
-            .is_some_and(|trial_end| now > trial_end)
-        {
-            return false;
-        }
-
         // Saturating: a max-adjacent expiry must not panic the verdict
-        // (LICENCE-GRACE-ADD-OVERFLOW-01).
-        now <= foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days())
+        // (LICENCE-GRACE-ADD-OVERFLOW-01). Inclusive: grace runs
+        // through the grace deadline instant itself.
+        let grace_deadline =
+            foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days());
+        deadline_verdict(now, grace_deadline, Boundary::Inclusive).is_live()
     }
 
     /// A defensive default for tenants without a subscription row — Free
@@ -842,13 +846,19 @@ impl TenantSubscription {
     /// subscription reverts to the Free defaults regardless of the stored
     /// list — the entitlement the server granted no longer applies.
     pub fn allows_workspace_type(&self, type_key: &str) -> bool {
-        if !self.is_within_grace_period() {
+        self.allows_type_within(type_key, self.is_within_grace_period())
+    }
+
+    /// Ledger-time twin: rollback must not re-allow a lapsed bundle type.
+    pub fn allows_workspace_type_for_connection(&self, conn: &Connection, type_key: &str) -> bool {
+        self.allows_type_within(type_key, self.is_within_grace_period_for_connection(conn))
+    }
+
+    fn allows_type_within(&self, type_key: &str, within_grace: bool) -> bool {
+        if !within_grace {
             return SubscriptionTier::Free.allows_workspace_type(type_key);
         }
-        let trimmed = self.allowed_types_json.trim();
-        if trimmed.is_empty() || trimmed == "[]" {
-            return self.tier.allows_workspace_type(type_key);
-        }
+        // Empty/`[]`/unparseable all fall back to tier defaults below.
         match serde_json::from_str::<Vec<std::borrow::Cow<'_, str>>>(&self.allowed_types_json) {
             Ok(types) if !types.is_empty() => types.iter().any(|t| t == type_key),
             _ => self.tier.allows_workspace_type(type_key),
@@ -884,6 +894,14 @@ impl TenantSubscription {
     /// payload. Returns `false` for empty/unparseable payloads.
     pub fn has_addon(&self, addon: &str) -> bool {
         self.addons().iter().any(|a| a.eq_ignore_ascii_case(addon))
+    }
+
+    /// Trial deadline verdict: 0 grace days post-trial, and a trial
+    /// flag with no usable deadline fails closed (the producer always
+    /// emits `trial_ends_at` for a trial) instead of falling back to
+    /// contract expiry plus tier grace.
+    fn trial_lapsed_or_unreadable_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.is_trial() && self.trial_ends_at_datetime().is_none_or(|end| now > end)
     }
 
     /// Trial state carried by the signed payload (Phase C), parsed in one
@@ -949,13 +967,9 @@ impl TenantSubscription {
     /// not a trial, or when the date is absent or unparseable).
     #[must_use]
     pub fn trial_ends_at_datetime(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        let (is_trial, ends_at) = self.parsed_trial();
-        if !is_trial {
-            return None;
-        }
-        ends_at
-            .as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        // `trial_ends_at` already gates on the flag and RFC3339 validity.
+        self.trial_ends_at()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
             .map(|dt| dt.with_timezone(&chrono::Utc))
     }
 
@@ -1074,10 +1088,11 @@ impl TenantSubscription {
     /// missing expiry is a perpetual license, an unparseable expiry fails
     /// closed as expired, and a paid row past its expiry reports `Grace` until
     /// the tier's offline grace window ends. The one remaining divergence is
-    /// `grace_period` — the server SAYS the row is in grace, which this
-    /// function reports directly, while the date arithmetic in
-    /// [`Self::is_within_grace_period`] knows nothing about that status and may
-    /// answer `false` once the date lapses. Prefer this lifecycle state for
+    /// `grace_period` is bounded by the same expiry-plus-grace deadline
+    /// as an `active` row: the server saying "in grace" never extends
+    /// the grant past that date, and a paid grace row with no parseable
+    /// expiry is `Expired`, not Grace forever. Unknown statuses fail
+    /// closed in both engines. Prefer this lifecycle state for
     /// anything user-facing.
     pub fn lifecycle_state(&self) -> SubscriptionLifecycleState {
         self.lifecycle_state_at(chrono::Utc::now())
@@ -1121,37 +1136,55 @@ impl TenantSubscription {
             "revoked" => return SubscriptionLifecycleState::Revoked,
             "paused" => return SubscriptionLifecycleState::Paused,
             "expired" => return SubscriptionLifecycleState::Expired,
-            "grace_period" => return SubscriptionLifecycleState::Grace,
-            "active" => {}
+            "grace_period" | "active" => {}
             _ => return SubscriptionLifecycleState::Unavailable,
         }
-        // Free is active forever (same semantics as is_within_grace_period).
+        // Free is active forever - but only while the row SAYS active. A Free
+        // row carrying grace_period is not a Free subscriber: it is a LAPSED
+        // PAID row, whose tier projects down to Free (ADR-81 D4) while the
+        // server grace verdict still stands. Reading that pairing as Active
+        // let a temporary lapse authorise free-tier retention rules - the
+        // audit sweep would purge the whole log under the "Free keeps nothing"
+        // entitlement. Grace is the operational state (add-ons still flow);
+        // Active is the only state a retention window may rest on.
         if self.tier == SubscriptionTier::Free {
-            return SubscriptionLifecycleState::Active;
+            return if self.status.trim().eq_ignore_ascii_case("active") {
+                SubscriptionLifecycleState::Active
+            } else {
+                SubscriptionLifecycleState::Grace
+            };
+        }
+        if self.trial_lapsed_or_unreadable_at(now) {
+            return SubscriptionLifecycleState::Expired;
         }
         let Some(expires_at) = &self.expires_at else {
-            return SubscriptionLifecycleState::Active; // perpetual / lifetime
+            // Perpetual / lifetime is an `active` claim. A paid
+            // `grace_period` row without an expiry has no bound to
+            // measure grace against — fail closed, never Grace forever.
+            return if self.status.trim().eq_ignore_ascii_case("active") {
+                SubscriptionLifecycleState::Active
+            } else {
+                SubscriptionLifecycleState::Expired
+            };
         };
         let Ok(expiry) = chrono::DateTime::parse_from_rfc3339(expires_at) else {
             // Unparseable expiry — is_within_grace_period fails closed here.
             return SubscriptionLifecycleState::Expired;
         };
         let expiry = expiry.with_timezone(&chrono::Utc);
-
-        // When marked as a trial with an explicit trial_ends_at, the trial deadline
-        // strictly governs offline validity (0 offline grace days post-trial).
-        if self
-            .trial_ends_at_datetime()
-            .is_some_and(|trial_end| now > trial_end)
-        {
-            return SubscriptionLifecycleState::Expired;
+        if deadline_verdict(now, expiry, Boundary::Inclusive).is_live() {
+            // The server's `grace_period` verdict stands even before the
+            // date lapses (payment retry), bounded by the same deadline
+            // below — it is a state, not an indefinite grant.
+            return if self.status.trim().eq_ignore_ascii_case("grace_period") {
+                SubscriptionLifecycleState::Grace
+            } else {
+                SubscriptionLifecycleState::Active
+            };
         }
-
-        if now <= expiry {
-            return SubscriptionLifecycleState::Active;
-        }
-        if now <= foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days())
-        {
+        let grace_deadline =
+            foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days());
+        if deadline_verdict(now, grace_deadline, Boundary::Inclusive).is_live() {
             return SubscriptionLifecycleState::Grace;
         }
         SubscriptionLifecycleState::Expired

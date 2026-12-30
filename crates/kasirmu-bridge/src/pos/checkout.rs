@@ -482,7 +482,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         let sub = kasirmu_core::TenantSubscription::pos_entitlement_or_free(
             kasirmu_core::TenantSubscription::load(&global_db, "default")?,
         );
-        sub.enforce_pos_writable()?;
+        sub.enforce_pos_writable_for_connection(&global_db)?;
         resolve_runtime_stock_targets(&global_db, &session.store_id, &session.instance_id)?
     };
     let deduction_instance_id = stock_target_instance_ids
@@ -869,7 +869,7 @@ pub async fn complete_sale_scoped(
         let sub = kasirmu_core::TenantSubscription::pos_entitlement_or_free(
             kasirmu_core::TenantSubscription::load(&global_db, "default")?,
         );
-        sub.enforce_pos_writable()?;
+        sub.enforce_pos_writable_for_connection(&global_db)?;
         resolve_runtime_stock_targets(&global_db, &session.store_id, &session.instance_id)?
     };
     let deduction_instance_id = stock_target_instance_ids

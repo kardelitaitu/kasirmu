@@ -53,7 +53,7 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 ### Step 1: Pre-Upgrade State & Database Snapshot
 1. Locate the active store database:
    - **Windows Desktop:** `%APPDATA%\mu.kasir.app\kasir.db` (or custom path set via `--db`) —
-     resolved by `apps/desktop-tauri/src/state.rs:1065-1093` (`resolve_db_path` =
+     resolved by `apps/desktop-tauri/src/state.rs:1154-1179` (`resolve_db_path` =
      Tauri `app_data_dir()` + `kasir.db`; `app_data_dir()` is `data_dir()`, which on
      Windows is the ROAMING AppData folder). The one directory migration is from the
      pre-identifier-change `%APPDATA%\com.ozpos.app\oz-pos.db`, copied to the new
@@ -106,7 +106,7 @@ Local SQLite migrations advancing on upgrade are expected; the **cloud PostgreSQ
    - The migration runner refuses a database recording an unknown migration
      dated at or after this build's newest — including a same-day newer release
      (G6.2); known same-date and older/unparseable legacy ids are tolerated
-     (`check_not_forward_migrated`, `platform/core/src/database/migrations.rs:413`).
+     (`check_not_forward_migrated`, `platform/core/src/database/migrations.rs:423`).
    - Otherwise it runs pending SQLite migrations forward inside a transaction
      (`crates/kasirmu-core/src/migrations.rs`). `OlderButAcceptable` is not a normal
      boot reading: that verdict comes from `validate_candidate`
@@ -166,7 +166,7 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
 ### Step 3: Database Compatibility Check & Restore
 1. Evaluate if new schema migrations introduced by the failed version are incompatible with v0.0.42:
    - If the database was migrated by the newer build, the migration runner refuses to
-     run (`check_not_forward_migrated` in `platform/core/src/database/migrations.rs:413`)
+     run (`check_not_forward_migrated` in `platform/core/src/database/migrations.rs:423`)
      and v0.0.42 fails to start rather than run against a schema it does not know.
      (`CandidateVerdict::NewerThanThisBuild` is the same rule for a restore CANDIDATE,
      which is a separate check.)

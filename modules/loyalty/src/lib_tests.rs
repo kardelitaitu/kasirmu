@@ -182,3 +182,27 @@ fn loyalty_module_namespace_grants_are_exactly_the_giftcards_read() {
         );
     }
 }
+
+#[test]
+fn public_reexports_stay_reachable_through_the_crate_root() {
+    // Mutation pin: dropping a name from the crate-root `pub use` list
+    // passed every test, because in-crate code reaches the types
+    // through `crate::models` / `crate::repository` / `crate::service`.
+    // The re-export list is the module's public contract for consumers
+    // (see the crate docs); each name must stay reachable as
+    // `modules_loyalty::<Name>`, so reference every one here.
+    let _: Option<crate::LoyaltyError> = None;
+    let _: Option<crate::GiftCard> = None;
+    let _: Option<crate::GiftCardFilter> = None;
+    let _: Option<crate::GiftCardTransaction> = None;
+    let _: Option<crate::GiftCardWithTransactions> = None;
+    let _: Option<crate::IssueGiftCardInput> = None;
+    let _: Option<crate::LoyaltyAccount> = None;
+    let _: Option<crate::LoyaltyAccountWithDetails> = None;
+    let _: Option<crate::LoyaltyTier> = None;
+    let _: Option<crate::LoyaltyTransaction> = None;
+    let _: Option<crate::RedeemGiftCardResult> = None;
+    let _: Option<crate::LoyaltyRepository<'static>> = None;
+    let _: Option<crate::LoyaltyService> = None;
+    let _: Option<crate::LoyaltyModule> = None;
+}

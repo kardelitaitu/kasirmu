@@ -22,6 +22,8 @@ crate resolves a session or checks a permission — callers gate first.
 
 Present node, wire, endpoint, and branch-profile identities must be non-empty without whitespace or control characters. Malformed or non-string spellings refuse as `invalid-identity` before duplicate, endpoint, or semantic checks. Missing legacy ids retain prior behaviour, and an empty branch profile retains `branch-location-missing-identity`.
 
+Replication containment precedes idempotence: a revision outside the tenant/org/branch boundary is refused whole even when stale, never skipped as a duplicate.
+
 ## Read permission
 
 `topology:read` (2026-12-28) gates the bridge read doors (`load_topology`,

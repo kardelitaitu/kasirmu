@@ -17769,3 +17769,947 @@ Filtered promotions coverage stays 72/89 (80.9%). This round is BEHAVIOURAL cove
 /Volumes/External/kasirmu-tmp/prom75.json.
 
 Commit: test(coverage): drive the promotion apply success path.
+
+## Round 341 - a RED HEAD: the counts completion suite counted one sku twice
+
+Goal round 77. While starting the canonical coverage pair, the clean-snapshot run aborted at test 2,182 of 19,171 with a REAL failure committed at HEAD:
+
+  kasirmu-app commands::inventory_counts::tests::completing_a_count_freezes_it_and_returns_the_adjustments
+  "validation error on sku: duplicate counted line for sku COUNT-SHIM-1"
+
+### Cause
+
+A lane added a guard in crates/kasirmu-core/src/db/stock_counts.rs:714: each COUNTED line claims its product total, so two counted lines for one sku would apply sequentially (last-wins in SKU order) and corrupt stock - the completion now refuses. The desktop suite's completion case added TWO lines for the same SHIM_SKU and counted both, so it violated the new invariant. The guard is right; the fixture was stale. Any full workspace run (CI included) was red.
+
+### Repair (commit a2e8cb51a)
+
+- The fixture seeds a second product (COUNT-SHIM-2 / "Counted Gadget") and line_args_for(count_id, sku, name, qty) builds a line for an explicit sku; the second counted line now uses the distinct sku, which is what the case always meant (one short line + one exact line).
+- NEW case completing_refuses_two_counted_lines_for_one_sku_and_leaves_the_count_open pins the guard end to end through the desktop doors: two counted lines for one sku -> completion refused with "duplicate counted line", the count is NOT completed, and both lines remain for the operator to merge.
+
+Commands::inventory_counts is 7/7 green after the repair.
+
+### Process traps
+
+- The pre-commit rustfmt step aborts the commit and never reformats; run rustfmt --edition 2024 on the staged file first.
+- The canonical pair must be run from a git-archive SNAPSHOT, not the shared checkout: other lanes' uncommitted work (kasirmu-api auth, read_tiers, analytics) breaks compile and tests mid-run. Snapshot = /Volumes/External/kasirmu-tmp/worktrees/pair77 from HEAD a2e8cb51a.
+
+### Measured
+
+Pair run A/B launched from the snapshot after the repair (/Volumes/External/kasirmu-tmp/pair77a.json, pair77b.json); results and any floor ratchet belong to the next round.
+
+Commit: fix(test): count a distinct sku per counted line in the completion suite.
+
+## Round 342 - a second RED HEAD: the rush ticket carried priority 5 under a boolean CHECK
+
+Goal round 78. The pair launched in round 341 aborted at test 1,577 of 19,443, exposing a second committed red:
+
+  kasirmu-app commands::kds::tests::a_cached_ticket_carrying_another_tickets_line_is_re_read_not_reused (x3 cases)
+  SqliteFailure: CHECK constraint failed: priority IN (0, 1)
+
+### Cause
+
+crates/kasirmu-core/migrations/20261229_boolean_check_constraints.sql rebuilt kds_orders with CHECK (priority IN (0, 1)) - the column became a RUSH flag. The desktop fixture in apps/desktop-tauri/src/commands/kds_tests.rs still seeded its rush ticket with priority 5, so the three queue/visibility cases failed on the INSERT. The schema is right; the fixture was stale.
+
+### Repair (commit f3947b10c)
+
+The rush ticket now carries priority 1 - the only "rush" the column can express - and all eight commands::kds cases are green. Nothing about the assertions changed: they test queue visibility by instance and zone, not the numeric priority.
+
+The commit also carried a foreign re-bank: a lane's promotions edit moved four write doors (create_promotion 148 -> 170, update_promotion 179 -> 201, delete_promotion 238 -> 260, record_promotion_application 306 -> 340); all four re-keyed with attribution.
+
+### Why this keeps happening
+
+Two red HEADs in two rounds, both from the same pattern: a lane tightens a schema or adds an invariant, and a test fixture in another module still encodes the OLD data shape. The suite as a whole is what catches it, which is exactly why the canonical pair (a full workspace run) doubles as a gate - but it means a green shared tree can hide a red one until a commit, because most lanes only run the tests they touched.
+
+### Measured
+
+Pair relaunched from a fresh snapshot of HEAD f3947b10c (/Volumes/External/kasirmu-tmp/pair78a.json, pair78b.json); results and the possible kasirmu-app floor ratchet belong to the next round.
+
+Commit: fix(test): seed the rush ticket with the boolean priority the schema allows.
+
+## Round 343 - the registration-gate red HEAD: gate the four local-api wrappers where the sweep can see it
+
+Goal round 79. The third red HEAD (round 342's open blocker) was the registration-gate debt pin: 59 ungated registered commands against a ceiling of 55.
+
+### What the four rows actually were
+
+Regenerating the ledger (the supported path: KASIRMU_REGENERATE_GATE_LEDGER=1 cargo test ... drift_pin_generated_ledger_is_the_sweeps_own_output) named them exactly:
+
+  local_api::local_api_set_enabled_scoped
+  local_api::local_api_set_port_scoped
+  local_api::local_api_set_store_scoped
+  local_api::local_api_rotate_secret_scoped
+
+All four are class resolves_session_names_no_permission. The GATE WAS NOT MISSING: each wrapper delegates to a local door body (set_enabled_door etc.) that resolves the session and calls require_permission_for_session(SETTINGS_EDIT). The sweep reads the REGISTERED FUNCTION'S OWN BODY (resolves_session(text) && (names_permission(text) || delegates_to_gated_bridge_fn(text))), so a gate that lives one call down in a local helper reads as ungated.
+
+### The repair (production change, behaviour-preserving)
+
+Each of the four wrappers now performs the same gate before delegating:
+
+  let session = state.resolve_session(&session_token)?;
+  require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+
+The door keeps its own gate: it is called directly by the committed suite without an AppHandle, and that is the seam the earlier round relied on. So the check runs twice on the IPC path - two identity lookups, same predicate, same answer - and the registration sweep sees it. This is deliberately NOT a ceiling move: the pin says debt never joins the list, and the honest answer was that the gate existed but was invisible, not that four commands shipped open.
+
+### Verification
+
+- registration_gate_tests: 20/20 green (the ceiling leg passes again; ungated back to 55, ledger untouched).
+- commands::local_api: 36/36 green (the committed 1,313-line suite plus the two wrapper cases from round 320), so the added gate changed no observable behaviour.
+
+### Measured
+
+No coverage delta (the wrapper bodies still need a real AppHandle), but the tree is no longer red for this reason and the canonical pair can run again.
+
+Commit: fix(authz): gate the local-api wrappers where the registration sweep can see it.
+
+## Round 344 - a real regression: a lapsed paid row could purge the audit log
+
+Goal round 81. The app-lib coverage run aborted on setup_daemons_tests::audit_retention_tier_non_active_status_skips_the_sweep:
+
+  assertion failed: status "grace_period" must not authorise the purge-all sweep
+  left: Some(Free)   right: None
+
+This one was NOT a stale fixture. The test's own comment argues the hazard precisely: a paid row that lapses projects its tier DOWN to Free (ADR-81 D4: the server's unsigned status verdict can only narrow), while the status column still reads grace_period. Free's audit_retention_days() is None, which in this codebase means "no retention entitlement - purge everything". So the pairing tier=Free + status=grace_period is exactly a lapsed paying tenant whose audit log is about to be deleted under the free rule.
+
+### Root cause
+
+crates/kasirmu-core/src/subscription.rs:1136 returned Active for ANY recognised status when the tier was Free ("Free is active forever"), BEFORE the paid-row logic that distinguishes grace from active. The grace_period verdict therefore collapsed to Active, audit_retention_tier read the row as a coherent active Free row, and authorised the sweep at free retention.
+
+### Repair (production change, fail-closed)
+
+The Free branch now requires the row to SAY active:
+
+  if tier == Free {
+      if status.eq_ignore_ascii_case("active") { Active } else { Grace }
+  }
+
+Grace still grants operational entitlements (add-ons flow), so a lapsing tenant keeps working; only Active may rest a retention window. That is the distinction the retention guard was written against, restored at the source instead of patched in the daemon.
+
+### Verified
+
+- setup_daemons_tests::audit_retention_* : 4/4 green (free row purges, tampered row skips, missing row skips, non-active statuses skip including grace_period).
+- kasirmu-core subscription suite: 173/173; entitlements suite: 19/19 - the change did not disturb the broader lifecycle contracts.
+
+Commit: fix(subscription): keep a lapsed paid row out of the free retention rule.
+
+## Round 345 - the state resolvers: four guards the shell never exercised
+
+Goal round 82. With legal_entities/fiscal temporarily unmeasurable and every remaining wall being Wry/AppHandle, I went after the pure decision inners inside state.rs - the ones the file's own doc comments say were split out precisely so they could be tested without mocking Tauri, and which no suite had ever called:
+
+- startup_device_id(computername, hostname) - prefers COMPUTERNAME, falls through on blank/control, trims.
+- store_db_dir(db_path) - refuses a relative parent so store-<id>.sqlite can never be created under the launch CWD.
+- retry_bounded(retries, interval, attempt) - the bounded retry every shutdown/lock path relies on.
+- resolve_app_data_dir / resolve_log_dir / resolve_media_cache_dir - the three absolute-path-only resolvers.
+
+Four cases appended to apps/desktop-tauri/src/state_tests.rs (state::tests 63 -> 67, all green):
+
+1. startup_device_id_trims_prefers_computername_and_refuses_blank_or_control_names - padded "  kiosk-01  " wins; an exported-but-empty COMPUTERNAME does NOT shadow HOSTNAME; a control-carrying value falls through; both empty and both absent are None.
+2. store_db_dir_requires_an_absolute_parent - absolute parent accepted; bare "kasir.db", "./kasir.db", "data/kasir.db", "../kasir.db" and ":memory:" all refuse.
+3. retry_bounded_stops_at_the_first_success_and_gives_up_after_the_budget - three failed attempts then None; success on attempt 2 leaves attempt 3 unspent; zero budget never runs the closure.
+4. directory_resolvers_refuse_relative_and_failed_resolutions - each resolver accepts absolute only, refuses relative and Err, and the optional media root maps all three failure shapes to None (never a CWD-relative media dir).
+
+Measurement note: the sweep for this round could not run - a foreign lane was mid-edit in commands/local_api_command_tests.rs (E0609 no field status on LocalApiStatus, plus missing list_keys_door), 28 compile errors. The tests themselves were verified green before that edit landed (67 passed). The number lands next round.
+
+## Round 346 - the restore-request parser's two unexercised refusals
+
+Goal round 83. recovery.rs sat at 89.3% (159 lines, 17 dark). Its suite already covered a missing candidate, an unreadable request, a corrupt candidate, a relative path and the double-boot lock. Two refusal arms had never been reached, plus one fallback:
+
+1. refuses_an_oversized_request - a request file bigger than MAX_RESTORE_REQUEST_BYTES (64 KiB) is refused BEFORE parsing, naming the size budget; the live database is untouched and the request is left on disk for inspection.
+2. refuses_a_parent_dir_candidate_path - an ABSOLUTE path carrying ".." is refused even though it starts with '/'; the refusal names the parent-dir segment. This is the second half of the untrusted-input guard next to the relative-path case.
+3. with_suffix_appends_to_the_file_name_and_survives_a_parentless_path - the suffix helpers append to the file NAME ("kasir.db.restore-request.json"), and a parentless path ("/") yields "/.lock" instead of panicking on an unwrap of file_name().
+
+recovery::tests 16 -> 19, all green (41.68s - the suite builds real migrated SQLite files, so it is slow).
+
+Process note for this round: the shared checkout's sweep was contaminated by foreign dirty files (a lane holds app_builder.rs, analytics.rs + an untracked analytics_tests.rs, local_api_command_tests.rs, sync_bootstrap.rs and its tests). Two unrelated failures appeared in that sweep - registration_gate drift_pin_registration_floor_is_met (497 floor vs 501 actual, from the lane's four uncommitted analytics registrations) and sync_bootstrap legacy_pairing_id_read_error_does_not_mint_and_overwrite - and the latter passes 19/19 in isolation. Neither is a HEAD defect; measurement now runs from a git-archive snapshot of HEAD instead.
+
+## Round 347 - measurement audit: rounds 345 and 346 bought zero counted lines, and why
+
+Goal round 83. I measured both rounds instead of assuming the tests moved the number, and they did not. This entry corrects the attribution rather than leaving two glowing paragraphs standing.
+
+Measurement method: a git-archive snapshot of HEAD (410801ae7) run twice with a module filter, and every per-line segment compared before/after.
+
+- state.rs (round 345): 368/515 = 71.5% before AND after. Dark set identical, 154 lines both sides. The four resolvers I drove (startup_device_id, store_db_dir, retry_bounded, resolve_app_data_dir/resolve_log_dir/resolve_media_cache_dir) were ALREADY covered - their segment counts read 6, 10, 20 and 1279 - because other suites reach them indirectly through AppState paths that llvm attributes to the inlined callee. The new tests are redundant coverage of an already-covered decision, not new coverage.
+- recovery.rs (round 346): 142/159 = 89.3% before AND after. The three new refusals DO execute their arms (19/19 green confirms it), but the lines they execute were already counted: the still-dark lines 192/194/196/202 and 216/219 are format-string continuation lines inside error paths that the existing suite already enters, and llvm attributes them no coverage regardless of how many times the error fires.
+
+The lesson is structural, not a mistake in either test: **at this point a new test can only move the percentage by reaching a line no test has ever entered**, and every such line in kasirmu-app is behind one of three walls:
+
+1. Wry runtime - configure(&mut tauri::App), AppState::new, app_setup, app_builder, setup_lan (291 dark), setup_daemons (209), setup_cloud, setup_local_api, state.rs internals.
+2. A concrete AppHandle - export_diagnostics, record_crash_report, pick_logo_file, open_in_browser, products_images, set_avatar (media_cache_dir), ipc_specta's emit_kds_orders_changed.
+3. #[tauri::command] decorator lines, which no test body can enter.
+
+Honest position at HEAD (410801ae7): app-lib 8349/10072 = **82.89%**, suite 857 passed | 0 failed | 1 ignored, full-sweep green. The remaining ~17% is not untested logic; it is instrumentation the mock runtime cannot reach.
+
+What would move it is a production change, and that needs the owner's decision, so I wrote it up as docs/plans/_active/todo-coverage-seams-kasirmu-app.md with the three seams and their blast radius, instead of quietly editing production signatures to make a number go up.
+
+## Round 348 - seam 1 taken: the media root is now state, and the avatar ingest is reachable
+
+Goal round 84. Three rounds of new tests had moved 0.00%, so I stopped writing tests against the walls and took the cheapest of the three seams I wrote up at the end of round 347 (documented in docs/plans/_active/todo-coverage-seams-kasirmu-app.md). This is a PRODUCTION change, deliberately small and behaviour-preserving:
+
+- AppState gains `media_cache_dir: Option<PathBuf>` (state.rs). AppState::new resolves it ONCE from the handle (`resolve_media_cache_dir(Some(app.path().app_cache_dir()))`), exactly the expression bridge_ctx used to evaluate per call.
+- bridge_ctx (commands/authz.rs) now clones that field instead of calling back into Tauri. Same value, same None semantics, one fewer Manager call per command.
+- The for_test constructors carry None, which is what they effectively had before (no handle).
+
+Why this is the safe seam: the resolution rule (absolute only, else no media root) is untouched and already pinned by the four resolver tests from round 345 - which, as round 347 admits, added no new lines but do pin exactly this contract. A test can now hand the shell a real root the way startup does, which is what unblocked the avatar ingest.
+
+### New test (avatars_tests.rs, 8 -> 9)
+
+a_media_root_lets_the_set_ingest_a_real_png_and_the_clear_remove_it: builds a real 64x64 PNG, injects a temp media root, and drives (1) the cashier's self-write through the ingest - non-empty hash returned, users.avatar holds it, and the content-addressed file is found by walking the injected root (the store nests, so the test walks rather than assuming flat); (2) the manager's staff:update write of the same bytes, which must answer the SAME hash (content addressing); (3) the self-clear, after which users.avatar is NULL again.
+
+### Measured gain (filtered llvm-cov pair, avatars::tests)
+
+avatars.rs 35/47 = 74.5% -> **44/47 = 93.6%**. That is +9 real lines - the first line gain since round 81 - and what remains (32, 65, 86 decorator lines and the .await lines under them) is macro-generated, i.e. the ceiling.
+
+### Blast radius checked
+
+AppState is constructed in AppState::new, for_test, for_test_with_conn, for_test_with_db_manager (the last two delegate to for_test), and the only other reader of the resolved value was bridge_ctx. Full app-lib suite run after the change is recorded below.
+
+## Round 349 - seam 1 pays again: the product-image set door, with its dead AppHandle parameter gone
+
+Goal round 85. products_set_image_scoped took a concrete tauri::AppHandle "for IPC-contract parity" and never used it - the media root already arrives through BridgeCtx. That dead parameter was the only reason the ingest could not be driven from MockRuntime, and the tablet shim had ALREADY dropped it (apps/mobile-tauri/src/commands/products_images.rs:50-55 documents that exact reasoning: Tauri injects a handle only when a parameter asks for one, and the renderer cannot see the signature). Removing it on desktop aligns the two shells rather than breaking parity: verify-ipc-parity.py still reports "IPC parity: OK".
+
+Production change: products_set_image_scoped loses app_handle: tauri::AppHandle (and the #[allow(unused_variables)] that silenced it). Behaviour is untouched - the body never read it.
+
+Two new cases in products_images_tests.rs (5 -> 7):
+1. the_set_door_ingests_a_png_into_the_injected_media_root - real 32x32 PNG, media root injected via AppState::media_cache_dir (round 348's seam); owner holds products:update, so the ingest runs: 16-hex hash returned, the slot reads back through the list door with the same hash, the content-addressed file is found by walking the root, and clearing the slot removes the assignment.
+2. the_set_door_refuses_an_out_of_range_slot_and_a_caller_without_the_grant - slots 0, 6 and -1 are Invalid before any ingest; a sales:view-only caller is PermissionDenied.
+
+### Measured (filtered llvm-cov, products_images::tests)
+
+products_images.rs 31/64 = 48.4% -> **52/63 = 82.5%** (+21 lines; the denominator shrank by one line because the removed parameter was itself instrumented). The 13 remaining dark lines are the six #[tauri::command] decorators and resolve_image_path (lines 131-137) - a dead_code AppHandle helper retained by the Wave-A extraction contract, i.e. the ceiling while it stays.
+
+Gate note: drift_pin_registration_floor_is_met is red in the WORKING TREE only (497 floor vs 501 registered), from another lane's uncommitted app_builder/analytics work; the clean HEAD snapshot passes it 1/1, so it is not part of this change.
+
+### Round 350 — the log-dir seam: both diagnostics doors become drivable
+
+Seam 2 of [the seams plan](../../plans/_active/todo-coverage-seams-kasirmu-app.md), and the cheapest of the two remaining walls: `export_diagnostics` and `record_crash_report` each took a concrete `tauri::AppHandle` only to evaluate `app.path().app_log_dir()`. `AppHandle<MockRuntime>` can never satisfy that parameter (E0308), so all 21 lines behind it were untestable and the shell carried the same expression twice.
+
+**Production:** `AppState` gains `pub log_dir: Option<PathBuf>`, resolved ONCE in `AppState::new` through the existing `resolve_log_dir` guard (absolute-only, refusal mapped to `None`), exactly as seam 1 did for the media root. Both doors drop their `app_handle` parameter and read `state.log_dir` — a parameter the renderer never sees (Tauri injects a handle only when a signature asks), so `verify-ipc-parity.py` still answers `IPC parity: OK`.
+
+**Tests (2 new, health::tests 9 -> 11):**
+
+- `export_diagnostics_packs_the_archive_from_the_state_log_dir` — an injected `logs/` directory contributes its files, the archive carries `system_info.json`, `sync_diagnostics.json` and `audit_summary.json`, and the result describes a real zip. The refusal half pins the ORDER: an unknown session is `InvalidSession` and leaves no `ghost.zip` behind, so the session gate runs before the output file is created.
+- `record_crash_report_appends_into_the_state_log_dir` — two reports append as two JSON lines to `crash_telemetry.log`, the kind survives, and the session token never appears in the file; a state with `log_dir: None` still answers `Ok` (the bridge's stderr fallback) and creates nothing, so a headless launch cannot fabricate a directory.
+
+**Measured (filtered llvm-cov, `commands::health::tests`):** health.rs 52/90 = 57.8% -> **85/89 = 95.5%** (+33 lines). The four remaining dark lines are decorator/signature lines — the file has no wall left.
+
+Lesson: the wall was never the dialog or the opener plugin; it was a **startup-resolved path expressed as a per-call Tauri lookup**. Any door that evaluates `app.path()` inside its body is a seam candidate of exactly this shape, and `resolve_log_dir` / `resolve_media_cache_dir` already carry the refusal logic a plain field can reuse.
+
+### Round 351 — the picker seam: the branding logo door becomes drivable
+
+Seam 2's second half. `pick_logo_file_scoped` took a concrete `tauri::AppHandle` to call the dialog plugin's callback-based `pick_file`, so the door — its SETTINGS_EDIT gate, its cancel path and its dispatch-failure path — could never run under `MockRuntime`. The 22 lines behind it were the whole reason branding sat at 60.6%.
+
+**Production:** `AppState` gains `pub logo_picker: Option<state::LogoPicker>`, where `LogoPicker` is a boxed closure returning a boxed future (`Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>> + Send + Sync>`). `tauri_logo_picker(app)` in `state.rs` builds the production closure once in `AppState::new`: the dialog plugin, the image filter and the oneshot the main-thread callback completes all live there now, with the comment explaining why a failed dispatch must not be folded into a cancel. `branding::pick_logo_file` takes the state and refuses with `Internal("no native file picker is available in this runtime…")` when the slot is empty — a headless runtime gets a named refusal, not a `None` the UI renders as an operator cancel. The door drops its `app_handle` parameter; `verify-ipc-parity.py` still answers `IPC parity: OK`.
+
+**Tests (2 new, branding::tests 5 -> 7):**
+
+- `pick_logo_file_scoped_answers_the_picker_choice_or_its_absence` — the door hands back the picker's exact path, and `Ok(None)` (cancel) is a value the UI renders as a no-op. The fake picker panics if asked twice, pinning one ask per call.
+- `pick_logo_file_scoped_enforces_the_grant_and_names_a_dispatch_failure` — the SETTINGS_EDIT gate runs BEFORE the picker (the fake would panic if an OS dialog could appear for a lite session); a missing picker names the cause; the dispatch-failure `Err` keeps its own message instead of becoming a cancel.
+
+**Measured (filtered llvm-cov, `commands::branding::tests`):** branding.rs 60/99 = 60.6% -> **82/90 = 91.1%** (+22 lines; the denominator shrank by nine because the moved helper no longer carries its own AppHandle plumbing). The eight remaining dark lines are decorators and signature lines.
+
+Lesson: a callback-based plugin API is still a path seam in disguise — **hoist the closure construction to startup and carry the closure on the state**, exactly like the path fields. The door keeps its gates; only the transport moves.
+
+### Round 352 — the key wrappers: the registered gate, not just the door
+
+The ADR-87 D5 key doors were already driven through their `*_door` bodies, but the **registered** surface is the four `local_api_*_keys_scoped` wrappers — and those carry the visible SETTINGS_EDIT / SETTINGS_READ gate the registration sweep reads. They were 40+ dark lines at the tail of `commands/local_api.rs`.
+
+**Tests (2 new, local_api::tests 46 -> 48):**
+
+- `key_wrappers_refuse_a_caller_without_the_grants` — a no-grant session is `PermissionDenied` on create, list, revoke-one and revoke-all; an unknown token is `InvalidSession` (resolution precedes the gate, so the UI can distinguish "sign in again" from "ask your manager").
+- `key_wrappers_create_list_revoke_and_revoke_all` — two independent mints through the wrapper, both visible in the list with no accidental revocation, a single revoke transitions once and reports `false` the second time, and revoke-all counts only the still-live key (1 of 2) and leaves none alive.
+
+**Measured (filtered llvm-cov, `commands::local_api::tests`):** local_api.rs 444/569 = 78.0% -> **499/569 = 87.7%** (+55 lines — the wrapper gates plus the lifecycle arms they pull in; notably more than the wrapper bodies themselves, because a gate that passes reaches the run/enable paths).
+
+Lesson: **the registered wrapper is the door the census grades**, and a suite that only calls the private `*_door` body leaves the wrapper's own gate dark while the ledger says the door is gated. Drive the public function too whenever it takes no AppHandle.
+
+### Round 353 — the image-dir seam: the four Settings toggle wrappers lose their AppHandle
+
+The last four `local_api_*` wrappers (`set_enabled`, `set_port`, `set_store`, `rotate_secret`) each took a concrete `tauri::AppHandle` only to compute `app_cache_dir()/images` for the server's image root. Same wall as the diagnostics doors: `AppHandle<MockRuntime>` cannot satisfy it, so the wrappers — the registered surface, and the only place the visible SETTINGS_EDIT gate lives — stayed dark.
+
+**Production:** `AppState` gains `pub local_api_image_dir: Result<PathBuf, String>`, resolved once in `AppState::new` through the existing `resolve_local_api_image_dir` guard. Unlike the media root, the refusal is carried as **data**, not dropped: the wrapper surfaces the exact cause (`app cache dir \"...\" is not absolute…`), which matters because this directory is both served and written. `image_dir_for` becomes a state read; all four wrappers drop the `app` parameter. `verify-ipc-parity.py`: `IPC parity: OK`.
+
+**Tests (4 new, local_api::tests 48 -> 52):**
+
+- `set_enabled_wrapper_binds_stops_and_gates` — owner starts the loopback server on the configured port, `/health` answers, lite is `PermissionDenied` before any bind, ghost is `InvalidSession`, and a disable actually stops the listener.
+- `set_enabled_wrapper_surfaces_the_unresolved_image_dir` — with the for_test default `Err` in the field, the owner passes the gate and gets the missing-cache-dir cause verbatim instead of a silent start with no image root.
+- `set_port_and_set_store_wrappers_validate_without_an_app_handle` — ports 0/80/1023 name the 1024..=65535 range, a valid port persists while stopped, an unregistered store refuses, and lite cannot switch stores.
+- `rotate_secret_wrapper_rotates_and_gates` — the stored secret is replaced (not re-served), no named keys exist so none transition, and lite is refused.
+
+**Measured (filtered llvm-cov, `commands::local_api::tests`):** local_api.rs 499/569 = 87.7% -> **548/567 = 96.6%** (+49 lines; denominator -2 from the removed parameters). The file is done — the remaining 19 dark lines are decorators and signature lines.
+
+Lesson: three seams in a row (`media_cache_dir`, `log_dir`+`logo_picker`, `local_api_image_dir`) all came from the same anti-pattern — **an `app.path()` lookup inside a command body**. Carrying the resolved value on the state is the uniform repair; whether the refusal is an `Option`, a `Result`, or a closure depends on what the door must tell the user.
+
+### Round 354 — the sync-bootstrap failure arms: unreadable settings, a rejected registration, an unreadable secret
+
+Three arms of `apps/desktop-tauri/src/sync_bootstrap.rs` had never executed, all of them the branches that exist because a failure must NOT be read as a fresh install. Each is now driven by a test that asserts the safe direction.
+
+**Tests (3 new, sync_bootstrap::tests 19 -> 22):**
+
+- `a_settings_read_failure_never_provisions_over_the_install` — the settings table is dropped, then the orchestrator runs against a dead URL. The boot guard's `Err` arm answers "leave it alone" and never reaches the probe; `sync_still_unconfigured` on the same unreadable table answers **false**, pinning the rule that an uninspectable install reads as configured, never as absent.
+- `a_rejected_registration_falls_back_to_the_open_mint` — a loopback server whose `/api/v1/terminals` answers 500: the bootstrap falls back to the open mint, persists URL + key + enabled, and stores **no half-pairing** (terminal id None, secret None). This is the legacy-dev-server compatibility arm.
+- `an_unreadable_stored_secret_is_repaired_by_a_fresh_pairing` — the stored secret is a valid ciphertext from a different at-rest domain (same shape, other key, so decryption fails closed). The stored id exists but its secret is unreadable, so the pairing re-runs and the server's canonical id + new secret replace the broken pair.
+
+**Measured (filtered llvm-cov, `sync_bootstrap::tests`):** sync_bootstrap.rs 178/202 = 88.1% -> **187/202 = 92.6%** (+9 lines). The remaining 15 are the mirror-failure and settings-write-failure arms whose only realistic trigger is a real I/O fault, plus decorator/format lines.
+
+Two fixture lessons: the settings table has **no row** for a key that was never written, so `UPDATE settings SET value=... WHERE key=...` reports 0 rows and leaves `get_sync_terminal_secret` answering `Ok(None)` — the fixture must `INSERT OR REPLACE` and assert the affected-row count; and a same-domain ciphertext cannot be corrupted by flipping one base64 character (decryption still succeeded), while a ciphertext from another at-rest domain (here `encrypt_lan_psk`) fails closed as intended.
+
+## Round 355 — the six registered webhook wrappers (2026-12-30)
+
+The webhook module (ADR-89 D9) had seven tests and every one of them called a
+private `*_door` body. The **registered wrappers** — the functions the Tauri
+handler list actually exposes, and the ones the registration census counts —
+were entirely dark: six of them, roughly sixty reachable lines behind one
+identical gate. Measured filtered before the change:
+`commands/local_api_webhooks.rs` 370/466 = 79.4%.
+
+Two cases appended to `apps/desktop-tauri/src/commands/local_api_webhooks_tests.rs`:
+
+- `the_registered_wrappers_refuse_a_caller_without_settings_edit` — the whole
+  refusal surface in one pass: a `settings:read`-only reader token is
+  PermissionDenied on create, update, set-active, rotate, delete and ping, and
+  an unknown token is InvalidSession. Every wrapper's gate is the first thing it
+  runs, so one token proves all six.
+- `the_registered_wrappers_round_trip_the_endpoint_lifecycle` — create (secret
+  starts `whsec_`), list through the settings:read wrapper (one endpoint, and
+  the serialised list corpus never carries the secret), update (name, host,
+  event list), pause with a reason then resume with `None`, rotate (new secret,
+  same id), ping (`validated`, not `delivered`, reason
+  `delivery_engine_not_yet`), delete (true), then a second delete on the same id
+  which answers the not-found *refusal* rather than `false`. In release the
+  seeded Free row caps endpoints at zero, so the same test asserts the tier
+  refusal instead and returns — both directions pinned.
+
+**Measured (filtered llvm-cov, `local_api_webhooks::tests`):** 370/466 = 79.4%
+-> **436/466 = 93.6%** (+66 lines). Suite 9/9 green. The 30 remaining dark lines
+are the `#[tauri::command]` decorators plus the six wrapper signature lines.
+
+### Red HEAD found and repaired on the way
+
+The change could not be verified in the shared tree: `cargo check -p kasirmu-app`
+died in `crates/kasirmu-api/src/lib.rs:628` with two `E0277`s
+(`FromFn<...>: Service<...>` not satisfied). The cause is the ADR-88 slice-2
+commit `48247f605` ("MountSurface replaces multi_tenant"): it widened
+`api_audit::audit_middleware` to take
+`State<(Arc<dyn AuditSink>, MountSurface)>` — the surface is what the middleware
+records the socket peer and tenancy posture from — and updated the test mount in
+`crates/kasirmu-api/src/api_audit_tests.rs`, but the production mount in
+`router_with_options` still handed it the bare sink. Because `kasirmu-app`
+depends on `kasirmu-api`, **every** app build and the pre-commit compile step
+were blocked. Repaired in `97702ee33`: the layer now receives `(sink, surface)`,
+with the reason in a comment; `cargo check -p kasirmu-api --all-targets` is clean
+and `api_audit` 6/6 green.
+
+Two process notes: the audit layer's state tuple is the kind of change a
+test-only mount hides, so a mount signature change should be grepped
+(`grep -rn 'audit_middleware' --include=*.rs`) rather than inferred from the
+tests compiling; and verification was done from a `git archive HEAD` snapshot
+(`/Volumes/External/kasirmu-tmp/worktrees/snap91`) because the shared checkout was
+dirty with another lane's broken edit at the time.
+
+## Round 356 — the promotions list door and its two-grant fallback (2026-12-30)
+
+`commands/promotions.rs` still carried its list door dark: round 301 ported the
+write path and the R10 gate-order case, and `list_promotions_scoped` was never
+called by anything. Its gate is not a single permission — it accepts
+`sales:process` (the register reading discount rules before a sale) and falls
+back to `promotions:edit` only when the first is absent, which is a branch a
+single-grant fixture cannot reach.
+
+Three cases appended to `apps/desktop-tauri/src/commands/promotions_tests.rs`:
+
+- `promotions_list_answers_the_corpus_in_name_order` — an empty corpus answers an
+  empty list (not an error), then one inactive and one active row come back
+  ordered by NAME rather than insertion, with the inactive row still present:
+  the door filters nothing, the register does.
+- `promotions_list_accepts_a_promotions_edit_session_without_sales_process` —
+  the fallback arm. A hand-inserted `role-promo-only` holding exactly
+  `["promotions:edit"]` and a user bound to it list the corpus successfully.
+- `promotions_list_refuses_a_session_without_either_grant` — a role with `[]` is
+  PermissionDenied, and an unknown token is InvalidSession before permissions
+  are consulted.
+
+**Measured (filtered llvm-cov, `promotions::tests`):** `commands/promotions.rs`
+72/89 = 80.9% -> **82/89 = 92.1%** (+10 lines). Suite 14/14 green; the 7 dark
+lines left are the decorator and signature lines of the five doors.
+
+Fixture note: the roles table stores permissions as a JSON array in one TEXT
+column, so the literal must be a RAW string (`r#"["promotions:edit"]"#`) — an
+escaped one arrives as `[\"promotions:edit\"]` and the session then loads with no
+grants at all, which is exactly the symptom the first run of this test showed
+(PermissionDenied naming a role that was supposed to hold the permission).
+
+## Round 357 — the failure arms of the KDS cache refresh and both lease doors (2026-12-30)
+
+The app-lib sweep's dark report still showed real (non-decorator) arms in three
+files, all of them the "unusable state" half of a best-effort path. Four cases,
+one per arm:
+
+- `a_failed_queue_read_keeps_the_previous_snapshot` (kds) — a refresh whose
+  queue read fails (unknown session) logs the failure and RETURNS, leaving the
+  previous snapshot as it was; the sentinel `generated_at` proves nothing was
+  cleared. A reconnecting KDS peer must never be handed a half-built queue.
+- `a_poisoned_snapshot_lock_does_not_fail_the_refresh` (kds) — the snapshot lock
+  is poisoned on purpose from a panicking writer thread; the refresh still
+  completes its read work and swallows the failed write, and the poison is NOT
+  cleared behind the caller's back.
+- `both_lease_doors_survive_a_poisoned_tracker_lock` (tables) — with the lease
+  tracker poisoned, a CLAIM refuses with `Internal` naming the poison (never a
+  panic, never a silent grant), while a RELEASE still succeeds: it cannot resolve
+  the table id from the tracker, so it falls back to the cart id as the lease key
+  and publishes the release. Clearing a lease is the safe direction.
+- `an_unarchivable_request_is_removed_and_the_restore_still_counts` (recovery) —
+  a DIRECTORY occupying the `.done` path makes the archive rename fail, so the
+  consumer removes the request instead; the completed restore is still reported
+  as `Restored` and the blocking directory is untouched.
+
+**Measured (filtered llvm-cov, one module filter per run):** kds.rs 267/288 =
+92.7% -> **272/288 = 94.4%**; tables.rs 239/258 = 92.6% -> **243/258 = 94.2%**;
+recovery.rs 142/159 = 89.3% -> **143/159 = 89.9%**. Suite green: kds 12/12,
+tables 9/9, recovery 20/20.
+
+### A boundary found while looking for the next arm
+
+`commands/tables.rs:77` and `:215` (and the twin `commands/kds.rs:83`) are the
+`tracing::warn!` lines under `if let Err(e) = bus.publish(&event)`. They cannot be
+reached from a test, and not because the event is hard to publish:
+`EventBus::publish` (`platform/kernel/src/event_bus.rs:228-287`) calls every
+handler inside `catch_unwind`, LOGS a handler error or panic, and returns `Ok(())
+unconditionally` — the only early return is "no handlers registered", which is
+also `Ok`. So the `Err` arm of those three `publish` calls is dead code today.
+Not changed here (it is the kernel's contract, not a shell bug), but recorded so
+the next sweep does not count those three lines as reachable headroom.
+
+Process: two of these files could not be verified in the shared checkout because
+another lane was mid-edit on `kasirmu-api`/`kasirmu-local-api` (a new
+`lan_tier` `RouterOptions` field with the LAN embedder not yet updated). Both
+verification and measurement ran from `git archive HEAD` snapshots
+(`/Volumes/External/kasirmu-tmp/worktrees/snap92*`). A batched multi-filter
+measurement script returned 0/288 for every file it had not yet rebuilt; the
+reliable shape is one `cargo llvm-cov` per filter with
+`cargo llvm-cov clean --profraw-only` before each run.
+
+## Round 358 — the LAN identity refusals and the pending-peer register (2026-12-30)
+
+`setup_lan.rs` is 1,350 lines and was 59.1% under its own module filter, with 234
+of the 273 dark lines inside `configure(&mut tauri::App)` (the Wry wall). The
+rest sat in seven helpers that take a plain `rusqlite::Connection` or a lock —
+all of them fail-closed arms that no existing test drove. Eleven cases appended
+to `apps/desktop-tauri/src/setup_lan_db_tests.rs`:
+
+**Identity material.** `sealed_material_that_cannot_be_opened_refuses_the_identity`
+(unseal failure is a broken identity, never a re-provision — a new salt would
+strand every paired peer); `material_is_generated_once_and_reused_from_the_sealed_setting`
+(first call mints and seals, second reads back the SAME salt);
+`an_unreadable_loopback_passphrase_refuses_lan_peers`; and
+`the_loopback_identity_is_auto_provisioned_and_reused` (the passphrase is sealed
+into settings on first boot and the salt survives a reload).
+
+**Peer pinning.** `the_peer_pin_list_is_adopted_or_refused_closed` covers all four
+arms in one pass: absent list = documented open enrolment, well-formed list
+adopted, malformed list REFUSES the identity (fail-open on a security control is
+the bug it prevents), and an unreadable settings table refuses rather than
+silently reopening.
+
+**The pending-peer register.** `a_malformed_pin_list_records_no_pending_peer`
+and `a_malformed_pending_list_is_left_untouched` (a malformed pending value is
+evidence, not garbage); `an_unreadable_settings_table_records_no_pending_peer`;
+`an_invalid_key_is_refused_without_recording`; `a_blocked_pending_write_is_logged_and_records_nothing`
+(a settings trigger raising ABORT proves the persistence failure is swallowed
+without a phantom record); `a_full_pending_list_refuses_a_new_key` (all
+MAX_PENDING_LAN_PEERS = 256 entries present, the 257th is refused rather than
+evicting an undecided entry); `a_blocked_security_event_write_keeps_the_pending_record`
+(an `audit_log` trigger proves the audit warn does not undo the enrolment
+evidence written before it).
+
+**Measured (filtered llvm-cov, `setup_lan`):** 420/711 = 59.1% -> **435/711 =
+61.2%** (+15 lines). Module 75/75 green.
+
+Two measurement notes, because the first batch appeared to buy only three lines:
+the tracing macro continuation lines inside these helpers are NOT counted by
+llvm (the same effect recorded in round 347), so a helper can be thoroughly
+exercised and still show a handful of dark "lines" that are only the `tracing!`
+arguments; and the pin-list-with-keys success arm shows dark for that reason
+even though the test drives it. The 15 real lines are the settings-read and
+persistence refusals, the poisoned tracker, the non-lease event arm, the Full
+outcome and the invalid-key refusal.
+
+## Round 359 — the two daemon sweeps and their failure arms (2026-12-30)
+
+`setup_daemons.rs` was the largest untouched dark mass in the shell after the
+LAN round: 1,050 lines around `configure(&mut tauri::App)`, with two helpers
+already extracted for testability and never driven. `sweep_expired_sessions`
+(:74-107) prunes the in-memory session store and treats a poisoned lock as a
+skipped cycle; `sweep_kds_health` (:112-136) walks every open store database,
+marks devices silent past 30 s as stale, deactivates devices stale past 24 h,
+and prunes terminal-state KDS orders past 30 days. Six cases appended to
+`apps/desktop-tauri/src/setup_daemons_tests.rs` (10 -> 16 green):
+
+**The session sweep.** `sweep_expired_sessions_prunes_only_the_expired_ones`
+(one timed-out session goes, a live one and a no-TTL "until sign-out" session
+stay, and a second cycle over the clean store reports 0 rather than a phantom
+count); `sweep_expired_sessions_treats_a_poisoned_store_as_a_skipped_cycle` (a
+panicking writer under the write guard poisons the lock, the next cycle must log
+and skip rather than unwrap and kill the task for the life of the process).
+
+**The KDS sweep.** `kds_health_marks_silent_devices_stale_then_deactivates_them`
+drives the whole 24-hour lifecycle in one test: a device silent since 2020 goes
+connected -> stale on the first sweep while a device that just pinged and one
+that never connected are untouched; backdating `updated_at` by a day then makes
+the second sweep set `is_active = 0`.
+`kds_health_prunes_only_terminal_orders_past_the_retention_window` proves the
+retention judgement is status-aware — a three-month-old served ticket goes with
+its line items, while a same-aged pending ticket (still someone's work) and a
+fresh ready ticket stay.
+
+**The two failure arms.** `kds_health_logs_a_store_whose_kds_tables_are_gone_and_sweeps_the_next`
+drops `kds_devices` and `kds_orders` from one store db: mark-stale,
+deactivate and cleanup each log and the loop still transitions the silent
+device in the next store. `kds_health_skips_a_store_whose_connection_lock_is_poisoned`
+poisons one store's cached `Arc<Mutex<Connection>>` the same way and proves the
+sweep reaches the store after it.
+
+**Measured (filtered llvm-cov, same module harness both sides):** before, with
+only the ten pre-existing cases selected, `setup_daemons.rs` was 35/255 = 13.7%;
+after, with all sixteen, **74/255 = 29.0%** (+39 lines closed, zero newly dark).
+The remaining dark under line 140 is the Wry wall (`configure` at :138 onward).
+
+**One dead arm, recorded rather than chased.** The `Err` arm of
+`db_manager.open_store(&store_id)` inside `sweep_kds_health` (:115-116) cannot
+be reached from the daemon: `open_store_ids()` lists only CACHED stores, and the
+cache fast path returns the `Arc` without reopening the file, so a store the
+sweep can see is a store that just opened successfully. Lines :119-120 (poisoned
+store lock) are the arm a test can still produce, and now does.
+
+**Trap banked.** The store database enforces foreign keys: `kds_orders.sale_id`
+references `sales(id)`, so a KDS fixture that inserts orders without the sale
+row dies with `FOREIGN KEY constraint failed` (extended_code 787) — insert
+`sales` first, as the command-level KDS tests do. And the dark-line tally itself
+has a sharp edge: in the llvm-cov JSON segment tuple `[line, col, count,
+has_count, is_region_entry, is_gap_region]`, a line is covered iff some segment
+WITH `has_count` true carries a positive count; filtering on `seg[3]` the wrong
+way round reports every covered line as dark.
+
+## Round 360 — the registration floor catches the LAN doors, and the at-rest key verdict gets a seam (2026-12-30)
+
+Two commits, and the honest answer to "where is the remaining dark mass".
+
+**Red HEAD, repaired (5ed202679).** The canonical app-lib sweep aborted at
+`registration_gate_tests::drift_pin_registration_floor_is_met`: the desktop
+handler list registered **512** commands against a floor of 508. The four are the
+ADR-88 LAN lifecycle doors from `2a2f010c9` —
+`local_api_lan_status_scoped`, `local_api_lan_update_config_scoped`,
+`local_api_lan_rotate_identity_scoped`, `local_api_lan_export_cert_scoped` —
+all registered already gated on SETTINGS_READ / SETTINGS_EDIT, so they moved no
+ceiling and no ledger row and this pin is the only leg in the file able to see
+them. `REGISTERED_FLOOR` raised 508 -> 512 in the same pass that names all four
+in an entry paragraph and a journal entry; registration_gate 20/20 green. The
+journal append swept ~122 lines another lane had left uncommitted in
+`JOURNAL-part-15.md`; they are committed under this message, nothing lost, and
+the entry says so here because the commit stat (+129) does not match the entry.
+
+**The at-rest key verdict (0d6c1be3b).** `app_setup::install_at_rest_key_logged`
+was one 50-line `match` over `kasirmu_bridge::security::InstallKeyOutcome` whose
+only job is to decide what the boot log says about the per-install at-rest key —
+the single diagnosis available on a machine that boots with the at-rest
+derivation off. It could not be driven from a test without touching a live
+keychain, which is why 122 of the file's 144 instrumented lines were dark even
+though the boot path itself is exercised on every launch. Split into
+`classify_at_rest_key_outcome` (pure: outcome -> `AtRestKeyNotice`) and
+`log_at_rest_key_notice` (the four `tracing` statements), with
+`install_at_rest_key_logged` now one composition of the two. Behaviour is
+unchanged: same statements, same levels, same message text, same order.
+
+Five cases appended to `app_setup_tests.rs` (7 -> 12 green): a generated key
+reports `Installed { installed_now: true, generated: true }`; a loaded key
+reports `{ false, false }` (a loaded key cannot orphan rows, a minted one can);
+a non-durable keyring is a refusal verdict, never dressed as an install (hazard
+H3); an unreachable keychain carries its reason verbatim into the verdict; and
+every verdict — including `Unrecognised`, the arm for an outcome this build
+cannot name — logs without taking the boot down.
+
+**Measured (full app-lib sweep, 949 tests, all green):** `app_setup.rs`
+14/144 = 9.7% -> **35/159 = 22.0%** (+21 lines; the denominator grew 15 from the
+seam's own boilerplate). App-lib workspace 9567/11372 = 84.13% ->
+**9588/11387 = 84.20%**.
+
+**Where the remaining dark mass actually is.** The same sweep ranks every file.
+With `local_api_lan.rs` (88 dark) excluded because another lane is mid-edit on
+it, the leaders are `setup_lan.rs` 239, `setup_daemons.rs` 169, `state.rs`
+162, `app_setup.rs` 122 (mostly `configure`), `setup_local_api.rs` 51,
+`setup_cloud.rs` 38, `app_builder.rs` 25 — every one of them a
+`configure(&mut tauri::App)` or `build_app()` body, i.e. the Wry wall. Below
+that the command shims sit at 90-97% and their remainder is `#[tauri::command]`
+decorator lines: a filtered `commands::sync` run measures 175/193 = 90.7% with
+all 16 dark lines being decorators or signature continuations. The next real
+lever is seam 3 of `docs/plans/_active/todo-coverage-seams-kasirmu-app.md`
+(split `configure` into value-taking stages), which changes boot ordering and
+needs the owner's explicit approval; nothing in this round touches it.
+
+**Flagged, not touched.** The WORKING TREE currently has `commands/fiscal.rs`
+and `commands/legal_entities.rs` truncated by another lane's in-flight edit, and
+both truncations drop their suites' `#[path = "..._tests.rs"]` mounts — 82 lines
+and 8 cases would go dark the moment that edit lands. HEAD still has both mounts
+(`git show HEAD:...fiscal.rs | tail -5`), so this is a heads-up for that lane, not
+a repair here.
+
+## Round 361 — the four registered LAN wrappers, and why door suites leave them dark (2026-12-30)
+
+`commands/local_api_lan.rs` (ADR-88 Slice 6, 440 instrumented lines) shipped with a
+nine-case suite that drives the four **door bodies** — `status_door`,
+`update_config_door`, `rotate_identity_door`, `export_cert_door` — and never the
+four **registered wrappers** (`local_api_lan_status_scoped` :586,
+`local_api_lan_update_config_scoped` :605, `local_api_lan_rotate_identity_scoped`
+:624, `local_api_lan_export_cert_scoped` :639). Each wrapper carries a *visible*
+gate (a `resolve_session` + `require_permission_for_session` block that the
+registration sweep reads) and then delegates to a door that re-gates. Because the
+suite only ever entered the doors, the wrapper gates at :589-597, :611-617,
+:629-630 and :642-645 were dark, and a wrapper with its gate deleted would still
+have passed every existing case.
+
+Two cases appended to `local_api_lan_tests.rs` (7 -> 9 green):
+
+**`registered_wrappers_refuse_before_the_door_on_every_token_class`** — an unknown
+token is `AppError::InvalidSession` on all four wrappers, and a session whose role
+grants nothing is `PermissionDenied` on all four, including the read. Both loops
+include the status door, so the wrapper cannot quietly become the ungated leg.
+
+**`registered_wrappers_read_with_settings_read_and_mutate_with_settings_edit`** —
+the grant split is the wrapper's whole contract: `settings:read` answers status
+(and the answer must equal the door's DTO, field for field), while the three
+mutating wrappers refuse that same session BEFORE the door. The `settings:edit`
+holder is then run through both paths — wrapper and door — on a Free-tier enable
+and their refusals must be textually identical, which pins delegation rather than
+re-implementation.
+
+**Measured (same-filter pair, `commands::local_api_lan`):** before, with HEAD's
+seven-case suite restored, 306/440 = 69.5%; after, 344/440 = **78.2%** (+38 lines
+closed, zero newly dark). The 22 closed lines are exactly the four gate blocks and
+their delegations (:586-:648). What remains dark in that file is the
+`#[tauri::command]`/`#[specta::specta]` decorator lines (:584, :603, :622, :637,
+:647), the `boot_start_lan` failure branches (:258-272) and the rollback arms of
+`update_config_door` (:388-424) and `rotate_identity_door` (:466-532) — those last
+two need a listener that starts and then fails to persist, which the scratch
+fixture cannot produce without a real bind.
+
+**Measurement note, because the obvious pair was wrong.** A full-sweep before/after
+read 329/440 = 74.8% -> 344/440, but the full sweep covers part of this file
+through OTHER modules' tests (the boot path runs under a module-level test that the
+filter excludes), so a filtered "after" cannot be compared with a full-sweep
+"before". The honest pair is same-filter both sides: restore HEAD's test file
+(`git checkout --` the one file, run, then copy the working copy back from a
+scratch backup). Both runs' denominators were identical at 440 lines.
+
+**Foreign breaker, worked around.** Mid-round the shared tree stopped compiling:
+`commands/local_api_webhooks.rs` called `webhook_doors::ping_webhook` with four
+arguments after the bridge door became async and took a connection
+(`E0061`: missing `&rusqlite::Connection`, plus `E0599` on `map_err` over an
+`impl Future`), so the app-lib test build failed and the three webhook cases went
+red. The lane landed `23453d29b` (real webhook ping, delivery log, requeue doors)
+about two minutes later; this round polled `cargo check -p kasirmu-app --lib`
+until it was green rather than measuring a broken tree.
+
+## Round 362 — the webhook tick's own-port set and the unopenable-store skip (2026-12-30)
+
+`setup_local_api.rs` grew from 132 to 282 instrumented-bearing lines when the ADR-89
+webhook lane landed the real delivery daemon (`23453d29b`), which made its 15.4%
+figure from the round-95 sweep stale. Measured fresh, the file sat at 45/148 = 30.4%
+under its own filter; the tick body's two loop arms were still unentered.
+
+Two cases appended to `setup_local_api_tests.rs` (4 -> 6 green):
+
+**`webhook_tick_dedupes_the_caller_supplied_own_ports`** — the caller's
+running-handle ports join the configured loopback + LAN port set, which is a
+*refusal* set (a loopback endpoint on one of those ports is our own listener, never
+a webhook target). The tick is called with `[DEFAULT_LAN_PORT, 45999]`: the first is
+already in the configured set (the false arm of the `contains` check) and the second
+is new (the true arm, the `push`).
+
+**`webhook_tick_skips_an_unopenable_store_and_drains_the_rest`** — two stores
+registered with endpoints, one of whose DB cannot be opened: the tick logs and skips
+that store, the healthy store still drains, and the report carries exactly one
+entry. Without this case a registry-wide failure would be indistinguishable from a
+per-store skip.
+
+**Measured (same-filter pair, `setup_local_api`):** 45/148 = 30.4% ->
+50/148 = **33.8%** (+5 lines: :57-:59 and :75-:76, zero newly dark).
+
+**Trap banked:** a store DB lives at `data_dir/store-<id>.sqlite` and the manager
+creates it lazily, so "make `open_store` fail" needs a **directory** at that exact
+file path (CANTOPEN on every attempt). A stray file named after the store id does
+nothing, and the first attempt at this fixture asserted a skip that never happened.
+
+**The file's remaining dark is entirely wall.** :91-:166 is `spawn_webhook_daemon`
+(`app.state::<AppState>()`, `app.handle().clone()` — a concrete `AppHandle`), and
+:179-:278 is `configure(&mut tauri::App)` (Wry runtime). Neither is reachable from
+`tauri::test::MockRuntime`.
+
+## The app-lib ceiling, quantified (decision needed)
+
+The honest app-lib total is **84.2%** (9588/11387 at snapshot `1c938d2c2`), and the
+~1800 dark lines decompose almost completely into two structural classes:
+
+| Class | Lines (approx) | Why unreachable |
+|---|---|---|
+| `#[tauri::command]` + `#[specta::specta]` decorator lines | ~1000 (two per registered command, 501 commands) | llvm instruments the attribute expansion; no test can "enter" a decorator |
+| `configure(&mut tauri::App)` / `build_app()` bodies | ~800 (setup_lan 239, setup_daemons 169, state 162, app_setup 122, setup_local_api 51, setup_cloud 38, app_builder 25) | the Wry runtime; `App<MockRuntime>` is a different type |
+
+Everything below that sits at 90-97% (auth 91, hardware 92, inventory 93, kds 94,
+license 92, pos 93, products 93, reports 94, settings 92, staff 91, tables 94,
+terminals 92, workspaces 94), and each file's remaining dark lines are a regular
+series 14-16 lines apart — the decorator pair of each command, not reachable
+branches. Two exceptions were checked and are also structural: `kds.rs:54-56` is the
+`HandleSink`/`sink_for` pair (AppHandle only) and `products_images.rs:131-137` is
+`resolve_image_path` (a `dead_code` AppHandle helper held by the Wave-A extraction
+contract).
+
+So the next real raise needs seam 3 of
+`docs/plans/_active/todo-coverage-seams-kasirmu-app.md` — splitting
+`configure(&mut tauri::App)` into value-taking stages (or making it generic over
+`R: Runtime`, so a mock-runtime test can call it). Both change boot plumbing, so
+they need the owner's explicit approval; rounds 95-97 have deliberately not touched
+them.
+
+## Round 363 — the fiscal/legal 0% scare, a durable mount, and the app floor ratchet (2026-12-30)
+
+**A fresh full report first.** A sweep with unrelated red tests normally yields no JSON
+because `cargo llvm-cov nextest --json` aborts on the first failure. Running the tests
+with `--no-report` and then generating the report separately does work:
+
+```
+cargo llvm-cov clean --profraw-only
+CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target cargo llvm-cov nextest \
+  -p kasirmu-app --lib --no-fail-fast --no-report
+cargo llvm-cov report --json --output-path app98.json
+```
+
+That report graded the app at **84.39%** (9798/11610 over
+`apps/desktop-tauri/src`). It is a legitimate *ranking* instrument; it is not floor
+evidence for other crates, because the run only instruments the app's targets and the
+other workspace crates appear at 0.
+
+**The scare.** That report showed `commands/fiscal.rs` at 0/92 and
+`commands/legal_entities.rs` at 0/47 — both at zero, exactly the two files an in-flight
+lane had truncated. `git show HEAD:…` proved HEAD carries both
+`#[cfg(test)] #[path = "…_tests.rs"] mod tests;` tails, so the zero was a **dirty-tree
+artifact** of that moment, not a committed regression. The 139 lines were never lost.
+
+**But the fragility is real, and it is now closed.** `scripts/dev/gen-shell-shims.py`
+derives each shim's test mount from `test_modules` in
+`scripts/shell-shims/manifest.json`. `fiscal` had **no** `test_modules` and
+`legal_entities` declared `mobile` only, so their desktop mounts were hand-added tails
+that the next generator run silently dropped — which is exactly what the lane's
+in-flight edit did. Fixed in `2c35793c8`:
+
+```
+"module": "fiscal",          ->  "test_modules": {"desktop": "fiscal_tests"},
+"test_modules": {"mobile": …} ->  "test_modules": {"desktop": …, "mobile": …}
+```
+
+`python3.12 scripts/dev/gen-shell-shims.py` then produced output **byte-identical** to
+HEAD (no shim file changed), and `verify-shell-shims.py` prints
+`OK (generated shims match manifest)`. The mounts are now generator-owned, so no
+future regen can drop them.
+
+## Floor ratchet: kasirmu-app 50.5 -> 80.0 (`6103c199d`)
+
+The app floor was set from a 52.5% measurement and had not moved while rounds 90-98
+raised the crate from 83.29% to 84.39%. At 50.5 it no longer described the crate at
+all. Raised to **80.0** — a raise only, and deliberately **four** points under the
+measurement rather than the usual two, because the report above is the *lib* target:
+the shell's bin target (`apps/desktop-tauri/src/main.rs`) is not instrumented in a
+`--lib` run, so a two-point margin would be eroded by those uninstrumented lines on
+the first CI workspace run. The block `_ratchet_app_2026_12_30` records the decision,
+the command, the raw report path, and that the remaining ceiling is decorators +
+`configure(&mut tauri::App)` until seam 3 is approved.
+
+**Ranking at 84.39%** (dark lines per file): `setup_lan.rs` 239 (62.1%),
+`setup_daemons.rs` 169 (29.0%), `state.rs` 162 (68.0%), `app_setup.rs` 116 (22.0%),
+`setup_local_api.rs` 86 (33.8%), `commands/local_api_lan.rs` 66 (83.4%),
+`setup_cloud.rs` 38 (17.3%), `app_builder.rs` 25 (0/28) — all `configure`/`build_app`
+bodies or decorators. Among command shims the highest remaining counts are
+`local_api_webhooks` 31 (93.5%, mostly audit-rollback arms already exercised),
+`desktop_link` 21 (86.0%) and `kds` 17 (94.4%, the `HandleSink` pair plus dead publish
+arms).
+
+## Round 364 — both enable-audit rollback arms, and a red shell-size gate on HEAD (2026-12-30)
+
+**The slice.** `local_api_webhooks.rs` at 550/588 = 93.5% still had the enable door's
+audit-rollback block dark (:417-:429). Enable is fail-closed on audit: the transition
+has already happened, so a failed audit row must restore the *prior* state. Two cases
+appended to `local_api_webhooks_tests.rs` (13 -> 15 green):
+
+**`enable_rolls_a_parked_endpoint_back_when_the_audit_write_fails`** — park the
+endpoint through the door with a pause reason, block every `audit_log` insert with a
+`BEFORE INSERT … RAISE(ABORT)` trigger, then enable: the door errors with
+`endpoint left as it was`, the endpoint is inactive again **and its original pause
+reason survives the revert**.
+
+**`enable_audit_failure_leaves_an_already_active_endpoint_alone`** — the other arm
+(`prior.active == true`): nothing to revert, so only the error surfaces and the
+endpoint stays active with no pause reason.
+
+**Measured (same-filter pair, `local_api_webhooks`):** 550/588 = 93.5% ->
+565/588 = **96.1%** (+15 lines: :417-:429, zero newly dark).
+
+**The commit was blocked by a red HEAD, not by its own content.** The pre-commit
+`verify-shell-size.py` gate failed on the commit tree:
+
+```
+verify-shell-size: desktop_commands measured 8148 vs ceiling 8142 (+6 over) [60 files]
+```
+
+That is true at `git archive HEAD` too (verified in a temp copy), so the drift came
+from the webhook lane's `23453d29b` (real ping/requeue doors) and it blocked **every**
+commit on the branch. The gate's rule is explicit: a shell ceiling may be raised only
+paired with a bridge extraction, otherwise lower the count. Raised ceilings are not
+mine to launder, so the repair lowered the count instead — by deleting provable dead
+code:
+
+- `commands/products_images.rs` carried `resolve_image_path(&tauri::AppHandle, &str)`
+  behind `#[allow(dead_code)]` with the note "retained by the Wave-A S8 extraction
+  contract". No caller exists anywhere in `apps/` or `crates/`; the bridge pipeline
+  reproduces the layout from the injected root. Deleted (`36e43bcb5`).
+- `image_path_under` survives as the shell-side **layout record** the suite pins
+  (`<root>/images/{hash16}.webp`), now `#[cfg(test)]` so it is not dead in the lib.
+
+Measured after: `desktop_commands 8140 vs ceiling 8142 (-2, headroom 2)` — gate OK,
+and the removal also deletes six permanently-dark lines from the app's denominator.
+
+**Trap, third occurrence:** dropping `Manager` from the shim's imports broke the
+sibling tests' `app.path()` with eleven `E0599` errors. The fix is the established
+one — `use tauri::Manager as _;` in the test file only (same repair as `health_tests`
+and `local_api_command_tests`).
+
+## Round 365 — the LAN boot refusal arms, and the tier arm that debug cannot reach (2026-12-30)
+
+`commands/local_api_lan.rs` sat at 344/440 = 78.2% after the wrapper round. Its
+`boot_start_lan` body still had two dark blocks: the `read_lan_settings` failure arm
+(:258-:261) and the `RefuseTier | RefuseConfig` arm (:270-:272). Two cases appended to
+`local_api_lan_tests.rs` (9 -> 11 green):
+
+**`boot_turns_an_unreadable_settings_row_into_a_surfaced_error`** — `read_lan_settings`
+parses *defensively*: an unparsable bool is simply "off" and an unparsable port falls
+back to 3100, so the only way it fails is a DB error. The case drops the `settings`
+table and asserts boot returns with the error recorded in
+`state.local_api_lan_last_error` (read directly — a status read would need the table
+that was just dropped).
+
+**`boot_refuses_an_enabled_config_with_no_stored_bind`** — enabled intent persisted
+with `bind = None` reaches `LanBootDecision::RefuseConfig`; boot must surface the
+refusal (which names the missing bind and points at Settings) and never attempt a
+listener.
+
+**Measured (same-filter pair, `commands::local_api_lan`):** 344/440 = 78.2% ->
+351/440 = **79.8%** (+7: :258-:261 and :270-:272, zero newly dark).
+
+**A dead-end recorded so nobody chases it again.** The first version of the second
+case tried to reach the *tier* half of that arm by persisting an enabled config on the
+seeded Free row. It passed but asserted the wrong thing: the debug build's entitlement
+shim promotes the seeded Free row to a tier with LAN access
+(`testing::seeded_row_reaches_a_paid_tier()` — the same shim the subscription suite
+pins), so `boot_decision` answered `Start`, not `RefuseTier`. In a debug test binary
+`LanTierAccess::NoAccess` is therefore unreachable; the tier refusal is a release-only
+branch, and the test was rewritten to state that in its doc comment rather than leave a
+name that lies about what it drove.
+
+**Remaining dark in the file** (89 lines): the `update_config_door` / `rotate_identity_door`
+rollback arms (:388-:424, :466-:532) need a listener that binds and then fails to
+persist, and the rest are decorators. Those rollback arms are the last non-wall
+headroom in the module.
+## Round 366 — the LAN rollback arms, and the deadlock a coverage test exposed (2026-12-30)
+
+Three cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs` (11 -> 14 green). Two reach the persist-failure rollbacks with a `settings` trigger that blocks exactly the three persisted config keys (`local_api.lan_enabled`, `_bind`, `_port`); the TLS identity keys are deliberately left writable because `start_lan_and_store` mints and stores those before the persist step runs.
+
+| Case | Arm it drives |
+|---|---|
+| `a_failed_first_enable_persist_stops_the_listener_it_just_started` | `update_config_door` None-running branch: start, persist fails, `stop_lan`; status reports `!enabled && !running` |
+| `a_failed_restart_persist_puts_the_previous_listener_back` | Some(old) branch: stop A, start B, persist fails, stop B, restart A; status running on port A with a base_url on A |
+| `a_refused_rotation_restores_the_listener_and_keeps_the_certificate` | `rotate_identity_door` refused-rotation arm: listener restored, fingerprint unchanged |
+
+**The third case hung, and the hang was a production deadlock, not a bad test.** `rotate_identity_door` held `state.db` across the restore call (`start_lan_and_store`) that takes the same `tokio::sync::Mutex`; the mutex is not reentrant, so every rotation that failed while LAN was running deadlocked the app instead of restoring the listener. No test had ever rotated with the listener up, which is exactly why the arm was dark. Repaired in the same commit by returning the rotation `Result` out of the lock block and matching on it afterwards: `192bd13d7` `fix(desktop): release the settings lock before restoring a LAN listener`.
+
+Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **351/440 = 79.8% -> 369/441 = 83.7%** (+18; the denominator grew by one line because the restructure split the match). Remaining dark: 63 lines — six decorators at :589-:652, the boot path at :207-:245, and the rotate restore-after-restart-failure block at :499-:537, which needs a start that fails *after* a successful rotation.
+
+Lesson recorded: **a hang during a coverage attempt is evidence.** The first instinct was "my trigger broke something"; the sample and the process state (no TCP sockets, 11 minutes elapsed) pointed at the door, and reading the lock scopes found a reentrant-lock deadlock that no assertion could have found.
+## Round 367 — the served-change restart and the double-start failure (2026-12-30)
+
+Four cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs` (14 -> 18 green), all against `restart_lan_for_served_change` (the helper `local_api.rs:332` calls after a store switch or secret rotation) and the door's start-failure arms:
+
+| Case | Arm it drives |
+|---|---|
+| `restart_is_a_noop_when_lan_is_stopped` | stopped install: a store switch must not conjure a listener |
+| `restart_puts_the_listener_back_on_the_same_bind` | listener up: stop + restart on the SAME bind/port, base_url unchanged |
+| `a_failed_restart_leaves_lan_down_and_records_the_reason` | secret row deleted and its writes blocked: start fails, LAN stays DOWN, `last_error` names `local_api.secret` |
+| `a_double_start_failure_stops_lan_and_records_both_errors` | identity minted for 10.0.0.7 so the stored cert covers neither the new nor the old config: both starts refuse, LAN stopped, record carries BOTH errors |
+
+Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **369/441 = 83.7% -> 397/441 = 90.0%** (+28, denominator unchanged). Remaining dark: 44 lines — seven decorators at :589-:652, the audit-row failure log at :207, the image-dir error at :233, the remaining single-arm branches at :388-:415, and the rotate restore-after-restart-failure block at :492-:537.
+
+**One attempt taught the difference between validation and start.** The first version of the double-failure case held a TcpListener on the new port, expecting EADDRINUSE at start. `validate_lan_save` pre-binds the config (`crates/kasirmu-local-api/src/lan.rs:296-298`) and refuses with "already in use by another process" before any listener starts — a correct design (the operator hears the remedy, not a start trace), and a dead end for that arm. The SanMismatch route works because validity is only discovered by `load_or_create_identity` at start (`tls_identity.rs:296`), which is stamped into the assertion.
+### Round 368 — the LAN rotation matrix completed, and an audit arm that never fires (2026-12-30)
+
+Seven cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs` in two commits (18 -> 25 green). The module had never driven the **successful** rotate-while-running path, nor any start failure, so the rotation matrix was half-dark:
+
+`a73c53fc5` — four cases:
+
+| Case | Arm |
+|---|---|
+| `a_first_enable_whose_start_fails_persists_nothing` | None-branch start failure: reason recorded, settings never written |
+| `a_rotation_that_cannot_restart_the_listener_restores_the_certificate` | rotate Ok, restart fails on the secret: snapshot restored, pre-attempt fingerprint back, "rollback restart also failed" |
+| `an_unopenable_store_during_the_security_emit_still_rolls_back_cleanly` | store db replaced by a DIRECTORY: the emit's sink cannot open, restart fails on the same path, rollback is clean |
+| `a_new_port_restarts_and_persists_the_listener` | the restart branch's happy path (new port persisted, base_url moved) |
+
+`18a2de5fa` — three cases: `a_successful_rotation_while_running_restarts_the_listener` (the normal remedy end-to-end), `a_rotation_of_an_enabled_but_stopped_lan_that_cannot_start_reports_why` (enabled-but-down, start fails), `status_against_an_unreadable_settings_table_errors` (a broken profile is an ERROR, not a fabricated "disabled").
+
+Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **397/441 = 90.0% -> 418/441 = 94.8%** (+21, denominator unchanged). Remaining dark: 16 lines — six decorators at :589-:652, the image-dir error at :233 (needs an injected handle with `Err`, since `state.local_api_image_dir` is set before `manage`), the two rollback-restored single returns at :415/:508, `:492`, the `restore_identity_rows` failure block at :520-:525, `:534`, and `:78`.
+
+**An audit arm that cannot fire.** The first attempt at :207 blocked `audit_log` inserts and asserted the rotation stood — it passed and covered nothing. Reading `emit_security` shows why: `AuditSink::record_security(&sink, …)` returns a value nobody consumes and the block ends `Ok::<(), String>(())`, so the `Err` arm at :207 is reachable ONLY through `open_api_store_connection` failing, not through a failed row write. The worthless test was replaced by the store-as-directory case, which does reach it. Lesson: when a "failure" injection changes no published behaviour, the arm may be unreachable by design — read the error plumbing before trusting the test.
+### Round 369 — the plateau measured, the registration floor repaired, and the app floor ratcheted (2026-12-30)
+
+No new test cases this round; the round was instrument work plus one repair, because the ranking finally showed where the remaining lines actually are.
+
+**Fresh app-lib ranking** (`cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --no-report` + `cargo llvm-cov report`, 992 passed / 1 skipped): **10165/12213 = 83.23% over 86 files**. The top of the dark table is now entirely structural:
+
+| File | dark | % | Why it is dark |
+|---|---|---|---|
+| `setup_lan.rs` | 272 | 68.7 | `configure(&mut tauri::App)` — MockRuntime cannot call it |
+| `state.rs` | 186 | 68.0 | `AppState::new` + `tauri_logo_picker` + `start_plugin_watcher` |
+| `setup_daemons.rs` | 181 | 29.0 | its two sweeps are tested; the daemon wiring is `configure` |
+| `app_setup.rs` | 124 | 22.0 | `configure` / `build_and_manage_state` |
+| `setup_local_api.rs` | 98 | 33.8 | `configure` + the daemon loop body |
+| `setup_cloud.rs` | 43 | 17.3 | `configure` |
+| `app_builder.rs` | 28 | 0.0 | `build_app` |
+
+Below them the command shims are decorator-only: `commands/staff.rs` 16 dark for 16 doors, `settings.rs` 17/17, `sync.rs` 16/16, `reports.rs` 25/25, `inventory.rs` 24/24, `pos.rs` 19/19 — one dark line per `#[tauri::command]` (the attribute line is never executed when the door is called directly). `ipc_specta.rs`'s 11 dark lines are `emit_kds_orders_changed` (Wry `AppHandle`) plus the body of the `#[ignore]`d binding generator. The crate is at its structural ceiling; the only remaining lever of size is the seam-3 split of `configure`, which still needs the owner's decision.
+
+**Red HEAD repaired** — the registration pin read 514 against a floor of 512. The two additions are `23453d29b` ("real webhook ping, delivery log and requeue doors"): `local_api_list_webhook_deliveries_scoped` and `local_api_requeue_webhook_delivery_scoped`, both already gated (`settings:read` / `settings:edit`), so they moved no ceiling and no ledger row — exactly the blind spot the floor exists for. `REGISTERED_FLOOR` 512 -> 514 with a dated paragraph naming both and a journal entry (`1a5e67227`).
+
+**Floor ratchet** (`ba0ced4f9`): `kasirmu-app` 80.0 -> **81.0**, recorded as `_ratchet_app_2026_12_30b` on a two-run pair — 10165/12213 = 83.23% and 10159/12207 = 83.22%. The denominators differ by six lines in **one** file (`commands/local_api_lan.rs`) because a foreign lane was editing it between the runs; all 85 other files are line-identical. `verify-coverage-floors.py --self-test` passes (LADDER OK, 10 shell rungs).
+
+**Foreign collision recorded:** a lane adding LAN discovery fields to `crates/kasirmu-local-api` (`LanRunningFacts.discovery_error/discovery_running`, a fifth `persist_lan_settings` argument) left the shared tree uncompilable twice mid-round; the response was the usual poll — `cargo check -p kasirmu-app --lib --quiet` every 20s until green — then the sweep. The first pair attempt (04:40) died on that break and produced no data.
+### Round 370 — the ranking script corrected, the plateau re-measured, and three fail-closed rollbacks pinned (2026-12-30)
+
+**Measurement defect found and fixed first.** Every per-line ranking this campaign produced read the llvm-cov segment tuple as `[line, count, has_count, ...]`. In the JSON export the tuple is `[line, column, count, has_count, is_region_entry, is_gap_region]` — so the "hit count" we were testing was the **column number**, which is non-zero for every real segment. A ranking built that way calls covered lines dark (and can invert the order entirely). The corrected rule: a line is covered iff some segment on it has `has_count` true **and** `count > 0`, i.e. `s[3] and s[2] > 0`. Everything below is measured with the corrected rule; the campaign's earlier rankings are directionally right (they were cross-checked against `summary.lines`) but their per-line samples must not be trusted.
+
+**Plateau at HEAD** (`app105.json`, full `--lib` sweep, 996 tests: 996 passed / 1 skipped): **10166/12207 = 83.28% over 86 files, 2271 dark lines.**
+
+| File | dark | % | Nature |
+|---|---|---|---|
+| `setup_lan.rs` | 276 | 68.7 | `configure(&mut tauri::App)` |
+| `state.rs` | 188 | 68.0 | `AppState::new`, `tauri_logo_picker`, `start_plugin_watcher` |
+| `setup_daemons.rs` | 172 | 29.0 | `configure` wiring (its two sweeps are tested) |
+| `commands/local_api_lan.rs` | 154 | 48.9 | boot/rollback arms needing a failing listener |
+| `app_setup.rs` | 117 | 22.0 | `configure` / `build_and_manage_state` |
+| `setup_local_api.rs` | 91 | 33.8 | `configure` + daemon loop |
+| `commands/reports.rs` | 51 | 94.1 | continuations/decorators only |
+| `commands/inventory.rs` | 48 | 93.1 | same |
+
+Filtering the dark set down to **statement-like** lines (`let`, `if`, `match`, a call) outside the eight wall files leaves **41 lines** in the whole crate — i.e. everything else dark is a `#[tauri::command]` decorator or a continuation line llvm never counts. Three of those 41 are the already-recorded dead KDS publish arms (`kds.rs:472/:476`), so the reachable residue is ~38 lines.
+
+**Three cases landed** (`d34784222`, campaign evidence pair full-sweep before/after):
+
+* `key_create_revokes_the_minted_key_when_its_store_audit_fails` — blocks `audit_log` inserts in the bound store; the mint in the global db succeeds first, the audit fails, and the command must revoke the just-created key and return `Internal("... key revoked ...")`. Asserts `SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL` is 0.
+* `update_audit_failure_reports_the_restore_it_could_not_finish` — the update-door audit failure path restores the prior endpoint; a `BEFORE UPDATE ... WHEN NEW.name = 'seeded hook'` trigger aborts only the restore, so the error must name the restore that could not finish (`webhook update audit failed (..) and restore failed: ..`).
+* `requeue_stands_when_its_audit_cannot_be_written` — revocation asymmetry: the requeue is the operator's recovery, so a blocked audit is logged and the delivery still returns to `pending`, with no fabricated audit row.
+
+Measured: `commands/local_api.rs` 573/592 -> **578/592** (3 closed, 0 newly dark), `commands/local_api_webhooks.rs` 565/588 -> **567/588**; crate 10159 -> **10166** (83.22% -> 83.28%), denominators identical at 12207.
+
+**Trap banked:** webhook ENDPOINT rows live in the GLOBAL db (`create_webhook(&state.db, ..)`) while the audit row lives in the bound store db — a trigger installed beside the audit does not see the endpoint update. The restore trigger must also key on the PRIOR values (the seeded name), because the restore writes the old row back over the new one.

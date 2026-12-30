@@ -230,6 +230,23 @@ pub const UI_LOCALE: &str = "ui.locale";
 /// `kasirmu_local_api::SETTINGS_SECRET`; declared as a literal here because
 /// platform-core must not depend on the Local API crate.
 pub const LOCAL_API_SECRET: &str = "local_api.secret";
+/// Sealed PEM private key of the LAN listener's self-signed TLS
+/// certificate (ADR-88 D3), written only through
+/// `kasirmu_crypto::encrypt_lan_tls_key` and sealed from birth — a
+/// plaintext row is corruption or a transplant, never a legacy form.
+/// A credential in every respect, so it is on [`SECRET_KEY_DENY_LIST`]:
+/// never readable through the raw `get_setting` IPC, never replicated
+/// to a peer, never packaged, and wiped from database copies so a
+/// restore cannot impersonate this install to pinned integrators.
+pub const LOCAL_API_LAN_TLS_KEY: &str = "local_api.lan_tls_key";
+/// PEM certificate matching [`LOCAL_API_LAN_TLS_KEY`] (ADR-88 D3).
+/// Public pairing material — the fingerprint integrators pin — so it
+/// stays readable and is NOT on [`SECRET_KEY_DENY_LIST`]; but it is
+/// this device's server identity, so it is on
+/// [`NON_EXPORTABLE_DEVICE_KEYS`]: it never travels in a portable
+/// package and a restore wipes it with the key, presenting a fresh
+/// fingerprint as the new server it is.
+pub const LOCAL_API_LAN_TLS_CERT: &str = "local_api.lan_tls_cert";
 /// Serialised SMTP account JSON, whose `password` field is encrypted at rest.
 pub const SMTP_CONFIG: &str = "smtp_config";
 /// API key issued by the license server.
@@ -310,6 +327,7 @@ pub const SECRET_KEY_DENY_LIST: &[&str] = &[
     RATE_SYNC_API_KEY,
     LAN_SERVER_PSK,
     LOCAL_API_SECRET,
+    LOCAL_API_LAN_TLS_KEY,
     SMTP_CONFIG,
     LICENSE_API_KEY,
     LICENSE_PAYLOAD,
@@ -331,8 +349,12 @@ pub const SECRET_KEY_DENY_LIST: &[&str] = &[
 /// install would hand it the source machine's identity (duplicate terminal
 /// registration; a restored trial lock), which is the same per-install
 /// property review MED-2 protected for `local_api.secret`.
-pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
-    &[SYNC_TERMINAL_ID, MACHINE_ID, HARDWARE_FINGERPRINT];
+pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] = &[
+    SYNC_TERMINAL_ID,
+    MACHINE_ID,
+    HARDWARE_FINGERPRINT,
+    LOCAL_API_LAN_TLS_CERT,
+];
 
 /// Names that are neither credentials, nor device identity, nor manager-owned,
 /// and that no peer may have APPLIED from the network: this install's own

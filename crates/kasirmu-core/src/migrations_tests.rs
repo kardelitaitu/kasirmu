@@ -869,12 +869,31 @@ fn init_sql_creates_complete_schema_surface() {
     // the local evidence table for fail-closed boolean repairs; its 21
     // rebuilds recreate the same named indexes, so the index and trigger
     // pins below move by zero.
+    // 20261229_api_keys.sql adds api_keys (+1), the ADR-87 D4 named
+    // API-key table (authoritative only in the global DB, empty
+    // where unused), with its unique hash index moving the index
+    // pin below by exactly one.
+    // 20261229_webhook_endpoints_local.sql adds
+    // webhook_endpoints_local (+1), the ADR-89 D4 local webhook
+    // registry (authoritative only in the global DB, empty where
+    // unused, no tenant_id), with its two store indexes moving
+    // the index pin below by exactly two.
+    // 20261230_webhook_events_deliveries.sql adds webhook_events
+    // and webhook_deliveries (+2, 2026-12-30), the ADR-89 D3/D4
+    // capture and delivery ledger (authoritative only in a store
+    // DB, empty where unused, no tenant_id), with its four named
+    // indexes moving the index pin below by exactly four.
+    // 20261230_webhook_disabled_intervals.sql adds
+    // webhook_disabled_intervals (+1, 2026-12-30), the ADR-89 D4
+    // disable-window ledger (authoritative only in the global DB,
+    // empty where unused, no tenant_id), with its one endpoint
+    // index moving the index pin below by exactly one.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
         ),
-        130,
+        135,
         "table surface drifted"
     );
     assert_eq!(
@@ -984,7 +1003,22 @@ fn init_sql_creates_complete_schema_surface() {
         // 20261229_sales_refunds_list_indexes.sql adds 2:
         // idx_sales_tenant_updated_id and idx_refunds_tenant_created_id, the
         // ADR-87 D1 keyset indexes for the sales/refunds integration lists (+2).
-        203,
+        // 20261229_api_keys.sql adds 1: idx_api_keys_key_hash, the
+        // UNIQUE hash lookup behind API-key verification (+1).
+        // 20261229_webhook_endpoints_local.sql adds 2:
+        // idx_webhook_endpoints_local_store and
+        // idx_webhook_endpoints_local_store_active, the ADR-89
+        // registry store lookups (+2).
+        // 20261230_webhook_events_deliveries.sql adds 4
+        // (2026-12-30): idx_webhook_events_type_entity (partial
+        // unique, ping exempt), idx_webhook_events_occurred_id,
+        // idx_webhook_deliveries_endpoint_event (unique) and
+        // idx_webhook_deliveries_due, the ADR-89 capture/delivery
+        // ledger indexes (+4).
+        // 20261230_webhook_disabled_intervals.sql adds 1
+        // (2026-12-30): idx_webhook_disabled_intervals_endpoint,
+        // the ADR-89 D4 fan-out interval lookup (+1).
+        211,
         "index surface drifted"
     );
     assert_eq!(
@@ -1570,15 +1604,24 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
     // kds_routing_rules from 20261005, plus entity_index_cursors,
     // entity_index_tombstones and receipt_number_counters from
     // 20261006, plus provisioning from 20261007, plus receivables and
-    // receivable_payments from 20261021, plus boolean_repair_log from
-    // 20261229_boolean_check_constraints — each recorded once,
-    // idempotently).
+    // receivable_payments from 20261021 — each recorded once,
+    // idempotently). Since that pin was last measured:
+    // boolean_repair_log from 20261229_boolean_check_constraints,
+    // api_keys from 20261229_api_keys (ADR-87 D4) and
+    // webhook_endpoints_local from
+    // 20261229_webhook_endpoints_local (ADR-89 D4), and
+    // webhook_events plus webhook_deliveries from
+    // 20261230_webhook_events_deliveries (ADR-89 D3/D4,
+    // 2026-12-30), and webhook_disabled_intervals from
+    // 20261230_webhook_disabled_intervals (ADR-89 D4 residual 1,
+    // 2026-12-30) -- 135, the same surface
+    // init_sql_creates_complete_schema_surface pins.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        130,
+        135,
         "table surface must be unchanged after upgrade"
     );
 }
@@ -5523,9 +5566,11 @@ fn boolean_check_migration_fresh_install_constrains_all_29_columns() {
 fn boolean_check_migration_repairs_planted_corrupt_rows_fail_closed() {
     use rusqlite::types::Value;
     // Prefix proof: apply everything BEFORE the boolean CHECK migration
-    // (wherever it now sits -- later migrations may follow it), plant the
-    // corrupt rows, then run the full registry so the repair is the
-    // upgrade under test.
+    // (wherever it now sits -- later migrations may follow it: the ADR-87
+    // sales/refunds indexes and api_keys already do, so a registry-tail
+    // assumption breaks on every append), plant the corrupt rows into
+    // that pre-boolean schema, then run the full registry so the repair
+    // and everything after it apply as an upgrade would.
     let boolean_at = ALL
         .iter()
         .position(|m| m.id == "20261229_boolean_check_constraints.sql")
@@ -5634,5 +5679,88 @@ fn boolean_check_migration_repairs_planted_corrupt_rows_fail_closed() {
         row_count(&conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
         0,
         "rebuilds must preserve inbound foreign keys"
+    );
+}
+
+/// ADR-89 D4: the local webhook registry table lands by the shared
+/// registry with exactly the contracted columns, no `tenant_id`
+/// (the PG twin is empty DDL presence, never a cloud surface), and
+/// CHECKs that refuse a bogus destination class, a non-boolean
+/// `active`, and an empty store binding at the schema layer.
+#[test]
+fn webhook_endpoints_local_schema_pins() {
+    let mut conn = fresh();
+    run(&mut conn).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT name FROM pragma_table_info('webhook_endpoints_local')")
+        .unwrap();
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        cols,
+        vec![
+            "id",
+            "store_id",
+            "name",
+            "url",
+            "destination_class",
+            "event_types",
+            "secret_ciphertext",
+            "secret_prefix",
+            "active",
+            "pause_reason",
+            "created_at",
+            "updated_at",
+            "created_by",
+            "last_success_at",
+            "last_failure_at",
+            "consecutive_dead_letters",
+        ]
+    );
+    let insert = "INSERT INTO webhook_endpoints_local \
+        (id, store_id, name, url, destination_class, event_types, \
+         secret_ciphertext, secret_prefix, created_by) \
+        VALUES (?1, ?2, 'n', 'https://example.com/hook', ?3, \
+                '[\"sale.completed\"]', 'cipher', 'whsec_abcd12', 'user-1')";
+    conn.execute(insert, rusqlite::params!["wh-1", "store-1", "public_https"])
+        .unwrap();
+    // Defaults: active, zero dead letters, stamped timestamps.
+    let (active, dead, created, updated): (i64, i64, String, String) = conn
+        .query_row(
+            "SELECT active, consecutive_dead_letters, created_at, updated_at \
+             FROM webhook_endpoints_local WHERE id = 'wh-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!((active, dead), (1, 0));
+    assert!(!created.is_empty() && !updated.is_empty());
+    for (id, store, class) in [("wh-2", "store-1", "lan"), ("wh-3", "", "private")] {
+        assert!(
+            conn.execute(insert, rusqlite::params![id, store, class])
+                .is_err(),
+            "{id} must be refused by a CHECK"
+        );
+    }
+    assert!(
+        conn.execute(
+            "UPDATE webhook_endpoints_local SET active = 2 WHERE id = 'wh-1'",
+            [],
+        )
+        .is_err(),
+        "active outside (0, 1) must be refused"
+    );
+    assert_eq!(
+        row_count(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' \
+             AND tbl_name='webhook_endpoints_local' \
+             AND name NOT LIKE 'sqlite_%'"
+        ),
+        2,
+        "exactly the two store indexes"
     );
 }

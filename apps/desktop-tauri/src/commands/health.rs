@@ -6,7 +6,7 @@
 // threading them keeps the About dialog answering with the desktop shell's
 // values. The runtime host probes live in the bridge verbatim.
 
-use tauri::{Manager, State};
+use tauri::State;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -96,13 +96,14 @@ pub async fn get_storage_health(
 pub async fn export_diagnostics(
     session_token: String,
     output_path: String,
-    app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DiagnosticExportResult, AppError> {
     let ctx = state.bridge_ctx();
     let db_path = &state.db_path;
-    let log_dir = crate::state::resolve_log_dir(app_handle.path().app_log_dir()).ok();
-
+    // Resolved once at startup (state.rs `new`) instead of from a concrete
+    // `AppHandle` here: an `AppHandle<MockRuntime>` cannot satisfy the real
+    // handle type, which kept this door — and its refusals — undriveable.
+    let log_dir = state.log_dir.clone();
     kasirmu_bridge::diagnostics::export_diagnostics(
         &ctx,
         &session_token,
@@ -123,9 +124,9 @@ pub async fn export_diagnostics(
 /// Record fatal frontend or runtime crash telemetry report without sensitive PII.
 pub async fn record_crash_report(
     report: CrashReport,
-    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let log_dir = crate::state::resolve_log_dir(app_handle.path().app_log_dir()).ok();
+    let log_dir = state.log_dir.clone();
     kasirmu_bridge::diagnostics::record_crash_report(log_dir.as_deref(), report)
         .await
         .map_err(Into::into)

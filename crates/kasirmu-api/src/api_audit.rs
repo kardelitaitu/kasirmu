@@ -16,14 +16,17 @@
 //! fire-and-forget — `record` is called on the request path and must
 //! not block (spawn the write).
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 
+use crate::api_key_auth::ApiKeyMarker;
 use crate::auth::ApiTokenClaims;
+use crate::mount::MountSurface;
 
 /// One observed mutating API request.
 #[derive(Debug, Clone)]
@@ -38,6 +41,12 @@ pub struct ApiWriteEvent {
     pub token_label: Option<String>,
     /// Registered terminal id for device-minted tokens, if any.
     pub terminal_id: Option<String>,
+    /// Named API key id (ADR-87 D5) when the write was authenticated
+    /// by an API key, so the audit row names the key itself and not
+    /// only its display label. `None` for JWT writes. Populated from
+    /// the [`ApiKeyMarker`](crate::api_key_auth::ApiKeyMarker)
+    /// extension the combined auth door inserts (sub-slice 4B).
+    pub key_id: Option<String>,
     /// The id of the row the write CREATED, when the response carried one.
     ///
     /// AUDIT-CREATED-TARGET-01: a creation names its row in the RESPONSE, not the
@@ -45,6 +54,54 @@ pub struct ApiWriteEvent {
     /// `POST /api/v1/sales` and a fabricated sale could not be traced to the sale
     /// it created.
     pub resource_id: Option<String>,
+    /// Socket peer IP (ADR-88 D7), from the door's
+    /// `ConnectInfo<SocketAddr>` extension — never a forwarding
+    /// header, which a LAN peer could spoof to rotate its identity
+    /// in the trail. `None` when the mount served the request
+    /// without peer info (in-process tests, non-door embeds): the
+    /// absence is recorded honestly, never invented.
+    pub peer_ip: Option<String>,
+    /// Mount surface the write arrived over (`loopback` / `lan` /
+    /// `cloud`, ADR-88 D7), so "which key, from where, over which
+    /// surface" is answerable after the fact. Loopback rows carry
+    /// it too — the surface is a fact about every write, not only
+    /// LAN ones.
+    pub surface: Option<String>,
+}
+
+/// One LAN security event for the audit trail (ADR-88 D7):
+/// lifecycle transitions (`lan_enabled`, `lan_start_failed`) and
+/// aggregated authentication-failure bursts (`auth_failure`,
+/// `auth_failure_summary`).
+///
+/// Failure events aggregate — the first failure in a window is
+/// recorded immediately and the remainder folds into a summary
+/// carrying `count` and the window's first/last timestamps —
+/// because an unthrottled per-attempt audit write is itself a
+/// log-flooding vector, while the count honours the rule that
+/// security events are never silently dropped.
+#[derive(Debug, Clone)]
+pub struct LanSecurityEvent {
+    /// Event kind, e.g. `lan_enabled`, `lan_start_failed`,
+    /// `auth_failure`, `auth_failure_summary`.
+    pub kind: String,
+    /// Socket peer the event is about, when it has one (auth
+    /// failures); lifecycle events have no peer.
+    pub peer_ip: Option<String>,
+    /// Mount surface the event belongs to (`lan` for every event
+    /// this type currently carries).
+    pub surface: String,
+    /// How many occurrences this row stands for: 1 for a lifecycle
+    /// transition or a window's first failure, the folded remainder
+    /// for a summary.
+    pub count: u64,
+    /// Unix seconds of the first occurrence in the window.
+    pub first_at: i64,
+    /// Unix seconds of the last occurrence in the window.
+    pub last_at: i64,
+    /// Short human detail (the bound `bind:port`, a capped refusal
+    /// reason). Never secret material.
+    pub detail: Option<String>,
 }
 
 /// Embedder-provided destination for [`ApiWriteEvent`]s.
@@ -55,6 +112,26 @@ pub trait AuditSink: Send + Sync + 'static {
     /// Record a write event. Implementations must return immediately
     /// (spawn the actual write) and never panic.
     fn record(&self, event: &ApiWriteEvent);
+
+    /// Record a LAN security event (ADR-88 D7). Same contract as
+    /// [`AuditSink::record`]: return immediately, never panic.
+    /// The default drops the event, for sinks with no security
+    /// trail of their own (test collectors, cloud logging); the
+    /// desktop store sink overrides it into `audit_log`.
+    fn record_security(&self, event: &LanSecurityEvent) {
+        let _ = event;
+    }
+}
+
+/// The audit spelling of a mount surface. Local to this module:
+/// `mount.rs` deliberately carries behaviour, not display names,
+/// and these strings are an audit-trail format, not a UI label.
+fn surface_name(surface: MountSurface) -> &'static str {
+    match surface {
+        MountSurface::Loopback => "loopback",
+        MountSurface::Lan => "lan",
+        MountSurface::Cloud => "cloud",
+    }
 }
 
 /// True when `method` is a mutating verb we audit.
@@ -72,13 +149,24 @@ fn is_write(method: &Method) -> bool {
 /// which is intended — failed auth attempts are not merchant-relevant
 /// write events (and unauthenticated noise must not fill the audit).
 pub async fn audit_middleware(
-    State(sink): State<Arc<dyn AuditSink>>,
+    State((sink, surface)): State<(Arc<dyn AuditSink>, MountSurface)>,
     req: Request,
     next: Next,
 ) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let claims = req.extensions().get::<ApiTokenClaims>().cloned();
+    let key_id = req
+        .extensions()
+        .get::<ApiKeyMarker>()
+        .map(|marker| marker.key_id.clone());
+    // ADR-88 D7: the socket peer the door accepted, and nothing
+    // else — forwarding headers are caller-written and would let a
+    // LAN peer choose the address the trail remembers it by.
+    let peer_ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0.ip().to_string());
     let watch = is_write(&method) && path.starts_with("/api/v1/");
 
     let response = next.run(req).await;
@@ -96,7 +184,10 @@ pub async fn audit_middleware(
             status,
             token_label: claims.as_ref().map(|c| c.sub.clone()),
             terminal_id: claims.as_ref().and_then(|c| c.terminal_id.clone()),
+            key_id,
             resource_id,
+            peer_ip,
+            surface: Some(surface_name(surface).to_string()),
         });
         return response;
     }

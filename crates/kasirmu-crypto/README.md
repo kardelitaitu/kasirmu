@@ -14,6 +14,12 @@ random 12-byte nonce, the encrypted plaintext, the 16-byte GCM tag, and a
 16-hex-char key-id naming the derivation that wrote the row (header bound
 as AEAD additional data). Readers also accept the pre-v2 bare form;
 unknown `kasirmu.v<N>.` versions are refused, never passed through.
+Corrupted envelope headers refuse too: a value keeping the 16-hex
+key-id and payload shape behind a corrupted brand/version segment
+(`kasirmu.vx.…`, merged or extra separators) classifies `Malformed`
+and fails closed — never demoted to legacy plaintext, never sealed
+over by a rotation sweep. Only values with no envelope shape pass
+through.
 
 Key derivation is the interesting part, because old rows must still decrypt after
 a key scheme changes.

@@ -575,6 +575,53 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun outgoingAuxiliarySubjectFormsNeverParseAsPayment() {
+        // The reject phrases anchor anda/kamu to telah/berhasil or
+        // the bare verb, so auxiliary forms -- sudah, telah berhasil,
+        // baru saja, and the common bank phrasing telah melakukan
+        // pembayaran/transfer -- matched none of them, named no ke
+        // destination, and read as money arriving: a pending sale of
+        // the same amount could auto-confirm against money the owner
+        // just paid out.
+        for ((pkg, text) in listOf(
+            "com.bca" to "Anda sudah membayar Rp 50.000. Transaksi berhasil.",
+            "id.dana" to "Kamu sudah kirim Rp 50.000, transfer berhasil",
+            "com.bca" to "Anda telah melakukan pembayaran Rp 50.000 berhasil",
+            "id.dana" to "Kamu telah melakukan transfer Rp 50.000 berhasil",
+            "com.bca" to "Anda telah berhasil membayar Rp 50.000",
+            "id.dana" to "Anda melakukan pembayaran QRIS Rp 50.000 berhasil",
+            "id.dana" to "Kamu baru saja membayar Rp 50.000, pembayaran berhasil",
+            "com.bca" to "Anda sudah mentransfer Rp 50.000, transaksi berhasil",
+            "id.dana" to "Kamu sudah berhasil mengirim Rp 50.000, pembayaran berhasil"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Payer-subject and owner-receiving incoming text still
+        // parses: the pattern is anchored on anda/kamu plus an
+        // outgoing verb, not on the auxiliary alone.
+        for (text in listOf(
+            "BUDI membayar Rp 50.000, dana masuk diterima",
+            "Anda menerima pembayaran Rp 50.000 berhasil",
+            "Saldo masuk Rp 50.000, anda sudah menerima pembayaran",
+            "Pembayaran Rp 50.000 dari BUDI sudah masuk ke akun kamu"
+        )) {
+            val incoming = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(incoming)
+            assertEquals(50000L, incoming!!.amountMinor)
+        }
+    }
+
+    @Test
     fun promoOfferPushesNeverParseAsPayment() {
         // Promo/offer pushes from a real payment app carry the same
         // "qris"/"pembayaran" keywords and an Rp figure, but no money
@@ -913,6 +960,58 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun outgoingSpendNeverParsesAsPayment() {
+        // Money leaving with no ke/to destination: bill payments,
+        // belanja, withdraw/cash out, isi ulang (a top-up by
+        // another name) and cicilan/angsuran all carry the
+        // pembayaran/berhasil/qris payment keywords and matched
+        // no refusal, so the owner's own spend read as money
+        // arriving and could auto-confirm a pending sale.
+        for ((pkg, text) in listOf(
+            "id.dana" to "Pembayaran PLN Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran listrik sebesar Rp 50.000 berhasil",
+            "id.dana" to "Pembayaran BPJS Kesehatan Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran pajak Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran kartu kredit Rp 50.000 berhasil",
+            "id.dana" to "Belanja QRIS Rp 50.000 berhasil",
+            "id.dana" to "Belanja online Rp 50.000 berhasil",
+            "ovo.id" to "Withdraw Rp 50.000 berhasil",
+            "id.dana" to "Cash out Rp 50.000 berhasil",
+            "id.dana" to "Isi ulang e-money Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran cicilan Rp 50.000 berhasil",
+            "com.bca" to "Angsuran Rp 50.000 berhasil dibayar"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Settled incoming phrasing still parses with the exact
+        // amount, including a text that merely mentions belanja
+        // without a spend form after it.
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI untuk belanja",
+            "id.dana" to "Dana masuk Rp 50.000 via QRIS",
+            "com.bca" to
+                "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(settled)
+            assertEquals(50000L, settled!!.amountMinor)
+        }
+    }
+
+    @Test
     fun separatorGroupedAmountNeverTruncatesToFirstGroup() {
         // Thousands grouped with a dash, slash, underscore or
         // apostrophe ("Rp 50-000" is 50.000), and exponent forms
@@ -996,6 +1095,71 @@ class QrisNotificationParserTest {
             content = "QRIS masuk Rp 50.000 diterima, tidak ada biaya admin",
             postTime = 1726400000000L
         ))
+    }
+
+    @Test
+    fun zeroWidthInsideWordsDoesNotHideRejectPhrases() {
+        // Twin of the Rust parser's obfuscated-reject test: a
+        // zero-width format character inside a word is ambiguous --
+        // spaced, it separates joined words ("isi\u200Bsaldo" ->
+        // "isi saldo"); stripped, it rejoins a split word
+        // ("mem\u200Bbayar" -> "membayar"). The scan used to keep
+        // only the spaced reading, so "Anda mem\u200Bbayar
+        // Rp 50.000. Transaksi berhasil." and a split "ga\u200Cgal"
+        // matched no reject phrase while still carrying the plain
+        // payment keywords, and money that left (or never settled)
+        // read as money arriving. Both readings are scanned now;
+        // either one matching a refusal refuses. Refusing is
+        // fail-safe: manual confirmation.
+        for (text in listOf(
+            // Split outgoing subject/auxiliary forms, no ke
+            // destination for the direction pattern to catch.
+            "Anda mem\u200Bbayar Rp 50.000. Transaksi berhasil.",
+            "Anda sudah mem\u00ADbayar Rp 50.000, transaksi berhasil",
+            "Kamu mengi\u2060rim Rp 50.000. Transaksi berhasil.",
+            // Split non-settled / negated / promo words.
+            "Pembayaran QRIS Rp 50.000 ga\u200Cgal",
+            "Pembayaran QRIS Rp 50.000 tidak diter\u200Bima",
+            "Pembayaran QRIS Rp 50.000 pro\uFEFFmo",
+            // Split direction phrase and verb.
+            "Transfer ke\u200Bluar Rp 50.000 berhasil",
+            "Trans\u200Bfer Rp 50.000 ke BUDI berhasil",
+            // Top-up split both ways: joined words separated by
+            // the format character, and one word split by it.
+            "Top\u200Bup DANA Rp 50.000 berhasil diterima",
+            "Topu\u200Bp DANA Rp 50.000 berhasil diterima",
+            "Isi\u200Bsaldo OVO Rp 50.000 berhasil diterima",
+            "Isi sal\u200Bdo OVO Rp 50.000 berhasil diterima",
+            // Split outgoing spend.
+            "Belan\u200Bja QRIS Rp 50.000 berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled incoming payment still parses when its own
+        // words carry the same characters, including a payment
+        // keyword split by one: normalisation must not refuse
+        // money that did arrive.
+        val settled = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "QRIS\u00A0masuk Rp 50.000 dari BUDI berhasil diterima",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+        val splitKeyword = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "Dana diter\u200Bima Rp 50.000 dari BUDI",
+            postTime = 1726400000000L
+        )
+        assertNotNull(splitKeyword)
+        assertEquals(50000L, splitKeyword!!.amountMinor)
     }
 
     @Test

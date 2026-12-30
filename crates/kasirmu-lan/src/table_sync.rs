@@ -4,6 +4,7 @@
 //! across LAN peer terminals so floor-plan screens update in real time.
 
 use foundation::contracts::{DomainEvent, EventHandler, HandlerType, ModuleResult};
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use kasirmu_core::Table;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -121,6 +122,23 @@ pub struct TableLeaseTracker {
     leases: HashMap<String, TableLease>,
 }
 
+/// True when both stamps parse as RFC 3339 and `earlier` names the
+/// strictly earlier instant. Stamps are ordered as instants, never as
+/// text: an offset spelling (`09:30+07:00` = 02:30Z) sorts after a
+/// later UTC stamp lexically. An unparseable stamp on either side
+/// proves no ordering, so it answers false and the caller keeps its
+/// pre-existing behaviour rather than wedging a lease behind a stamp
+/// no producer in this system mints.
+fn stamp_is_before(earlier: &str, later: &str) -> bool {
+    match (
+        foundation::timestamp::parse_stamp(earlier),
+        foundation::timestamp::parse_stamp(later),
+    ) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
+    }
+}
+
 impl TableLeaseTracker {
     /// Create a new empty tracker.
     #[must_use]
@@ -135,6 +153,26 @@ impl TableLeaseTracker {
     /// If table is not locked or its lease has expired, or if locked by the
     /// same terminal, the lease is granted/renewed and returns `Ok(lease)`.
     /// If locked by another terminal and lease is still valid, returns `Err(current_lease)`.
+    /// A blank/padded/control table or terminal identity is refused the
+    /// same way and stores nothing: an empty `terminal_id` is the
+    /// no-claim spelling on the uplink gate, so granting it would mint
+    /// a shared holder any empty-claim peer could renew or release
+    /// while every real terminal is refused. Interior whitespace stays
+    /// legitimate (leases key by human table name, e.g. "Table 1"), so
+    /// both fields use the exact-identity classification the claim
+    /// doors already apply. When no live lease conflicts, the refusal
+    /// `Err` carries an already-expired lease naming the request, so
+    /// it can never be mistaken for an active hold.
+    ///
+    /// A claim from the holder stamped strictly before the live
+    /// lease's `acquired_at` is a stale replay from a prior epoch
+    /// (the client uplink queue survives reconnects, so a queued
+    /// frame can land after the terminal re-claimed the table) and
+    /// is refused with the live lease, leaving cart and expiry
+    /// untouched. Both stamps come from the same terminal's clock,
+    /// so ordering them needs no cross-terminal clock agreement.
+    /// An equal stamp is the heartbeat-resend shape and still
+    /// renews; a newer stamp replaces the lease wholesale.
     #[allow(clippy::result_large_err)] // see the comment inside
     pub fn try_acquire(
         &mut self,
@@ -146,10 +184,52 @@ impl TableLeaseTracker {
         // Boxing it would save 136 bytes on a path that runs once per acquisition
         // attempt and complicate every caller for no measured benefit.
         self.prune_expired(now_epoch_ms);
+        if foundation::identity::validate_identity_exact("table_id", &lock.table_id).is_err()
+            || foundation::identity::validate_identity_exact("terminal_id", &lock.terminal_id)
+                .is_err()
+        {
+            tracing::warn!(
+                table_id = %lock.table_id,
+                terminal_id = %lock.terminal_id,
+                "refusing a table lease with a blank or padded identity"
+            );
+            // `prune_expired` above already removed every lapsed
+            // lease, so any entry still present is the live holder.
+            if let Some(existing) = self.leases.get(&lock.table_id) {
+                return Err(existing.clone());
+            }
+            return Err(TableLease {
+                table_id: lock.table_id,
+                terminal_id: lock.terminal_id,
+                terminal_label: lock.terminal_label,
+                held_cart_id: lock.held_cart_id,
+                lease_ttl_ms: 0,
+                acquired_at: lock.acquired_at,
+                expires_at_epoch_ms: now_epoch_ms,
+            });
+        }
         if let Some(existing) = self.leases.get(&lock.table_id)
             && existing.terminal_id != lock.terminal_id
-            && existing.expires_at_epoch_ms > now_epoch_ms
+            && deadline_verdict(
+                now_epoch_ms,
+                existing.expires_at_epoch_ms,
+                Boundary::Exclusive,
+            )
+            .is_live()
         {
+            return Err(existing.clone());
+        }
+        if let Some(existing) = self.leases.get(&lock.table_id)
+            && existing.terminal_id == lock.terminal_id
+            && stamp_is_before(&lock.acquired_at, &existing.acquired_at)
+        {
+            tracing::warn!(
+                table_id = %lock.table_id,
+                terminal_id = %lock.terminal_id,
+                acquired_at = %lock.acquired_at,
+                current_acquired_at = %existing.acquired_at,
+                "refusing a stale table lease claim replayed from a prior epoch"
+            );
             return Err(existing.clone());
         }
         // LANTBL-LEASE-TTL-UNBOUNDED-01: the TTL arrives from the wire (see
@@ -159,7 +239,8 @@ impl TableLeaseTracker {
         // A zero TTL states no duration at all — the same omission a missing
         // field spells, which serde already defaults. Granting it as-is
         // returned Ok for a lease expired at the grant instant
-        // (expires_at == now, readers filter expires_at > now), so the
+        // (expires_at == now; readers judge Exclusive, so at the expiry
+        // instant the lease is already dead), so the
         // holder believed it owned the table while peers saw it free.
         let requested_ttl_ms = if lock.lease_ttl_ms == 0 {
             DEFAULT_TABLE_LEASE_TTL_MS
@@ -189,10 +270,28 @@ impl TableLeaseTracker {
     }
 
     /// Release a lease if held by the given terminal.
+    ///
+    /// A release stamped strictly before the live lease's
+    /// `acquired_at` belongs to a prior epoch: redelivered after
+    /// the holder re-claimed the table (the client uplink queue
+    /// survives reconnects), it must not evict the newer lease and
+    /// free the table mid-edit. Same-terminal stamps, so ordering
+    /// them needs no cross-terminal clock agreement; an equal or
+    /// later stamp releases as before.
     pub fn release(&mut self, release: &TableLockReleased) -> bool {
         if let Some(existing) = self.leases.get(&release.table_id)
             && existing.terminal_id == release.terminal_id
         {
+            if stamp_is_before(&release.released_at, &existing.acquired_at) {
+                tracing::warn!(
+                    table_id = %release.table_id,
+                    terminal_id = %release.terminal_id,
+                    released_at = %release.released_at,
+                    current_acquired_at = %existing.acquired_at,
+                    "refusing a stale table lease release replayed from a prior epoch"
+                );
+                return false;
+            }
             self.leases.remove(&release.table_id);
             return true;
         }
@@ -207,9 +306,9 @@ impl TableLeaseTracker {
     /// Look up the active lease on a table if valid.
     #[must_use]
     pub fn get_lease(&self, table_id: &str, now_epoch_ms: u64) -> Option<&TableLease> {
-        self.leases
-            .get(table_id)
-            .filter(|l| l.expires_at_epoch_ms > now_epoch_ms)
+        self.leases.get(table_id).filter(|l| {
+            deadline_verdict(now_epoch_ms, l.expires_at_epoch_ms, Boundary::Exclusive).is_live()
+        })
     }
 
     /// List all currently active (unexpired) leases.
@@ -217,15 +316,18 @@ impl TableLeaseTracker {
     pub fn active_leases(&self, now_epoch_ms: u64) -> Vec<TableLease> {
         self.leases
             .values()
-            .filter(|l| l.expires_at_epoch_ms > now_epoch_ms)
+            .filter(|l| {
+                deadline_verdict(now_epoch_ms, l.expires_at_epoch_ms, Boundary::Exclusive).is_live()
+            })
             .cloned()
             .collect()
     }
 
     /// Prune expired leases.
     pub fn prune_expired(&mut self, now_epoch_ms: u64) {
-        self.leases
-            .retain(|_, lease| lease.expires_at_epoch_ms > now_epoch_ms);
+        self.leases.retain(|_, lease| {
+            deadline_verdict(now_epoch_ms, lease.expires_at_epoch_ms, Boundary::Exclusive).is_live()
+        });
     }
 }
 

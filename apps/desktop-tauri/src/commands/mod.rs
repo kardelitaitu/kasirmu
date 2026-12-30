@@ -70,6 +70,10 @@ pub mod legal_entities;
 pub mod license;
 /// Local REST API server commands (loopback `kasirmu-api` embed).
 pub mod local_api;
+/// LAN mode commands + lifecycle (ADR-88, desktop-only).
+pub mod local_api_lan;
+/// Outbound webhook endpoint commands (ADR-89, desktop-only).
+pub mod local_api_webhooks;
 /// Local payment method commands (slice 6).
 pub mod local_payment;
 /// Location-profile commands.

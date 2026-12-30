@@ -536,3 +536,81 @@ fn sanitize_preserves_plain_and_multiline_text() {
         "one\nBearer [REDACTED]\nthree\n"
     );
 }
+
+/// Exactly six digits is the last length that must show NOTHING: the
+/// <=10 branch shows the last four, so a boundary slip here would put
+/// four of a six-digit value in the log. (Mutation survivor: <=6 -> <6.)
+#[test]
+fn mask_pan_exactly_six_digits_shows_nothing() {
+    assert_eq!(mask_pan("123456"), "****");
+    assert_eq!(mask_pan("1234567"), "****4567");
+}
+
+/// The 13..=19 length gate must refuse on length alone. The older
+/// too-short/too-long fixtures also fail Luhn, so they cannot tell a
+/// length refusal from a checksum refusal; all-zero strings pass Luhn
+/// at any length, isolating the gate. (Mutation survivors: <13 -> <12
+/// and >19 -> >20 both lived.)
+#[test]
+fn is_valid_pan_length_gate_refuses_luhn_valid_out_of_range() {
+    assert!(
+        !is_valid_pan(&"0".repeat(12)),
+        "12 digits is below the minimum"
+    );
+    assert!(
+        !is_valid_pan(&"0".repeat(20)),
+        "20 digits is above the maximum"
+    );
+}
+
+/// The tail threshold is exactly twice the tail: 16 characters show
+/// nothing (half the secret is not a mask), 17 show the last eight.
+/// (Mutation survivor: <= 2*tail -> < 2*tail.)
+#[test]
+fn mask_token_threshold_is_exactly_twice_the_tail() {
+    assert_eq!(mask_token("0123456789abcdef"), "***");
+    assert_eq!(mask_token("0123456789abcdefg"), "...9abcdefg");
+}
+
+/// Every key spelling the redactor claims must actually redact, and a
+/// single-quoted Bearer token must end at the quote rather than
+/// swallowing the rest of the line. (Mutation survivors: dropping the
+/// session_token key, and dropping the single-quote terminator.)
+#[test]
+fn sanitize_covers_session_token_key_and_single_quoted_bearer() {
+    assert_eq!(
+        sanitize_log_text(r#"{"session_token": "abc123", "user": "u1"}"#),
+        "{\"session_token\": \"[REDACTED]\", \"user\": \"u1\"}\n"
+    );
+    assert_eq!(
+        sanitize_log_text("auth='Bearer abc123' next"),
+        "auth='Bearer [REDACTED]' next\n"
+    );
+}
+
+/// A Bearer credential separated by a tab or a run of spaces is still
+/// a credential. The old needle required exactly one space, so a
+/// second space made the redaction window empty and left the token
+/// itself in the packaged log.
+#[test]
+fn sanitize_redacts_bearer_after_any_whitespace_run() {
+    assert_eq!(
+        sanitize_log_text("Bearer  abc123 done"),
+        "Bearer  [REDACTED] done\n"
+    );
+    assert_eq!(
+        sanitize_log_text("Bearer\tabc123 done"),
+        "Bearer\t[REDACTED] done\n"
+    );
+}
+
+/// A JSON string value may contain an escaped quote; the secret does
+/// not end there. Stopping at the first quote redacted only the part
+/// before it and left the remainder of the password in the log.
+#[test]
+fn sanitize_redacts_json_value_past_an_escaped_quote() {
+    assert_eq!(
+        sanitize_log_text(r#"{"password": "a\"b-secret", "user": "u1"}"#),
+        "{\"password\": \"[REDACTED]\", \"user\": \"u1\"}\n"
+    );
+}

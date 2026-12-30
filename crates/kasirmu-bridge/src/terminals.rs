@@ -553,8 +553,11 @@ pub async fn register_terminal_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
+    // Ledger time (store DB), as at the product door: the global-ledger
+    // rollback check cannot see trading time, so the quota tier is
+    // judged against the store ledger.
     store.enforce_terminal_quota(
-        &Entitlements::from_subscription(&sub, UsageCounts::default()).tier,
+        &Entitlements::from_subscription_for_connection(&sub, &db, UsageCounts::default()).tier,
     )?;
     store.create_terminal(&terminal)?;
 

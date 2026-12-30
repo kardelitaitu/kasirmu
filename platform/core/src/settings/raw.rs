@@ -76,6 +76,26 @@ fn settings_namespace(key: &str) -> &str {
     }
 }
 
+/// Whether `stamp` is exactly the canonical origin-stamp shape:
+/// UTC, millisecond precision, `Z` (`%Y-%m-%dT%H:%M:%S%.3fZ`, 24
+/// bytes) naming a real calendar instant. Equality with the
+/// foundation seam's re-rendering is the check: an offset
+/// spelling, a second-precision spelling, a lowercase `z`, or an
+/// impossible date either fails to parse or renders
+/// back differently, so none of them can pass by resembling the
+/// shape. The funnel refuses anything else rather than storing a
+/// stamp whose lexicographic order is not its chronological order.
+fn is_canonical_origin_stamp(stamp: &str) -> bool {
+    // The seconds field is checked separately: chrono preserves a
+    // leap-second spelling through parse-and-render, but no
+    // producer here emits one (SQLite strftime seconds run 00-59)
+    // and the SQL stored-poison guard treats it as non-canonical,
+    // so the incoming check must agree with it.
+    stamp.len() == 24
+        && stamp.as_bytes().get(17..19).is_some_and(|sec| sec <= b"59")
+        && foundation::timestamp::normalize_stamp(stamp).as_deref() == Some(stamp)
+}
+
 impl Settings {
     /// Read a single setting by key. Returns `None` if the key doesn't exist.
     pub fn get(conn: &Connection, key: &str) -> Result<Option<String>, PlatformError> {
@@ -214,8 +234,21 @@ impl Settings {
     /// error, and the caller writes no delta for it. The comparison
     /// is one SQL statement, so the check and the write cannot race.
     /// `created_at` must be normalised to the UTC millisecond shape
-    /// (`%Y-%m-%dT%H:%M:%fZ`) every producer here emits, so the
-    /// lexicographic row-value comparison is the chronological one.
+    /// (`%Y-%m-%dT%H:%M:%S%.3fZ`) every producer here emits, so the
+    /// lexicographic row-value comparison is the chronological one —
+    /// and the funnel now ENFORCES that instead of trusting it: a
+    /// non-canonical stamp (garbage, offset-spelled, second-precision,
+    /// impossible date) is refused `Ok(false)` after the policy
+    /// admits check, so a hazard key's empty stamp still takes the
+    /// policy warn-and-consume path and is never validated. A stored
+    /// stamp that is non-canonical (planted before this enforcement,
+    /// or by a direct write) is treated as unstamped in the `WHERE`,
+    /// so one poisoned row cannot block every future write forever:
+    /// the next canonical write heals it. The SQL shape check is a
+    /// `GLOB` plus field-range guards; a shape-canonical but
+    /// calendrically impossible stored stamp (Feb 30) still defends
+    /// its row — only the incoming check can judge that, and it now
+    /// refuses to create such a stamp.
     /// For a filtering policy the typed VALUE is gated exactly as in
     /// [`Settings::set_with_policy`] (shared `policy_gated_value`):
     /// a typed refusal is `Ok(false)`, writes nothing, and does not
@@ -233,6 +266,15 @@ impl Settings {
                 key,
                 policy = policy.label(),
                 "settings key refused by ingest policy (skipped, batch continues)"
+            );
+            return Ok(false);
+        }
+        if !is_canonical_origin_stamp(created_at) {
+            // Key only: the stamp is caller-supplied text and naming
+            // its contents would log the garbage this refuses.
+            tracing::warn!(
+                key,
+                "settings origin stamp refused: not the canonical UTC millisecond shape (skipped, batch continues)"
             );
             return Ok(false);
         }
@@ -266,6 +308,12 @@ impl Settings {
                                             origin_created_at = excluded.origin_created_at,
                                             origin_terminal_id = excluded.origin_terminal_id
              WHERE settings.origin_created_at IS NULL
+                OR settings.origin_created_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'
+                OR CAST(substr(settings.origin_created_at, 6, 2) AS INTEGER) NOT BETWEEN 1 AND 12
+                OR CAST(substr(settings.origin_created_at, 9, 2) AS INTEGER) NOT BETWEEN 1 AND 31
+                OR CAST(substr(settings.origin_created_at, 12, 2) AS INTEGER) > 23
+                OR CAST(substr(settings.origin_created_at, 15, 2) AS INTEGER) > 59
+                OR CAST(substr(settings.origin_created_at, 18, 2) AS INTEGER) > 59
                 OR (excluded.origin_created_at, excluded.origin_terminal_id)
                    > (settings.origin_created_at, COALESCE(settings.origin_terminal_id, ''))
                 OR (excluded.origin_created_at = settings.origin_created_at

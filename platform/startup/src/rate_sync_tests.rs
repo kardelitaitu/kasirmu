@@ -106,6 +106,9 @@ async fn daemon_status_defaults() {
     let daemon = RateSyncDaemon::new();
     let status = daemon.status().await;
     assert!(!status.running);
+    // Literal, not DEFAULT_SYNC_INTERVAL_MINUTES: asserting the constant
+    // against itself let a 360 -> 60 mutation survive (mutation slice B).
+    assert_eq!(daemon.interval(), Duration::from_secs(360 * 60));
     assert!(status.last_sync_at.is_none());
     assert_eq!(status.rates_updated, 0);
     assert!(status.last_error.is_none());
@@ -217,7 +220,9 @@ async fn disabled_cycle_delay_is_the_short_poll() {
     let db = db_with(|_| {});
     assert_eq!(
         RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
-        DISABLED_POLL_INTERVAL
+        // Literal 5 minutes: DISABLED_POLL_INTERVAL asserted against
+        // itself let a 5 -> 60 minute mutation survive.
+        Duration::from_secs(5 * 60)
     );
 }
 
@@ -246,7 +251,8 @@ async fn zero_interval_is_clamped_to_the_five_minute_floor() {
     let db = enabled_db(Some("0"));
     assert_eq!(
         RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
-        Duration::from_secs(MIN_SYNC_INTERVAL_MINUTES * 60)
+        // Literal floor, not the constant: MIN 5 -> 1 survived before.
+        Duration::from_secs(5 * 60)
     );
 }
 
@@ -255,7 +261,8 @@ async fn absurd_interval_is_clamped_to_one_day() {
     let db = enabled_db(Some("100000"));
     assert_eq!(
         RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
-        Duration::from_secs(MAX_SYNC_INTERVAL_MINUTES * 60)
+        // Literal ceiling, not the constant: MAX 24h -> 12h survived.
+        Duration::from_secs(24 * 60 * 60)
     );
 }
 
@@ -277,7 +284,7 @@ async fn poisoned_settings_lock_still_yields_a_delay() {
     let db = poisoned(db_with(|_| {}));
     assert_eq!(
         RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
-        DISABLED_POLL_INTERVAL
+        Duration::from_secs(5 * 60)
     );
 }
 
@@ -368,7 +375,25 @@ fn stub_api(
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        // Bounded accept: a tick that never fetches (the enabled-gate
+        // mutation) used to hang server.join() forever instead of
+        // failing the test. 10s is far above a loopback fetch.
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "stub api never received a request within 10s"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("stub api accept failed: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -591,6 +616,60 @@ async fn enabled_tick_invalid_json_sets_a_parse_error_and_stores_nothing() {
             std::string::String
         ); 0]
     );
+}
+
+#[tokio::test]
+async fn enabled_tick_refuses_a_response_for_a_different_amount() {
+    // The request never sends `amount`, so rates are per 1 unit of base.
+    // A response for amount=100 carries rates scaled x100; storing them
+    // as per-unit rates would persist exchange rates 100x too large and
+    // every later conversion would move the wrong money.
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":100.0,"base":"USD","date":"2026-06-30","rates":{"EUR":92.34}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_sync_at.is_some());
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("amount"),
+        "expected an amount-mismatch error, got: {error}"
+    );
+    drop(s);
+    assert!(
+        stored_rates(&db).is_empty(),
+        "amount-scaled rates must not be stored as per-unit rates"
+    );
+}
+
+#[tokio::test]
+async fn enabled_tick_refuses_a_response_for_a_different_base() {
+    // Asked for USD, answered for EUR: the rows would be labelled EUR,
+    // so no wrong rate lands -- but the cycle would report success for
+    // USD while USD rates silently stay stale. Refuse the response.
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"EUR","date":"2026-06-30","rates":{"GBP":0.85}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_sync_at.is_some());
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("base"),
+        "expected a base-mismatch error, got: {error}"
+    );
+    drop(s);
+    assert!(stored_rates(&db).is_empty());
 }
 
 #[tokio::test]

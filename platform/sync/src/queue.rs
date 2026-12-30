@@ -72,9 +72,10 @@ use appliers::{
     apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx, credit_refund_effect_without_sale,
     envelope_deltas, insert_payment_in_tx, payment_already_applied, record_refund_effect,
     refund_already_applied, refund_effect_already_applied, refuse_conflicting_complete_sale_lines,
-    refuse_conflicting_redelivery, refuse_empty_complete_sale_identity,
-    refuse_empty_payment_identity, refuse_empty_refund_identity, refuse_empty_sale_id,
-    refuse_empty_settings_key, refuse_empty_stock_movement_identity, refuse_far_future_created_at,
+    refuse_conflicting_redelivery, refuse_divergent_location_profile,
+    refuse_empty_complete_sale_identity, refuse_empty_payment_identity,
+    refuse_empty_refund_identity, refuse_empty_sale_id, refuse_empty_settings_key,
+    refuse_empty_stock_movement_identity, refuse_far_future_created_at,
     refuse_implausible_created_at, refuse_implausible_refund_created_at,
     refuse_mismatched_complete_sale_currency, refuse_stock_movement_delta_overflow,
     refuse_unparseable_payment_currency, remote_effect_key, remote_sync_admits,
@@ -1004,6 +1005,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_divergent_location_profile(tx, &payload)?;
                 let profile = payload.into_profile()?;
                 let _written = Store::new(tx).upsert_location_profile_in_tx(tx, &profile)?;
             }

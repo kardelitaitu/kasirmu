@@ -443,3 +443,335 @@ fn unreadable_stored_value_propagates_as_error() {
         Err(LoyaltyError::Db(_))
     ));
 }
+
+// ── Property/invariant: balance projection over the full stored range ──
+//
+// Earn/redeem/expire maintain the stored balance in core; this module's
+// read door is where that balance is projected to callers. Conservation
+// at this seam: a non-negative stored balance projects exactly (no points
+// or minor units created or lost in projection, including at i64::MAX),
+// and a corrupt negative stored balance projects as zero — never negative
+// (a negative projection would let a later redeem check compare against
+// a balance below zero) and never wrapped (i64::MIN must not become a
+// large positive balance). The seeded population above only samples
+// small non-negative values and the negative pin a single -500, so the
+// extremes and the negative half of the range were unpinned.
+
+fn full_range_values() -> Vec<i64> {
+    let mut values = vec![
+        i64::MIN,
+        i64::MIN + 1,
+        -1_000_000,
+        -1,
+        0,
+        1,
+        1_000_000,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    let mut state = 0xba1a_u64;
+    for _ in 0..32 {
+        // Two 31-bit draws combined give a full-range i64, sign included.
+        let bits = (seeded(&mut state) << 33) | seeded(&mut state);
+        values.push(bits as i64);
+    }
+    values
+}
+
+#[test]
+fn account_balance_projection_conserves_and_never_goes_negative_over_full_range() {
+    let conn = fresh();
+    let values = full_range_values();
+    for (i, value) in values.iter().enumerate() {
+        let customer = format!("cust-range-{i}");
+        seed_customer(&conn, &customer, "Range");
+        // Points and lifetime carry opposite signs (except at the
+        // extremes, where negation would overflow) so each column's
+        // projection is pinned independently of the other.
+        let lifetime = value.checked_neg().unwrap_or(*value);
+        seed_loyalty_account(
+            &conn,
+            &format!("acct-range-{i}"),
+            &customer,
+            *value,
+            lifetime,
+        );
+    }
+    let repo = LoyaltyRepository::new(&conn);
+    for (i, value) in values.iter().enumerate() {
+        let acct = repo
+            .get_account_by_customer(&format!("cust-range-{i}"))
+            .unwrap()
+            .unwrap_or_else(|| panic!("seeded customer cust-range-{i} must resolve"));
+        let lifetime = value.checked_neg().unwrap_or(*value);
+        assert_eq!(acct.points, (*value).max(0), "points for stored {value}");
+        assert_eq!(
+            acct.lifetime_points,
+            lifetime.max(0),
+            "lifetime for stored {lifetime}"
+        );
+        assert!(acct.points >= 0 && acct.lifetime_points >= 0);
+    }
+}
+
+#[test]
+fn gift_card_balance_projection_conserves_and_never_goes_negative_over_full_range() {
+    let conn = fresh();
+    let values = full_range_values();
+    for (i, value) in values.iter().enumerate() {
+        let initial = value.checked_neg().unwrap_or(*value);
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+            rusqlite::params![format!("gc-range-{i}"), format!("GC-RANGE-{i}"), initial, value],
+        )
+        .unwrap();
+    }
+    let repo = LoyaltyRepository::new(&conn);
+    for (i, value) in values.iter().enumerate() {
+        let card = repo
+            .get_gift_card_by_number(&format!("GC-RANGE-{i}"))
+            .unwrap()
+            .unwrap_or_else(|| panic!("seeded card GC-RANGE-{i} must resolve"));
+        let initial = value.checked_neg().unwrap_or(*value);
+        assert_eq!(
+            card.current_balance_minor,
+            (*value).max(0),
+            "current for stored {value}"
+        );
+        assert_eq!(
+            card.initial_balance_minor,
+            initial.max(0),
+            "initial for stored {initial}"
+        );
+        assert!(card.current_balance_minor >= 0 && card.initial_balance_minor >= 0);
+    }
+}
+
+// ── Mutation pins: guard boundary and Unicode blank identities ─────────
+//
+// A mutation sweep found survivors in the blank-identity guards:
+// widening the guard to `trim().len() <= 1` passed because no test
+// presented a single-character identity, and narrowing it to
+// `trim_matches(' ')` or `trim_ascii()` passed because the stored
+// whitespace-keyed rows were keyed by ASCII spaces, which every
+// variant trims. A one-character customer id or card number is a real
+// identity and must resolve its own balance; a row keyed by Unicode
+// whitespace (sync/import corruption) is still keyed by nothing and
+// must never resolve — for a gift card the number is the bearer
+// credential, so resolving it would project a spendable balance to a
+// caller who presented effectively nothing.
+#[test]
+fn single_character_identity_resolves_its_own_balance() {
+    let conn = fresh();
+    seed_customer(&conn, "x", "Single");
+    seed_loyalty_account(&conn, "acct-x", "x", 42, 4242);
+    seed_gift_card(&conn, "gc-7", "7", 7000, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+    let acct = repo.get_account_by_customer("x").unwrap().unwrap();
+    assert_eq!(acct.points, 42);
+    assert_eq!(acct.lifetime_points, 4242);
+    let card = repo.get_gift_card_by_number("7").unwrap().unwrap();
+    assert_eq!(card.current_balance_minor, 7000);
+}
+
+#[test]
+fn unicode_whitespace_keyed_rows_never_resolve() {
+    let conn = fresh();
+    // U+00A0 NO-BREAK SPACE and U+2003 EM SPACE: whitespace to
+    // `str::trim`, invisible to an ASCII-only or space-only guard.
+    for (i, blank) in ["\u{00a0}", "\u{2003}", "\u{00a0}\u{2003}"]
+        .iter()
+        .enumerate()
+    {
+        seed_customer(&conn, blank, "Unicode Blank");
+        seed_loyalty_account(&conn, &format!("acct-ublank-{i}"), blank, 999, 999);
+        seed_gift_card(&conn, &format!("gc-ublank-{i}"), blank, 90_000, "IDR");
+    }
+    let repo = LoyaltyRepository::new(&conn);
+    for blank in ["\u{00a0}", "\u{2003}", "\u{00a0}\u{2003}"] {
+        assert!(
+            repo.get_account_by_customer(blank).unwrap().is_none(),
+            "unicode-blank probe {blank:?} must not resolve an account"
+        );
+        assert!(
+            repo.get_gift_card_by_number(blank).unwrap().is_none(),
+            "unicode-blank probe {blank:?} must not resolve a gift card"
+        );
+    }
+}
+
+// ── Failure injection / replay: exact identity, purity, error surface ──
+//
+// The identity pins above cover blank, padded, case and near-miss
+// probes, but not pattern or injection probes: a lookup that matched
+// with LIKE (or interpolated the identity into SQL) would resolve a
+// real balance for "%" or "' OR '1'='1" — for a gift card that is a
+// bearer credential nobody issued. Repeated lookups must also be
+// pure replay: reading a balance never moves it, even when the stored
+// value is corrupt-negative and the projection clamps it. And a
+// storage failure (table gone) must surface as an error, never as
+// Ok(None) presenting a real balance as absent.
+
+#[test]
+fn wildcard_and_injection_identities_never_resolve() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-real", "Real");
+    seed_loyalty_account(&conn, "acct-real", "cust-real", 500, 2000);
+    seed_gift_card(&conn, "gc-real", "GC-REAL", 50_000, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+    for probe in [
+        "%",
+        "_",
+        "cust-%",
+        "cust-rea_",
+        "' OR '1'='1",
+        "cust-real'--",
+        "cust-real\0junk",
+    ] {
+        assert!(
+            repo.get_account_by_customer(probe).unwrap().is_none(),
+            "pattern/injection probe {probe:?} must not resolve an account"
+        );
+    }
+    for probe in ["%", "_", "GC-%", "GC-REA_", "' OR '1'='1", "GC-REAL\0junk"] {
+        assert!(
+            repo.get_gift_card_by_number(probe).unwrap().is_none(),
+            "pattern/injection probe {probe:?} must not resolve a gift card"
+        );
+    }
+    // The exact identities still resolve after the hostile probes.
+    assert_eq!(
+        repo.get_account_by_customer("cust-real")
+            .unwrap()
+            .unwrap()
+            .points,
+        500
+    );
+    assert_eq!(
+        repo.get_gift_card_by_number("GC-REAL")
+            .unwrap()
+            .unwrap()
+            .current_balance_minor,
+        50_000
+    );
+}
+
+#[test]
+fn repeated_lookups_are_pure_and_idempotent() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-pure", "Pure");
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, updated_at, created_at)
+         VALUES ('acct-pure', 'cust-pure', -500, 2000, '2026-01-01T00:00:00Z', '2025-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-pure', 'GC-PURE', 9000, 4000, 'IDR', 'active', '', '2025-01-01', '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+
+    for _ in 0..3 {
+        // Interleave refused probes: a refused lookup must not move
+        // anything either.
+        assert!(repo.get_account_by_customer("%").unwrap().is_none());
+        assert!(repo.get_gift_card_by_number("").unwrap().is_none());
+        let acct = repo.get_account_by_customer("cust-pure").unwrap().unwrap();
+        assert_eq!(acct.points, 0, "corrupt negative projects as zero");
+        assert_eq!(acct.lifetime_points, 2000);
+        let card = repo.get_gift_card_by_number("GC-PURE").unwrap().unwrap();
+        assert_eq!(card.current_balance_minor, 4000);
+        assert_eq!(card.initial_balance_minor, 9000);
+    }
+
+    // Stored rows are byte-identical after the replays: the read door
+    // neither repairs the corrupt value in place nor stamps it.
+    let (points, updated_at): (i64, String) = conn
+        .query_row(
+            "SELECT points, updated_at FROM loyalty_accounts WHERE id = 'acct-pure'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(points, -500);
+    assert_eq!(updated_at, "2026-01-01T00:00:00Z");
+    let (current, card_updated_at): (i64, String) = conn
+        .query_row(
+            "SELECT current_balance_minor, updated_at FROM gift_cards WHERE id = 'gc-pure'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(current, 4000);
+    assert_eq!(card_updated_at, "2026-01-01T00:00:00Z");
+}
+
+#[test]
+fn missing_table_propagates_as_error_not_absence() {
+    let conn = fresh();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE loyalty_accounts;")
+        .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-any"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "a gone loyalty_accounts table is an error, not no account"
+    );
+
+    let conn = fresh();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE gift_cards;")
+        .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-ANY"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "a gone gift_cards table is an error, not no card"
+    );
+}
+
+#[test]
+fn lookup_reflects_transaction_commit_and_rollback() {
+    let conn = fresh();
+    let repo = LoyaltyRepository::new(&conn);
+
+    // An earn-side insert that rolls back must leave no resolvable
+    // balance behind; the same insert committed resolves, and replay
+    // of the lookup after commit is stable.
+    conn.execute_batch("BEGIN").unwrap();
+    seed_customer(&conn, "cust-tx", "Tx");
+    seed_loyalty_account(&conn, "acct-tx", "cust-tx", 700, 700);
+    assert_eq!(
+        repo.get_account_by_customer("cust-tx")
+            .unwrap()
+            .unwrap()
+            .points,
+        700
+    );
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        repo.get_account_by_customer("cust-tx").unwrap().is_none(),
+        "rolled-back account must not resolve"
+    );
+
+    conn.execute_batch("BEGIN").unwrap();
+    seed_customer(&conn, "cust-tx", "Tx");
+    seed_loyalty_account(&conn, "acct-tx", "cust-tx", 700, 700);
+    conn.execute_batch("COMMIT").unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            repo.get_account_by_customer("cust-tx")
+                .unwrap()
+                .unwrap()
+                .points,
+            700
+        );
+    }
+}

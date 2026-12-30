@@ -182,3 +182,36 @@ fn display_of_capability_is_its_raw_string() {
         "use:reporting_facade"
     );
 }
+
+/// Re-declaring a module replaces its previous declaration wholesale:
+/// `declare_capabilities` documents replacement, so a stale requirement
+/// or grant from the first declaration must not survive the second.
+/// (Mutation survivor: registry keeping the first entry.)
+#[test]
+fn reregistering_a_module_replaces_its_declaration() {
+    let mut reg = CapabilityRegistry::new();
+    reg.register(
+        "sales",
+        ModuleCapabilities::none().require(cap("read:inventory")),
+    );
+    assert!(reg.verify_all().is_err(), "ungranted requirement fails");
+
+    reg.register(
+        "sales",
+        ModuleCapabilities::none()
+            .require(cap("write:sales"))
+            .grant(cap("write:sales")),
+    );
+    assert!(
+        reg.verify_all().is_ok(),
+        "the replacement declaration is satisfied"
+    );
+    assert!(reg.is_granted("sales", &cap("write:sales")));
+    assert!(
+        !reg.is_granted("sales", &cap("read:inventory")),
+        "a grant from the replaced declaration must not linger"
+    );
+    let declared = reg.get("sales").expect("module still registered");
+    assert_eq!(declared.required().len(), 1);
+    assert!(declared.required().contains(&cap("write:sales")));
+}

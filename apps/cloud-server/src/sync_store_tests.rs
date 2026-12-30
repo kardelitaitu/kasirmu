@@ -2453,7 +2453,7 @@ async fn sqlite_pull_returns_an_item_pushed_behind_a_peers_persisted_anchor() {
         .unwrap();
     assert_eq!(page.len(), 1);
     let newest = page.iter().map(|i| i.created_at.clone()).max().unwrap();
-    assert_eq!(newest, "2026-06-01T12:00:00Z");
+    assert_eq!(newest, "2026-06-01T12:00:00.000Z");
     let cursor = (newest.as_str(), first.id.as_str());
 
     // Cycle 2: the older, lower-priority backlog row from the same terminal.
@@ -3698,9 +3698,13 @@ fn restamp_places_a_malformed_stamp_after_a_valid_mark() {
     let mark = "2026-06-01T12:00:00Z";
     let out = restamp_against_mark(&[restamp_item("zzz")], Some(mark), ceiling);
     let stamp = &out[0].created_at;
+    // Canonical spelling: text order against the canonical mark is
+    // time order (the legacy second-precision mark itself sorts
+    // above its own millisecond spelling, which is exactly why
+    // stored stamps canonicalize).
     assert!(
-        stamp.as_str() > mark,
-        "{stamp} must sort after the mark as text"
+        stamp.as_str() > "2026-06-01T12:00:00.000Z",
+        "{stamp} must sort after the canonical mark as text"
     );
     let parsed = chrono::DateTime::parse_from_rfc3339(stamp).expect("still RFC 3339");
     assert!(parsed > chrono::DateTime::parse_from_rfc3339(mark).unwrap());
@@ -3714,7 +3718,10 @@ fn restamp_treats_a_malformed_mark_as_no_mark() {
     let ceiling = chrono::Utc::now() + chrono::Duration::seconds(300);
     let valid = "2026-06-01T12:00:00.123Z";
     let out = restamp_against_mark(&[restamp_item(valid)], Some("zzz"), ceiling);
-    assert_eq!(out[0].created_at, valid, "a valid stamp is kept verbatim");
+    assert_eq!(
+        out[0].created_at, valid,
+        "a canonical stamp keeps its instant"
+    );
 }
 
 // ── Locations quota materialize (slice 3) ────────────────────────────────
@@ -4365,8 +4372,11 @@ async fn pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_option
         );
     }
     assert_eq!(
-        bare["price_updated_at"], "",
-        "a null price_updated_at reads as SQLite's empty-string spelling"
+        bare["price_updated_at"],
+        serde_json::Value::Null,
+        "a null price_updated_at stays null: the shared snapshot-stamp seat \
+         serves unstamped as null on both backends (SQLite's blank spelling \
+         normalizes to the same null), never as an empty-string stamp"
     );
 
     // SYNC-10 on Postgres: an undecodable row fails the whole pull.
@@ -5061,4 +5071,399 @@ async fn dead_pg_store_refuses_instead_of_answering_empty() {
         .await
         .expect_err("a store that cannot connect must abort the page, not verdict rows");
     assert!(!err.is_empty());
+}
+
+/// Offset and precision spellings of one instant must not misorder the
+/// text cursor (or the settings LWW stamp the envelope carries): every
+/// stored stamp is canonical UTC millis, compared as an instant.
+#[test]
+fn restamp_normalizes_offset_and_precision_spellings() {
+    let ceiling = chrono::DateTime::parse_from_rfc3339("2026-06-02T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    // 01:00+01:00 is 00:00Z: BEHIND the 00:30Z mark in time, ahead of
+    // it as text. It must be restamped after the mark, not kept.
+    let out = restamp_against_mark(
+        &[restamp_item("2026-06-01T01:00:00+01:00")],
+        Some("2026-06-01T00:30:00.000Z"),
+        ceiling,
+    );
+    assert_eq!(out[0].created_at, "2026-06-01T00:30:00.001Z");
+    // 23:00-02:00 is 01:00Z the next day: AHEAD of the mark in time,
+    // behind it as text. It must keep its instant, canonicalized.
+    let out = restamp_against_mark(
+        &[restamp_item("2026-05-31T23:00:00-02:00")],
+        Some("2026-06-01T00:30:00.000Z"),
+        ceiling,
+    );
+    assert_eq!(out[0].created_at, "2026-06-01T01:00:00.000Z");
+    // Second precision canonicalizes even with no mark to beat.
+    let out = restamp_against_mark(&[restamp_item("2026-06-01T12:00:00Z")], None, ceiling);
+    assert_eq!(out[0].created_at, "2026-06-01T12:00:00.000Z");
+}
+
+/// The settings envelope stamp IS the LWW anchor on receiving
+/// terminals: a garbage / far-future one must be refused per-item,
+/// never restamped to receipt time where it would win against
+/// every legitimate write. Siblings still land.
+#[tokio::test]
+async fn sqlite_push_refuses_settings_item_with_unbelieved_envelope_stamp() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    for (id, stamp) in [
+        ("set-garbage", "zzzz"),
+        ("set-future", "9999-01-01T00:00:00Z"),
+        ("set-ancient", "1999-01-01T00:00:00Z"),
+    ] {
+        let mut item = sample_item(id);
+        item.action = "settings.update".into();
+        item.payload = r#"{"key":"pos.volume","value":"5","terminal_id":"t1"}"#.into();
+        item.created_at = stamp.into();
+        let outcome = store.push_item(&item, "tenant-set").await.unwrap();
+        assert!(
+            matches!(outcome, PushOutcome::Rejected { .. }),
+            "{stamp} settings envelope must be refused, got {outcome:?}"
+        );
+    }
+    // A believed stamp lands, canonicalized.
+    let mut ok = sample_item("set-ok");
+    ok.action = "settings.update".into();
+    ok.payload = r#"{"key":"pos.volume","value":"5","terminal_id":"t1"}"#.into();
+    ok.created_at = "2026-06-01T07:00:00+07:00".into();
+    assert!(matches!(
+        store.push_item(&ok, "tenant-set").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+    let page = store
+        .pull_items("tenant-set", None, None, None, 501)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1, "only the believed settings item is stored");
+    assert_eq!(page[0].created_at, "2026-06-01T00:00:00.000Z");
+}
+
+/// Snapshot stamps bound at the producer: an offset spelling is
+/// served canonical, the blank legacy "unstamped" spelling is
+/// served as null (the same value a Postgres NULL yields), and a
+/// garbage/far-future cloud row fails the snapshot instead of
+/// poisoning every recovering branch.
+#[tokio::test]
+async fn sqlite_snapshot_bounds_and_canonicalizes_row_stamps() {
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, \
+                                        created_at, updated_at, price_updated_at) \
+                 VALUES ('p1', 'SKU-1', 'One', 100, 'IDR', 'tenant-snap', \
+                         '2026-01-01T07:00:00+07:00', '2026-01-02T07:00:00+07:00', \
+                         '2026-01-02T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let (products, ..) = store.snapshot_all("tenant-snap").await.unwrap();
+    assert_eq!(products[0]["created_at"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(products[0]["updated_at"], "2026-01-02T00:00:00.000Z");
+    assert_eq!(products[0]["price_updated_at"], "2026-01-02T00:00:00.000Z");
+
+    // Blank is SQLite's legacy "unstamped" spelling
+    // (`price_updated_at TEXT DEFAULT ''`): it is served as null, the
+    // same value a Postgres NULL yields at the shared snapshot-stamp
+    // seat, never as an empty-string stamp. Twin of the bare-product
+    // assertion in
+    // `pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_optionals`.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "UPDATE products SET price_updated_at = '' WHERE id = 'p1'",
+                [],
+            )
+            .unwrap();
+    }
+    let (products, ..) = store.snapshot_all("tenant-snap").await.unwrap();
+    assert_eq!(
+        products[0]["price_updated_at"],
+        serde_json::Value::Null,
+        "a blank price_updated_at is served as null, matching Postgres"
+    );
+
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "UPDATE products SET updated_at = '9999-01-01T00:00:00Z' WHERE id = 'p1'",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(
+        store.snapshot_all("tenant-snap").await.is_err(),
+        "a far-future snapshot stamp must fail the snapshot, not be served"
+    );
+}
+
+/// Tenant bookkeeping must answer for the ASKING tenant only, with exact
+/// values. Mutation sweep 2026-12-30 (sync_store/tenant.rs): dropping the
+/// `tenant_id` predicate from the oldest/newest/pending/snapshot queries,
+/// swapping MIN/MAX, counting rows instead of distinct tenants, and
+/// changing the snapshot-version separator all survived the scoped suite,
+/// because every fixture held a single tenant and no assertion pinned an
+/// exact aggregate. Two tenants with interleaved, distinguishable rows
+/// close that hole: any cross-tenant leak moves at least one number here.
+#[tokio::test]
+async fn sqlite_tenant_bookkeeping_is_scoped_to_the_asking_tenant() {
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        kasirmu_core::Store::new(&guard)
+            .set_tenant_plan("tenant-a", TenantPlan::Pro)
+            .unwrap();
+        kasirmu_core::Store::new(&guard)
+            .set_tenant_plan("tenant-b", TenantPlan::Free)
+            .unwrap();
+        guard
+            .execute_batch(
+                "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id) VALUES
+                   ('a1', 'complete_sale', '{}', 'pending', '2026-01-02T00:00:00Z', 'tenant-a'),
+                   ('a2', 'complete_sale', '{}', 'pending', '2026-01-05T00:00:00Z', 'tenant-a'),
+                   ('a3', 'complete_sale', '{}', 'synced',  '2026-01-09T00:00:00Z', 'tenant-a'),
+                   ('b1', 'complete_sale', '{}', 'pending', '2025-12-01T00:00:00Z', 'tenant-b'),
+                   ('b2', 'complete_sale', '{}', 'synced',  '2026-02-01T00:00:00Z', 'tenant-b');
+                 INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, updated_at) VALUES
+                   ('pa1', 'SKU-A1', 'A One', 100, 'USD', 'tenant-a', '2026-01-03T00:00:00Z'),
+                   ('pa2', 'SKU-A2', 'A Two', 100, 'USD', 'tenant-a', '2026-01-07T00:00:00Z'),
+                   ('pb1', 'SKU-B1', 'B One', 100, 'USD', 'tenant-b', '2026-03-01T00:00:00Z');
+                 INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, tenant_id, updated_at) VALUES
+                   ('ta1', 'A Tax', 800, 0, 0, 'tenant-a', '2026-01-04T00:00:00Z'),
+                   ('tb1', 'B Tax 1', 800, 0, 0, 'tenant-b', '2026-03-02T00:00:00Z'),
+                   ('tb2', 'B Tax 2', 900, 0, 0, 'tenant-b', '2026-03-03T00:00:00Z');
+                 INSERT INTO roles (id, name) VALUES ('role-book', 'Bookkeeping Role');
+                 INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, tenant_id, updated_at)
+                   VALUES ('ua1', 'alice-a', '!hash!', 'Alice A', 'role-book', 1, 'tenant-a', '2026-01-06T00:00:00Z');",
+            )
+            .expect("seed two tenants");
+    }
+    let store = SyncStore::sqlite(conn.clone());
+
+    assert_eq!(
+        store.get_tenant_plan("tenant-a").await.unwrap(),
+        Some(TenantPlan::Pro)
+    );
+    assert_eq!(
+        store.get_tenant_plan("tenant-b").await.unwrap(),
+        Some(TenantPlan::Free),
+        "tenant-b's own plan row must answer, not tenant-a's"
+    );
+    assert_eq!(store.get_tenant_plan("tenant-none").await.unwrap(), None);
+
+    assert_eq!(
+        store.oldest_created_at("tenant-a").await.as_deref(),
+        Some("2026-01-02T00:00:00Z"),
+        "oldest is tenant-a's MIN, not tenant-b's earlier row or tenant-a's MAX"
+    );
+    assert_eq!(
+        store.oldest_created_at("tenant-b").await.as_deref(),
+        Some("2025-12-01T00:00:00Z")
+    );
+    assert_eq!(store.oldest_created_at("tenant-none").await, None);
+    assert_eq!(
+        store
+            .newest_created_at("tenant-a")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2026-01-09T00:00:00Z"),
+        "newest is tenant-a's MAX across all statuses, not tenant-b's later row"
+    );
+    assert_eq!(
+        store
+            .newest_created_at("tenant-b")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2026-02-01T00:00:00Z")
+    );
+    assert_eq!(store.newest_created_at("tenant-none").await.unwrap(), None);
+
+    assert_eq!(store.pending_count("tenant-a").await, 2);
+    assert_eq!(store.pending_count("tenant-b").await, 1);
+    assert_eq!(store.pending_count("tenant-none").await, 0);
+    assert_eq!(
+        store.distinct_tenant_count().await,
+        2,
+        "distinct tenants, not the 5 queue rows"
+    );
+
+    assert_eq!(
+        store.snapshot_version("tenant-a").await.unwrap(),
+        "2:2026-01-07T00:00:00Z|1:2026-01-04T00:00:00Z|1:2026-01-06T00:00:00Z",
+        "per-table count:MAX(updated_at) for tenant-a only, in wire format"
+    );
+    assert_eq!(
+        store.snapshot_version("tenant-b").await.unwrap(),
+        "1:2026-03-01T00:00:00Z|2:2026-03-03T00:00:00Z|0:",
+        "tenant-b has no users: the empty segment stays empty"
+    );
+    assert_eq!(
+        store.snapshot_version("tenant-none").await.unwrap(),
+        "0:|0:|0:"
+    );
+
+    // Unreadable queue: the literal sentinel values are the contract other
+    // terminals read, so pin the numbers, not the constant's own name.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute("DROP TABLE offline_queue", [])
+            .expect("drop offline_queue");
+    }
+    assert_eq!(
+        store.pending_count("tenant-a").await,
+        -1,
+        "unreadable depth is -1, never 0 = drained"
+    );
+    assert_eq!(
+        store.distinct_tenant_count().await,
+        0,
+        "the global aggregate reads 0 when unreadable, by design"
+    );
+}
+
+/// The Postgres twin of the SQLite scoping pin above: same two-tenant
+/// fixture, same exact answers, plus the PG-only snapshot-version counter
+/// (absent row = "0", present row = its version verbatim) and the
+/// tenant-GUC refusal arm of `pending_count`.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_tenant_bookkeeping_is_scoped_to_the_asking_tenant() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable");
+    };
+    let store = SyncStore::postgres(pool.clone());
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                "INSERT INTO tenant_plans (tenant_id, plan, updated_at) VALUES
+                   ('tenant-a', 'pro', now()::text), ('tenant-b', 'free', now()::text);
+                 INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id) VALUES
+                   ('a1', 'complete_sale', '{}', 'pending', '2026-01-02T00:00:00Z', 'tenant-a'),
+                   ('a2', 'complete_sale', '{}', 'pending', '2026-01-05T00:00:00Z', 'tenant-a'),
+                   ('a3', 'complete_sale', '{}', 'synced',  '2026-01-09T00:00:00Z', 'tenant-a'),
+                   ('b1', 'complete_sale', '{}', 'pending', '2025-12-01T00:00:00Z', 'tenant-b'),
+                   ('b2', 'complete_sale', '{}', 'synced',  '2026-02-01T00:00:00Z', 'tenant-b');
+                 INSERT INTO snapshot_versions (tenant_id, version) VALUES
+                   ('tenant-a', 7), ('tenant-b', 99);",
+            )
+            .await
+            .expect("seed two tenants");
+    }
+
+    assert_eq!(
+        store.get_tenant_plan("tenant-a").await.unwrap(),
+        Some(TenantPlan::Pro)
+    );
+    assert_eq!(
+        store.get_tenant_plan("tenant-b").await.unwrap(),
+        Some(TenantPlan::Free),
+        "tenant-b's own plan row must answer, not tenant-a's"
+    );
+    assert_eq!(store.get_tenant_plan("tenant-none").await.unwrap(), None);
+
+    assert_eq!(
+        store.oldest_created_at("tenant-a").await.as_deref(),
+        Some("2026-01-02T00:00:00Z")
+    );
+    assert_eq!(
+        store.oldest_created_at("tenant-b").await.as_deref(),
+        Some("2025-12-01T00:00:00Z")
+    );
+    assert_eq!(store.oldest_created_at("tenant-none").await, None);
+    assert_eq!(
+        store
+            .newest_created_at("tenant-a")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2026-01-09T00:00:00Z")
+    );
+    assert_eq!(
+        store
+            .newest_created_at("tenant-b")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2026-02-01T00:00:00Z")
+    );
+    assert_eq!(
+        store.newest_created_at("tenant-none").await.unwrap(),
+        None,
+        "an empty queue is Ok(None), not an error"
+    );
+
+    assert_eq!(store.pending_count("tenant-a").await, 2);
+    assert_eq!(store.pending_count("tenant-b").await, 1);
+    assert_eq!(store.pending_count("tenant-none").await, 0);
+    assert_eq!(
+        store.distinct_tenant_count().await,
+        2,
+        "distinct tenants, not the 5 queue rows"
+    );
+
+    assert_eq!(store.snapshot_version("tenant-a").await.unwrap(), "7");
+    assert_eq!(
+        store.snapshot_version("tenant-b").await.unwrap(),
+        "99",
+        "tenant-b's counter must not answer for tenant-a or vice versa"
+    );
+    assert_eq!(
+        store.snapshot_version("tenant-none").await.unwrap(),
+        "0",
+        "no counter row yet means version 0"
+    );
+
+    // A tenant id Postgres cannot store in the GUC must read as unknown
+    // depth, not as a drained queue: without the GUC the COUNT would
+    // match nothing under RLS and report a well-formed 0.
+    assert_eq!(
+        store.pending_count("tenant-\0nul").await,
+        -1,
+        "an unsettable tenant GUC is unknown depth, never 0"
+    );
+
+    // Unreadable queue on a live pool: same literal sentinels as SQLite.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute("DROP TABLE offline_queue")
+            .await
+            .expect("drop offline_queue");
+    }
+    assert_eq!(store.pending_count("tenant-a").await, -1);
+    assert_eq!(store.distinct_tenant_count().await, 0);
+    assert!(store.newest_created_at("tenant-a").await.is_err());
+    assert_eq!(store.oldest_created_at("tenant-a").await, None);
+
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
 }

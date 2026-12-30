@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use foundation::time_verdict::{Boundary::Inclusive, window_verdict};
 use foundation::validate_identity_exact;
 use kasirmu_core::Settings;
 use kasirmu_core::auth::LoginSession;
@@ -274,7 +275,8 @@ pub fn record_security_event(store: &Store, event: &SecurityEvent, debug_upgrade
 /// Mint a session into the shell's shared session map and return its token.
 ///
 /// Verbatim port of the `create_session` store section: UUID v7 token, expiry
-/// from the cached TTL (0 or negative means no expiry), lazy prune at 200
+/// from the effective TTL (always bounded — non-positive config falls
+/// back to 24h, absurd values clamp; no immortal sessions), lazy prune at 200
 /// entries, a collision warning, deterministic LRU eviction at
 /// `MAX_SESSIONS` = 256 by oldest `created_at`, then the insert, then
 /// `invalidate_location_cache()` so no location binding from the previous
@@ -295,13 +297,9 @@ pub fn insert_session(
     type_key: &str,
     now_ts: i64,
 ) -> Result<String, BridgeError> {
-    // Compute session expiry from the cached TTL setting.
-    // 0 or negative means no expiry (development mode).
-    let expires_at = if ctx.session_ttl_seconds > 0 {
-        Some(now_ts + ctx.session_ttl_seconds)
-    } else {
-        None
-    };
+    // Compute session expiry from the effective TTL: always Some,
+    // always bounded (see foundation::constants::effective_session_ttl_seconds).
+    let expires_at = Some(ctx.session_expiry_from(now_ts));
     insert_session_at(
         ctx,
         user_id,
@@ -1230,7 +1228,7 @@ pub async fn create_session(
     // honored, matching create_staff_scoped and every other subscription-
     // trusting command: a tampered row (forged tier, invalid RSA signature)
     // must fail closed, not silently widen session access.
-    let mut sub = {
+    let (mut sub, workspace_allowed) = {
         let db = ctx.lock_global().await;
         TenantSubscription::validate_clock_rollback(&db)?;
         let sub = TenantSubscription::load(&db, "default")?.unwrap_or_else(|| {
@@ -1238,9 +1236,13 @@ pub async fn create_session(
             TenantSubscription::bootstrap_free()
         });
         sub.verify_signature()?;
-        sub
+        // Ledger-time verdict, not wall clock: a rolled-back clock
+        // must not re-allow a workspace type past the grace deadline
+        // the ledger already proved.
+        let allowed = sub.allows_workspace_type_for_connection(&db, &derived_type_key);
+        (sub, allowed)
     };
-    if !sub.allows_workspace_type(&derived_type_key) {
+    if !workspace_allowed {
         tracing::warn!(
             user_id = %args.user_id,
             type_key = %derived_type_key,
@@ -1463,9 +1465,9 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
                 }
             }
         };
-        let in_window = effective_now.is_some_and(|effective_now| {
-            let window_start = expiry - chrono::Duration::days(3);
-            effective_now >= window_start && effective_now <= expiry
+        // Inclusive at expiry: the window runs through the expiry instant.
+        let in_window = effective_now.is_some_and(|now| {
+            window_verdict(now, expiry - chrono::Duration::days(3), expiry, Inclusive).is_inside()
         });
         if in_window {
             tracing::info!(

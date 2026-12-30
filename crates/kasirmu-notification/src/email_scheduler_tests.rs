@@ -1393,3 +1393,132 @@ async fn send_email_via_smtp_multipart_orders_text_before_html() {
         "text/plain part must precede text/html part: {data}"
     );
 }
+
+/// Mutation pins (2026-12-30 slice): seven mutants survived the
+/// existing suite — dedupe keyed on the full mailbox string instead
+/// of the bare address, delivery recorded under the display-name
+/// form, recipient/From trimming dropped, the empty-recipient check
+/// dropped, and the store name read from a wrong key or defaulted
+/// blank. Each pin below kills one of those shapes.
+#[test]
+fn parse_recipients_dedupes_display_name_against_bare_address() {
+    // The same person configured once with a display name and once
+    // bare (or in different case) is one recipient, not two reports.
+    let parsed = parse_recipients(&[
+        "Manager <manager@example.com>".to_string(),
+        "manager@example.com".to_string(),
+        "MANAGER@example.com".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(parsed.len(), 1, "display-name and bare forms dedupe");
+    assert_eq!(parsed[0].name.as_deref(), Some("Manager"));
+    assert_eq!(parsed[0].email.to_string(), "manager@example.com");
+
+    // Surrounding whitespace (tabs/newlines from a pasted config
+    // value) is trimmed before parsing, for bare and display forms.
+    let parsed = parse_recipients(&[
+        "\t owner@example.com \r\n".to_string(),
+        " Manager <manager@example.com>\n".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].email.to_string(), "owner@example.com");
+    assert_eq!(parsed[1].email.to_string(), "manager@example.com");
+
+    // A blank entry is refused as empty, naming its position only.
+    let err = parse_recipients(&["owner@example.com".to_string(), " \t ".to_string()]).unwrap_err();
+    assert!(err.contains("Invalid recipient #2"), "{err}");
+    assert!(err.contains("empty address"), "{err}");
+}
+
+#[tokio::test]
+async fn deliver_recipients_records_bare_address_for_display_name() {
+    // The ledger is keyed by the bare address the filter looks up.
+    // Recording the display-name form would hash to a different
+    // ledger row, so the re-poll would send a second copy.
+    let db = test_db();
+    let period = "2026-12-30";
+    let all = parse_recipients(&["Manager <manager@example.com>".to_string()]).unwrap();
+
+    let db_record = db.clone();
+    let period_record = period.to_string();
+    let sent = deliver_recipients(
+        all.clone(),
+        |_mailbox: lettre::message::Mailbox| async { Ok(()) },
+        move |email: String| {
+            let db = db_record.clone();
+            let period = period_record.clone();
+            async move { record_delivery(&db, &period, email).await }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent, 1);
+    assert!(
+        undelivered(&db, period, all).is_empty(),
+        "a display-name recipient recorded as delivered must filter out on re-poll"
+    );
+}
+
+#[tokio::test]
+async fn send_email_via_smtp_trims_padded_from_address() {
+    // A From value pasted with surrounding whitespace still sends
+    // from the bare address; only the ends are trimmed. lettre
+    // itself tolerates space/tab/CRLF padding, so the pin uses
+    // vertical-tab/NBSP/form-feed padding that only trim removes.
+    let stub = SmtpStub::start();
+    let mut config = stub.config();
+    config.from = "\u{b}\u{a0}pos@example.com\u{a0}\u{c}".into();
+    let recipients = parse_recipients(&["owner@example.com".to_string()]).unwrap();
+
+    let sent = send_email_via_smtp(&config, &report_email(), recipients, |_email| async {
+        Ok(())
+    })
+    .await
+    .expect("padded from address is trimmed and sends");
+    assert_eq!(sent, 1);
+    let captured = stub.captured();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].mail_from, "pos@example.com");
+    assert_eq!(captured[0].rcpt_to, ["owner@example.com"]);
+}
+
+#[tokio::test]
+async fn scheduled_report_carries_configured_store_name_or_default() {
+    // The report must name the configured store; with none
+    // configured it falls back to the kasir.mu Store default rather
+    // than rendering a blank name.
+    let stub = SmtpStub::start();
+
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        store.set_store_name("Toko Uji").expect("set store name");
+    }
+    try_send_scheduled(&db)
+        .await
+        .expect("configured store name sends");
+    let captured = stub.captured();
+    assert_eq!(captured.len(), 1);
+    assert!(
+        captured[0].data.contains("Toko Uji"),
+        "report carries the configured store name: {}",
+        captured[0].data
+    );
+
+    let db = test_db();
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    try_send_scheduled(&db)
+        .await
+        .expect("default store name sends");
+    let captured = stub.captured();
+    assert_eq!(captured.len(), 2);
+    assert!(
+        captured[1].data.contains("kasir.mu Store"),
+        "report falls back to the default store name: {}",
+        captured[1].data
+    );
+}

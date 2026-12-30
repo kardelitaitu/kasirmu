@@ -231,3 +231,46 @@ fn jpeg_encode_drops_alpha_without_premultiplying_colour() {
         "transparent red must stay red in JPEG, got {centre:?}"
     );
 }
+
+#[test]
+fn compress_img_keeps_non_square_dimensions_in_every_format() {
+    // Mutation survivor: swapping width/height in the WebP encoder
+    // call passed because every WebP fixture was square (100x100,
+    // 4x4, 1x1) and the pipeline discards the encoded bytes, so a
+    // transposed frame was never decoded. A 6x4 frame must stay 6x4
+    // in every format, with the lossless corners pixel-exact.
+    let frame = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(6, 4, |x, y| {
+        image::Rgba([(x * 40) as u8, (y * 60) as u8, 128, 255])
+    }));
+    for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
+        let out = compress_img(&frame, format, Quality::High).unwrap();
+        let decoded = image::load_from_memory(&out).unwrap();
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (6, 4),
+            "{format:?} must not transpose a non-square frame"
+        );
+        if format != ImageFormat::Jpeg {
+            let rgba = decoded.to_rgba8();
+            assert_eq!(rgba.get_pixel(0, 0).0, [0, 0, 128, 255], "{format:?}");
+            assert_eq!(rgba.get_pixel(5, 3).0, [200, 180, 128, 255], "{format:?}");
+        }
+    }
+}
+
+#[test]
+fn compress_img_zero_frame_refusal_is_invalid_image_variant() {
+    // The zero-frame refusal is an encode failure, so callers see
+    // InvalidImage for every format — not a dimensions error and
+    // not a panic from the encoder.
+    for (w, h) in [(0, 10), (10, 0)] {
+        let img = image::DynamicImage::ImageRgb8(RgbImage::new(w, h));
+        for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
+            let result = compress_img(&img, format, Quality::Medium);
+            assert!(
+                matches!(result, Err(MediaError::InvalidImage(_))),
+                "{format:?} {w}x{h} must refuse as InvalidImage"
+            );
+        }
+    }
+}

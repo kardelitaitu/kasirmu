@@ -198,6 +198,8 @@ field in `apps/license-server/main.go`.
 | Max terminals (registers) / location | 1 | 2 | 5 | Unlimited | Unlimited |
 | Max warehouse workspaces ‡ | 0 | 0 | 0 | Unlimited | Unlimited |
 | Max KDS screens † | 0 | 0 | 2 | Unlimited | Unlimited |
+| Max active webhook endpoints / store § | 0 | 0 | 5 | 20 | 20 |
+| Local API LAN access ¶ | — | Read | Read + write | Read + write | Read + write |
 | Max products/menu † | 200 | 500 | 1,000 | 10,000 | Unlimited |
 | Max staff users * | 1 | 5 | 20 | 50 | Unlimited |
 | Sales history (view & export) ** | 3 months | 1 year | 5 years | Unlimited | Unlimited |
@@ -220,6 +222,11 @@ existed. What is enforced now, all through `QuotaDimension`
 | Staff | `max_staff_users()` | `enforce_staff_quota` (`db/staff.rs`) |
 | Products | `max_products()` | `enforce_product_quota` (`db/products_crud.rs`) |
 | KDS screens | `max_kds_screens()` | `enforce_instance_quota` (`db/workspaces_lifecycle.rs`) |
+| Webhook endpoints § | `max_webhook_endpoints()` | `Entitlements::max_webhook_endpoints()` (fail-closed: unloaded/expired/canceled = 0; cap consulted on endpoint create/enable) |
+
+§ Webhook endpoint caps are implemented (ADR-89 D9) and delivery is live in a stock install (daemon drains on boot, polls every 15 s; Settings panel with delivery log/requeue) — the cap is published so the number cannot drift. There is deliberately no unlimited tier. D9 remains a commercial default the maintainer may veto before pricing surfaces repeat it.
+
+¶ Local API LAN access (ADR-88 D10): Free cannot enable LAN mode; enabling and every LAN request are tier-checked fail-closed (downgrade to Plus refuses writes while reads continue; lapse to Free refuses LAN). The loopback local API is not tier-gated by this row. D10 is the implemented commercial default, still vetoable before pricing surfaces repeat it.
 
 A breach returns `QuotaError::*Limit`, surfaced as `SubscriptionLimitExceeded`, which
 the UI maps to an upgrade CTA; unlimited tiers are `None` and pass. Each published number
@@ -297,6 +304,8 @@ while the legacy `complete_sale` lane still writes it after the fact via the eve
 handler — a window in which a crash loses the row — so a sale settled through that lane
 may contribute nothing for the retention window to retain (see
 `docs/security/PCI-DSS_CHECKLIST.md` §10.2.1).
+
+The whole licence verdict is judged at one effective instant, `max(wall clock, ledger)`: tier, lifecycle state (so add-on grants stop when the ledger proves grace lapsed, even if the OS clock was rolled back), and workspace-type entitlement on the list/create/feature-verdict/session-creation doors. Status verdicts bound the grant in both engines: only `active` and `grace_period` reach the date arithmetic — `paused`/`canceled`/`revoked`/`expired`, a tenant-axis value such as `suspended`, and any unrecognised status fail closed however future the expiry; `grace_period` is bounded by expiry plus the tier grace window (a grace row with no parseable expiry is expired, never perpetual grace), and a malformed expiry fails closed rather than reading as "now". A lapsed paid row whose tier projects to Free while its status still reads `grace_period` is in Grace, not Active, so Free retention rules never apply to it. Pause/resume verdicts persist locally at once, and a status check refused with 401 still refreshes the signed CRL so revocation lands. The same ledger judgement covers POS writability at checkout (both `complete_sale` doors) and offline enqueue, the product- and terminal-quota tier, the topology warehouse quota, and workspace get/recover/suspend; checkout, enqueue, and topology read the global-database ledger, while the product, terminal, and workspace doors read the store-database ledger. An unreadable ledger fails closed (Free tier and workspace types, expired state). Expiry, grace-end, and trial-end instants are inclusive; one second past flips the verdict, and a trial has no grace seconds after its deadline.
 
 ### Workspace Types
 
@@ -390,7 +399,7 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | Offline grace period | 7 days | 14 days | 14 days | 30 days | 60 days (contract overrides available) |
 | Enterprise services (dedicated hosting, ERP adaptors, account manager) | ✗ | ✗ | ✗ | ✗ | ✓ |
 
-Grace deadlines saturate at the maximum representable instant instead of overflowing: a licence expiring near the chrono maximum keeps a far-future grace deadline rather than panicking the status verdict, and the stored-offset spelling is preserved for every representable deadline.
+A trial deadline strictly governs with no post-trial grace: a non-Free trial whose `trial_ends_at` is absent, empty, or unparseable fails closed (expired state, Free effective tier, read-only POS) rather than falling back to contract expiry plus tier grace, including when `expires_at` is absent; the producer always emits the deadline, so this is corrupt-signed-data handling and the remedy is re-activation with a valid licence. Grace deadlines saturate at the maximum representable instant instead of overflowing: a licence expiring near the chrono maximum keeps a far-future grace deadline rather than panicking the status verdict, and the stored-offset spelling is preserved for every representable deadline.
 
 > Support is one queue for Free through Premium: messages are answered in the
 > order they arrive, usually within one business day, and no plan jumps the
@@ -441,8 +450,8 @@ A **hardware-fingerprint trial lock** prevents trial reset abuse by limiting one
 - **Implementation:** Server-side `trial_registrations` collection keyed by hardware fingerprint; claim endpoint (`POST /api/v1/license/trial`) and activation-time gate (`enforceTrialLock`). Claims validate up front as 400s, never save-time 500s: `platform` must be one of windows/android/linux/macos (blank = unknown), `app_version` at most 32 chars, and a supplied email must be one well-formed address.
 - **Trust boundary:** Only **trial keys** are gated; paid keys are never locked.
 - **Client:** `get_hardware_fingerprint()` computes `hw_` + SHA-256 of the same hardware anchor `machine_id` uses (Windows MachineGuid / motherboard UUID / `/etc/machine-id`).
-- **Failure mode:** A database error in the trial-lock or retained-hash check fails closed with a generic `500` (`failed to verify trial eligibility; try again shortly`) on both the claim endpoint and activation, minting/registering nothing, never a raw error rendered as 404. The one degraded exception is an absent `trial_fraud_hashes` collection or an absent/blank salt row: the claim is allowed with a loud server warning, because boot normally provisions both and bricking every trial for an operator-side provisioning gap would punish legitimate claims; retained hashes orphaned by a lost salt stop matching until re-provisioned. Web register likewise mints the confirmation code before creating the tenant: an entropy failure answers a generic 500 and claims no email, so signup can simply be retried; a tenant-create failure discards the code unused.
-- **Remaining gap:** Devices with no queryable hardware anchor (minimal containers) fall back to a random UUID stable only within a process; claims are permanent by design, so an expired trial never frees the device.
+- **Failure mode:** A database error in the trial-lock or retained-hash check fails closed with a generic `500` (`failed to verify trial eligibility; try again shortly`) on both the claim endpoint and activation, minting/registering nothing, never a raw error rendered as 404. The one degraded exception is an absent `trial_fraud_hashes` collection or an absent/blank salt row: the claim is allowed with a loud server warning, because boot normally provisions both and bricking every trial for an operator-side provisioning gap would punish legitimate claims; retained hashes orphaned by a lost salt stop matching until re-provisioned. Retained hashes are canonicalized before hashing (email `+tag` stripped, Gmail dots folded; only recognized device shapes retained) and expire two years after retention. Web register likewise mints the confirmation code before creating the tenant: an entropy failure answers a generic 500 and claims no email, so signup can simply be retried; a tenant-create failure discards the code unused.
+- **Remaining gap:** Devices with no queryable hardware anchor (minimal containers) fall back to a random UUID stable only within a process; claims are permanent by design, so an expired trial never frees the device. (The separate retained hashes left by tenant erasure expire after two years; that expiry does not free a device with a live trial registration.)
 
 > For the full specification, see `docs/specs/hardware-fingerprint-trial-lock.md`.
 > For deviations from the original spec and shipped implementation details, see **ADR #23 Deviation 3** in `docs/decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md`.

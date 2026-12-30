@@ -33,6 +33,7 @@ use tauri::Manager as _;
 const SHIM_TOKEN: &str = "tok-counts-shim";
 const VIEWER_TOKEN: &str = "tok-counts-viewer";
 const SHIM_SKU: &str = "COUNT-SHIM-1";
+const SHIM_SKU_ALT: &str = "COUNT-SHIM-2";
 
 async fn counts_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     let dir = tempdir();
@@ -66,9 +67,14 @@ async fn counts_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::Temp
         kasirmu_core::migrations::seed_provisioned_baseline(&db);
         db.execute(
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency)
-             VALUES ('p-counts', ?1, 'Counted Widget', 1000, 'IDR'),
-                    ('p-counts-2', 'COUNT-SHIM-2', 'Exact Widget', 1000, 'IDR')",
+             VALUES ('p-counts', ?1, 'Counted Widget', 1000, 'IDR')",
             [SHIM_SKU],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency)
+             VALUES ('p-counts-alt', ?1, 'Counted Gadget', 2000, 'IDR')",
+            [SHIM_SKU_ALT],
         )
         .unwrap();
     }
@@ -115,10 +121,19 @@ fn count_args(kind: &str) -> CreateStockCountArgs {
 }
 
 fn line_args(count_id: &str, expected_qty: i64) -> AddCountLineArgs {
+    line_args_for(count_id, SHIM_SKU, "Counted Widget", expected_qty)
+}
+
+fn line_args_for(
+    count_id: &str,
+    sku: &str,
+    product_name: &str,
+    expected_qty: i64,
+) -> AddCountLineArgs {
     AddCountLineArgs {
         count_id: count_id.into(),
-        sku: SHIM_SKU.into(),
-        product_name: "Counted Widget".into(),
+        sku: sku.into(),
+        product_name: product_name.into(),
         expected_qty,
     }
 }
@@ -317,18 +332,14 @@ async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
         )
         .await,
     );
-    // The exact line counts a DIFFERENT sku: two counted lines for one sku
-    // are refused at completion (each states the product total).
+    // A second line must count a DIFFERENT sku: each counted line claims its
+    // product total, so two counted lines for one sku are refused at
+    // completion (last-wins would corrupt stock).
     let exact = counts_ok(
         "add exact line",
         add_count_line_scoped(
             token.clone(),
-            AddCountLineArgs {
-                count_id: count.id.clone(),
-                sku: "COUNT-SHIM-2".into(),
-                product_name: "Exact Widget".into(),
-                expected_qty: 2,
-            },
+            line_args_for(&count.id, SHIM_SKU_ALT, "Counted Gadget", 2),
             state.clone(),
         )
         .await,
@@ -421,4 +432,71 @@ async fn every_count_door_refuses_a_session_without_the_grant() {
 
     let invalid = list_stock_counts_scoped("not-a-session".into(), state.clone()).await;
     assert!(matches!(invalid, Err(AppError::InvalidSession)));
+}
+
+/// Each counted line claims its product total, so two counted lines for one
+/// sku would apply sequentially and leave arbitrary stock. The completion door
+/// must refuse and leave the count OPEN for the operator to merge.
+#[tokio::test]
+async fn completing_refuses_two_counted_lines_for_one_sku_and_leaves_the_count_open() {
+    let (app, _dir) = counts_state().await;
+    let state = app.state::<crate::state::AppState>();
+    let token = SHIM_TOKEN.to_string();
+
+    let count = counts_ok(
+        "create",
+        create_stock_count_scoped(token.clone(), count_args("full"), state.clone()).await,
+    );
+    for expected in [10, 12] {
+        let line = counts_ok(
+            "add line",
+            add_count_line_scoped(token.clone(), line_args(&count.id, expected), state.clone())
+                .await,
+        );
+        counts_ok(
+            "count the line",
+            update_count_line_scoped(
+                token.clone(),
+                UpdateCountLineArgs {
+                    line_id: line.id,
+                    counted_qty: Some(expected),
+                    notes: String::new(),
+                },
+                state.clone(),
+            )
+            .await,
+        );
+    }
+
+    let refused = complete_stock_count_scoped(
+        token.clone(),
+        CompleteStockCountArgs {
+            count_id: count.id.clone(),
+        },
+        state.clone(),
+    )
+    .await;
+    let text = format!("{refused:?}");
+    assert!(refused.is_err(), "{text}");
+    assert!(text.contains("duplicate counted line"), "{text}");
+
+    // The rollback leaves the count editable and nothing adjusted.
+    let still_open = counts_ok(
+        "reread",
+        get_stock_count_scoped(token.clone(), count.id.clone(), state.clone()).await,
+    )
+    .expect("the count still exists");
+    assert_ne!(
+        still_open.status, "completed",
+        "the refusal must not finalise it"
+    );
+    let lines = counts_ok(
+        "lines",
+        get_count_lines_scoped(token.clone(), count.id, state.clone()).await,
+    );
+    assert_eq!(
+        lines.len(),
+        2,
+        "both counted lines are still there to merge"
+    );
 }

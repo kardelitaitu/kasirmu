@@ -508,3 +508,44 @@ fn panicking_handler_does_not_poison_bus() {
     assert!(result2.is_ok(), "bus should still be usable after panic");
     assert_eq!(good_handler.last_value(), 2);
 }
+
+/// Unsubscribing the last handler of a topic drops the topic itself:
+/// `topic_count` and `has_handlers` must not report ghost topics with
+/// zero handlers. (Mutation survivor: empty topics retained.)
+#[test]
+fn unsubscribe_module_drops_topics_left_empty() {
+    let bus = EventBus::new();
+    bus.subscribe_for_module("inventory", "a", Box::new(CalledHandler::new()));
+    bus.subscribe_for_module("inventory", "b", Box::new(CalledHandler::new()));
+    bus.subscribe_for_module("sales", "b", Box::new(CalledHandler::new()));
+    assert_eq!(bus.topic_count(), 2);
+
+    assert_eq!(bus.unsubscribe_module("inventory"), 2);
+    assert_eq!(bus.topic_count(), 1, "topic a is gone, topic b remains");
+    assert!(!bus.has_handlers("a"));
+    assert!(bus.has_handlers("b"), "the sales handler keeps topic b");
+}
+
+/// Anonymous subscriptions carry the empty module id: they are counted
+/// under `""`, removed by `unsubscribe_module("")`, and removing them
+/// leaves module-owned handlers live. (Mutation survivor: anonymous
+/// sentinel renamed, which would make them indistinguishable from a
+/// real module of that name.)
+#[test]
+fn anonymous_subscriptions_are_owned_by_the_empty_module_id() {
+    let bus = EventBus::new();
+    bus.subscribe("test.event", Box::new(CalledHandler::new()));
+    let module_handler = TestHandler::new();
+    bus.subscribe_for_module("inventory", "test.event", Box::new(module_handler.clone()));
+    assert_eq!(bus.handler_count_for_module(""), 1);
+    assert_eq!(bus.handler_count_for_module("inventory"), 1);
+
+    assert_eq!(bus.unsubscribe_module(""), 1);
+    assert_eq!(bus.handler_count(), 1);
+    bus.publish(&TestEvent { value: 7 }).unwrap();
+    assert_eq!(
+        module_handler.last_value(),
+        7,
+        "the module handler survives anonymous removal"
+    );
+}

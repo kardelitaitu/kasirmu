@@ -334,6 +334,7 @@
     {
       "module": "fiscal",
       "doc": ["Fiscal Tauri commands.", "Bodies live in kasirmu_bridge::fiscal; generated shims delegate verbatim."],
+      "test_modules": {"desktop": "fiscal_tests"},
       "prelude": {
         "desktop": [
           "use kasirmu_core::db::fiscal::{DocumentNumberSequence, FiscalScheme};",
@@ -358,11 +359,6 @@
         ]
       },
       "epilogue": {
-        "desktop": [
-          "#[cfg(test)]",
-          "#[path = \"fiscal_tests.rs\"]",
-          "mod tests;"
-        ],
         "mobile": [
           "// \u2500\u2500 Tests \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
           "",

@@ -207,14 +207,24 @@ fn render_stamp(ts: chrono::DateTime<chrono::Utc>) -> String {
     ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// Clamp a stamp that is implausibly far in the future to `ceiling`.
+/// Clamp a stamp that is implausibly far in the future to `ceiling`,
+/// canonicalizing every parseable spelling on the way.
 ///
-/// A stamp the parser rejects is returned unchanged: the queue stores opaque
-/// text, and rewriting what it could not read would be a guess.
+/// Canonicalization is not cosmetic: the pull cursor compares stamps
+/// as TEXT, and an offset spelling (`01:00+01:00` = `00:00Z`) or a
+/// second-precision one (`...:00Z` sorts above `...:00.500Z`)
+/// misorders against the stored shape — a row can sit ahead of a
+/// peer's anchor as text while behind it in time, or be restamped
+/// backwards over a mark it actually beats. The envelope stamp is
+/// also the settings LWW anchor on the receiving terminal, so the
+/// instant must survive exactly, in the one spelling text order
+/// agrees with. A stamp the parser rejects is returned unchanged
+/// here; the caller decides what an unreadable stamp means.
 fn clamp_future_stamp(stamp: &str, ceiling: chrono::DateTime<chrono::Utc>) -> String {
-    match chrono::DateTime::parse_from_rfc3339(stamp) {
-        Ok(ts) if ts.with_timezone(&chrono::Utc) > ceiling => render_stamp(ceiling),
-        _ => stamp.to_owned(),
+    match foundation::timestamp::parse_stamp(stamp) {
+        Some(ts) if ts > ceiling => render_stamp(ceiling),
+        Some(ts) => render_stamp(ts),
+        None => stamp.to_owned(),
     }
 }
 
@@ -272,9 +282,7 @@ pub(super) fn restamp_against_mark(
     // stored and never delivered. Treat it as no mark at all — the pull cursor
     // is repaired out of band, not by compounding it.
     let mut previous = mark.and_then(|stored| {
-        chrono::DateTime::parse_from_rfc3339(stored)
-            .ok()
-            .map(|_| clamp_future_stamp(stored, ceiling))
+        foundation::timestamp::parse_stamp(stored).map(|_| clamp_future_stamp(stored, ceiling))
     });
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -286,9 +294,15 @@ pub(super) fn restamp_against_mark(
         // envelope stamp is relay metadata (every applier reads
         // `payload.created_at`), so a malformed one is REPLACED rather than
         // stored: it carries no business meaning this server can honour.
-        let candidate = match chrono::DateTime::parse_from_rfc3339(&item.created_at) {
-            Ok(_) => clamp_future_stamp(&item.created_at, ceiling),
-            Err(_) => match previous.as_deref() {
+        // A pre-floor stamp is the garbage case in parseable dress:
+        // no producer predates 2000, and storing it would park the
+        // row behind every anchor and inside the next prune. It is
+        // replaced like an unreadable stamp, never believed.
+        let candidate = match foundation::timestamp::parse_stamp(&item.created_at) {
+            Some(ts) if ts >= foundation::timestamp::stamp_floor() => {
+                clamp_future_stamp(&item.created_at, ceiling)
+            }
+            _ => match previous.as_deref() {
                 Some(floor) => stamp_after(floor),
                 None => stamp_after(&render_stamp(ceiling - chrono::Duration::seconds(1))),
             },
@@ -358,8 +372,9 @@ impl SyncStore {
     /// event in business time. Retention also ages the row by when the cloud
     /// received it, which is the only clock the server can defend.
     ///
-    /// A client stamp that is already ahead is kept verbatim, so the ordinary
-    /// path stores exactly what the terminal sent.
+    /// A client stamp that is already ahead keeps its instant, stored
+    /// in the canonical UTC-millisecond spelling (see
+    /// [`clamp_future_stamp`]) so text order is time order.
     ///
     /// Two concurrent pushes for one tenant can read the same high-water mark
     /// and compute the same rewritten stamp. That is harmless rather than lucky:
@@ -397,11 +412,30 @@ impl SyncStore {
         items: &[OfflineQueueItem],
         tenant_id: &str,
     ) -> Result<Vec<PushOutcome>, String> {
-        let malformed =
-            |item: &OfflineQueueItem| match parse_location_item(&item.action, &item.payload) {
-                Some(Err(e)) => Some(e),
-                _ => None,
-            };
+        // Two per-item terminal verdicts before anything is stored.
+        // A malformed location payload (above), and a settings item
+        // whose envelope stamp cannot be believed: that stamp IS the
+        // settings LWW anchor on every receiving terminal, so the
+        // delivery restamp must not launder a garbage / far-future /
+        // pre-floor anchor into a receipt-time stamp that wins
+        // against every legitimate write. Refusing is visible
+        // (dead-letter on the terminal); restamping would silently
+        // overwrite a newer setting. Other actions carry their
+        // business stamps in the payload, so their envelope stays
+        // relay metadata the restamp may repair.
+        let malformed = |item: &OfflineQueueItem| -> Option<String> {
+            if let Some(Err(e)) = parse_location_item(&item.action, &item.payload) {
+                return Some(format!("location payload rejected: {e}"));
+            }
+            if matches!(item.action.as_str(), "settings.update" | "settings.change")
+                && let Err(fault) = foundation::timestamp::bounded_stamp(&item.created_at)
+            {
+                return Some(format!(
+                    "settings envelope created_at {fault}: refusing to restamp an LWW anchor"
+                ));
+            }
+            None
+        };
         if items.iter().all(|item| malformed(item).is_none()) {
             return self.push_batch_inner(items, tenant_id).await;
         }
@@ -410,10 +444,8 @@ impl SyncStore {
         let mut valid_idx: Vec<usize> = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
             match malformed(item) {
-                Some(e) => {
-                    slots[idx] = Some(PushOutcome::Rejected {
-                        reason: format!("location payload rejected: {e}"),
-                    });
+                Some(reason) => {
+                    slots[idx] = Some(PushOutcome::Rejected { reason });
                 }
                 None => {
                     valid_idx.push(idx);
@@ -595,6 +627,22 @@ impl SyncStore {
         cursor: Option<(&str, &str)>,
         limit: i64,
     ) -> Result<Vec<OfflineQueueItem>, String> {
+        // Stored stamps are canonical UTC millis and the query
+        // compares TEXT, so an anchor in any other spelling
+        // (second precision, offset) must canonicalize here or it
+        // misorders against every row: `...:00Z` sorts above
+        // `...:00.000Z` and would skip the row at its own instant.
+        // Unparseable anchors pass through unchanged — refusing
+        // them is the handler's verdict, not the store's.
+        let since_owned = since.and_then(foundation::timestamp::normalize_stamp);
+        let since = since_owned.as_deref().or(since);
+        let cursor_owned = cursor.and_then(|(ts, id)| {
+            foundation::timestamp::normalize_stamp(ts).map(|ts| (ts, id.to_owned()))
+        });
+        let cursor = match (&cursor_owned, cursor) {
+            (Some((ts, id)), _) => Some((ts.as_str(), id.as_str())),
+            (None, raw) => raw,
+        };
         match self {
             Self::Sqlite(conn) => {
                 let conn = conn.lock().await;
@@ -627,13 +675,13 @@ impl SyncStore {
         ),
         String,
     > {
-        match self {
+        let (mut products, mut tax_rates, mut users) = match self {
             Self::Sqlite(conn) => {
                 let conn = conn.lock().await;
                 let products = sqlite_snapshot_products(&conn, tenant_id)?;
                 let tax_rates = sqlite_snapshot_tax_rates(&conn, tenant_id)?;
                 let users = sqlite_snapshot_users(&conn, tenant_id)?;
-                Ok((products, tax_rates, users))
+                (products, tax_rates, users)
             }
             Self::Postgres(pool) => {
                 let mut client = pool.get().await.map_err(|e| e.to_string())?;
@@ -644,10 +692,55 @@ impl SyncStore {
                 let products = pg_snapshot_products(&mut tx, tenant_id).await?;
                 let tax_rates = pg_snapshot_tax_rates(&mut tx, tenant_id).await?;
                 let users = pg_snapshot_users(&mut tx, tenant_id).await?;
-                Ok((products, tax_rates, users))
+                (products, tax_rates, users)
+            }
+        };
+        // Snapshot stamps are stored verbatim by the importing
+        // terminal and compared as text thereafter, so a garbage,
+        // offset-spelled, or far-future stamp in a cloud row would
+        // poison every branch that recovers from this snapshot.
+        // Bound and canonicalize here, at the one seat both backends
+        // pass through; an unbelieved stamp fails the snapshot
+        // (500, retryable and visible) instead of being served.
+        for rows in [&mut products, &mut tax_rates, &mut users] {
+            for row in rows.iter_mut() {
+                bound_snapshot_row_stamps(row)?;
+            }
+        }
+        Ok((products, tax_rates, users))
+    }
+}
+
+/// Bound + canonicalize the stamp fields of one snapshot row in
+/// place. Absent/null stays absent (legacy rows); a present stamp
+/// must parse, sit at/after the floor, and not be beyond the future
+/// skew tolerance. `effective_from` / `effective_to` are statutory
+/// validity dates, not stamps, and are not touched here.
+fn bound_snapshot_row_stamps(row: &mut serde_json::Value) -> Result<(), String> {
+    let Some(obj) = row.as_object_mut() else {
+        return Err("snapshot row is not an object".to_string());
+    };
+    for field in ["created_at", "updated_at", "price_updated_at"] {
+        match obj.get(field) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(stamp)) if stamp.trim().is_empty() => {
+                // Blank is the schema-default legacy spelling of
+                // "unstamped" (`price_updated_at TEXT DEFAULT ''`):
+                // serve it as absent, never as a stamp.
+                obj.insert(field.to_string(), serde_json::Value::Null);
+            }
+            Some(serde_json::Value::String(stamp)) => {
+                let canonical = foundation::timestamp::bounded_stamp(stamp).map_err(|fault| {
+                    format!("snapshot {field} {stamp:?} {fault}; refusing to serve it")
+                })?;
+                obj.insert(field.to_string(), serde_json::Value::String(canonical));
+            }
+            Some(_) => {
+                return Err(format!("snapshot {field} is not a string stamp"));
             }
         }
     }
+    Ok(())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────

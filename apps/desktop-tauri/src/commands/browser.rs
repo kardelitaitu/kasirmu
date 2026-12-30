@@ -6,13 +6,11 @@
 //! through `tauri-plugin-opener` with an https-only, percent-encoded
 //! URL built server-side.
 //!
-//! Wave F: the URL construction moved to `kasirmu_bridge::browser` so the query
-//! builder and the percent-encoder are callable headlessly. `open_in_browser`
-//! deliberately STAYS here, body byte-identical, because it hands the finished URL
-//! to `tauri-plugin-opener::open_url` — a Tauri plugin the bridge must never
-//! depend on. The gate order (resolve_store, then the scoped lock, then the read)
-//! and every error string are unchanged; `urlencoding` is re-exported so the
-//! sibling `browser_tests.rs` keeps exercising it by name.
+//! Wave F: URL construction moved to `kasirmu_bridge::browser`; `open_in_browser`
+//! stays here because `tauri-plugin-opener` is a Tauri plugin the bridge must
+//! never depend on, and it gates the string through
+//! `crate::browser_url::validated_browser_url` (https-only) before opening.
+//! `urlencoding` is re-exported so the sibling tests keep exercising it by name.
 
 use tauri::State;
 
@@ -43,8 +41,10 @@ pub async fn open_product_images_scoped(
 
 /// Open a URL in the OS default browser via `tauri-plugin-opener`.
 ///
-/// Shared with the device-link command (ADR #54 §2.5), which hands it the consent URL.
+/// Shared with the device-link command (ADR #54 §2.5), which hands it the
+/// licence server's consent URL — hence the https-only gate before the opener.
 pub(crate) async fn open_in_browser(url: &str) -> Result<(), AppError> {
+    let url = &crate::browser_url::validated_browser_url(url)?;
     tauri_plugin_opener::open_url(url, None::<&str>)
         .map_err(|e| AppError::Internal(format!("opening browser: {e}")))
 }

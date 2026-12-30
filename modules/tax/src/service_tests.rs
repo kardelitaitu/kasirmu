@@ -31,6 +31,19 @@ fn list_tax_rates_delegates_to_repository() {
         [],
     )
     .unwrap();
+    // A second active row with both money flags set: the service list
+    // must carry every active rate (not a truncated prefix), in name
+    // order, with the flags unswapped. Mutation-proven: truncating
+    // the delegated list to one row previously survived.
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, is_active) VALUES ('t-2', 'Zulu Tax', 1100, 1, 1, 1)",
+        [],
+    )
+    .unwrap();
     let rates = TaxService::list_tax_rates(&conn).unwrap();
-    assert_eq!(rates.len(), 1);
+    assert_eq!(rates.len(), 2);
+    assert_eq!(rates[0].name, "Tax");
+    assert!(!rates[0].is_default && !rates[0].is_inclusive);
+    assert_eq!(rates[1].name, "Zulu Tax");
+    assert!(rates[1].is_default && rates[1].is_inclusive);
 }

@@ -19,6 +19,60 @@ fn normalize_currency_code(code: &str) -> String {
     code.trim().to_uppercase()
 }
 
+/// Canonical stored form of an effective date: zero-padded
+/// `YYYY-MM-DD`, or a validation refusal.
+///
+/// Every ordering in this repository is lexicographic on the stored
+/// string, which is chronological only for the zero-padded form.
+/// The command/API layers validate with chrono `"%Y-%m-%d"`, which
+/// also accepts non-padded spellings like `"2026-8-1"` — stored
+/// verbatim that string sorts after `"2026-12-01"`, resurrecting a
+/// stale rate as current, and evades the `(pair, effective_date)`
+/// uniqueness rule against its padded twin. Canonicalizing here
+/// keeps those spellings accepted (callers must not disagree on
+/// what a valid date is) while storing exactly one form per date.
+/// Impossible dates (`2026-02-30`) are refused naming the field
+/// instead of sorting arbitrarily; rate-sync feeds an external
+/// date straight into upsert, so this layer cannot assume every
+/// caller pre-validated.
+fn canonical_effective_date(raw: &str) -> Result<String, CurrencyError> {
+    let refuse = || {
+        CurrencyError::validation(
+            "effective_date",
+            format!("effective_date must be a real YYYY-MM-DD date; got {raw:?}"),
+        )
+    };
+    let mut parts = raw.trim().split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(refuse());
+    };
+    let digits = |part: &str, min: usize, max: usize| -> Option<u32> {
+        if part.len() < min || part.len() > max || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let (Some(year), Some(month), Some(day)) =
+        (digits(year, 4, 4), digits(month, 1, 2), digits(day, 1, 2))
+    else {
+        return Err(refuse());
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(refuse()),
+    };
+    if day == 0 || day > days_in_month {
+        return Err(refuse());
+    }
+    Ok(format!("{year:04}-{month:02}-{day:02}"))
+}
+
 /// Database access repository for currency and exchange-rate data.
 pub struct CurrencyRepository<'a> {
     conn: &'a Connection,
@@ -190,7 +244,7 @@ impl<'a> CurrencyRepository<'a> {
     ) -> Result<Option<ExchangeRateRow>, CurrencyError> {
         let from_currency = normalize_currency_code(from_currency);
         let to_currency = normalize_currency_code(to_currency);
-        let as_of_date = as_of_date.trim();
+        let as_of_date = canonical_effective_date(as_of_date)?;
         // 1. Most recent rate effective on or before the requested date.
         let on_or_before = self.conn.query_row(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
@@ -322,11 +376,12 @@ impl<'a> CurrencyRepository<'a> {
                 "from_currency and to_currency must differ",
             ));
         }
-        // Source and effective_date are stored trimmed like the codes:
-        // a padded date would evade the (from, to, effective_date)
-        // uniqueness rule and sort before every clean date.
+        // Source is stored trimmed like the codes, and the date in
+        // canonical zero-padded form: a padded or non-padded date
+        // would evade the (from, to, effective_date) uniqueness
+        // rule and sort away from its chronological place.
         let source = source.trim();
-        let effective_date = effective_date.trim();
+        let effective_date = canonical_effective_date(effective_date)?;
         // MSL-49: refuse an unknown code here, naming the field, rather than
         // letting the FK surface it as an opaque storage failure.
         for (field, code) in [
@@ -427,11 +482,12 @@ impl<'a> CurrencyRepository<'a> {
                 "from_currency and to_currency must differ",
             ));
         }
-        // Source and effective_date are stored trimmed like the codes:
-        // a padded date would evade the (from, to, effective_date)
-        // uniqueness rule and sort before every clean date.
+        // Source is stored trimmed like the codes, and the date in
+        // canonical zero-padded form: a padded or non-padded date
+        // would evade the (from, to, effective_date) uniqueness
+        // rule and sort away from its chronological place.
         let source = source.trim();
-        let effective_date = effective_date.trim();
+        let effective_date = canonical_effective_date(effective_date)?;
         // MSL-49: same membership check as create — see `currency_exists`.
         for (field, code) in [
             ("from_currency", &from_currency),

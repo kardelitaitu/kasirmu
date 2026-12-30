@@ -58,6 +58,7 @@ so it must never be handed to anyone.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -116,11 +117,9 @@ fn startup_device_id(computername: Option<String>, hostname: Option<String>) -> 
 }
 
 /// Default session TTL when `session.ttl_seconds` is missing,
-/// unparseable, or negative: 24 hours. Missing must never mean
-/// "never expires" — that is an explicit operator choice (exactly
-/// 0, dev mode). A negative also reaches the mint sites as `<= 0`
-/// ("no expiry"), so it must not pass through: a typo'd or
-/// badly-synced negative falls back here instead of silently
+/// unparseable, or non-positive: 24 hours. No setting value means
+/// "never expires": a 0/negative (typo, bad sync payload, or a
+/// leftover dev-mode row) falls back here instead of silently
 /// making every session immortal.
 const DEFAULT_SESSION_TTL_SECONDS: i64 = 86_400;
 
@@ -134,12 +133,12 @@ const MAX_SESSION_TTL_SECONDS: i64 = 366 * 86_400;
 /// Parse the `session.ttl_seconds` setting into the effective TTL.
 ///
 /// Pure decision inner for [`AppState::new`]: missing/unparseable/
-/// negative falls back to [`DEFAULT_SESSION_TTL_SECONDS`], exactly 0
-/// is preserved as the documented no-expiry dev switch, and anything
-/// above [`MAX_SESSION_TTL_SECONDS`] is clamped (see that const).
+/// non-positive falls back to [`DEFAULT_SESSION_TTL_SECONDS`], and
+/// anything above [`MAX_SESSION_TTL_SECONDS`] is clamped (see that
+/// const). There is no no-expiry value.
 fn parse_session_ttl_seconds(raw: Option<&str>) -> i64 {
     raw.and_then(|v| v.trim().parse::<i64>().ok())
-        .filter(|ttl| *ttl >= 0)
+        .filter(|ttl| *ttl > 0)
         .unwrap_or(DEFAULT_SESSION_TTL_SECONDS)
         .min(MAX_SESSION_TTL_SECONDS)
 }
@@ -170,6 +169,19 @@ fn store_db_dir(db_path: &std::path::Path) -> Result<PathBuf, AppError> {
     }
 }
 
+/// Native image picker used by the branding logo door.
+///
+/// Production wires the Tauri dialog plugin in [`AppState::new`]; a test wires
+/// a fake. The picker is a boxed closure returning a boxed future because the
+/// real dialog answers from a main-thread callback, and because a concrete
+/// `AppHandle` cannot be constructed under `MockRuntime` — carrying the picker
+/// on the state is what makes the door drivable there at all.
+pub type LogoPicker = Arc<
+    dyn Fn() -> Pin<Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Shared application state.
 pub struct AppState {
     /// SQLite connection for the local store. Wrapped in `Arc<Mutex<..>>` so
@@ -182,6 +194,35 @@ pub struct AppState {
     /// Tauri app handle, used for emitting events to the front-end.
     /// `None` in test or headless contexts where no UI is attached.
     pub app: Option<AppHandle>,
+
+    /// Media cache root resolved from the app handle at startup, and only
+    /// when it is absolute (see `resolve_media_cache_dir`). Carried as a plain
+    /// field so `bridge_ctx` can inject it without calling back into Tauri, and
+    /// so a test can hand the shell a real root the way startup does. `None`
+    /// means no media root: product-image and avatar doors refuse rather than
+    /// read or write relative to the launch CWD.
+    pub media_cache_dir: Option<PathBuf>,
+
+    /// Log directory resolved from the app handle at startup, and only when it
+    /// is absolute (see `resolve_log_dir`). Carried as a plain field so the
+    /// diagnostics doors do not need a concrete `AppHandle` parameter: a test
+    /// can inject a real directory the same way startup does, and `None` keeps
+    /// the bridge's "no log directory" path (crash telemetry is dropped, the
+    /// archive packs no log entries) instead of resolving against the launch
+    /// CWD.
+    pub log_dir: Option<PathBuf>,
+
+    /// Native image picker for the branding logo door, or `None` in a runtime
+    /// with no dialog plugin (tests, headless). The door refuses rather than
+    /// guessing a path when it is absent.
+    pub logo_picker: Option<LogoPicker>,
+
+    /// Image directory the local REST API may serve and write
+    /// (`app_cache_dir()/images`), or the refusal reason when that resolution
+    /// was relative or failed. Resolved once at startup so the four Settings
+    /// toggle wrappers do not each need a concrete `AppHandle`; the refusal is
+    /// carried as data so the command can surface it verbatim.
+    pub local_api_image_dir: Result<PathBuf, String>,
 
     /// Path to the SQLite database file (for diagnostics + `kasirmu-cli` reuse).
     pub db_path: PathBuf,
@@ -252,9 +293,8 @@ pub struct AppState {
     pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: session mint prunes expired entries (retain) and LRU-evicts by scanning created_at under one write lock; a sharded map cannot do whole-map prune/evict atomically
 
     /// Session TTL in seconds. Read from `session.ttl_seconds` setting
-    /// at startup; missing/unparseable/negative defaults to 86400
-    /// (24 hours), never to no-expiry. Set to exactly 0 to disable
-    /// session expiry (development mode); values above a year clamp.
+    /// at startup; missing/unparseable/non-positive defaults to 86400
+    /// (24 hours) — no value disables expiry; values above a year clamp.
     ///
     /// Used by `create_session` to stamp `expires_at` on new sessions,
     /// and by `resolve_session` / `prune_expired_sessions` to reject
@@ -289,6 +329,19 @@ pub struct AppState {
     /// Settings → Local API). Stopped in [`Drop`] so the listener socket
     /// dies with the process.
     pub local_api: Mutex<Option<crate::local_api::LocalApiHandle>>,
+
+    /// Handle to the LAN local API listener (ADR-88) when running.
+    /// Separate slot beside loopback rather than `LocalApiServers`:
+    /// the loopback slot is manipulated directly by
+    /// `commands::local_api`, and LAN lifecycle is owned by
+    /// `commands::local_api_lan`. Same `local_api_op` serialisation
+    /// discipline as loopback; stopped first in [`Drop`] because it
+    /// is the network-facing surface.
+    pub local_api_lan: Mutex<Option<crate::local_api::lan::LanApiHandle>>,
+
+    /// Last LAN start failure this process saw (boot or toggle),
+    /// surfaced by the LAN status door until a start succeeds.
+    pub local_api_lan_last_error: Mutex<Option<String>>,
 
     /// Serializes every local-API lifecycle transition (enable, disable,
     /// port change, boot auto-start). The check-then-act sequences span
@@ -346,6 +399,28 @@ impl AppState {
             .await
             .as_ref()
             .is_some_and(|h| h.serves(store_id))
+    }
+
+    /// The store the local API serves: the running handle's store,
+    /// else the persisted selection the next enable/boot will serve
+    /// (the same projection the status door reports). Credential
+    /// doors gate on this, not the session store: a minted token is
+    /// a credential for the served store, whichever branch the
+    /// caller's session sits in.
+    pub async fn local_api_served_store_id(&self) -> String {
+        let serving = self
+            .local_api
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|h| h.store_id.clone());
+        match serving {
+            Some(store_id) => store_id,
+            None => {
+                let db = self.db.lock().await;
+                crate::local_api::resolve_store_id(&db)
+            }
+        }
     }
 
     /// Open the DB at `<app_data_dir>/kasir.db`, run migrations, and
@@ -548,11 +623,23 @@ impl AppState {
             "AppState initialised"
         );
 
+        // Resolved once, here, so every later `bridge_ctx` borrow is a clone
+        // and no command path has to reach back into the handle.
+        let media_cache_dir = resolve_media_cache_dir(Some(app.path().app_cache_dir()));
+        let log_dir = resolve_log_dir(app.path().app_log_dir()).ok();
+        let logo_picker = Some(tauri_logo_picker(app));
+        let local_api_image_dir =
+            crate::setup_local_api::resolve_local_api_image_dir(app.path().app_cache_dir());
+
         Ok(Self {
             db,
             db_manager,
             registry,
             app: Some(app.clone()),
+            media_cache_dir,
+            log_dir,
+            logo_picker,
+            local_api_image_dir,
             db_path,
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),
@@ -570,6 +657,8 @@ impl AppState {
             picker_ticket_secret: uuid::Uuid::new_v4().as_bytes().to_vec(),
             topology_apply_lock: Mutex::new(()),
             local_api: Mutex::new(None),
+            local_api_lan: Mutex::new(None),
+            local_api_lan_last_error: Mutex::new(None),
             local_api_op: Mutex::new(()),
             table_lease_tracker: Arc::new(RwLock::new(kasirmu_lan::TableLeaseTracker::new())),
             kds_queue_cache: Arc::new(RwLock::new(kasirmu_lan::KdsQueueSnapshot::default())),
@@ -1123,6 +1212,20 @@ impl Drop for AppState {
         // Outer Option = lock acquired; inner = a handle was present.
         // Conflating them would burn the full retry window on every
         // drop of a state that never started the server.
+        // LAN first: it is the network-facing listener (ADR-88),
+        // so it closes before loopback and the kernel drain.
+        let lan_acquired = retry_bounded(200, std::time::Duration::from_millis(10), || {
+            self.local_api_lan.try_lock().ok().map(|mut g| g.take())
+        });
+        match lan_acquired {
+            Some(Some(handle)) => handle.stop(),
+            Some(None) => {}
+            None => {
+                tracing::warn!(
+                    "LAN local API lock contended at drop; listener may not have stopped"
+                );
+            }
+        }
         let acquired = retry_bounded(200, std::time::Duration::from_millis(10), || {
             self.local_api.try_lock().ok().map(|mut g| g.take())
         });
@@ -1208,6 +1311,10 @@ impl AppState {
             db_manager: StoreDatabaseManager::new(store_dir, kasirmu_core::migrations::ALL),
             registry: Arc::new(DriverRegistry::default()),
             app: None,
+            media_cache_dir: None,
+            log_dir: None,
+            logo_picker: None,
+            local_api_image_dir: Err("no app cache dir in this test runtime".to_string()),
             db_path: ":memory:".into(),
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),
@@ -1225,6 +1332,8 @@ impl AppState {
             picker_ticket_secret: b"test-picker-ticket-secret".to_vec(),
             topology_apply_lock: Mutex::new(()),
             local_api: Mutex::new(None),
+            local_api_lan: Mutex::new(None),
+            local_api_lan_last_error: Mutex::new(None),
             local_api_op: Mutex::new(()),
             kds_queue_cache: Arc::new(RwLock::new(kasirmu_lan::KdsQueueSnapshot::default())),
             table_lease_tracker: Arc::new(RwLock::new(kasirmu_lan::TableLeaseTracker::new())),
@@ -1281,6 +1390,40 @@ pub(crate) fn resolve_app_data_dir<E: std::fmt::Display>(
 /// did for a failed resolution. Split from the `AppHandle`
 /// lookup so the refusal paths are testable without mocking
 /// Tauri; mirrors `resolve_app_data_dir`.
+/// Build the production logo picker: the Tauri dialog plugin, filtered to
+/// image files, awaited through a oneshot the plugin's main-thread callback
+/// completes. Split out of the branding door so the queueing detail lives once,
+/// next to the field it fills.
+fn tauri_logo_picker(app: &AppHandle) -> LogoPicker {
+    use tauri_plugin_dialog::DialogExt as _;
+
+    let app = app.clone();
+    Arc::new(move || {
+        let app = app.clone();
+        Box::pin(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.dialog()
+                .file()
+                .add_filter("Images", &["png", "jpg", "jpeg", "gif", "svg", "webp"])
+                .pick_file(move |file| {
+                    let _ = tx.send(file);
+                });
+            // `rx.await` ERRORS only when the sender is dropped without sending,
+            // which means the picker callback never ran: the plugin dispatches it
+            // with `let _ = handle.run_on_main_thread(...)`
+            // (tauri-plugin-dialog-2.7.1/src/desktop.rs:148), discarding the Result,
+            // so a failed dispatch drops the callback silently and the user sees a
+            // cancelled dialog. The two are different events, so the failure is
+            // named rather than folded into a `None` the UI renders as a no-op.
+            let file = rx.await.map_err(|_| {
+                "the file picker callback never ran (main-thread dispatch did not complete)"
+                    .to_string()
+            })?;
+            Ok(file.map(|f| f.to_string()))
+        })
+    })
+}
+
 pub(crate) fn resolve_log_dir<E: std::fmt::Display>(
     resolved: Result<PathBuf, E>,
 ) -> Result<PathBuf, String> {

@@ -31,14 +31,30 @@ use rusqlite::OptionalExtension as _;
 /// at creation from rows it just minted; a line claiming a later or
 /// unknown status under this pending header would be stored
 /// verbatim and the forward-only bump machine could never progress
-/// it, so the dish would never be cooked).
+/// it, so the dish would never be cooked), or a non-positive
+/// `display_number` (the producer mints it from a daily counter
+/// starting at 1 and legacy tickets carry `None`; ingest upserts it
+/// verbatim, so a re-place carrying zero or negative would relabel
+/// a real ticket), or a negative or duplicated `line_position`
+/// (the producer enumerates the ticket's lines, so positions are
+/// 0-based and unique, and the board orders by course then
+/// position with no tiebreak; ingest upserts the position
+/// verbatim, so a negative would jump its dish ahead of position
+/// 0 within its course and a duplicate would leave dish order --
+/// and which same-sku line a later item replacement carries
+/// progress onto, FIFO in position order -- ambiguous).
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
-    if placed.items.iter().any(|i| {
-        i.kds_order_id != placed.kds_order_id
-            || i.item_status != "pending"
-            || !line_ids.insert(i.id.as_str())
-    }) {
+    let mut line_positions = std::collections::HashSet::with_capacity(placed.items.len());
+    if placed.display_number.is_some_and(|n| n < 1)
+        || placed.items.iter().any(|i| {
+            i.kds_order_id != placed.kds_order_id
+                || i.item_status != "pending"
+                || i.line_position < 0
+                || !line_ids.insert(i.id.as_str())
+                || !line_positions.insert(i.line_position)
+        })
+    {
         return None;
     }
     let item_count = line_item_count(&placed.items)?;
@@ -133,6 +149,22 @@ pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecal
             order = %recalled.kds_order_id,
             line = %line_item_id,
             "refusing a line-scoped KDS recall: no line-recall writer, not escalating it to a whole-ticket recall"
+        );
+        return;
+    }
+    // Both producers publish Recalled only for a resulting status of
+    // preparing or pending (ready has its own OrderReady event;
+    // served/cancelled publish nothing). The core router sends a
+    // non-served ticket through the forward-only writer, so an
+    // implausible recall_to was not refused there: cancelled
+    // cancelled a live ticket, served served a ready one, and ready
+    // un-served a served ticket under a spelling no producer emits.
+    // Refuse wire drift whole, mirroring the desktop arm (5934fefa9).
+    if !matches!(recalled.recall_to.as_str(), "preparing" | "pending") {
+        tracing::warn!(
+            order = %recalled.kds_order_id,
+            recall_to = %recalled.recall_to,
+            "refusing a KDS recall with an implausible target status"
         );
         return;
     }
@@ -306,19 +338,31 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// `i64`, and header/line statuses in the kitchen vocabulary (an
 /// unknown status would be stored verbatim and never surface on
 /// the queue, which only shows pending/preparing/ready, while its
-/// lines stay resident). Header-only legacy tickets (no lines) keep
+/// lines stay resident), a non-positive `display_number` (daily
+/// counter from 1, or `None` legacy), a negative
+/// `prep_time_seconds` (only ever 0 or a clamped duration), or a
+/// negative or duplicated `line_position` (producer-enumerated
+/// 0-based and unique per ticket; the board orders by course
+/// then position with no tiebreak, so either would reorder or
+/// ambiguously order the ticket's dishes).
+/// Header-only legacy tickets (no lines) keep
 /// their positive
 /// header count. The header count is not required to equal the line
 /// sum: a summary-only item update can legitimately set it
 /// independently of the stored lines.
 pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem]) -> bool {
     let mut line_ids = std::collections::HashSet::with_capacity(lines.len());
+    let mut line_positions = std::collections::HashSet::with_capacity(lines.len());
     order.item_count >= 1
+        && order.display_number.is_none_or(|n| n >= 1)
+        && order.prep_time_seconds >= 0
         && kds_status_known(&order.status)
         && lines.iter().all(|l| {
             l.kds_order_id == order.id
                 && kds_status_known(&l.item_status)
+                && l.line_position >= 0
                 && line_ids.insert(l.id.as_str())
+                && line_positions.insert(l.line_position)
         })
         && line_item_count(lines).is_some()
 }

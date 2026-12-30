@@ -155,13 +155,20 @@ pub use sales_list::{get_sale_detail_pg, list_sales_pg};
 mod refunds;
 pub use refunds::list_refunds_pg;
 
+// ── Stock snapshot (ADR-87 D2) ─────────────────────────────────────
+
+#[path = "pg/inventory.rs"]
+mod inventory;
+pub use inventory::stock_snapshot_pg;
+
 // ── Exchange rates ───────────────────────────────────────────────────
 
 #[path = "pg/exchange_rates.rs"]
 mod exchange_rates;
 pub use exchange_rates::{
-    ExchangeRateDto, create_exchange_rate_pg, delete_exchange_rate_pg, get_latest_exchange_rate_pg,
-    list_exchange_rates_pg, list_latest_exchange_rates_pg, validate_exchange_rate_request,
+    ExchangeRateDto, canonical_effective_date, create_exchange_rate_pg, delete_exchange_rate_pg,
+    get_latest_exchange_rate_pg, list_exchange_rates_pg, list_latest_exchange_rates_pg,
+    validate_exchange_rate_request,
 };
 
 #[cfg(test)]

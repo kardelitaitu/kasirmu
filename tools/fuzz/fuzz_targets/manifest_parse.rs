@@ -16,6 +16,17 @@
 //! plus the permission allowlist the deserializer enforces (each accepted
 //! permission must round-trip through `permission_from_str`).
 //!
+//! The typed invariants alone are blind to one regression class: if
+//! `deny_unknown_fields` were dropped from a manifest section, an
+//! unknown field would be silently ignored and every typed field
+//! would still look valid. The oracle therefore also re-parses the
+//! input as a raw `toml::Value` and censuses the keys at every level
+//! against the schema allowlist, then asserts raw-vs-typed fidelity
+//! (name/version/optional metadata, script/driver/hook lists, allow
+//! flags, and the exact declared permission spellings in order) so a
+//! deserializer regression that drops, maps, or normalises a declared
+//! value is caught even when the typed result looks plausible.
+//!
 //! Deliberately NOT asserted: script/driver path shape. `validate()`
 //! does not check declared script paths — the loader's
 //! `resolve_plugin_scripts` rejects absolute/traversal paths when it
@@ -74,6 +85,10 @@ fn is_strict_semver(version: &str) -> bool {
             !part.is_empty()
                 && part.chars().all(|c| c.is_ascii_digit())
                 && (part.len() == 1 || !part.starts_with('0'))
+            // semver stores core components as u64 and refuses larger
+            // numerals; without this bound the oracle would wave
+            // through an overflow version if validate() regressed.
+            && part.parse::<u64>().is_ok()
         })
     {
         return false;
@@ -86,12 +101,59 @@ fn is_strict_semver(version: &str) -> bool {
                     && !(ident.len() > 1
                         && ident.starts_with('0')
                         && ident.chars().all(|c| c.is_ascii_digit()))
+                // NOTE: no u64 bound here — semver stores
+                // prerelease identifiers as strings and accepts
+                // numeric ones past u64::MAX (corpus seed
+                // valid-version-prerelease-huge-numeric), unlike
+                // the u64 core components above.
             })
         {
             return false;
         }
     }
     true
+}
+
+/// Every key in a raw TOML table must be a schema field. This is the
+/// `deny_unknown_fields` census: dotted keys and inline tables are
+/// normalised into nested tables by the raw parse, so no spelling of
+/// an unknown field can hide from it.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn assert_keys_subset(table: &toml::Table, allowed: &[&str], what: &str) {
+    for key in table.keys() {
+        assert!(
+            allowed.contains(&key.as_str()),
+            "accepted manifest carries unknown {what} field {key:?}"
+        );
+    }
+}
+
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn raw_str<'a>(table: &'a toml::Table, key: &str) -> Option<&'a str> {
+    table.get(key).and_then(|value| value.as_str())
+}
+
+/// Raw string-array field, defaulting to empty when absent (matching
+/// the `#[serde(default)]` capability lists). A non-string element in
+/// an accepted manifest is itself a fidelity violation.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn raw_str_vec(table: &toml::Table, key: &str) -> Vec<String> {
+    match table.get(key) {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .unwrap_or_else(|| panic!("accepted manifest field {key:?} is not an array"))
+            .iter()
+            .map(|element| {
+                element
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("accepted manifest field {key:?} has a non-string element")
+                    })
+                    .to_owned()
+            })
+            .collect(),
+    }
 }
 
 #[cfg(feature = "kasirmu-plugin-fuzz")]
@@ -200,6 +262,115 @@ fuzz_target!(|data: &[u8]| {
             "accepted permission does not round-trip: {spelled:?}"
         );
     }
+
+    // Raw-vs-typed fidelity and the unknown-field census (see module
+    // docs). The typed manifest alone cannot show a silently dropped
+    // unknown field or a dropped/normalised declared value.
+    let raw: toml::Value =
+        toml::from_str(text).expect("accepted manifest must re-parse as a raw TOML value");
+    let root = raw
+        .as_table()
+        .expect("accepted manifest root must be a TOML table");
+    assert_keys_subset(
+        root,
+        &["plugin", "capabilities", "permissions"],
+        "top-level",
+    );
+
+    let plugin = root
+        .get("plugin")
+        .and_then(|value| value.as_table())
+        .expect("accepted manifest must carry a [plugin] table");
+    assert_keys_subset(
+        plugin,
+        &["name", "version", "description", "author", "license"],
+        "plugin",
+    );
+    assert_eq!(raw_str(plugin, "name"), Some(name.as_str()));
+    assert_eq!(
+        raw_str(plugin, "version"),
+        Some(manifest.plugin.version.as_str())
+    );
+    assert_eq!(
+        raw_str(plugin, "description"),
+        manifest.plugin.description.as_deref()
+    );
+    assert_eq!(raw_str(plugin, "author"), manifest.plugin.author.as_deref());
+    assert_eq!(
+        raw_str(plugin, "license"),
+        manifest.plugin.license.as_deref()
+    );
+
+    let empty = toml::Table::new();
+    let capabilities = root
+        .get("capabilities")
+        .and_then(|value| value.as_table())
+        .unwrap_or(&empty);
+    assert_keys_subset(
+        capabilities,
+        &["scripts", "drivers", "hooks"],
+        "capabilities",
+    );
+    assert_eq!(
+        raw_str_vec(capabilities, "scripts"),
+        manifest.capabilities.scripts
+    );
+    assert_eq!(
+        raw_str_vec(capabilities, "drivers"),
+        manifest.capabilities.drivers
+    );
+    assert_eq!(
+        raw_str_vec(capabilities, "hooks"),
+        manifest.capabilities.hooks
+    );
+
+    let permissions = root
+        .get("permissions")
+        .and_then(|value| value.as_table())
+        .unwrap_or(&empty);
+    assert_keys_subset(
+        permissions,
+        &[
+            "allow_network",
+            "allow_filesystem",
+            "allow_http",
+            "required_permissions",
+        ],
+        "permissions",
+    );
+    for (key, typed) in [
+        ("allow_network", manifest.permissions.allow_network),
+        ("allow_filesystem", manifest.permissions.allow_filesystem),
+        ("allow_http", manifest.permissions.allow_http),
+    ] {
+        assert_eq!(
+            permissions
+                .get(key)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            typed,
+            "accepted manifest allow flag {key} diverged from raw input"
+        );
+    }
+    // Declared permission spellings, in order, exactly as written:
+    // a deserializer that silently dropped an unknown spelling (or
+    // mapped it to a known one) diverges here even though every
+    // surviving typed permission round-trips.
+    let raw_permissions: Vec<String> = match permissions.get("required_permissions") {
+        None => Vec::new(),
+        Some(toml::Value::String(single)) => vec![single.clone()],
+        Some(_) => raw_str_vec(permissions, "required_permissions"),
+    };
+    let typed_permissions: Vec<String> = manifest
+        .permissions
+        .required_permissions
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        raw_permissions, typed_permissions,
+        "accepted manifest permissions diverged from declared spellings"
+    );
 });
 
 #[cfg(not(feature = "kasirmu-plugin-fuzz"))]

@@ -717,11 +717,10 @@ async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missin
 
 #[tokio::test]
 async fn get_license_status_past_grace_reports_active_in_debug_only() {
-    // HAZARD 1 of 2 — license.rs:967. A license that expired AND whose grace
-    // window has closed must be INACTIVE. In debug it is not: that cfg arm
-    // returns is_active: true / Valid with the payload attached. Asserted AS
-    // SHIPPED, not as correct — this is the pin that fails loudly if anyone
-    // later reads the debug arm as the spec.
+    // A license that expired AND whose grace window has closed must be
+    // INACTIVE — in debug too when the payload status is explicitly
+    // "expired" (a server verdict the debug lapse bypass does not
+    // forgive; only a plain date lapse of an "active" payload is).
     let conn = crate::testing::temp_conn();
     let payload = expired_payload_json();
     seed_license_settings(&conn, &payload, "BOOTSTRAP_FREE");
@@ -729,14 +728,18 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
     let dto = get_license_status(&app.ctx()).await.expect("status");
 
     if cfg!(debug_assertions) {
+        // The payload status is explicitly "expired": a server verdict
+        // the debug lapse bypass does not forgive. (A plain date lapse
+        // of an "active" payload is still forgiven in debug — pinned
+        // by local_payload_verdict's debug_forgivable_lapse flag.)
         assert!(
-            dto.is_active,
-            "the :873 debug bypass must report an expired, past-grace license as ACTIVE"
+            !dto.is_active,
+            "an explicit expired status must stay inactive in debug too"
         );
         assert_eq!(
             dto.status,
-            LicenseVerificationStatus::Valid,
-            "debug returns Valid, not Expired and not GracePeriod"
+            LicenseVerificationStatus::Expired,
+            "debug returns Expired for an explicit expired status"
         );
         assert_eq!(
             dto.tier.as_deref(),
@@ -748,10 +751,7 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
             Some(payload.as_str()),
             "and the raw payload is handed back to the caller"
         );
-        assert!(
-            dto.message.is_none(),
-            "the debug arm reports no problem at all"
-        );
+        assert!(dto.message.is_some(), "the verdict explains itself");
     } else {
         // NOT the Expired arm: BOOTSTRAP_FREE is rejected at :810, so the date
         // logic at :834-915 never runs in release. See the trap note above.
@@ -774,11 +774,10 @@ async fn get_license_status_past_grace_reports_active_in_debug_only() {
 #[tokio::test]
 async fn get_license_status_active_payload_is_the_control_that_passes_in_debug() {
     // CONTROL — an actually-valid license through the same fixture and the
-    // same seed path. Debug returns active/Valid/tier=pro/payload-echoed for
-    // BOTH this and the expired case, which is exactly why the case above is
-    // the finding: to a debug caller a past-grace license and a live one are
-    // indistinguishable. It also shows the suite is not asserting "everything
-    // fails in release" — release fails here for the same sentinel reason.
+    // same seed path: debug returns active/Valid/tier=pro/payload-echoed
+    // here, against inactive/Expired for the explicit-expired case above.
+    // It also shows the suite is not asserting "everything fails in
+    // release" — release fails here for the same sentinel reason.
     let conn = crate::testing::temp_conn();
     let payload = active_payload_json();
     seed_license_settings(&conn, &payload, "BOOTSTRAP_FREE");
@@ -1482,21 +1481,21 @@ async fn slice17_license_status_parse_date_and_empty_pair_arms() {
         assert!(message.contains("Invalid signature"), "{message}");
     }
 
-    // Unparseable dates fall back to `now`: not yet valid, but inside
-    // the tier grace window measured from that fallback.
+    // Unparseable dates fail closed: substituting `now` reported
+    // perpetual grace on every call.
     let payload = r#"{"tenant_id":"default","tier_key":"pro","status":"active","max_stores":2,"max_pos_instances":3,"allowed_types":["store-pos"],"starts_at":"2020-01-01T00:00:00Z","expires_at":"not-a-date","grace_until":"also-not-a-date","issued_at":"2020-01-01T00:00:00Z"}"#;
     let conn = crate::testing::temp_conn();
     seed_license_settings(&conn, payload, "BOOTSTRAP_FREE");
     let app = crate::testing::TestBridge::new().with_conn(conn);
     let dto = get_license_status(&app.ctx()).await.expect("status");
     if cfg!(debug_assertions) {
-        assert!(dto.is_active, "{dto:?}");
-        assert_eq!(dto.status, LicenseVerificationStatus::GracePeriod);
+        assert!(!dto.is_active, "{dto:?}");
+        assert_eq!(dto.status, LicenseVerificationStatus::Expired);
         assert!(
             dto.message
                 .as_deref()
                 .unwrap_or_default()
-                .contains("grace period"),
+                .contains("malformed expiry"),
             "{dto:?}"
         );
     } else {
@@ -1920,6 +1919,10 @@ async fn slice17_server_bound_doors_against_loopback_stub() {
         ),
         (200, r#"{"payload":"{}","signature":"not-a-signature"}"#.into()),
         (401, r#"{"error":"bad key"}"#.into()),
+        // The 401 error path still refreshes the CRL (revoked tenants
+        // are refused by /status, so this is their only revocation
+        // channel); this fetch fails and is swallowed.
+        (500, r#"{"error":"crl down"}"#.into()),
         (500, r#"{"error":"crl down"}"#.into()),
         (200, r#"{"payload":"{}","signature":"not-a-signature"}"#.into()),
         (
@@ -1990,6 +1993,7 @@ async fn slice17_server_bound_doors_against_loopback_stub() {
             "POST /api/v1/license/status HTTP/1.1",
             "GET /api/v1/license/crl HTTP/1.1",
             "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
             "GET /api/v1/license/crl HTTP/1.1",
             "GET /api/v1/license/crl HTTP/1.1",
             "POST /api/v1/license/pause HTTP/1.1",
@@ -4113,4 +4117,88 @@ async fn renew_license_refuses_inexact_stored_identities_before_the_server() {
         "the exact identities ride the renewal verbatim: {}",
         requests[1]
     );
+}
+
+#[test]
+fn local_payload_verdict_fails_closed_on_status_and_malformed_dates() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-29T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let mk = |status: &str, expires: &str, grace: &str| SignedSubscriptionPayload {
+        tenant_id: "default".into(),
+        tier_key: "pro".into(),
+        status: status.into(),
+        max_locations: None,
+        max_stores: None,
+        max_pos_instances: 1,
+        allowed_types: vec![],
+        addons: vec![],
+        starts_at: "2026-01-01T00:00:00Z".into(),
+        expires_at: expires.into(),
+        grace_until: grace.into(),
+        issued_at: "2026-01-01T00:00:00Z".into(),
+        is_trial: false,
+        trial_ends_at: None,
+        features: Default::default(),
+    };
+    let future = "2027-06-01T00:00:00Z";
+    let future_grace = "2027-06-15T00:00:00Z";
+    // Explicit verdicts and unknown statuses are inactive even with a
+    // future expiry, and none is a debug-forgivable lapse.
+    for status in [
+        "paused",
+        "canceled",
+        "revoked",
+        "expired",
+        "suspended",
+        "bogus",
+        "",
+    ] {
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk(status, future, future_grace), now);
+        assert!(!active, "status {status:?} must be inactive");
+        assert_eq!(verdict, LicenseVerificationStatus::Expired, "{status:?}");
+        assert!(!forgivable, "{status:?}");
+    }
+    // Malformed expiry used to substitute `now` and report perpetual
+    // grace; malformed grace_until is equally unusable.
+    for (expires, grace) in [
+        ("not-a-date", future_grace),
+        (future, "not-a-date"),
+        ("", ""),
+    ] {
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk("active", expires, grace), now);
+        assert!(!active, "malformed dates {expires:?}/{grace:?}");
+        assert_eq!(verdict, LicenseVerificationStatus::Expired);
+        assert!(!forgivable);
+    }
+    // Controls: active future is Valid; grace_period inside its bound
+    // is GracePeriod; grace_period past the bound is a forgivable
+    // date lapse, not indefinite grace.
+    assert_eq!(
+        local_payload_verdict(&mk("active", future, future_grace), now).1,
+        LicenseVerificationStatus::Valid
+    );
+    let (active, verdict, _, _) = local_payload_verdict(
+        &mk(
+            "grace_period",
+            "2026-12-20T00:00:00Z",
+            "2027-01-03T00:00:00Z",
+        ),
+        now,
+    );
+    assert!(active);
+    assert_eq!(verdict, LicenseVerificationStatus::GracePeriod);
+    let (active, verdict, _, forgivable) = local_payload_verdict(
+        &mk(
+            "grace_period",
+            "2020-01-01T00:00:00Z",
+            "2020-01-15T00:00:00Z",
+        ),
+        now,
+    );
+    assert!(!active);
+    assert_eq!(verdict, LicenseVerificationStatus::Expired);
+    assert!(forgivable);
 }

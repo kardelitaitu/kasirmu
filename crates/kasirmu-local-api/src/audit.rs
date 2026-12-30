@@ -410,7 +410,7 @@ impl kasirmu_api::api_audit::AuditSink for StoreAuditSink {
             .resource_id
             .clone()
             .or_else(|| segs.next().filter(|s| !s.is_empty()).map(str::to_string));
-        let details = serde_json::json!({
+        let mut details = serde_json::json!({
             "method": event.method,
             "path": event.path,
             "status": event.status,
@@ -418,8 +418,24 @@ impl kasirmu_api::api_audit::AuditSink for StoreAuditSink {
             // payloads (correctly so, for every other writer).
             "token_label": event.token_label,
             "store_id": self.store_id,
-        })
-        .to_string();
+        });
+        // ADR-87 D5: a key-authenticated write names the key id, not
+        // only the label. Present only when set, so JWT write rows
+        // keep their exact previous shape. "key_id" is not an AUD-06
+        // redacted name (it identifies a key, it is not one).
+        if let Some(key_id) = &event.key_id {
+            details["key_id"] = serde_json::json!(key_id);
+        }
+        // ADR-88 D7: which key, from where, over which surface.
+        // Present only when set, like `key_id`, so rows from a
+        // mount without peer info keep their previous shape.
+        if let Some(peer_ip) = &event.peer_ip {
+            details["peer_ip"] = serde_json::json!(peer_ip);
+        }
+        if let Some(surface) = &event.surface {
+            details["surface"] = serde_json::json!(surface);
+        }
+        let details = details.to_string();
         let entry = kasirmu_core::AuditEntry {
             id: kasirmu_core::new_id(),
             user_id: event
@@ -439,7 +455,60 @@ impl kasirmu_api::api_audit::AuditSink for StoreAuditSink {
             created_at: chrono::Utc::now().to_rfc3339(),
         };
 
-        // Fast path: room in the queue, no yield at all.
+        self.enqueue(entry);
+    }
+
+    /// ADR-88 D7: LAN lifecycle transitions and aggregated
+    /// auth-failure bursts land in the same `audit_log`, through
+    /// the same never-drop queue as write rows — a security event
+    /// that could be shed under load would vanish exactly when the
+    /// segment is hostile. Aggregation (the limiter's job) is what
+    /// keeps this from becoming a log-flooding vector; the count
+    /// on the row is what keeps aggregation from becoming a silent
+    /// gap.
+    fn record_security(&self, event: &kasirmu_api::api_audit::LanSecurityEvent) {
+        let details = serde_json::json!({
+            "event": event.kind,
+            "peer_ip": event.peer_ip,
+            "surface": event.surface,
+            "count": event.count,
+            "first_at": event.first_at,
+            "last_at": event.last_at,
+            "detail": event.detail,
+            "store_id": self.store_id,
+        })
+        .to_string();
+        let entry = kasirmu_core::AuditEntry {
+            id: kasirmu_core::new_id(),
+            // No token label exists for a security event; `api` is
+            // the same fallback write rows use without one.
+            user_id: "api".to_string(),
+            action: foundation::audit_security::SECURITY_ACTION_LOCAL_API_LAN.to_string(),
+            target_type: Some("lan".to_string()),
+            target_id: None,
+            details,
+            // Auth failures and failed starts are failures;
+            // lifecycle transitions that succeeded are successes.
+            outcome: if event.kind.starts_with("auth_failure") || event.kind.ends_with("_failed") {
+                "failure"
+            } else {
+                "success"
+            }
+            .to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+        self.enqueue(entry);
+    }
+}
+
+impl StoreAuditSink {
+    /// Queue one built row for the single writer, with the
+    /// never-drop semantics the type doc promises: room in the
+    /// queue is the fast path, a full queue parks the caller
+    /// ([`Self::await_room`]), and a gone writer is a counted
+    /// failure. Shared by write rows and security rows so neither
+    /// can quietly acquire weaker delivery than the other.
+    fn enqueue(&self, entry: kasirmu_core::AuditEntry) {
         let msg = AuditMsg::Row(AuditRow(entry));
         match self.tx.try_send(msg) {
             Ok(()) => {}
@@ -454,9 +523,7 @@ impl kasirmu_api::api_audit::AuditSink for StoreAuditSink {
             }
         }
     }
-}
 
-impl StoreAuditSink {
     /// Hand `msg` to the writer once the full queue has room for it.
     ///
     /// The blocking path of [`kasirmu_api::api_audit::AuditSink::record`],
@@ -648,7 +715,16 @@ fn insert_batch_on_conn(
             })
             .collect();
     }
-    let tx = match conn.unchecked_transaction() {
+    // IMMEDIATE, not DEFERRED: log_audit_in_tx reads the previous
+    // chain hash (and the rate-limit counter) before inserting, and
+    // the handler connection commits to this same file between
+    // requests. A deferred read-then-write that loses that race
+    // fails its upgrade with SQLITE_BUSY instead of waiting out the
+    // busy_timeout at BEGIN — a counted hole in the audit trail.
+    let tx = match rusqlite::Transaction::new_unchecked(
+        conn,
+        rusqlite::TransactionBehavior::Immediate,
+    ) {
         Ok(tx) => tx,
         Err(e) => return entries.iter().map(|_| Err(e.to_string())).collect(),
     };

@@ -20,6 +20,8 @@ next: none for this module | perf: N/A
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
+
 /// Immutable session scope resolved at authentication time.
 ///
 /// Each field encodes one level of the three-tier resolution hierarchy:
@@ -57,8 +59,10 @@ pub struct SessionContext {
     /// decides what to draw from this; the core only reports it.
     pub type_key: String,
     /// Unix timestamp (seconds) after which the session is considered
-    /// expired. `None` means the session never expires (development mode).
-    /// Set at creation time from the `session.ttl_seconds` setting.
+    /// expired. Set at creation time from the effective
+    /// `session.ttl_seconds` TTL, which is always bounded (no setting
+    /// value disables expiry). `None` is reachable only from explicit
+    /// internal/test construction, never from a TTL setting.
     pub expires_at: Option<i64>,
     /// Unix timestamp (seconds) of when this session was created.
     /// Used for deterministic LRU eviction when the session store is full.
@@ -157,7 +161,8 @@ impl SessionContext {
             // A session whose expiry cannot be evaluated is not a live session.
             match SystemTime::now().duration_since(UNIX_EPOCH) {
                 Ok(d) => match i64::try_from(d.as_secs()) {
-                    Ok(now) => now >= ts,
+                    // Exclusive: at the expiry second already expired.
+                    Ok(now) => deadline_verdict(now, ts, Boundary::Exclusive).is_expired(),
                     // Past 2262: expired-true, as before.
                     Err(_) => true,
                 },

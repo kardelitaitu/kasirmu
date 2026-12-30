@@ -61,3 +61,21 @@ fn test_acquire_general() {
         Acquisition::AlreadyRunning => {}
     }
 }
+
+#[test]
+#[cfg(not(windows))]
+fn test_acquire_twice_while_first_guard_alive() {
+    // Non-Windows acquire() is an unconditional grant (the platform enforces
+    // one instance itself), so a second call while the first guard is alive
+    // must also grant -- AlreadyRunning here would exit a legitimate launch.
+    let first = acquire();
+    assert!(matches!(first, Acquisition::Acquired(_)));
+    let second = acquire();
+    assert!(
+        matches!(second, Acquisition::Acquired(_)),
+        "a second non-Windows acquire must also grant ownership"
+    );
+    drop(second);
+    drop(first);
+    assert!(matches!(acquire(), Acquisition::Acquired(_)));
+}

@@ -1849,16 +1849,24 @@ export const commands = {
 	 *  new target; a
 	 *  target whose database cannot be opened is refused before the
 	 *  persisted setting or the running server is touched, and a restart
-	 *  failure restores the previous selection + old server.
+	 *  failure restores the previous selection + old server. A running
+	 *  LAN listener restarts onto the new store as well (even when
+	 *  loopback is stopped); if that restart fails, the switch stands,
+	 *  LAN is stopped with its last error set, and the failure is
+	 *  reported instead of a silent success over the old store.
 	 */
 	localApiSetStoreScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_store_scoped", { sessionToken, storeId }, options),
 	/**
 	 *  Rotate the per-install signing secret.
 	 * 
-	 *  Every previously minted token stops validating immediately and the
+	 *  Every previously minted token stops validating immediately, every
+	 *  live named API key is revoked (ADR-87 D5; the revoked count is
+	 *  returned with the status), and the
 	 *  operator `X-Admin-Key` changes with it — the UI confirms this with
-	 *  the merchant before calling. When the server is running it restarts
-	 *  on the same port with the new secret (the secret lives in the serve
+	 *  the merchant before calling. A restart failure restores the old
+	 *  secret and server, but the key revocations stand. When the
+	 *  server is running it restarts on the same port with the new
+	 *  secret (the secret lives in the serve
 	 *  state, not the socket); minted tokens must be regenerated from the
 	 *  panel afterwards. When the restart inputs no longer resolve (e.g.
 	 *  the served store became unopenable), rotation is refused before the
@@ -1867,18 +1875,122 @@ export const commands = {
 	 *  server restarted before the error is reported. If restoring the
 	 *  old secret also fails, the rotated secret stands persisted and
 	 *  the server is restarted serving it, still reporting the failure.
+	 *  A running LAN listener restarts onto the new secret too (even
+	 *  when loopback is stopped); if that restart fails, the rotation
+	 *  stands, LAN is stopped with its last error set, and the failure
+	 *  is reported instead of a silent success over the old secret.
 	 */
-	localApiRotateSecretScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_rotate_secret_scoped", { sessionToken }, options),
+	localApiRotateSecretScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiRotateResult_Serialize>("local_api_rotate_secret_scoped", { sessionToken }, options),
 	/**
 	 *  Mint a long-lived API token signed with the per-install secret.
 	 * 
-	 *  Returns the JWT + expiry; the secret itself never crosses the IPC
-	 *  boundary. Master-data writes additionally need
-	 *  `X-Admin-Key: <secret>` — the UI explains this and the secret is
-	 *  available to operators via the settings table only (deny-listed from
+	 *  Scope (ADR-87 D9 Stage A): `preset` names a
+	 *  `kasirmu_api::read_tiers::PRESET_NAMES` entry, `full_access:
+	 *  true` alone is the explicit legacy opt-in, and neither
+	 *  defaults to the `dashboard` read preset. Returns the JWT +
+	 *  expiry; the secret itself never crosses the IPC boundary.
+	 *  Master-data writes additionally need `X-Admin-Key: <secret>`
+	 *  — the UI explains this and the secret is available to
+	 *  operators via the settings table only (deny-listed from
 	 *  `get_setting`).
 	 */
-	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours }, options),
+	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null, preset: string | null, fullAccess: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours, preset, fullAccess }, options),
+	/**
+	 *  Mint a named API key bound to one store (ADR-87 D4). Exactly
+	 *  one of `preset` (a `PRESET_NAMES` entry) or an explicit
+	 *  `permissions` list from the mint allowlist; expiry defaults to
+	 *  365 days, `expires_in_days` (1..=3650) chooses a lifetime, and
+	 *  `never_expires` is the explicit opt-out — never both. The
+	 *  plaintext is returned exactly once — lists never carry it or
+	 *  the hash.
+	 */
+	localApiCreateKeyScoped: (sessionToken: string, name: string, storeId: string, preset: string | null, permissions: string[] | null, neverExpires: boolean, expiresInDays: number | null, options?: InvokeOptions) => __TAURI_INVOKE<CreatedApiKeyDto_Serialize>("local_api_create_key_scoped", { sessionToken, name, storeId, preset, permissions, neverExpires, expiresInDays }, options),
+	/**  List named API keys bound to one store (metadata/prefix only). */
+	localApiListKeysScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiKeyDto_Serialize[]>("local_api_list_keys_scoped", { sessionToken, storeId }, options),
+	/**
+	 *  Revoke one named API key by id; returns whether this call
+	 *  transitioned a live key (unknown/already-revoked is `false`).
+	 */
+	localApiRevokeKeyScoped: (sessionToken: string, keyId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("local_api_revoke_key_scoped", { sessionToken, keyId }, options),
+	/**
+	 *  Revoke every live named API key bound to one store; returns
+	 *  how many transitioned.
+	 */
+	localApiRevokeAllKeysScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("local_api_revoke_all_keys_scoped", { sessionToken, storeId }, options),
+	/**
+	 *  LAN status: persisted intent (LAN + discovery), running
+	 *  state, discovery advertising state/error, bind/port,
+	 *  suggested bind (never auto-adopted), fingerprint + cert expiry
+	 *  (null/`none` before an identity exists — a status read never
+	 *  generates one), last start error, and tier state/refusal.
+	 */
+	localApiLanStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_status_scoped", { sessionToken }, options),
+	/**
+	 *  Save LAN config `{enabled, bind, port, discoveryEnabled}`:
+	 *  validated (bind-test when enabling) and tier-gated at enable
+	 *  before anything persists; starts/stops/restarts LAN only,
+	 *  rolling back on restart failure. Disabling emits
+	 *  `lan_disabled`. `discoveryEnabled: null` keeps the persisted
+	 *  discovery toggle (ADR-88 D8, independent of `enabled`).
+	 */
+	localApiLanUpdateConfigScoped: (sessionToken: string, enabled: boolean, bind: string | null, port: number, discoveryEnabled: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_update_config_scoped", { sessionToken, enabled, bind, port, discoveryEnabled }, options),
+	/**
+	 *  Rotate the LAN TLS identity; restarts LAN if running with
+	 *  rollback to the previous certificate/listener on failure.
+	 *  Emits `cert_rotated`; returns the new status/fingerprint.
+	 */
+	localApiLanRotateIdentityScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_rotate_identity_scoped", { sessionToken }, options),
+	/**
+	 *  Export the LAN certificate PEM + fingerprint for pairing.
+	 *  Generates the identity only when a valid bind is stored.
+	 */
+	localApiLanExportCertScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LanCertDto>("local_api_lan_export_cert_scoped", { sessionToken }, options),
+	/**
+	 *  Register a webhook endpoint bound to one store (ADR-89 D9).
+	 *  Active on creation, under the tier cap (Pro 5 / Premium+
+	 *  20 active per store; below Pro refuses). The signing secret
+	 *  is returned exactly once — lists never carry it.
+	 */
+	localApiCreateWebhookScoped: (sessionToken: string, storeId: string, name: string, url: string, destinationClass: string, eventTypes: string[], options?: InvokeOptions) => __TAURI_INVOKE<CreatedWebhookDto_Serialize>("local_api_create_webhook_scoped", { sessionToken, storeId, name, url, destinationClass, eventTypes }, options),
+	/**  List webhook endpoints bound to one store (metadata/host only). */
+	localApiListWebhooksScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<WebhookEndpointDto_Serialize[]>("local_api_list_webhooks_scoped", { sessionToken, storeId }, options),
+	/**
+	 *  Edit a webhook endpoint; destination revalidated, active flag
+	 *  and secret untouched.
+	 */
+	localApiUpdateWebhookScoped: (sessionToken: string, endpointId: string, name: string, url: string, destinationClass: string, eventTypes: string[], options?: InvokeOptions) => __TAURI_INVOKE<WebhookEndpointDto_Serialize>("local_api_update_webhook_scoped", { sessionToken, endpointId, name, url, destinationClass, eventTypes }, options),
+	/**
+	 *  Enable or disable a webhook endpoint. Enabling consults the
+	 *  tier cap; disabling parks it with an optional reason.
+	 */
+	localApiSetWebhookActiveScoped: (sessionToken: string, endpointId: string, active: boolean, pauseReason: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WebhookEndpointDto_Serialize>("local_api_set_webhook_active_scoped", { sessionToken, endpointId, active, pauseReason }, options),
+	/**
+	 *  Rotate an endpoint's signing secret; shown exactly once, the
+	 *  old secret verifies nothing from this moment.
+	 */
+	localApiRotateWebhookSecretScoped: (sessionToken: string, endpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<CreatedWebhookDto_Serialize>("local_api_rotate_webhook_secret_scoped", { sessionToken, endpointId }, options),
+	/**
+	 *  Delete a webhook endpoint; unknown/other-branch ids answer
+	 *  the not-found shape rather than `false`.
+	 */
+	localApiDeleteWebhookScoped: (sessionToken: string, endpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("local_api_delete_webhook_scoped", { sessionToken, endpointId }, options),
+	/**
+	 *  Real ping delivery: `delivered` true on a 2xx, `reason` empty
+	 *  then and a stable code otherwise.
+	 */
+	localApiPingWebhookScoped: (sessionToken: string, endpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<WebhookPingDto>("local_api_ping_webhook_scoped", { sessionToken, endpointId }, options),
+	/**
+	 *  Delivery log for one store, newest first (host-only rows, no
+	 *  secret or URL query), optionally narrowed to one endpoint.
+	 *  `limit` defaults to 50 and clamps to 1..=200.
+	 */
+	localApiListWebhookDeliveriesScoped: (sessionToken: string, storeId: string, endpointId: string | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<WebhookDeliveryDto_Serialize[]>("local_api_list_webhook_deliveries_scoped", { sessionToken, storeId, endpointId, limit }, options),
+	/**
+	 *  Requeue a dead-lettered delivery (fresh 7-day window, attempts
+	 *  reset). Only `dead_letter` rows are requeueable; unknown and
+	 *  other-branch ids answer the not-found shape.
+	 */
+	localApiRequeueWebhookDeliveryScoped: (sessionToken: string, deliveryId: string, options?: InvokeOptions) => __TAURI_INVOKE<WebhookDeliveryDto_Serialize>("local_api_requeue_webhook_delivery_scoped", { sessionToken, deliveryId }, options),
 	/**
 	 *  List payables, newest first. `status` optionally filters to one lifecycle
 	 *  state. Requires `payables:view`.
@@ -2397,6 +2509,66 @@ export type AdjustStockArgs = {
 	delta: number,
 	/**  Reason for the adjustment (e.g. "stock-take", "damaged", "return"). */
 	reason: string,
+};
+
+/**
+ *  A key's metadata on the IPC wire (camelCase). By construction
+ *  it cannot carry the plaintext or the hash.
+ */
+export type ApiKeyDto = ApiKeyDto_Serialize | ApiKeyDto_Deserialize;
+
+/**
+ *  A key's metadata on the IPC wire (camelCase). By construction
+ *  it cannot carry the plaintext or the hash.
+ */
+export type ApiKeyDto_Deserialize = {
+	/**  Key id (UUID v4); the audit handle. */
+	id: string,
+	/**  Display label. */
+	name: string,
+	/**  The store the key is bound to. */
+	storeId: string,
+	/**  First characters of the plaintext, for telling keys apart. */
+	keyPrefix: string,
+	/**  Granted permission keys. */
+	permissions: string[],
+	/**  Creation timestamp. */
+	createdAt: string,
+	/**  Expiry timestamp, or `None` for never-expire. */
+	expiresAt?: string | null,
+	/**  Revocation timestamp, or `None` while live. */
+	revokedAt?: string | null,
+	/**  Last throttled use touch, or `None` if never used. */
+	lastUsedAt?: string | null,
+	/**  Who minted the key. */
+	createdBy: string,
+};
+
+/**
+ *  A key's metadata on the IPC wire (camelCase). By construction
+ *  it cannot carry the plaintext or the hash.
+ */
+export type ApiKeyDto_Serialize = {
+	/**  Key id (UUID v4); the audit handle. */
+	id: string,
+	/**  Display label. */
+	name: string,
+	/**  The store the key is bound to. */
+	storeId: string,
+	/**  First characters of the plaintext, for telling keys apart. */
+	keyPrefix: string,
+	/**  Granted permission keys. */
+	permissions: string[],
+	/**  Creation timestamp. */
+	createdAt: string,
+	/**  Expiry timestamp, or `None` for never-expire. */
+	expiresAt: string | null,
+	/**  Revocation timestamp, or `None` while live. */
+	revokedAt: string | null,
+	/**  Last throttled use touch, or `None` if never used. */
+	lastUsedAt: string | null,
+	/**  Who minted the key. */
+	createdBy: string,
 };
 
 /**
@@ -4869,6 +5041,77 @@ export type CreateTaxRateArgs_Serialize = {
 	 *  expires.
 	 */
 	effectiveTo: string | null,
+};
+
+/**
+ *  The create response: metadata plus the plaintext, shown exactly
+ *  once. `Debug` is manual so a stray log line cannot leak it.
+ */
+export type CreatedApiKeyDto = CreatedApiKeyDto_Serialize | CreatedApiKeyDto_Deserialize;
+
+/**
+ *  The create response: metadata plus the plaintext, shown exactly
+ *  once. `Debug` is manual so a stray log line cannot leak it.
+ */
+export type CreatedApiKeyDto_Deserialize = {
+	/**  The new key's metadata. */
+	key: ApiKeyDto_Deserialize,
+	/**
+	 *  The full `kasir_...` plaintext. The only copy that will
+	 *  ever exist outside the caller's hands.
+	 */
+	plaintext: string,
+};
+
+/**
+ *  The create response: metadata plus the plaintext, shown exactly
+ *  once. `Debug` is manual so a stray log line cannot leak it.
+ */
+export type CreatedApiKeyDto_Serialize = {
+	/**  The new key's metadata. */
+	key: ApiKeyDto_Serialize,
+	/**
+	 *  The full `kasir_...` plaintext. The only copy that will
+	 *  ever exist outside the caller's hands.
+	 */
+	plaintext: string,
+};
+
+/**
+ *  The create/rotate response: metadata plus the signing secret,
+ *  shown exactly once. `Debug` is manual so a stray log line
+ *  cannot leak it.
+ */
+export type CreatedWebhookDto = CreatedWebhookDto_Serialize | CreatedWebhookDto_Deserialize;
+
+/**
+ *  The create/rotate response: metadata plus the signing secret,
+ *  shown exactly once. `Debug` is manual so a stray log line
+ *  cannot leak it.
+ */
+export type CreatedWebhookDto_Deserialize = {
+	/**  The endpoint's metadata. */
+	endpoint: WebhookEndpointDto_Deserialize,
+	/**
+	 *  The full `whsec_...` plaintext. The only copy that will
+	 *  ever exist outside the caller's hands.
+	 */
+	secret: string,
+};
+
+/**
+ *  The create/rotate response: metadata plus the signing secret,
+ *  shown exactly once. `Debug` is manual so a stray log line
+ *  cannot leak it.
+ */
+export type CreatedWebhookDto_Serialize = {
+	/**  The endpoint's metadata. */
+	endpoint: WebhookEndpointDto_Serialize,
+	/**
+	 *  The full `whsec_...` plaintext. The only copy that will
+	 *  ever exist outside the caller's hands.
+	 */
+	secret: string,
 };
 
 /**
@@ -7619,10 +7862,197 @@ export type KeyRotationStatus_Serialize = {
 	age_days: number | null,
 };
 
+/**
+ *  Exported certificate material (public): PEM plus the
+ *  fingerprint pair, so the panel can offer copy/download and
+ *  visual comparison from one payload.
+ */
+export type LanCertDto = {
+	/**  Certificate PEM (`curl --cacert` material; no key). */
+	certPem: string,
+	/**  Grouped SHA-256 fingerprint. */
+	fingerprint: string,
+	/**  Fingerprint as lowercase hex. */
+	fingerprintSha256: string,
+	/**  Certificate expiry (RFC 3339). */
+	certExpiresAt: string,
+};
+
 /**  Arguments for approve/reject: the pending device key. */
 export type LanPeerKeyArgs = {
 	/**  Device static public key, hex. */
 	key: string,
+};
+
+/**
+ *  LAN status on the IPC wire (camelCase). Never carries the TLS
+ *  private key or the per-install secret; the certificate PEM is
+ *  the separate export door's payload, not status ballast.
+ */
+export type LanStatusDto = LanStatusDto_Serialize | LanStatusDto_Deserialize;
+
+/**
+ *  LAN status on the IPC wire (camelCase). Never carries the TLS
+ *  private key or the per-install secret; the certificate PEM is
+ *  the separate export door's payload, not status ballast.
+ */
+export type LanStatusDto_Deserialize = {
+	/**  Persisted intent (`local_api.lan_enabled`). */
+	enabled: boolean,
+	/**  Whether the LAN listener is currently bound. */
+	running: boolean,
+	/**
+	 *  Persisted discovery intent
+	 *  (`local_api.lan_discovery_enabled`, ADR-88 D8), independent
+	 *  of `enabled`: turning LAN on never broadcasts, turning
+	 *  discovery on never starts the listener.
+	 */
+	discoveryEnabled: boolean,
+	/**
+	 *  Whether the mDNS advertisement is currently registered.
+	 *  True only while discovery is enabled AND the listener is
+	 *  running AND registration succeeded.
+	 */
+	discoveryRunning: boolean,
+	/**
+	 *  Why the advertiser failed, when discovery is enabled and
+	 *  the listener is running but registration refused. The
+	 *  listener keeps serving; this is a discovery-only fault.
+	 */
+	discoveryError?: string | null,
+	/**
+	 *  Entered bind literal, when one is stored (never the
+	 *  suggestion silently adopted — D2).
+	 */
+	bind?: string | null,
+	/**  Configured LAN port. */
+	port: number,
+	/**
+	 *  Default-route address offered as a prefill, or `None`.
+	 *  A suggestion only: not persisted, not bound, until the
+	 *  operator confirms it into `bind`.
+	 */
+	suggestedBind?: string | null,
+	/**  Base URL while running, e.g. `https://192.168.1.50:3100/api/v1`. */
+	baseUrl?: string | null,
+	/**
+	 *  Store the LAN listener serves (the running handle's, else
+	 *  the persisted selection the next start will serve).
+	 */
+	storeId: string,
+	/**
+	 *  Grouped SHA-256 fingerprint for visual comparison, or
+	 *  `None` when no identity exists yet. A status read never
+	 *  generates an identity.
+	 */
+	fingerprint?: string | null,
+	/**  Fingerprint as lowercase hex, for pinning clients. */
+	fingerprintSha256?: string | null,
+	/**  Certificate expiry (RFC 3339), when an identity exists. */
+	certExpiresAt?: string | null,
+	/**  `none` / `ok` / `warning90` / `warning30` / `expired` (D3). */
+	certExpiryState: string,
+	/**
+	 *  Why the stored identity could not be read, when it exists
+	 *  but is corrupt (rotation is the remedy).
+	 */
+	identityError?: string | null,
+	/**
+	 *  Last start failure this process saw, when LAN is enabled
+	 *  but not running because a start refused.
+	 */
+	lastError?: string | null,
+	/**  Effective tier key (`free` / `plus` / `pro` / …). */
+	tier: string,
+	/**  `none` / `read` / `read_write` (D10). */
+	tierAccess: string,
+	/**
+	 *  Why the tier refuses what it refuses, naming the remedy;
+	 *  `None` on Pro+ where nothing is tier-refused.
+	 */
+	tierRefusal?: string | null,
+};
+
+/**
+ *  LAN status on the IPC wire (camelCase). Never carries the TLS
+ *  private key or the per-install secret; the certificate PEM is
+ *  the separate export door's payload, not status ballast.
+ */
+export type LanStatusDto_Serialize = {
+	/**  Persisted intent (`local_api.lan_enabled`). */
+	enabled: boolean,
+	/**  Whether the LAN listener is currently bound. */
+	running: boolean,
+	/**
+	 *  Persisted discovery intent
+	 *  (`local_api.lan_discovery_enabled`, ADR-88 D8), independent
+	 *  of `enabled`: turning LAN on never broadcasts, turning
+	 *  discovery on never starts the listener.
+	 */
+	discoveryEnabled: boolean,
+	/**
+	 *  Whether the mDNS advertisement is currently registered.
+	 *  True only while discovery is enabled AND the listener is
+	 *  running AND registration succeeded.
+	 */
+	discoveryRunning: boolean,
+	/**
+	 *  Why the advertiser failed, when discovery is enabled and
+	 *  the listener is running but registration refused. The
+	 *  listener keeps serving; this is a discovery-only fault.
+	 */
+	discoveryError: string | null,
+	/**
+	 *  Entered bind literal, when one is stored (never the
+	 *  suggestion silently adopted — D2).
+	 */
+	bind: string | null,
+	/**  Configured LAN port. */
+	port: number,
+	/**
+	 *  Default-route address offered as a prefill, or `None`.
+	 *  A suggestion only: not persisted, not bound, until the
+	 *  operator confirms it into `bind`.
+	 */
+	suggestedBind: string | null,
+	/**  Base URL while running, e.g. `https://192.168.1.50:3100/api/v1`. */
+	baseUrl: string | null,
+	/**
+	 *  Store the LAN listener serves (the running handle's, else
+	 *  the persisted selection the next start will serve).
+	 */
+	storeId: string,
+	/**
+	 *  Grouped SHA-256 fingerprint for visual comparison, or
+	 *  `None` when no identity exists yet. A status read never
+	 *  generates an identity.
+	 */
+	fingerprint: string | null,
+	/**  Fingerprint as lowercase hex, for pinning clients. */
+	fingerprintSha256: string | null,
+	/**  Certificate expiry (RFC 3339), when an identity exists. */
+	certExpiresAt: string | null,
+	/**  `none` / `ok` / `warning90` / `warning30` / `expired` (D3). */
+	certExpiryState: string,
+	/**
+	 *  Why the stored identity could not be read, when it exists
+	 *  but is corrupt (rotation is the remedy).
+	 */
+	identityError: string | null,
+	/**
+	 *  Last start failure this process saw, when LAN is enabled
+	 *  but not running because a start refused.
+	 */
+	lastError: string | null,
+	/**  Effective tier key (`free` / `plus` / `pro` / …). */
+	tier: string,
+	/**  `none` / `read` / `read_write` (D10). */
+	tierAccess: string,
+	/**
+	 *  Why the tier refuses what it refuses, naming the remedy;
+	 *  `None` on Pro+ where nothing is tier-refused.
+	 */
+	tierRefusal: string | null,
 };
 
 /**  JSON representation of a Legal Entity returned to the front-end. */
@@ -7871,6 +8301,40 @@ export type ListSyncConflictsArgs_Serialize = {
 	status: string | null,
 	/**  `high` | `medium` | `low`; omitted means every severity. */
 	severity: string | null,
+};
+
+/**
+ *  Wire result of secret rotation: the resulting status plus how
+ *  many live named API keys the rotation revoked (ADR-87 D5 — the
+ *  count the confirm copy names, carried in the return since 4C
+ *  instead of only the log).
+ */
+export type LocalApiRotateResult = LocalApiRotateResult_Serialize | LocalApiRotateResult_Deserialize;
+
+/**
+ *  Wire result of secret rotation: the resulting status plus how
+ *  many live named API keys the rotation revoked (ADR-87 D5 — the
+ *  count the confirm copy names, carried in the return since 4C
+ *  instead of only the log).
+ */
+export type LocalApiRotateResult_Deserialize = {
+	/**  Status after rotation (restarted when it was running). */
+	status: LocalApiStatus_Deserialize,
+	/**  Live API keys this rotation transitioned to revoked. */
+	revokedApiKeys: number,
+};
+
+/**
+ *  Wire result of secret rotation: the resulting status plus how
+ *  many live named API keys the rotation revoked (ADR-87 D5 — the
+ *  count the confirm copy names, carried in the return since 4C
+ *  instead of only the log).
+ */
+export type LocalApiRotateResult_Serialize = {
+	/**  Status after rotation (restarted when it was running). */
+	status: LocalApiStatus_Serialize,
+	/**  Live API keys this rotation transitioned to revoked. */
+	revokedApiKeys: number,
 };
 
 /**
@@ -12977,8 +13441,10 @@ export type SessionKeepaliveResult = SessionKeepaliveResult_Serialize | SessionK
 /**  Result of session_keepalive — the refreshed expiry timestamp. */
 export type SessionKeepaliveResult_Deserialize = {
 	/**
-	 *  Refreshed unix expiry (seconds). None when sessions have no
-	 *  TTL (development mode) — the frontend can stop pinging then.
+	 *  Refreshed unix expiry (seconds). Always `Some`: no TTL value
+	 *  disables expiry (non-positive falls back to 24h), so a
+	 *  keepalive can never clear a session into immortality. The
+	 *  `Option` is the existing wire shape.
 	 */
 	expires_at?: number | null,
 };
@@ -12986,8 +13452,10 @@ export type SessionKeepaliveResult_Deserialize = {
 /**  Result of session_keepalive — the refreshed expiry timestamp. */
 export type SessionKeepaliveResult_Serialize = {
 	/**
-	 *  Refreshed unix expiry (seconds). None when sessions have no
-	 *  TTL (development mode) — the frontend can stop pinging then.
+	 *  Refreshed unix expiry (seconds). Always `Some`: no TTL value
+	 *  disables expiry (non-positive falls back to 24h), so a
+	 *  keepalive can never clear a session into immortality. The
+	 *  `Option` is the existing wire shape.
 	 */
 	expires_at: number | null,
 };
@@ -16360,6 +16828,206 @@ export type VoidedSummaryRow = {
 export type WebSession = {
 	/**  Bearer token for the `/web/*` surface. */
 	token: string,
+};
+
+/**
+ *  One delivery-ledger row on the IPC wire (camelCase, D8).
+ *  Host-only by construction: no URL, no query, no secret — the
+ *  ledger itself carries none of those (D4). `next_attempt_at` is
+ *  `None` for terminal rows (delivered / dead_letter / cancelled),
+ *  which will never be attempted again without a requeue.
+ */
+export type WebhookDeliveryDto = WebhookDeliveryDto_Serialize | WebhookDeliveryDto_Deserialize;
+
+/**
+ *  One delivery-ledger row on the IPC wire (camelCase, D8).
+ *  Host-only by construction: no URL, no query, no secret — the
+ *  ledger itself carries none of those (D4). `next_attempt_at` is
+ *  `None` for terminal rows (delivered / dead_letter / cancelled),
+ *  which will never be attempted again without a requeue.
+ */
+export type WebhookDeliveryDto_Deserialize = {
+	/**  Delivery row id (per endpoint). */
+	id: string,
+	/**  The endpoint this delivery targets. */
+	endpointId: string,
+	/**  Stable event id (`evt_…`). */
+	eventId: string,
+	/**
+	 *  Event type (`sale.completed` / `sale.voided` /
+	 *  `refund.created` / `ping`).
+	 */
+	eventType: string,
+	/**  The entity the event is about (sale/refund/endpoint id). */
+	entityId: string,
+	/**
+	 *  `pending` / `delivering` / `delivered` / `dead_letter` /
+	 *  `cancelled`.
+	 */
+	status: string,
+	/**  Attempts made (counted at claim). */
+	attempts: number,
+	/**  When the next attempt is due; `None` when terminal. */
+	nextAttemptAt?: string | null,
+	/**  Stable failure code of the last attempt, if any. */
+	lastError?: string | null,
+	/**  When fan-out materialised the row. */
+	createdAt: string,
+	/**  Last state change. */
+	updatedAt: string,
+};
+
+/**
+ *  One delivery-ledger row on the IPC wire (camelCase, D8).
+ *  Host-only by construction: no URL, no query, no secret — the
+ *  ledger itself carries none of those (D4). `next_attempt_at` is
+ *  `None` for terminal rows (delivered / dead_letter / cancelled),
+ *  which will never be attempted again without a requeue.
+ */
+export type WebhookDeliveryDto_Serialize = {
+	/**  Delivery row id (per endpoint). */
+	id: string,
+	/**  The endpoint this delivery targets. */
+	endpointId: string,
+	/**  Stable event id (`evt_…`). */
+	eventId: string,
+	/**
+	 *  Event type (`sale.completed` / `sale.voided` /
+	 *  `refund.created` / `ping`).
+	 */
+	eventType: string,
+	/**  The entity the event is about (sale/refund/endpoint id). */
+	entityId: string,
+	/**
+	 *  `pending` / `delivering` / `delivered` / `dead_letter` /
+	 *  `cancelled`.
+	 */
+	status: string,
+	/**  Attempts made (counted at claim). */
+	attempts: number,
+	/**  When the next attempt is due; `None` when terminal. */
+	nextAttemptAt: string | null,
+	/**  Stable failure code of the last attempt, if any. */
+	lastError: string | null,
+	/**  When fan-out materialised the row. */
+	createdAt: string,
+	/**  Last state change. */
+	updatedAt: string,
+};
+
+/**
+ *  An endpoint's metadata on the IPC wire (camelCase). By
+ *  construction it cannot carry the secret or its ciphertext —
+ *  only the 12-character prefix handle. `host` is derived from the
+ *  stored URL for list/audit display; the full `url` rides along
+ *  for the edit form, and callers must never log or audit it whole.
+ */
+export type WebhookEndpointDto = WebhookEndpointDto_Serialize | WebhookEndpointDto_Deserialize;
+
+/**
+ *  An endpoint's metadata on the IPC wire (camelCase). By
+ *  construction it cannot carry the secret or its ciphertext —
+ *  only the 12-character prefix handle. `host` is derived from the
+ *  stored URL for list/audit display; the full `url` rides along
+ *  for the edit form, and callers must never log or audit it whole.
+ */
+export type WebhookEndpointDto_Deserialize = {
+	/**  Endpoint id (UUID v4); the audit handle. */
+	id: string,
+	/**  The store this endpoint is bound to. */
+	storeId: string,
+	/**  Display label. */
+	name: string,
+	/**  Validated destination URL (may carry a tokenised query). */
+	url: string,
+	/**  Host derived from `url`, never the query. */
+	host: string,
+	/**  Stored destination-class spelling (`public_https`/`private`). */
+	destinationClass: string,
+	/**  Subscribed v1 event types. */
+	eventTypes: string[],
+	/**  First characters of the secret, for telling endpoints apart. */
+	secretPrefix: string,
+	/**  Whether the endpoint is live. */
+	active: boolean,
+	/**  Why it is parked, or `None` while active. */
+	pauseReason?: string | null,
+	/**  Creation timestamp. */
+	createdAt: string,
+	/**  Last lifecycle-edit timestamp. */
+	updatedAt: string,
+	/**  Who created the endpoint. */
+	createdBy: string,
+	/**  Last successful (2xx) delivery, or `None`. */
+	lastSuccessAt?: string | null,
+	/**  Last failed delivery attempt, or `None`. */
+	lastFailureAt?: string | null,
+	/**  Consecutive dead-lettered deliveries. */
+	consecutiveDeadLetters: number,
+};
+
+/**
+ *  An endpoint's metadata on the IPC wire (camelCase). By
+ *  construction it cannot carry the secret or its ciphertext —
+ *  only the 12-character prefix handle. `host` is derived from the
+ *  stored URL for list/audit display; the full `url` rides along
+ *  for the edit form, and callers must never log or audit it whole.
+ */
+export type WebhookEndpointDto_Serialize = {
+	/**  Endpoint id (UUID v4); the audit handle. */
+	id: string,
+	/**  The store this endpoint is bound to. */
+	storeId: string,
+	/**  Display label. */
+	name: string,
+	/**  Validated destination URL (may carry a tokenised query). */
+	url: string,
+	/**  Host derived from `url`, never the query. */
+	host: string,
+	/**  Stored destination-class spelling (`public_https`/`private`). */
+	destinationClass: string,
+	/**  Subscribed v1 event types. */
+	eventTypes: string[],
+	/**  First characters of the secret, for telling endpoints apart. */
+	secretPrefix: string,
+	/**  Whether the endpoint is live. */
+	active: boolean,
+	/**  Why it is parked, or `None` while active. */
+	pauseReason: string | null,
+	/**  Creation timestamp. */
+	createdAt: string,
+	/**  Last lifecycle-edit timestamp. */
+	updatedAt: string,
+	/**  Who created the endpoint. */
+	createdBy: string,
+	/**  Last successful (2xx) delivery, or `None`. */
+	lastSuccessAt: string | null,
+	/**  Last failed delivery attempt, or `None`. */
+	lastFailureAt: string | null,
+	/**  Consecutive dead-lettered deliveries. */
+	consecutiveDeadLetters: number,
+};
+
+/**
+ *  The ping response: a real `ping` event delivered through the
+ *  same claim/send/record path as money events (D2/D7).
+ */
+export type WebhookPingDto = {
+	/**  The endpoint that was validated. */
+	endpointId: string,
+	/**
+	 *  The endpoint exists, is active, and its destination shape
+	 *  revalidated against its class and the own-listener ports.
+	 */
+	validated: boolean,
+	/**  The receiver answered 2xx. */
+	delivered: boolean,
+	/**
+	 *  Empty when delivered; a stable machine code otherwise
+	 *  (`http_500`, `timeout`, `paused`, `endpoint_busy`, …) —
+	 *  never a URL, host, or response content.
+	 */
+	reason: string,
 };
 
 /**  Weekly revenue aggregation. */

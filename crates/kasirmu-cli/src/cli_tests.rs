@@ -647,3 +647,27 @@ fn readme_lists_every_top_level_command() {
         "README documents subcommands clap does not have: {stale:?}"
     );
 }
+
+#[test]
+fn debug_output_never_carries_command_secrets() {
+    // Export/Import carry an encryption password and user create/set-pin
+    // carry a PIN (hash); a derived Debug would print them into any log
+    // or panic that formats the parsed command. Debug must name the
+    // variant only.
+    let export = Command::Export {
+        output: "backup.kasirpkg".to_string(),
+        types: "all".to_string(),
+        password: "export-secret-value".to_string(),
+    };
+    let shown = format!("{export:?}");
+    assert_eq!(shown, "Export");
+    assert!(!shown.contains("export-secret-value"));
+
+    let set_pin = UserAction::SetPin {
+        id: "user-1".to_string(),
+        pin: "97531".to_string(),
+    };
+    let shown = format!("{set_pin:?}");
+    assert_eq!(shown, "SetPin");
+    assert!(!shown.contains("97531"));
+}

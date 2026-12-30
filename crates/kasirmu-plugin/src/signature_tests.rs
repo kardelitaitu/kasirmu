@@ -495,3 +495,25 @@ fn oversize_signature_file_is_refused() {
     .to_string();
     assert!(err.contains("exceeds the maximum"), "got: {err}");
 }
+
+/// The documented algorithm is RSA-2048 and the signing helper generates
+/// 2048-bit keys, so a weaker configured key must refuse even when the
+/// signature mathematically verifies: a 1024-bit modulus is factorable,
+/// which would make every plugin signature forgeable while looking valid.
+#[test]
+fn a_weak_rsa_key_is_refused_even_when_the_signature_verifies() {
+    let mut rng = rand::rng();
+    let private = PrivateKey::new(&mut rng, 1024).expect("weak keygen");
+    let pem = PublicKey::from(&private)
+        .to_public_key_pem(LineEnding::LF)
+        .expect("pem");
+    let digest = plugin_digest("p", "1.0.0", &perms(&["cart:read"]), &[]);
+    let sig = sign(&private, &digest);
+    let err = verify_plugin_signature(&pem, &digest, &sig)
+        .expect_err("1024-bit key must refuse despite a verifying signature");
+    assert!(
+        matches!(err, PluginError::Signature(_)),
+        "expected Signature refusal, got {err:?}"
+    );
+    assert!(err.to_string().contains("2048"), "got: {err}");
+}

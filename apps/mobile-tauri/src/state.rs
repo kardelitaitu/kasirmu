@@ -117,8 +117,8 @@ pub struct AppState {
     pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: session mint prunes expired entries (retain) and LRU-evicts by scanning created_at under one write lock; a sharded map cannot do whole-map prune/evict atomically
 
     /// Session TTL in seconds. Read from `session.ttl_seconds` setting
-    /// at startup; defaults to 86400 (24 hours). Set to 0 to disable
-    /// session expiry (development mode).
+    /// at startup; defaults to 86400 (24 hours). No value disables
+    /// session expiry.
     pub session_ttl_seconds: i64,
 
     /// Terminal identifier for multi-terminal deployments.
@@ -575,12 +575,10 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
 }
 
 /// Session TTL from the `session.ttl_seconds` setting; default 24h when
-/// missing or unparseable. `0` is the documented development-mode value
-/// that disables session expiry. A negative value also reaches the mint
-/// sites as `<= 0` ("no expiry"), so it must NOT pass through: only the
-/// deliberate `0` may disable expiry, and a typo'd or badly-synced
-/// negative falls back to the 24h default instead of silently making
-/// every session immortal. An absurd positive value is clamped to 366
+/// missing, unparseable, or non-positive. No value disables session
+/// expiry: a 0/negative (typo, bad sync payload, leftover dev-mode row)
+/// falls back to the 24h default instead of silently making every
+/// session immortal. An absurd positive value is clamped to 366
 /// days, the desktop ceiling: the mint sites stamp `now + ttl`, and an
 /// unbounded setting near `i64::MAX` overflows that addition (panic in
 /// debug, wrap to a born-expired session in release). Clamping fails
@@ -590,7 +588,7 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
         .ok()
         .flatten()
         .and_then(|s| s.parse::<i64>().ok())
-        .filter(|ttl| *ttl >= 0)
+        .filter(|ttl| *ttl > 0)
         .unwrap_or(86400)
         .min(366 * 86_400)
 }

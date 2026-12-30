@@ -118,7 +118,7 @@ that operators must know how to rotate safely (audit finding **L-4**).
     returning the card to a retryable state: each retry is another vault-sized
     file in app-private storage. `prepare_and_launch_update` now prunes to
     `PRE_UPDATE_BACKUP_RETENTION` (3) after it takes its own snapshot, so the
-    recovery point for the build being replaced always survives. Pruning is best
+    recovery point for the build being replaced always survives. The snapshot carries no named API keys (ADR-87 D5): preparation strips them from the snapshot file whether this attempt wrote it or reuses one an older build left behind, and a strip failure deletes the snapshot and fails the update preparation closed, like a failed `VACUUM INTO`. Pruning is best
     effort: a snapshot that cannot be deleted is logged, never a failed update.
 
     Ordering is by the timestamp parsed out of the file name, not by the name

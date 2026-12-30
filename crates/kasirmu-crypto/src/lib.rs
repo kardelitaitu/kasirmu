@@ -908,6 +908,23 @@ const CLOUD_EXPORT_AT_REST_DOMAIN: &[u8] = b"oz-pos.cloud-export-at-rest.v1:";
 /// Payment gateway credentials at-rest domain-separation prefix.
 const PAYMENT_GATEWAY_AT_REST_DOMAIN: &[u8] = b"kasirmu.payment-gateway-at-rest.v1:";
 
+/// Webhook signing-secret at-rest domain-separation prefix (ADR-89 D4).
+///
+/// Seals `webhook_endpoints_local.secret_ciphertext` — the `whsec_` signing
+/// secret shown exactly once at endpoint creation and stored only as
+/// ciphertext. Like [`LOCAL_API_SECRET_DOMAIN`] the family's legacy closure
+/// is `derive_key(domain, "static")`.
+const WEBHOOK_SECRET_DOMAIN: &[u8] = b"oz-pos.webhook-secret.v1:";
+
+/// LAN TLS private-key at-rest domain-separation prefix (ADR-88 D3).
+///
+/// Seals `settings.local_api.lan_tls_key` — the PEM private key of the
+/// self-signed certificate the LAN listener serves, generated on first
+/// enable and sealed from birth. Like [`WEBHOOK_SECRET_DOMAIN`] the
+/// family's legacy closure is `derive_key(domain, "static")`, and like
+/// the webhook family it has no legacy plaintext form.
+const LAN_TLS_KEY_DOMAIN: &[u8] = b"oz-pos.lan-tls-key.v1:";
+
 // ── Licence api key (M3c: install/master family, machine-id legacy) ──
 
 /// Encrypt a licence api_key under the install/master at-rest key family (M3c).
@@ -1248,6 +1265,65 @@ pub fn decrypt_local_api_secret(encrypted_b64: &str) -> Result<String, CryptoErr
     )
 }
 
+/// Encrypt a webhook endpoint signing secret for at-rest storage
+/// (static key, portable; ADR-89 D4).
+///
+/// Modelled on [`encrypt_local_api_secret`]: the write goes through
+/// [`portable_key_checked`], so a malformed master key refuses it and a
+/// process requiring confidential writes refuses the legacy public-constant
+/// derivation — endpoint creation fails rather than sealing the secret
+/// under a key anyone with this source can recompute.
+pub fn encrypt_webhook_secret(plaintext: &str) -> Result<String, CryptoError> {
+    let key = portable_key_checked(WEBHOOK_SECRET_DOMAIN, |d| derive_key(d, "static"))?;
+    encrypt(plaintext, &key)
+}
+
+/// Decrypt a webhook signing secret previously encrypted with
+/// [`encrypt_webhook_secret`].
+///
+/// Fails closed with **no legacy plaintext passthrough**: this family has
+/// no plaintext era — secrets are sealed from birth (ADR-89 D4) — and the
+/// plaintext shape, `whsec_` plus 64 hex characters, fails
+/// [`looks_like_ciphertext`] (at 70 characters no hex final character
+/// satisfies canonical base64url-no-pad trailing bits), so a shape-gated
+/// passthrough would hand a stored plaintext straight back. A stored
+/// plaintext is corruption or a transplant, and it errors.
+pub fn decrypt_webhook_secret(ciphertext: &str) -> Result<String, CryptoError> {
+    decrypt_with_candidates(
+        ciphertext,
+        &candidate_keys(WEBHOOK_SECRET_DOMAIN, |d| derive_key(d, "static")),
+    )
+}
+
+/// Encrypt the LAN listener's TLS private key (PEM) for at-rest storage
+/// in `settings.local_api.lan_tls_key` (static key, portable; ADR-88 D3).
+///
+/// Modelled on [`encrypt_webhook_secret`]: the write goes through
+/// [`portable_key_checked`], so a malformed master key refuses it and a
+/// process requiring confidential writes refuses the legacy
+/// public-constant derivation — certificate generation fails rather
+/// than sealing the server identity under a key anyone with this
+/// source can recompute.
+pub fn encrypt_lan_tls_key(plaintext: &str) -> Result<String, CryptoError> {
+    let key = portable_key_checked(LAN_TLS_KEY_DOMAIN, |d| derive_key(d, "static"))?;
+    encrypt(plaintext, &key)
+}
+
+/// Decrypt a LAN TLS private key previously encrypted with
+/// [`encrypt_lan_tls_key`].
+///
+/// Fails closed with **no legacy plaintext passthrough**: this family
+/// has no plaintext era — the key is sealed from birth (ADR-88 D3) —
+/// so a stored plaintext PEM is corruption or a transplant from
+/// another install, and it errors rather than being served as this
+/// install's server identity.
+pub fn decrypt_lan_tls_key(ciphertext: &str) -> Result<String, CryptoError> {
+    decrypt_with_candidates(
+        ciphertext,
+        &candidate_keys(LAN_TLS_KEY_DOMAIN, |d| derive_key(d, "static")),
+    )
+}
+
 /// Encrypt a user-profile sensitive field for at-rest storage (static key).
 pub fn encrypt_profile_field(plaintext: &str) -> Result<String, CryptoError> {
     let key = portable_key_checked(PROFILE_AT_REST_DOMAIN, derive_static_key)?;
@@ -1375,6 +1451,19 @@ pub enum AtRestFamily {
     /// [`encrypt_license_api_key`]; the machine-id derivation survives only as a
     /// read candidate (`API_KEY_DOMAIN`).
     LicenseApiKey,
+    /// `webhook_endpoints_local.secret_ciphertext` (ADR-89 D4): the sealed
+    /// `whsec_` signing secret of one outbound-webhook endpoint. The
+    /// registry is authoritative in the global DB and the table exists in
+    /// every database file, so a rotation sweep walks it wherever it is
+    /// present and skips a store that does not have it yet.
+    WebhookSecret,
+    /// `settings.local_api.lan_tls_key` (ADR-88 D3): the sealed PEM
+    /// private key of the LAN listener's self-signed certificate. A
+    /// plain whole-row settings family like `LocalApiSecret`, sealed
+    /// from birth; the matching certificate row
+    /// (`local_api.lan_tls_cert`) is public pairing material and is
+    /// deliberately NOT a family — a rotation never rewraps it.
+    LanTlsKey,
 }
 
 /// The signature every install-key derivation closure in this crate shares: a
@@ -1390,7 +1479,7 @@ impl AtRestFamily {
     ///
     /// The two closures are **not** interchangeable (hazard H5): `SmtpAtRest`,
     /// `ProfileAtRest`, `CloudExportAtRest` and `PaymentGatewayAtRest` derive
-    /// through [`derive_static_key`], the other seven through
+    /// through [`derive_static_key`], the other nine through
     /// `derive_key(d, "static")`. Unifying them would change what existing
     /// ciphertext means.
     fn derivation(self) -> (&'static [u8], LegacyKeyFn) {
@@ -1406,20 +1495,35 @@ impl AtRestFamily {
             Self::CloudExportAtRest => (CLOUD_EXPORT_AT_REST_DOMAIN, derive_static_key),
             Self::PaymentGatewayAtRest => (PAYMENT_GATEWAY_AT_REST_DOMAIN, derive_static_key),
             Self::LicenseApiKey => (LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static")),
+            Self::WebhookSecret => (WEBHOOK_SECRET_DOMAIN, |d| derive_key(d, "static")),
+            Self::LanTlsKey => (LAN_TLS_KEY_DOMAIN, |d| derive_key(d, "static")),
         }
     }
 
     /// Whether a value that is NOT this crate's ciphertext is a legacy plaintext
     /// this family should re-encrypt during a rotation.
     ///
-    /// Every family but LocalApiSecret answers "anything not in our ciphertext format", which is
-    /// the same gate their own readers use. [`Self::LocalApiSecret`] cannot use that
-    /// gate and takes a **positive** test instead: its legacy plaintext is exactly
-    /// 64 lowercase hex characters, which IS valid base64 of 48 bytes and so passes
-    /// [`looks_like_ciphertext`]. See [`is_legacy_local_api_secret`].
+    /// Every family but LocalApiSecret, WebhookSecret and LanTlsKey answers
+    /// "anything not in our ciphertext format", which is the same gate their
+    /// own readers use.
+    /// [`Self::LocalApiSecret`] cannot use that gate and takes a **positive** test
+    /// instead: its legacy plaintext is exactly 64 lowercase hex characters, which
+    /// IS valid base64 of 48 bytes and so passes [`looks_like_ciphertext`]. See
+    /// [`is_legacy_local_api_secret`].
+    ///
+    /// [`Self::WebhookSecret`] answers **false, explicitly** (ADR-89): the family
+    /// has no legacy plaintext form — secrets are sealed from birth — and its
+    /// plaintext shape (`whsec_` plus 64 hex) fails the shape test, so the shared
+    /// gate would misclassify a stored plaintext as a legacy row and seal over
+    /// it. A plaintext row is unreadable to a sweep, never converted into
+    /// confident ciphertext. [`Self::LanTlsKey`] answers **false, explicitly**
+    /// for the same reason (ADR-88 D3): the private key is sealed from birth,
+    /// and a stored plaintext PEM — which also fails the shape test — is
+    /// corruption or a transplant, never a legacy row to seal over.
     fn accepts_legacy_plaintext(self, value: &str) -> bool {
         match self {
             Self::LocalApiSecret => is_legacy_local_api_secret(value),
+            Self::WebhookSecret | Self::LanTlsKey => false,
             _ => !looks_like_ciphertext(value),
         }
     }
@@ -1670,8 +1774,17 @@ fn parse_envelope(value: &str) -> EnvelopeParse<'_> {
     };
     let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digit_len == 0 {
-        // e.g. a legacy password starting "kasirmu.vault…": not ours.
-        return EnvelopeParse::NotEnvelope;
+        // e.g. a legacy password starting "kasirmu.vault…": not ours. But a
+        // value still carrying the full key-id/payload shape behind a
+        // corrupted version segment ("kasirmu.vx.…", "kasirmu.v.…") is a
+        // damaged envelope, not a password: demoting it would hand the
+        // corrupted string back as the credential in a passthrough family
+        // and let a rotation sweep seal over the row.
+        return if looks_like_corrupted_envelope(value) {
+            EnvelopeParse::Malformed
+        } else {
+            EnvelopeParse::NotEnvelope
+        };
     }
     let (digits, after) = rest.split_at(digit_len);
     let Some(body) = after.strip_prefix('.') else {
@@ -1701,29 +1814,72 @@ fn parse_envelope(value: &str) -> EnvelopeParse<'_> {
     }
 }
 
-/// Loose envelope shape with a possibly-corrupted brand segment; see
+/// Loose envelope shape with a possibly-corrupted header; see
 /// [`parse_envelope`].
+///
+/// The recognition bar is the part of the envelope a single-character
+/// corruption cannot plausibly fake: a 16-lowercase-hex key-id segment and a
+/// base64url payload segment past the nonce+tag floor, preceded by a
+/// version-ish segment and a brand segment of at least three characters.
+/// The brand and version segments themselves are judged loosely — any
+/// characters, an extra or missing separator, a merged brand/version — so
+/// corrupting one header character (substituting, deleting or inserting)
+/// cannot demote the row to legacy plaintext. A legacy credential colliding
+/// with the whole key-id/payload shape is not a plausible typed password;
+/// the three-character brand floor keeps short lookalikes
+/// (`ab.v2.<key-id>.<payload>`) on the legacy side, as before.
 fn looks_like_corrupted_envelope(value: &str) -> bool {
-    let mut parts = value.split('.');
-    let (Some(brand), Some(version), Some(key_id), Some(payload), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return false;
-    };
-    brand.len() >= 3
-        && brand.bytes().all(|b| b.is_ascii_alphabetic())
-        && version.len() >= 2
-        && version.starts_with('v')
-        && version[1..].bytes().all(|b| b.is_ascii_digit())
-        && key_id.len() == 16
-        && key_id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        && looks_like_v1_ciphertext(payload)
+    fn key_id_shape(segment: &str) -> bool {
+        segment.len() == 16
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+    fn version_shape(segment: &str) -> bool {
+        // "v2", "v02", "x2", "-2", "02", "2", "v", "vx", "v-2", "-v2", …
+        // but not a word: at most four characters, alphanumeric or '-',
+        // and carrying a digit or the version 'v'.
+        segment.is_empty()
+            || (segment.len() <= 4
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && (segment.bytes().any(|b| b.is_ascii_digit()) || segment.starts_with('v')))
+    }
+
+    let parts: Vec<&str> = value.split('.').collect();
+    // Window form: <brand…>.<version>.<key-id>.<payload>[.…]. The brand may
+    // itself contain a corrupted separator, so it is every segment before
+    // the version segment, joined; only its length is judged.
+    for i in 1..parts.len().saturating_sub(2) {
+        if version_shape(parts[i])
+            && key_id_shape(parts[i + 1])
+            && looks_like_v1_ciphertext(parts[i + 2])
+        {
+            let brand_len: usize =
+                parts[..i].iter().map(|part| part.len()).sum::<usize>() + (i - 1);
+            if brand_len >= 3 {
+                return true;
+            }
+        }
+    }
+    // Merged form: the brand/version separator itself was corrupted or
+    // deleted, leaving <brand><version>.<key-id>.<payload> in three
+    // segments. Judge the alphanumeric skeleton of the head segment: a
+    // version tail ("…v<digits>") behind a stem of at least three.
+    if parts.len() == 3 && key_id_shape(parts[1]) && looks_like_v1_ciphertext(parts[2]) {
+        let head: Vec<u8> = parts[0].bytes().filter(u8::is_ascii_alphanumeric).collect();
+        for (index, byte) in head.iter().enumerate() {
+            if *byte == b'v'
+                && index >= 3
+                && index + 1 < head.len()
+                && head[index + 1..].iter().all(u8::is_ascii_digit)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn unsupported_version_error(version: u32) -> CryptoError {

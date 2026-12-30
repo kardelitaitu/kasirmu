@@ -27,7 +27,7 @@ impl AuditSink for Collector {
     }
 }
 
-fn app(secret: &str, sink: Arc<Collector>) -> Router {
+fn app(secret: &str, sink: Arc<Collector>, surface: crate::mount::MountSurface) -> Router {
     use axum::middleware;
     async fn ok() -> (StatusCode, &'static str) {
         (StatusCode::OK, "done")
@@ -48,7 +48,7 @@ fn app(secret: &str, sink: Arc<Collector>) -> Router {
         .route("/api/v1/created", axum::routing::post(create))
         .route("/notapi", put(ok))
         .layer(middleware::from_fn_with_state(
-            sink as Arc<dyn AuditSink>,
+            (sink as Arc<dyn AuditSink>, surface),
             audit_middleware,
         ))
         .layer(middleware::from_fn_with_state(
@@ -69,7 +69,7 @@ fn bearer(secret: &str, sub: &str) -> String {
 async fn write_with_valid_token_is_captured_with_claims() {
     let secret = "audit-test-secret";
     let sink = Arc::new(Collector::default());
-    let app = app(secret, sink.clone());
+    let app = app(secret, sink.clone(), crate::mount::MountSurface::Loopback);
     let tok = bearer(secret, "kds-script");
     let resp = app
         .oneshot(
@@ -77,6 +77,9 @@ async fn write_with_valid_token_is_captured_with_claims() {
                 .method("PUT")
                 .uri("/api/v1/thing")
                 .header("authorization", format!("Bearer {tok}"))
+                .extension(axum::extract::ConnectInfo(
+                    "127.0.0.1:54321".parse::<std::net::SocketAddr>().unwrap(),
+                ))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -86,6 +89,9 @@ async fn write_with_valid_token_is_captured_with_claims() {
     let events = sink.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].method, "PUT");
+    // ADR-88 D7: loopback rows gain peer + surface too.
+    assert_eq!(events[0].peer_ip.as_deref(), Some("127.0.0.1"));
+    assert_eq!(events[0].surface.as_deref(), Some("loopback"));
     assert_eq!(events[0].path, "/api/v1/thing");
     assert_eq!(events[0].status, 200);
     assert_eq!(events[0].token_label.as_deref(), Some("kds-script"));
@@ -95,7 +101,7 @@ async fn write_with_valid_token_is_captured_with_claims() {
 async fn failed_write_records_failure_status() {
     let secret = "audit-test-secret";
     let sink = Arc::new(Collector::default());
-    let app = app(secret, sink.clone());
+    let app = app(secret, sink.clone(), crate::mount::MountSurface::Loopback);
     let tok = bearer(secret, "op");
     let resp = app
         .oneshot(
@@ -112,12 +118,16 @@ async fn failed_write_records_failure_status() {
     let events = sink.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].status, 422);
+    // No ConnectInfo extension (oneshot / non-door mount): peer is
+    // honestly absent, never invented; the surface is still named.
+    assert_eq!(events[0].peer_ip, None);
+    assert_eq!(events[0].surface.as_deref(), Some("loopback"));
 }
 
 #[tokio::test]
 async fn unauthenticated_write_never_reaches_sink() {
     let sink = Arc::new(Collector::default());
-    let app = app("s", sink.clone());
+    let app = app("s", sink.clone(), crate::mount::MountSurface::Loopback);
     let resp = app
         .oneshot(
             Request::builder()
@@ -136,7 +146,7 @@ async fn unauthenticated_write_never_reaches_sink() {
 async fn reads_and_non_api_paths_are_silent() {
     let secret = "audit-test-secret";
     let sink = Arc::new(Collector::default());
-    let app = app(secret, sink.clone());
+    let app = app(secret, sink.clone(), crate::mount::MountSurface::Loopback);
     let tok = bearer(secret, "op");
     for (method, uri) in [("GET", "/api/v1/other"), ("PUT", "/notapi")] {
         let resp = app
@@ -165,7 +175,7 @@ async fn reads_and_non_api_paths_are_silent() {
 async fn a_creation_records_the_id_it_created() {
     let sink = Arc::new(Collector::default());
     let secret = "s3cret";
-    let resp = app(secret, sink.clone())
+    let resp = app(secret, sink.clone(), crate::mount::MountSurface::Loopback)
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -187,4 +197,36 @@ async fn a_creation_records_the_id_it_created() {
         Some("sale-abc"),
         "a 2xx creation must record the id from its response body"
     );
+}
+
+/// ADR-88 D7: a LAN-mount write names the LAN peer and the `lan`
+/// surface, so a stolen key used from an unknown address is
+/// distinguishable from the accounting PC after the fact.
+#[tokio::test]
+async fn lan_write_is_captured_with_peer_and_lan_surface() {
+    let secret = "audit-test-secret";
+    let sink = Arc::new(Collector::default());
+    let app = app(secret, sink.clone(), crate::mount::MountSurface::Lan);
+    let tok = bearer(secret, "accounting");
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/thing")
+                .header("authorization", format!("Bearer {tok}"))
+                .extension(axum::extract::ConnectInfo(
+                    "192.168.1.77:41000"
+                        .parse::<std::net::SocketAddr>()
+                        .unwrap(),
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let events = sink.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].peer_ip.as_deref(), Some("192.168.1.77"));
+    assert_eq!(events[0].surface.as_deref(), Some("lan"));
 }

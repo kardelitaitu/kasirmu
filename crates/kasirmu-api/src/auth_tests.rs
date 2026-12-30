@@ -231,7 +231,7 @@ async fn stateful_middleware_uses_state_secret() {
     let state = AppState {
         api_secret: secret.to_string(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         ..AppState::test(rusqlite::Connection::open_in_memory().unwrap())
     };
     async fn protected() -> &'static str {
@@ -458,6 +458,66 @@ async fn the_lifetime_ceiling_depends_on_the_token_class() {
         )
         .await
         .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_token_expired_seconds_ago_gets_no_validation_leeway() {
+    // jsonwebtoken's Validation::default() carries 60s of leeway: a token
+    // 30s past exp validated on the crypto path even though the cache path
+    // already refused it. Expiry is expiry -- no grace window.
+    let secret = "zero-leeway-secret-0003";
+    let now = chrono::Utc::now().timestamp();
+    let claims = ApiTokenClaims {
+        sub: "just-expired".into(),
+        jti: uuid::Uuid::now_v7().to_string(),
+        iat: (now - 3600) as usize,
+        exp: (now - 30) as usize,
+        tenant_id: None,
+        terminal_id: None,
+        permissions: None,
+    };
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
+    )
+    .expect("hand-encoding a test token");
+    let err = validate_token_with_secret(&token, Some(secret))
+        .await
+        .expect_err("a token 30s past exp must be refused, not leewayed");
+    assert!(
+        matches!(
+            err.kind(),
+            jsonwebtoken::errors::ErrorKind::ExpiredSignature
+        ),
+        "got {err}"
+    );
+}
+
+#[tokio::test]
+async fn a_token_not_yet_valid_is_refused() {
+    // validate_nbf defaults off, so a future nbf was ignored entirely.
+    let secret = "nbf-secret-0004";
+    let now = chrono::Utc::now().timestamp();
+    let claims = serde_json::json!({
+        "sub": "future-nbf",
+        "jti": uuid::Uuid::now_v7().to_string(),
+        "iat": now,
+        "nbf": now + 3600,
+        "exp": now + 7200,
+    });
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
+    )
+    .expect("hand-encoding a test token");
+    assert!(
+        validate_token_with_secret(&token, Some(secret))
+            .await
+            .is_err(),
+        "a token whose nbf is an hour ahead must not validate now"
     );
 }
 

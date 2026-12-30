@@ -57,11 +57,12 @@ function resolveInitialLocale(): LocaleCode {
   if (typeof navigator !== 'undefined') {
     const languages = [navigator.language, ...(navigator.languages ?? [])];
     for (const lang of languages) {
-      if (!lang) continue;
-      const normalized = lang.toLowerCase();
-      for (const code of SUPPORTED_LOCALES) {
-        if (normalized.startsWith(code)) return code;
-      }
+      // Primary-subtag equality, never a bare prefix: 'ido' (Ido) starts
+      // with 'id' but is not Indonesian, and prefix-matching it would
+      // short-circuit past a supported preference later in the list.
+      // Same narrowing the org default already goes through.
+      const matched = toSupportedLocale(lang);
+      if (matched) return matched;
     }
   }
 

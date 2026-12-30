@@ -182,11 +182,11 @@ with the rest of the admin surface in `apps/license-server/main.go`.
 
 > ⚠️ **Do not use `POST /api/v1/license/status` with `revoke: true` for this — a trap this table
 > recommended until 2026-12-09.** That call is the wrong tool twice over. It authenticates with the
-> **tenant's own** `Authorization: Bearer <api_key>` (`apps/license-server/status.go:52`), i.e. the
+> **tenant's own** `Authorization: Bearer <api_key>` (`apps/license-server/status.go:197`), i.e. the
 > very credential an incident is trying to retire — so an operator without it cannot call it, and
 > an attacker holding it can. And its `revoke: true` branch stamps `revoked_at` on the **one**
 > machine the request body names — the device-revoke arm of the status handler
-> (`statusReq.Revoke` at `apps/license-server/status.go:129`) — so it is a self-service device deactivation, not
+> (`statusReq.Revoke` at `apps/license-server/status.go:38`) — so it is a self-service device deactivation, not
 > tenant-wide key revocation. Reaching for it during a P1
 > does nothing to the tenant, and its success response reads as containment achieved.
 
@@ -415,11 +415,12 @@ What went well? What could be improved?
 
 > ⚠️ **This section describes an integration that does not exist.** Verified 08-09-26:
 > `incident.report` appears **zero times** in the Rust, TypeScript and Go sources — no
-> constant, no writer, no test. The shipped audit action vocabulary is eight
-> `pub const SECURITY_ACTION_*` entries in
-> `crates/kasirmu-core/src/db/audit_security.rs` (`SECURITY_ACTIONS`, `:82-91`): `login`,
-> `login.failed`, `logout`, `user.create`, `user.update`, `impersonate.start`,
-> `impersonate.stop`, `org.switch`. *(Corrected 2026-10-07: this said "five" and listed
+> constant, no writer, no test. The shipped audit action vocabulary is thirteen
+> `pub const SECURITY_ACTION_*` entries in `foundation/src/audit_security.rs`
+> (`SECURITY_ACTIONS`): the eight session/user actions (`login`, `login.failed`,
+> `logout`, `user.create`, `user.update`, `impersonate.start`, `impersonate.stop`,
+> `org.switch`), four LAN-peer actions (`lan.peer.first_seen`, `lan.peer.approved`,
+> `lan.peer.rejected`, `lan.peer.pin_mismatch`), and `local_api.lan_security` (ADR-88 D7). *(Corrected 2026-10-07: this said "five" and listed
 > five; three were added since 08-09-26. `incident.report` is still absent — re-measured
 > at 0 hits in the Rust sources — so the warning this paragraph makes stands.)*
 >

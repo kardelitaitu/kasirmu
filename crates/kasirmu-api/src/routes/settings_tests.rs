@@ -21,7 +21,7 @@ fn state_with(admin_key: Option<&str>) -> AppState {
         admin_key: admin_key.map(|s| s.to_owned()),
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -281,7 +281,7 @@ async fn scoped_key_falls_back_to_bare() {
         admin_key: None,
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -332,7 +332,7 @@ async fn null_deletes_scoped_override() {
 
 // ── SMTP keep-on-blank merge (the third door) ─────────────────
 //
-// spec/paths.rs:294 promises "A field that is ABSENT is left untouched".
+// spec/paths.rs:409 promises "A field that is ABSENT is left untouched".
 // That holds per TOP-LEVEL field and did NOT hold per SMTP SUB-field: the
 // handler serialized the whole SmtpConfig and wrote it through
 // Store::set_setting, and SmtpConfig has no serde defaults while
@@ -687,7 +687,7 @@ async fn pg_integration_settings_provision_per_tenant() {
         admin_key: Some("sekret".into()),
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -1166,7 +1166,7 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
         admin_key: Some("sekret".into()),
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -1316,7 +1316,7 @@ async fn pg_a_saving_call_writes_all_three_keys() {
         admin_key: Some("sekret".into()),
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -2054,7 +2054,7 @@ async fn pg_settings_keep_on_blank_merge_and_null_delete_lifecycle() {
         admin_key: Some("sekret".into()),
         api_secret: String::default(),
         allow_terminal_credentials: true,
-        multi_tenant: false,
+        surface: crate::mount::MountSurface::Loopback,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),

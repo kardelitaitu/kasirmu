@@ -84,6 +84,7 @@ live work.
 //! - [`offline`] — compatibility re-export of the `sync_wire` queue vocabulary, plus `RemoteSyncFailure`
 //! - [`workspace_type`] — workspace vertical keys
 //! - [`regional`] — regional scope chain, market presets and axis validation
+//! - [`time_verdict`] — deadline/window/freshness verdicts with the boundary named
 //! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
 //! - [`updater`] — Android update manifest contract and pure update decision
 
@@ -141,6 +142,8 @@ pub mod sync_dto;
 pub mod sync_wire;
 pub mod tax;
 pub mod terminal;
+pub mod time_verdict;
+pub mod timestamp;
 pub mod timezone;
 pub mod topology;
 pub mod topology_envelope;
@@ -148,6 +151,7 @@ pub mod topology_model;
 pub mod topology_revision;
 pub mod updater;
 pub mod validation;
+pub mod webhook_destination;
 pub mod webp;
 pub mod workspace_dto;
 pub mod workspace_type;

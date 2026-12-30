@@ -3371,8 +3371,9 @@ async fn refresh_picker_ticket_refuses_a_trashed_account_and_empty_token() {
 
 #[test]
 fn insert_session_ttl_arms_and_explicit_expiry() {
-    // Positive TTL expires at now+ttl; zero/negative TTL is the
-    // documented no-expiry development mode; insert_session_at keeps
+    // Positive TTL expires at now+ttl; zero/negative/absurd TTL must
+    // never mint an immortal (or overflow-wrapped) session -- it falls
+    // back to the 24h default / 366d ceiling; insert_session_at keeps
     // the caller's pinned expiry verbatim (the impersonation mint).
     let app = TestBridge::new()
         .with_conn(crate::testing::temp_conn())
@@ -3398,7 +3399,11 @@ fn insert_session_ttl_arms_and_explicit_expiry() {
         assert_eq!(ctx.store_id, "default");
     }
 
-    for ttl in [0, -5] {
+    for (ttl, want) in [
+        (0, 1_000 + 86_400),
+        (-5, 1_000 + 86_400),
+        (i64::MAX, 1_000 + 366 * 86_400),
+    ] {
         let app = TestBridge::new()
             .with_conn(crate::testing::temp_conn())
             .with_session_ttl(ttl);
@@ -3417,8 +3422,8 @@ fn insert_session_ttl_arms_and_explicit_expiry() {
         let map = sessions.read().unwrap();
         assert_eq!(
             map.get(&token).unwrap().expires_at,
-            None,
-            "ttl {ttl} means no expiry"
+            Some(want),
+            "ttl {ttl} must fail closed to a bounded expiry"
         );
     }
 
@@ -3901,15 +3906,23 @@ fn s19a_session_keepalive_extends_evicts_and_refuses() {
         "the expired session is evicted, not left to resolve again"
     );
 
-    // No-TTL mode (0 and negative): the answer is None and the stored
-    // expiry is cleared, matching insert_session's development mode.
+    // Zero/negative TTL: keepalive must stamp the 24h default, never
+    // clear the expiry into an immortal session.
     for ttl in [0, -30] {
         let conn = crate::testing::temp_conn();
         seed_owner(&conn);
         let app = TestBridge::new().with_conn(conn).with_session_ttl(ttl);
         s19a_insert_session(&app, "live-tok", "user-owner", Some(i64::MAX / 2));
+        let before = now_unix_secs().unwrap();
         let result = session_keepalive(&app.ctx(), "live-tok").unwrap();
-        assert_eq!(result.expires_at, None, "ttl {ttl} means no expiry");
+        let after = now_unix_secs().unwrap();
+        let expires = result
+            .expires_at
+            .unwrap_or_else(|| panic!("ttl {ttl} must still expire"));
+        assert!(
+            (before + 86_400..=after + 86_400).contains(&expires),
+            "ttl {ttl}: expiry {expires} must be now+24h"
+        );
         assert_eq!(
             app.sessions()
                 .read()
@@ -3917,8 +3930,8 @@ fn s19a_session_keepalive_extends_evicts_and_refuses() {
                 .get("live-tok")
                 .unwrap()
                 .expires_at,
-            None,
-            "ttl {ttl} clears the stored expiry"
+            Some(expires),
+            "ttl {ttl} stamps the bounded expiry"
         );
     }
 }

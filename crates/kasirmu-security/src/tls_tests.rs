@@ -376,3 +376,33 @@ fn tls_config_validates_ca_path_exists() {
         "the refusal names the missing bundle: {err}"
     );
 }
+
+/// Existence is checked per file, not per pair: a present key must not
+/// vouch for a missing cert, nor a present cert for a missing key.
+/// The both-missing fixture cannot tell which paths the loop actually
+/// visits. (Mutation survivors: dropping cert_path or key_path from
+/// the existence chain both lived.)
+#[test]
+fn tls_config_validates_cert_and_key_existence_individually() {
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-tls-each-path");
+    let dir = scratch.path().to_path_buf();
+    let cert_path = dir.join("cert.pem");
+    let key_path = dir.join("key.pem");
+    fs::write(&cert_path, b"cert").unwrap();
+    fs::write(&key_path, b"key").unwrap();
+    let missing = dir.join("missing.pem");
+
+    let err = TlsConfig::builder()
+        .cert_path(&missing)
+        .key_path(&key_path)
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, SecurityError::KeyUnavailable(_)));
+
+    let err = TlsConfig::builder()
+        .cert_path(&cert_path)
+        .key_path(&missing)
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, SecurityError::KeyUnavailable(_)));
+}

@@ -356,6 +356,58 @@ fn whole_ticket_recall_still_applies() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+fn recalled_event_to(recall_to: &str) -> crate::lan_server::KdsSyncEvent {
+    let crate::lan_server::KdsSyncEvent::Recalled(mut recalled) = recalled_event(None) else {
+        unreachable!("recalled_event builds a Recalled event")
+    };
+    recalled.recall_to = recall_to.to_string();
+    crate::lan_server::KdsSyncEvent::Recalled(recalled)
+}
+
+#[test]
+fn recall_with_an_implausible_target_status_moves_nothing() {
+    // Both producers publish Recalled only for a resulting status of
+    // preparing or pending (ready has its own OrderReady event;
+    // served/cancelled publish nothing). This arm passed recall_to
+    // straight to the core router, which routes a non-served ticket
+    // through the forward-only writer -- so a recall claiming
+    // cancelled cancelled a live ticket, one claiming served served
+    // a ready ticket, and one claiming ready un-served a served
+    // ticket through the recall writer under a spelling no producer
+    // emits. Implausible target statuses are wire drift, refused
+    // whole like the mobile placed/discovered plausibility gate.
+    for (seeded, recall_to) in [
+        ("preparing", "cancelled"),
+        ("ready", "served"),
+        ("served", "ready"),
+        ("preparing", "bogus"),
+        ("preparing", ""),
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        db.execute(
+            "UPDATE kds_orders SET status = ?1 WHERE id = 'kds-line-recall'",
+            [seeded],
+        )
+        .unwrap();
+        apply_uplink_kds_event(&db, &recalled_event_to(recall_to));
+        assert_eq!(
+            ticket_status(&db),
+            seeded,
+            "recall_to {recall_to:?} must not move a {seeded} ticket"
+        );
+    }
+    // The legitimate producer spellings still apply: pending ->
+    // preparing is published as Recalled, and pending -> pending is
+    // its no-op twin.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(&db, &recalled_event_to("pending"));
+    assert_eq!(ticket_status(&db), "pending");
+    apply_uplink_kds_event(&db, &recalled_event_to("preparing"));
+    assert_eq!(ticket_status(&db), "preparing");
+}
+
 fn seed_pending_line(db: &rusqlite::Connection) {
     seed_served_ticket(db);
     db.execute_batch(
@@ -812,6 +864,103 @@ fn line_resident_on_two_tickets_kds_snapshot_rebuild_preserves_existing_tickets(
     assert_eq!(guard.tickets[0].order.id, "kds-line-recall");
 }
 
+#[test]
+fn implausible_line_position_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Desktop twin of the mobile placed/discovered line_position
+    // gate, on the publish side: the desktop never ingests a placed
+    // ticket (the arm above is a no-op), but this rebuild is what a
+    // reconnecting peer discovers, and the peer now refuses a ticket
+    // whose positions are negative or duplicated whole. The
+    // producer mints positions by enumerating a ticket's lines, so
+    // they are 0-based and unique, and the board orders by course
+    // then position with no tiebreak. Publishing such a ticket from
+    // a copied/restored store DB would drop it on the peer (or
+    // reorder its dishes) instead of keeping the last trustworthy
+    // snapshot: refuse the rebuild like a duplicate-bearing one.
+    for poison in ["negative-position", "duplicate-position"] {
+        let cache = seeded_cache();
+        let mut ticket = cached_ticket();
+        if poison == "negative-position" {
+            ticket.line_items[0].line_position = -1;
+        } else {
+            let mut second = ticket.line_items[0].clone();
+            second.id = "kds-line-recall-line-2".to_string();
+            ticket.line_items.push(second);
+        }
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]),
+            "{poison}: implausible-position rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].line_items.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].line_items[0].line_position, 0, "{poison}");
+    }
+}
+
+#[test]
+fn peer_refused_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Publish-side twin of the mobile discovered-ticket gate: a
+    // reconnecting peer refuses a snapshot ticket whole when its
+    // header count is non-positive, its display number is
+    // non-positive, its prep time is negative, a header or line
+    // status is outside the kitchen vocabulary, a line quantity is
+    // below 1 or the quantities overflow i64, or a line names
+    // another ticket as its parent. This rebuild checked only
+    // identities and line positions, so a copied/restored store DB
+    // carrying any of those shapes replaced the last trustworthy
+    // snapshot with a ticket the peer then drops on discovery --
+    // the dish silently never reaches the kitchen board. Refuse
+    // the rebuild like a duplicate-bearing one.
+    for poison in [
+        "zero-item-count",
+        "zero-display-number",
+        "negative-prep-time",
+        "unknown-order-status",
+        "unknown-line-status",
+        "zero-line-qty",
+        "overflowing-line-qty",
+        "foreign-line-parent",
+    ] {
+        let cache = seeded_cache();
+        let mut ticket = cached_ticket();
+        match poison {
+            "zero-item-count" => ticket.order.item_count = 0,
+            "zero-display-number" => ticket.order.display_number = Some(0),
+            "negative-prep-time" => ticket.order.prep_time_seconds = -1,
+            "unknown-order-status" => ticket.order.status = "bogus".to_string(),
+            "unknown-line-status" => ticket.line_items[0].item_status = "bogus".to_string(),
+            "zero-line-qty" => ticket.line_items[0].qty = 0,
+            "overflowing-line-qty" => {
+                ticket.line_items[0].qty = i64::MAX;
+                let mut second = ticket.line_items[0].clone();
+                second.id = "kds-line-recall-line-2".to_string();
+                second.line_position = 1;
+                ticket.line_items.push(second);
+            }
+            _ => ticket.line_items[0].kds_order_id = "kds-other".to_string(),
+        }
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]),
+            "{poison}: peer-refused rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].line_items[0].qty, 1, "{poison}");
+    }
+    // The gate must not over-refuse shapes the peer accepts: a
+    // legacy ticket with no display number and a cancelled line on
+    // an active ticket still publishes.
+    let cache = seeded_cache();
+    let mut ticket = cached_ticket();
+    ticket.order.display_number = None;
+    ticket.line_items[0].item_status = "cancelled".to_string();
+    assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]));
+    assert_eq!(cache.read().unwrap().tickets.len(), 1);
+}
+
 fn table_lock_event(terminal_id: &str) -> crate::lan_server::TableSyncEvent {
     crate::lan_server::TableSyncEvent::LockAcquired(crate::lan_server::TableLockAcquired {
         table_id: "table-lease-1".to_string(),
@@ -963,4 +1112,125 @@ fn refused_lease_transition_has_no_rebroadcast_to_make() {
         apply_uplink_table_lease(&tracker, &table_release_event("terminal-a"), now_ms + 3_000),
         Some(TableLeaseAnnouncement::Released(_))
     ));
+}
+
+#[test]
+fn crdt_delta_is_announced_only_after_a_store_applies_it() {
+    // The DeltaBroadcast arm used to emit "sync:crdt-delta-received"
+    // unconditionally after the per-store loop, so batches that landed
+    // nowhere -- another tenant's, refused by every store's apply, or
+    // received with no store open -- were announced as replicated.
+    use CrdtStoreOutcome::{Applied, ApplyFailed, ForeignTenant};
+    assert!(
+        !crdt_delta_should_announce([]),
+        "no store attempted the batch: nothing landed, no announcement"
+    );
+    assert!(
+        !crdt_delta_should_announce([ForeignTenant]),
+        "a foreign-tenant batch must not be announced as replicated"
+    );
+    assert!(
+        !crdt_delta_should_announce([ApplyFailed]),
+        "a batch that failed to apply must not be announced as replicated"
+    );
+    assert!(
+        !crdt_delta_should_announce([ForeignTenant, ApplyFailed]),
+        "skipped plus failed still means nothing landed"
+    );
+    assert!(
+        crdt_delta_should_announce([Applied]),
+        "an applied batch is announced"
+    );
+}
+
+#[test]
+fn crdt_delta_applied_by_one_store_is_announced_despite_other_stores() {
+    // Multi-store installs: one store landing the batch is enough to
+    // announce, even when another store skips it as foreign or fails.
+    use CrdtStoreOutcome::{Applied, ApplyFailed, ForeignTenant};
+    assert!(crdt_delta_should_announce([ForeignTenant, Applied]));
+    assert!(crdt_delta_should_announce([ApplyFailed, Applied]));
+    assert!(crdt_delta_should_announce([
+        ForeignTenant,
+        ApplyFailed,
+        Applied
+    ]));
+}
+
+#[test]
+fn table_status_is_announced_only_after_a_store_applies_it() {
+    // The StatusChanged arm used to emit "tables:status-changed" plus
+    // "tabs:changed" unconditionally after the per-store loop, and the
+    // unparseable-frame arm emitted both as null too. The floor-plan
+    // listener ignores a null status payload, but "tabs:changed"
+    // reloads the floor plan and the open bills, so an unknown/stale
+    // table, a failed apply, no open store, or a garbled frame all
+    // forced reloads for a transition that never landed.
+    use TableStatusStoreOutcome::{Applied, ApplyFailed, NotApplied};
+    assert!(
+        !table_status_should_announce([]),
+        "no store attempted the transition: nothing landed, no announcement"
+    );
+    assert!(
+        !table_status_should_announce([NotApplied]),
+        "an unknown or stale table must not be announced"
+    );
+    assert!(
+        !table_status_should_announce([ApplyFailed]),
+        "a transition that failed to apply must not be announced"
+    );
+    assert!(
+        !table_status_should_announce([NotApplied, ApplyFailed]),
+        "not-applied plus failed still means nothing landed"
+    );
+    assert!(
+        table_status_should_announce([Applied]),
+        "an applied transition is announced"
+    );
+}
+
+#[test]
+fn table_status_applied_by_one_store_is_announced_despite_other_stores() {
+    // Multi-store installs: the table lives in one store, so the other
+    // stores report NotApplied for the same frame; one Applied is
+    // enough to announce.
+    use TableStatusStoreOutcome::{Applied, ApplyFailed, NotApplied};
+    assert!(table_status_should_announce([NotApplied, Applied]));
+    assert!(table_status_should_announce([ApplyFailed, Applied]));
+    assert!(table_status_should_announce([
+        NotApplied,
+        ApplyFailed,
+        Applied
+    ]));
+}
+
+#[test]
+fn poisoned_lease_tracker_still_serves_its_active_leases() {
+    // The discovery provider mapped a poisoned tracker read to an empty
+    // lease list, indistinguishable from "no table is held": a
+    // reconnecting peer then acquired a table another terminal still
+    // held. Recovery must serve the real holder, while a genuinely
+    // expired lease still reads as empty.
+    let tracker = lease_tracker();
+    let now_ms = 1_800_000_000_000;
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &table_lock_event("terminal-a"), now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = tracker.write().unwrap();
+        panic!("poison the tracker on purpose");
+    }));
+    assert!(
+        tracker.read().is_err(),
+        "the fixture must poison the tracker"
+    );
+
+    let leases = active_table_leases(&tracker, now_ms + 1_000);
+    assert_eq!(leases.len(), 1, "a poisoned tracker must not serve empty");
+    assert_eq!(leases[0].terminal_id, "terminal-a");
+    assert!(
+        active_table_leases(&tracker, now_ms + 300_001).is_empty(),
+        "an expired lease still reads as genuinely empty after recovery"
+    );
 }

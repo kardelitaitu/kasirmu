@@ -50,6 +50,7 @@ use std::collections::VecDeque;
 
 use crate::error::HalError;
 use crate::types::Barcode;
+use foundation::time_verdict::{Boundary, deadline_verdict};
 
 /// Maximum length of a single scanned barcode buffer (1024 bytes) to bound memory.
 pub const MAX_BARCODE_LEN: usize = 1024;
@@ -134,7 +135,9 @@ impl BarcodeReader {
         }
 
         loop {
-            if std::time::Instant::now() >= deadline {
+            if deadline_verdict(std::time::Instant::now(), deadline, Boundary::Exclusive)
+                .is_expired()
+            {
                 return Ok(self.flush_if_any(max_len));
             }
 

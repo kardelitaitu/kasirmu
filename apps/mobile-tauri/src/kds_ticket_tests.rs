@@ -24,6 +24,12 @@ fn line(id: &str, qty: i64) -> KdsLineItem {
     }
 }
 
+fn line_at(id: &str, qty: i64, line_position: i64) -> KdsLineItem {
+    let mut item = line(id, qty);
+    item.line_position = line_position;
+    item
+}
+
 fn placed(items: Vec<KdsLineItem>) -> KdsOrderPlaced {
     KdsOrderPlaced {
         kds_order_id: "kds-1".into(),
@@ -42,7 +48,7 @@ fn placed(items: Vec<KdsLineItem>) -> KdsOrderPlaced {
 
 #[test]
 fn a_real_ticket_builds_with_its_item_count_and_summary() {
-    let order = order_from_placed(&placed(vec![line("l-1", 2), line("l-2", 3)]))
+    let order = order_from_placed(&placed(vec![line("l-1", 2), line_at("l-2", 3, 1)]))
         .expect("positive quantities describe a real ticket");
     assert_eq!(order.item_count, 5);
     assert_eq!(order.items_summary, "2x Soup, 3x Soup");
@@ -56,13 +62,13 @@ fn zero_or_negative_quantities_refuse_the_whole_ticket() {
     // or a forged cleartext event, and ingesting it puts a negative
     // item_count on the kitchen queue.
     assert!(order_from_placed(&placed(vec![line("l-1", 0)])).is_none());
-    assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-2", -5)])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 2), line_at("l-2", -5, 1)])).is_none());
 }
 
 #[test]
 fn quantities_summing_past_i64_refuse_instead_of_wrapping() {
     assert!(
-        order_from_placed(&placed(vec![line("l-1", i64::MAX), line("l-2", 1)])).is_none(),
+        order_from_placed(&placed(vec![line("l-1", i64::MAX), line_at("l-2", 1, 1)])).is_none(),
         "an overflowing item_count must refuse, not wrap negative or panic"
     );
 }
@@ -97,7 +103,7 @@ fn discovered_tickets_with_impossible_quantities_are_refused() {
     // a non-positive header count would land verbatim on the queue.
     assert!(discovered_ticket_plausible(
         &discovered(5),
-        &[line("l-1", 2), line("l-2", 3)]
+        &[line("l-1", 2), line_at("l-2", 3, 1)]
     ));
     assert!(
         discovered_ticket_plausible(&discovered(5), &[]),
@@ -114,11 +120,11 @@ fn discovered_tickets_with_impossible_quantities_are_refused() {
     ));
     assert!(!discovered_ticket_plausible(
         &discovered(1),
-        &[line("l-1", 2), line("l-2", -5)]
+        &[line("l-1", 2), line_at("l-2", -5, 1)]
     ));
     assert!(!discovered_ticket_plausible(
         &discovered(i64::MAX),
-        &[line("l-1", i64::MAX), line("l-2", 1)]
+        &[line("l-1", i64::MAX), line_at("l-2", 1, 1)]
     ));
 }
 
@@ -209,6 +215,58 @@ fn whole_ticket_recall_still_applies() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+fn recalled_to(recall_to: &str) -> KdsOrderRecalled {
+    let mut event = recalled(None);
+    event.recall_to = recall_to.to_string();
+    event
+}
+
+#[test]
+fn recall_with_an_implausible_target_status_moves_nothing() {
+    // Both producers publish Recalled only for a resulting status of
+    // preparing or pending (ready has its own OrderReady event;
+    // served/cancelled publish nothing). This arm passed recall_to
+    // straight to the core router, which routes a non-served ticket
+    // through the forward-only writer -- so a recall claiming
+    // cancelled cancelled a live ticket, one claiming served served
+    // a ready ticket, and one claiming ready un-served a served
+    // ticket under a spelling no producer emits. Implausible target
+    // statuses are wire drift, refused whole (desktop twin 5934fefa9).
+    for (seeded, recall_to) in [
+        ("preparing", "cancelled"),
+        ("ready", "served"),
+        ("served", "ready"),
+        ("preparing", "bogus"),
+        ("preparing", ""),
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        db.execute(
+            "UPDATE kds_orders SET status = ?1 WHERE id = 'kds-line-recall'",
+            [seeded],
+        )
+        .unwrap();
+        apply_recalled(&db, &recalled_to(recall_to));
+        assert_eq!(
+            ticket_status(&db),
+            seeded,
+            "recall_to {recall_to:?} must not move a {seeded} ticket"
+        );
+    }
+    // The legitimate producer spellings still apply.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    apply_recalled(&db, &recalled_to("pending"));
+    assert_eq!(ticket_status(&db), "pending");
+    apply_recalled(&db, &recalled_to("preparing"));
+    assert_eq!(ticket_status(&db), "preparing");
+}
+
 fn seed_pending_ticket(db: &rusqlite::Connection, order_id: &str, line_id: &str) {
     let mut order = discovered(1);
     order.id = order_id.into();
@@ -288,7 +346,7 @@ fn placed_ticket_with_a_line_naming_another_ticket_is_refused() {
     // whole ingest on the foreign key when that ticket is unknown).
     // The producer mints lines under their own ticket; anything else
     // is wire drift and the ticket is refused whole.
-    let mut foreign = line("l-foreign", 1);
+    let mut foreign = line_at("l-foreign", 1, 1);
     foreign.kds_order_id = "kds-other".into();
     assert!(order_from_placed(&placed(vec![line("l-1", 1), foreign])).is_none());
     assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
@@ -329,8 +387,8 @@ fn placed_ticket_with_duplicate_line_ids_is_refused() {
     // the queue would promise dishes no stored line can be bumped for,
     // and a bump/recall naming that id is ambiguous. A producer mints
     // one id per line; a repeat is wire drift, refused whole.
-    assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-1", 3)])).is_none());
-    assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-2", 3)])).is_some());
+    assert!(order_from_placed(&placed(vec![line("l-1", 2), line_at("l-1", 3, 1)])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 2), line_at("l-2", 3, 1)])).is_some());
 }
 
 #[test]
@@ -343,11 +401,11 @@ fn discovered_ticket_with_duplicate_line_ids_is_refused() {
     // every other implausible discovery ticket.
     assert!(!discovered_ticket_plausible(
         &discovered(5),
-        &[line("l-1", 2), line("l-1", 3)]
+        &[line("l-1", 2), line_at("l-1", 3, 1)]
     ));
     assert!(discovered_ticket_plausible(
         &discovered(5),
-        &[line("l-1", 2), line("l-2", 3)]
+        &[line("l-1", 2), line_at("l-2", 3, 1)]
     ));
 }
 
@@ -566,7 +624,7 @@ fn placed_ticket_carrying_a_line_resident_on_another_ticket_is_refused() {
     seed_pending_ticket(&db, "kds-a", "line-a");
     let mut moved = line("line-a", 3);
     moved.kds_order_id = "kds-b".into();
-    let mut fresh = line("line-fresh", 1);
+    let mut fresh = line_at("line-fresh", 1, 1);
     fresh.kds_order_id = "kds-b".into();
     apply_placed(&db, &placed_for("kds-b", vec![moved, fresh]));
     let store = kasirmu_core::db::Store::new(&db);
@@ -649,7 +707,7 @@ fn placed_ticket_with_a_non_pending_line_is_refused() {
     // forward-only bump machine cannot move a terminal line back, so
     // the queue promises a dish no bump can progress. Wire drift,
     // refused whole like every other implausible placed ticket.
-    let mut served = line("l-served", 1);
+    let mut served = line_at("l-served", 1, 1);
     served.item_status = "served".into();
     assert!(order_from_placed(&placed(vec![line("l-1", 1), served])).is_none());
     let mut blank = line("l-blank", 1);
@@ -684,4 +742,94 @@ fn discovered_ticket_with_an_unknown_status_is_refused() {
     let mut served = discovered(1);
     served.status = "served".into();
     assert!(discovered_ticket_plausible(&served, &[line("l-1", 1)]));
+}
+
+#[test]
+fn placed_ticket_with_a_non_positive_display_number_is_refused() {
+    // The producer mints display_number from a daily counter that
+    // starts at 1 (create_kds_order_fanout_in_tx), and legacy tickets
+    // carry None. Zero or negative is wire drift: ingest upserts
+    // display_number verbatim, so a re-place carrying one would
+    // relabel a real ticket "#-5" on the board, the chit and the
+    // ready announcement.
+    for bad in [Some(0), Some(-5)] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.display_number = bad;
+        assert!(order_from_placed(&event).is_none(), "{bad:?}");
+    }
+    let mut legacy = placed(vec![line("l-1", 1)]);
+    legacy.display_number = None;
+    assert!(order_from_placed(&legacy).is_some(), "None is legacy");
+    let mut first = placed(vec![line("l-1", 1)]);
+    first.display_number = Some(1);
+    assert!(order_from_placed(&first).is_some(), "counter starts at 1");
+}
+
+#[test]
+fn discovered_ticket_with_implausible_numeric_header_fields_is_refused() {
+    // Snapshot twin of the placed gate, plus prep_time_seconds: the
+    // producer only ever stores 0 (mint/recall) or a clamped
+    // served-minus-started duration, so a negative prep is wire
+    // drift that ingest would store verbatim on a fresh ticket.
+    // Zero prep and a missing display number stay plausible.
+    for bad in [Some(0), Some(-1)] {
+        let mut order = discovered(1);
+        order.display_number = bad;
+        assert!(
+            !discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "{bad:?}"
+        );
+    }
+    let mut negative_prep = discovered(1);
+    negative_prep.prep_time_seconds = -1;
+    assert!(!discovered_ticket_plausible(
+        &negative_prep,
+        &[line("l-1", 1)]
+    ));
+    let mut legacy = discovered(1);
+    legacy.display_number = None;
+    assert!(discovered_ticket_plausible(&legacy, &[line("l-1", 1)]));
+    let mut served = discovered(1);
+    served.status = "served".into();
+    served.prep_time_seconds = 900;
+    assert!(discovered_ticket_plausible(&served, &[line("l-1", 1)]));
+}
+
+#[test]
+fn placed_ticket_with_implausible_line_positions_is_refused() {
+    // The producer mints line_position by enumerating the ticket's
+    // lines (create_kds_line_items_in_tx), so positions are 0-based
+    // and unique per ticket, and the board reads lines ORDER BY
+    // course, line_position with no tiebreak. A negative position
+    // jumps its dish ahead of position 0 within its course, and two
+    // lines sharing one position leave their order -- and which
+    // same-sku line a later item replacement carries progress onto,
+    // FIFO in position order -- to chance. Ingest upserts
+    // line_position verbatim, so a forged re-place could reorder a
+    // resident ticket's dishes either way. Wire drift, refused
+    // whole; distinct non-negative positions stay plausible.
+    assert!(order_from_placed(&placed(vec![line_at("l-1", 1, -1)])).is_none());
+    assert!(order_from_placed(&placed(vec![line_at("l-1", 1, 0), line_at("l-2", 1, 0)])).is_none());
+    assert!(order_from_placed(&placed(vec![line_at("l-1", 1, 0), line_at("l-2", 1, 1)])).is_some());
+}
+
+#[test]
+fn discovered_ticket_with_implausible_line_positions_is_refused() {
+    // Snapshot twin of the placed gate: a snapshot carries rows a
+    // producer stored, whose positions are 0-based and unique per
+    // ticket. A negative or duplicated position is wire drift that
+    // ingest would store verbatim, reordering the ticket's dishes
+    // (or leaving their order ambiguous) on this board.
+    assert!(!discovered_ticket_plausible(
+        &discovered(1),
+        &[line_at("l-1", 1, -1)]
+    ));
+    assert!(!discovered_ticket_plausible(
+        &discovered(2),
+        &[line_at("l-1", 1, 0), line_at("l-2", 1, 0)]
+    ));
+    assert!(discovered_ticket_plausible(
+        &discovered(2),
+        &[line_at("l-1", 1, 0), line_at("l-2", 1, 1)]
+    ));
 }

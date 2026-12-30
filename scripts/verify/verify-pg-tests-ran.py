@@ -222,7 +222,18 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # crates/kasirmu-api, a tree the census already walks -- so this is
 # population size, not scope, the silent channel still measures 0, and
 # the floor stays put.
-ARM_BASELINE = 183  # measured 2026-12-29 -- see the census history above
+# +23 measured 2026-12-30 (PR #184): per-file census at the 183 pin
+# (f2ddd1fed) vs the worktree attributes the whole delta to five files --
+# apps/desktop-tauri/src/commands/local_api_lan_tests.rs 0 -> 14 and
+# local_api_command_tests.rs 0 -> 4 and crates/kasirmu-local-api/src/
+# lan_tests.rs 0 -> 3 (the ADR-88 LAN cases: a host with no assigned
+# private interface prints its skip and returns, the same loud shape this
+# census counts, even though the missing resource is an interface rather
+# than Postgres), crates/kasirmu-api/src/pg/inventory_tests.rs 0 -> 1 and
+# apps/cloud-server/src/sync_store_tests.rs 17 -> 18 (PG cases proper).
+# The file count moves 35 -> 39; the three ARM_CRATES each still hold
+# arms, the silent channel still measures 0, and the floor stays put.
+ARM_BASELINE = 206  # measured 2026-12-30 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -560,7 +571,7 @@ def source_findings(arms: int, per_file: dict[str, int]) -> list[str]:
     if arms < ARM_FLOOR:
         notes.append(
             f"SOURCE: {arms} arms is below the floor of {ARM_FLOOR} (baseline\n"
-            f"      {ARM_BASELINE} measured 2026-12-29 across 35 files in 3 crates).\n"
+            f"      {ARM_BASELINE} measured 2026-12-30 across 39 files).\n"
             "      A silent shrink is the failure this floor exists for: if the\n"
             "      messages were reworded, or a shape rule narrowed, the census\n"
             "      drops and a green still prints. Diff\n"

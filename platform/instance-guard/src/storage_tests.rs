@@ -368,3 +368,64 @@ fn is_storage_low_on_unmeasurable_path_reads_not_low() {
         "current fail-open behaviour: an unmeasurable volume reads as not low"
     );
 }
+
+// A symlink-loop ancestor can never be written through, so measuring the
+// nearest existing ancestor above it answers for a different directory
+// than the caller named -- the same wrong-volume green-light the NUL-byte
+// refusal exists to prevent. The resolution must stop at the unusable
+// candidate so the platform query fails and the caller sees an Err.
+#[cfg(unix)]
+#[test]
+fn volume_dir_stops_at_symlink_loop_ancestor() {
+    let dir = tempfile::Builder::new()
+        .prefix("kasirmu_storage_")
+        .tempdir()
+        .expect("create scratch dir");
+    let link = dir.path().join("loop");
+    std::os::unix::fs::symlink(&link, &link).expect("symlink loop");
+    let dest = link.join("export.db");
+
+    assert_eq!(
+        volume_dir(&dest),
+        dest.as_path(),
+        "resolution must stop at the unusable candidate, not walk past it"
+    );
+    assert!(
+        get_disk_space(&dest).is_err(),
+        "a destination under a symlink loop must not report a measurement"
+    );
+}
+
+// The walk-up is only for components that do not exist yet. A missing leaf
+// under an existing FILE still resolves to that file (its volume is the
+// answer, and the write itself will fail on its own terms), so the
+// unusable-ancestor stop must not swallow the not-yet-created shapes.
+#[test]
+fn volume_dir_missing_leaf_under_existing_file_resolves_to_file() {
+    let dir = tempfile::Builder::new()
+        .prefix("kasirmu_storage_")
+        .tempdir()
+        .expect("create scratch dir");
+    let file = dir.path().join("kasir.db");
+    std::fs::write(&file, b"db").expect("write existing file");
+    assert_eq!(volume_dir(&file.join("export.db")), file.as_path());
+}
+
+// A positive statvfs return is not success: the call returns 0 or -1, and
+// reading any other value as a measurement would fabricate disk space from
+// an uninitialised buffer.
+#[cfg(unix)]
+#[test]
+fn statvfs_positive_return_is_an_error_not_a_measurement() {
+    let verdict = space_from_statvfs(
+        1,
+        250,
+        1_000,
+        4096,
+        std::io::Error::from_raw_os_error(libc::EIO),
+    );
+    assert!(
+        verdict.is_err(),
+        "a positive statvfs return must not fabricate a measurement, got {verdict:?}"
+    );
+}

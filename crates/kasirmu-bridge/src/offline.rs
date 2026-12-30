@@ -99,7 +99,9 @@ pub async fn enqueue_offline_scoped(
         let sub = kasirmu_core::TenantSubscription::load(&global_db, "default")?
             .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?;
         sub.verify_signature()?;
-        sub.enforce_pos_writable()?;
+        // Ledger time: no rollback check on this path, and the wall
+        // clock alone would keep a lapsed register writable.
+        sub.enforce_pos_writable_for_connection(&global_db)?;
     }
     let db = conn
         .lock()

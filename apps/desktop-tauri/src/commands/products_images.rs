@@ -34,7 +34,7 @@
 
 use std::path::PathBuf;
 
-use tauri::{Manager, State};
+use tauri::State;
 
 use crate::{error::AppError, state::AppState};
 
@@ -57,16 +57,15 @@ fn require_media_root(root: Option<PathBuf>) -> Result<PathBuf, AppError> {
 /// Returns the 16-hex-char content hash of the transcoded image.
 #[tauri::command]
 #[specta::specta]
-// `app_handle` is kept for IPC-contract parity (registered command
-// signature); the media root itself is injected via BridgeCtx.
-#[allow(unused_variables)]
+// The media root is injected via BridgeCtx (state.media_cache_dir), so no
+// AppHandle parameter is needed; the tablet shim omits it for the same
+// reason, and a dead parameter is a signature the renderer cannot see.
 pub async fn products_set_image_scoped(
     session_token: String,
     product_id: String,
     slot: i32,
     source_path: String,
     state: State<'_, AppState>,
-    app_handle: tauri::AppHandle,
 ) -> Result<String, AppError> {
     let ctx = state.bridge_ctx();
     let image_root = require_media_root(ctx.media_cache_dir.clone())?;
@@ -121,22 +120,11 @@ pub async fn products_list_images_scoped(
         .map_err(Into::into)
 }
 
-/// Resolve the filesystem path for the content-addressed image file.
-///
-/// The tauri seam of the ingest pipeline (S8): `app_cache_dir()` can only be
-/// resolved through the `Manager` trait on the live handle, so this helper
-/// stays in the shell. The bridge pipeline is root-agnostic and reproduces
-/// this exact layout — `<image_root>/images/{hash16}.webp` — from the
-/// injected root; retained as the layout record for non-bridge callers.
-#[allow(dead_code)] // retained by the Wave-A S8 extraction contract (tauri seam)
-fn resolve_image_path(app_handle: &tauri::AppHandle, hash16: &str) -> Result<PathBuf, AppError> {
-    let cache_dir = app_handle
-        .path()
-        .app_cache_dir()
-        .map_err(|e| AppError::Internal(format!("resolving app cache dir: {e}")))?;
-    image_path_under(cache_dir, hash16)
-}
-
+/// The shell-side layout record for the content-addressed image file
+/// (`<root>/images/{hash16}.webp`). Production callers reach the file
+/// through the bridge pipeline, so this is test-only: the suite pins the
+/// path shape the bridge reproduces.
+#[cfg(test)]
 fn image_path_under(cache_dir: PathBuf, hash16: &str) -> Result<PathBuf, AppError> {
     let hash = kasirmu_core::db::Hash16::parse(hash16)?;
     Ok(cache_dir.join("images").join(format!("{hash}.webp")))

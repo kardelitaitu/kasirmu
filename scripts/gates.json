@@ -63,7 +63,7 @@
           "unit tests"
         ]
       },
-      "_note": "Was ci.yml#ui-test. dev-ci.yml#ui-test runs `cd ui && npm test` (vitest) -- the same suite under the same job name.",
+      "_note": "Was ci.yml#ui-test. dev-ci.yml#ui-test runs `cd ui && npm run test:coverage` (one run gates both suite and floors) (vitest) -- the same suite under the same job name.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test"
@@ -1198,6 +1198,36 @@
       "budget_note": "net-new: no existing gate censuses boolean columns or boolean-projection read sites; the 2026-12-29 census found 24 boolean columns without CHECK and 35 projection sites beside the exact helpers, after a day of per-mapper fixes for the same bug shape, so review discipline alone demonstrably does not hold this line"
     },
     {
+      "id": "time-verdicts",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 19,
+          "folded_label": "Time verdicts"
+        }
+      ],
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Time verdicts",
+          "Time verdicts self-test"
+        ]
+      },
+      "label": "Time verdicts (foundation time-verdict seam census)",
+      "status": "required",
+      "_note": "Added 2026-12-29 (time-verdict census). Expiry/window/freshness verdicts diverged per door at the boundary instant: picker tickets valid AT expiry (expiry_ts < now_ts), memo/session/licence expired AT expiry (now >= expires_at), promotions SQL start-inclusive/end-exclusive, LAN enrolment future-stamp expired. foundation::time_verdict names the boundary (Boundary::Exclusive/Inclusive) for deadline/window/freshness verdicts; the first adopters preserve their exact semantics (memo exclusive, bridge+mobile picker inclusive, LAN freshness future-fails-closed, API-key mint+verify exclusive). verify-time-verdicts.py censuses production Rust for hand-rolled ordering comparisons against verdict vocabulary (code and SQL spellings, verdict-named fns) outside the seam: 28 fns / 31 comparisons at creation beside 6 seam doors; all 28 migrated 2026-12-29 (30 seam doors, baseline empty, origin-stamp funnel recognised only with canonical-shape check + stored-poison guard). scripts/time-verdicts-baseline.json is shrink-only: a new comparison, swapped operator, stale entry, or a seam definition losing a boundary arm (seam-weak, unbaselinable) all fail.",
+      "runners": {
+        "check.sh": [
+          "time verdicts",
+          "time verdicts self-test"
+        ]
+      },
+      "self_test": "python3 scripts/verify/verify-time-verdicts.py --self-test",
+      "budget_note": "net-new: no existing gate censuses time-verdict comparisons or boundary spellings; the 2026-12-29 census found 28 hand-rolled fns / 31 comparisons beside the 6-door seam, with inclusive and exclusive expiry spellings coexisting unnamed, so review discipline alone demonstrably does not hold the boundary singular"
+    },
+    {
       "id": "gate-completeness",
       "ci": {
         "workflow": "dev-ci.yml",
@@ -1708,14 +1738,15 @@
       },
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "coverage-floors",
+        "job": "coverage-floors-gate",
         "steps": [
-          "Coverage report",
+          "Grade the shards",
+          "Merge shard coverage",
           "Grade against the floors",
           "DeepSource coverage (Rust, report-only)"
         ]
       },
-      "_note": "Added 2026-09-27 with P1-2. Coverage INSTRUMENTATION has existed for a long time (scripts/dev/coverage.sh, cargo-llvm-cov, HTML + lcov output) and coverage ENFORCEMENT did not: the script prints a percentage and exits 0 whatever the number is, and the `coverage` gate above has been `retired` since ci.yml was renamed to .bak. A report nobody reads cannot fire. This closes that, on the rule the checklist states for itself -- 'an unrecorded threshold is not a threshold' -- so the figure lives in scripts/coverage-floors.json rather than in prose. PER-CRATE, not a workspace average, because P1-2 says a global average 'hides the crates that matter' and the measurement bears it out: measured 2026-09-27, foundation 99.4%, kasirmu-core 83.8%, modules-inventory 78.4%, platform-sync 68.7%, workspace 73.9%. A single 70% floor would have passed with platform-sync -- the crate this checklist calls the highest-risk surface -- dropping a full point, because foundation's 99.4% carried it. Each floor sits 2 points BELOW its measured value: a ratchet that freezes the level reached and fires on regression, not a target that goes red on day one and teaches people to ignore it. The checker is unit-tested in both directions (`--self-test`, 13 cases, including that a 95% workspace average still fails a 60% crate and that summing cannot become averaging). Two constraints worth naming: cargo llvm-cov RUNS THE SUITE and aborts on any failing test (measured: an unrelated in-flight failure in kasirmu-bridge aborted a workspace run), so in check.sh a measurement failure is reported as 'could not measure' rather than 'coverage regressed' -- those are different problems; and the job needs the same system dependencies as cargo-nextest because it links the workspace. Re-baselined 2026-12-25: targets Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97; floors foundation 97.0, core 81.0, inventory 76.0, platform-sync 56.6, payment 57.9, qris-core 68.3, crypto 91.7, sales 89.7, tax 91.5, currency 94.3, notification 48.9, plugin 60.4; security/api/lua deliberately unfloored with reasons in coverage-floors.json. Update 2026-12-28: 39 floor entries in scripts/coverage-floors.json (5 exemptions); security/api/lua are now floored; a floor that is not a finite JSON number in [0, 100] refuses (exit 1) rather than coercing."
+      "_note": "Added 2026-09-27 with P1-2. Coverage INSTRUMENTATION has existed for a long time (scripts/dev/coverage.sh, cargo-llvm-cov, HTML + lcov output) and coverage ENFORCEMENT did not: the script prints a percentage and exits 0 whatever the number is, and the `coverage` gate above has been `retired` since ci.yml was renamed to .bak. A report nobody reads cannot fire. This closes that, on the rule the checklist states for itself -- 'an unrecorded threshold is not a threshold' -- so the figure lives in scripts/coverage-floors.json rather than in prose. PER-CRATE, not a workspace average, because P1-2 says a global average 'hides the crates that matter' and the measurement bears it out: measured 2026-09-27, foundation 99.4%, kasirmu-core 83.8%, modules-inventory 78.4%, platform-sync 68.7%, workspace 73.9%. A single 70% floor would have passed with platform-sync -- the crate this checklist calls the highest-risk surface -- dropping a full point, because foundation's 99.4% carried it. Each floor sits 2 points BELOW its measured value: a ratchet that freezes the level reached and fires on regression, not a target that goes red on day one and teaches people to ignore it. The checker is unit-tested in both directions (`--self-test`, 13 cases, including that a 95% workspace average still fails a 60% crate and that summing cannot become averaging). Two constraints worth naming: cargo llvm-cov RUNS THE SUITE and aborts on any failing test (measured: an unrelated in-flight failure in kasirmu-bridge aborted a workspace run), so in check.sh a measurement failure is reported as 'could not measure' rather than 'coverage regressed' -- those are different problems; and the job needs the same system dependencies as cargo-nextest because it links the workspace. Re-baselined 2026-12-25: targets Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97; floors foundation 97.0, core 81.0, inventory 76.0, platform-sync 56.6, payment 57.9, qris-core 68.3, crypto 91.7, sales 89.7, tax 91.5, currency 94.3, notification 48.9, plugin 60.4; security/api/lua deliberately unfloored with reasons in coverage-floors.json. Update 2026-12-28: 39 floor entries in scripts/coverage-floors.json (5 exemptions); security/api/lua are now floored; a floor that is not a finite JSON number in [0, 100] refuses (exit 1) rather than coercing. Update 2026-12-30: CI shards the instrumented run x6 (coverage-floors matrix partitions the suite, profraw uploaded per shard); this gate maps to coverage-floors-gate, which merges the shard profraw over rebuilt instrumented objects and grades the same floors under the required Coverage Floors context -- mapped to the gate job, not the shards, so the merge/grade steps stay census-claimed."
     },
     {
       "id": "flaky-quarantine",
@@ -3574,7 +3605,7 @@
         {
           "surface": "pre-commit",
           "section": "Rust compile: affected crates",
-          "order": 19
+          "order": 20
         },
         {
           "surface": "pre-push",

@@ -5,13 +5,17 @@
 //! keys. Reads are gated through [`kasirmu_core::has_permission`] against a
 //! static route-to-key map; writes are gated against [`crate::read_tiers::WRITE_KEY_MAP`] by
 //! EXACT claim membership (a wildcard claim never satisfies a write). A
-//! token without the claim = legacy: full-read on every mount, and
-//! full-write only on a loopback (single-tenant) mount — on a
-//! multi-tenant mount its non-GETs are refused (ADR-75).
+//! token without the claim = legacy: full-read on the loopback
+//! and cloud mounts, full-write only on loopback — on the cloud
+//! mount its non-GETs are refused (ADR-75), and on the LAN mount
+//! the credential class never reaches this gate at all (keys
+//! only, ADR-88 D1; the gate still refuses it as defence in
+//! depth).
 //!
 //! Presets are named key lists used at mint time: terminal client-credential
-//! tokens bind the `terminal` preset unconditionally; admin-key mints
-//! accept an optional `read_preset` or `read_permissions` field.
+//! tokens bind the `terminal` preset unconditionally; admin-key mints and
+//! named API keys accept a preset name (see [`PRESET_NAMES`](crate::read_tiers::PRESET_NAMES)) or an
+//! explicit permission list.
 
 use axum::{
     Json,
@@ -54,6 +58,27 @@ pub const READ_KEY_MAP: &[ReadKeyEntry] = &[
         method: "GET",
         path: "/api/v1/products/{sku}",
         key: "products:read",
+        pii: false,
+    },
+    // ── Inventory (ADR-87 D2) ────────────────────────────────────
+    // Per-location stock breakdown behind the aggregate
+    // products:read already serves; non-PII, dashboard-carried.
+    ReadKeyEntry {
+        method: "GET",
+        path: "/api/v1/inventory/stock",
+        key: "inventory:view",
+        pii: false,
+    },
+    // ── Reports (ADR-87 D3, SCOPE_LOCAL) ────────────────────────
+    // Daily summary, registered only on single-tenant surfaces
+    // (loopback and LAN, ADR-88 D4);
+    // aggregates only, non-PII, dashboard/audit-carried. The map
+    // entry is mount-independent: on the cloud mount the route is
+    // absent, so the gate never sees the path.
+    ReadKeyEntry {
+        method: "GET",
+        path: "/api/v1/reports/daily",
+        key: "reports:view",
         pii: false,
     },
     // ── Categories ───────────────────────────────────────────────
@@ -204,21 +229,20 @@ pub struct WriteKeyEntry {
 /// parses the router source and fails the build on any mutating route
 /// missing here, any entry with no route, and any duplicate.
 ///
-/// Interim state: passing this gate does not yet replace the handlers'
-/// `require_admin_write` install-secret factor on grantable routes —
-/// that replacement is ADR-87 slice 5. Until then a scoped master-data
-/// write passes here and is still refused by the handler without the
-/// admin key: safe, not yet useful.
+/// Passing this gate is the scoped credential's whole authority on
+/// grantable routes: the handler gate replacement landed in ADR-87
+/// slice 5 (`5172941fa`), so a scoped master-data write needs no
+/// install-secret admin key, while a legacy token keeps that factor.
 pub const WRITE_KEY_MAP: &[WriteKeyEntry] = &[
-    // ── Grantable (9) ────────────────────────────────────────────
+    // ── Grantable (10) ────────────────────────────────────────────
     WriteKeyEntry {
         method: "POST",
         path: "/api/v1/products",
         class: WriteClass::Grantable,
         keys: &["products:create"],
         // `initial_stock > 0` additionally requires `inventory:adjust`;
-        // that is body-dependent, so it is handler work (later slice),
-        // not gate work — the gate cannot see the body.
+        // that is body-dependent, so it is handler work, not gate
+        // work — the gate cannot see the body.
         reason: "catalogue sync creates products; initial_stock>0 extra \
                  inventory:adjust is body-dependent handler work",
     },
@@ -278,6 +302,13 @@ pub const WRITE_KEY_MAP: &[WriteKeyEntry] = &[
         class: WriteClass::Grantable,
         keys: &["products:upload_images"],
         reason: "batch image push, same authority as the single PUT",
+    },
+    WriteKeyEntry {
+        method: "POST",
+        path: "/api/v1/images:batch",
+        class: WriteClass::Grantable,
+        keys: &["products:upload_images"],
+        reason: "alias of POST /api/v1/images for the image-push client (ADR-87 D8)",
     },
     // ── Read-class (1) ───────────────────────────────────────────
     WriteKeyEntry {
@@ -382,11 +413,68 @@ pub const TERMINAL_PRESET: &[&str] = &[
 ];
 
 /// `dashboard` preset — third-party dashboard reads, derived by
-/// excluding pii-marked routes (spec 0047 decision 3).
-pub const DASHBOARD_PRESET: &[&str] = &["products:read", "reports:view", "analytics:view"];
+/// excluding pii-marked routes (spec 0047 decision 3); carries
+/// `inventory:view` for the ADR-87 D2 stock snapshot.
+pub const DASHBOARD_PRESET: &[&str] = &[
+    "products:read",
+    "inventory:view",
+    "reports:view",
+    "analytics:view",
+];
 
 /// `audit` preset — auditor/accountant reads.
 pub const AUDIT_PRESET: &[&str] = &["audit:view", "reports:view"];
+
+/// `accounting` preset — sales/refunds/stock/daily reads for an
+/// accounting sync (ADR-87 D8). PII-BEARING: `sales:view` opens the
+/// sales and refunds lists (customer references, cashier free text),
+/// so this preset is labelled PII wherever it is offered and is
+/// never a default.
+pub const ACCOUNTING_PRESET: &[&str] = &["sales:view", "inventory:view", "reports:view"];
+
+/// `inventory-sync` preset — read the catalogue and per-location
+/// stock, adjust stock levels. No sales data, no catalogue writes.
+pub const INVENTORY_SYNC_PRESET: &[&str] = &["products:read", "inventory:view", "inventory:adjust"];
+
+/// `catalog-sync` preset — read and create products, read reference
+/// data, push product images. `reference:write` is deliberately in
+/// no preset (ADR-87 D7/D8): tax/exchange-rate writes need an
+/// explicit grant.
+pub const CATALOG_SYNC_PRESET: &[&str] = &[
+    "products:read",
+    "products:create",
+    "categories:read",
+    "reference:read",
+    "products:upload_images",
+];
+
+/// `ecommerce-sync` preset — catalogue/stock sync plus sale-status
+/// flips for an order-push integration. Deliberately WITHOUT
+/// `sales:view` (ADR-87 D8), so the credential cannot bulk-read
+/// customer data, and without `sales:process` /
+/// `sales:override_price`: booking sales at client-supplied prices
+/// needs that explicit pair granted on top of this preset.
+pub const ECOMMERCE_SYNC_PRESET: &[&str] = &[
+    "products:read",
+    "inventory:view",
+    "inventory:adjust",
+    "products:create",
+    "sales:status_update",
+];
+
+/// Every preset name the mint doors accept, in offer order: the
+/// three read presets, then the four ADR-87 D8 integration presets.
+/// One list for every door (token mint, named API keys, desktop IPC)
+/// so a preset cannot exist at one door and be unknown at another.
+pub const PRESET_NAMES: [&str; 7] = [
+    "terminal",
+    "dashboard",
+    "audit",
+    "accounting",
+    "inventory-sync",
+    "catalog-sync",
+    "ecommerce-sync",
+];
 
 /// Pending-read exceptions to the mint allowlist (ADR-87 D8): read
 /// keys the `dashboard`/`audit` presets already carry whose routes
@@ -398,12 +486,14 @@ pub const AUDIT_PRESET: &[&str] = &["audit:view", "reports:view"];
 /// [`READ_KEY_MAP`] and the exception here is removed in the same
 /// change, or the census fails.
 pub const PENDING_READ_EXCEPTIONS: &[(&str, &str)] = &[
-    ("reports:view", "reports read route lands in ADR-87 Phase 1"),
     (
         "analytics:view",
-        "analytics read route lands in ADR-87 Phase 1",
+        "no analytics read route yet; mintable pending a future route (ADR-87 Phase 1 landed without one)",
     ),
-    ("audit:view", "audit read route lands in ADR-87 Phase 1"),
+    (
+        "audit:view",
+        "no audit read route yet; mintable pending a future route (ADR-87 Phase 1 landed without one)",
+    ),
 ];
 
 /// Whether `key` may be named in an explicit mint list (ADR-87 D8):
@@ -440,6 +530,10 @@ pub fn resolve_preset(name: &str) -> Option<&'static [&'static str]> {
         "terminal" => Some(TERMINAL_PRESET),
         "dashboard" => Some(DASHBOARD_PRESET),
         "audit" => Some(AUDIT_PRESET),
+        "accounting" => Some(ACCOUNTING_PRESET),
+        "inventory-sync" => Some(INVENTORY_SYNC_PRESET),
+        "catalog-sync" => Some(CATALOG_SYNC_PRESET),
+        "ecommerce-sync" => Some(ECOMMERCE_SYNC_PRESET),
         _ => None,
     }
 }
@@ -475,7 +569,7 @@ pub fn validate_keys(keys: &[String]) -> Result<(), Vec<String>> {
 ///
 /// Double-slash, trailing slashes, and empty segments are not expected
 /// from a running axum server.
-fn path_matches(template: &str, actual: &str) -> bool {
+pub(crate) fn path_matches(template: &str, actual: &str) -> bool {
     let t_segs: Vec<&str> = template.split('/').collect();
     let a_segs: Vec<&str> = actual.split('/').collect();
     if t_segs.len() != a_segs.len() {
@@ -524,11 +618,13 @@ fn legacy_write_refused() -> Response {
 /// Must run AFTER [`crate::auth::auth_middleware`] so that
 /// `ApiTokenClaims` are available in request extensions.
 ///
-/// - Claims with `permissions: None` (legacy) → GET passes on every
-///   mount (full read, ADR-75 D1); non-GET passes only when the mount
-///   declared itself single-tenant/loopback (`multi_tenant: false`,
-///   D2) and is refused `403 insufficient_scope` on a multi-tenant
-///   mount, naming the scoped-token remedy. Unchanged by ADR-87: the
+/// - Claims with `permissions: None` (legacy) → GET passes on the
+///   loopback and cloud surfaces (full read, ADR-75 D1); non-GET
+///   passes only on loopback and is refused `403
+///   insufficient_scope` on cloud, naming the scoped-token remedy.
+///   On LAN legacy claims cannot exist (keys-only auth, ADR-88
+///   D1); if they somehow arrive, every method refuses — defence
+///   in depth, not a second authority. Unchanged by ADR-87: the
 ///   legacy sunset is staged separately (D9).
 /// - Claims with `permissions: Some(list)`, GET → check the path
 ///   against [`READ_KEY_MAP`]; if found, assert
@@ -546,10 +642,16 @@ fn legacy_write_refused() -> Response {
 ///   `required: []`, whatever the claim carries.
 #[allow(clippy::result_large_err)]
 pub async fn read_gate_middleware(
-    State(multi_tenant): State<bool>,
+    State(surface): State<crate::mount::MountSurface>,
     req: Request,
     next: Next,
 ) -> Result<Response, Response> {
+    // Subtracted from this surface: plain 404 downstream, never a
+    // gate refusal confirming the route exists elsewhere (ADR-88
+    // D5 — admin/mint/health on LAN).
+    if crate::mount::operation_subtracted(surface, req.method().as_str(), req.uri().path()) {
+        return Ok(next.run(req).await);
+    }
     // Claims inserted by auth_middleware — must be ordered after it.
     let Some(claims) = req.extensions().get::<ApiTokenClaims>() else {
         // No claims means PUBLIC BY CONSTRUCTION, not a missing check: this
@@ -564,14 +666,22 @@ pub async fn read_gate_middleware(
     };
 
     let Some(permissions) = &claims.permissions else {
-        // Legacy token. ADR-75: full read everywhere; full write only
-        // where the loopback premise holds (the operator is the
-        // tenant). The mount declares that fact via `multi_tenant` —
-        // no route-by-route check, no second authority.
-        if multi_tenant && req.method().as_str() != "GET" {
-            return Err(legacy_write_refused());
+        // Legacy token. ADR-75: full read on loopback/cloud; full
+        // write only where the loopback premise holds (the
+        // operator is the tenant). The surface declaration decides
+        // — no route-by-route check, no second authority. LAN
+        // refuses the class at authentication (ADR-88 D1), so a
+        // legacy claim reaching this gate is a wiring bug; refuse
+        // every method rather than honour it.
+        match surface {
+            crate::mount::MountSurface::Loopback => return Ok(next.run(req).await),
+            crate::mount::MountSurface::Cloud if req.method().as_str() == "GET" => {
+                return Ok(next.run(req).await);
+            }
+            crate::mount::MountSurface::Cloud | crate::mount::MountSurface::Lan => {
+                return Err(legacy_write_refused());
+            }
         }
-        return Ok(next.run(req).await);
     };
 
     let method = req.method().as_str();

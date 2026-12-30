@@ -71,6 +71,7 @@ pub(crate) async fn open_in_browser(
     app: Option<&tauri::AppHandle>,
     url: &str,
 ) -> Result<(), AppError> {
+    let url = &crate::browser_url::validated_browser_url(url)?;
     if let Some(app) = app {
         use tauri_plugin_opener::OpenerExt;
         app.opener()

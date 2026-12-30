@@ -272,7 +272,36 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // set_store, rotate_secret) gained settings:edit gates in the command
     // body beside their door-helper gates, so the registration sweep reads
     // them as gated instead of new debt. Key set unchanged.
-    ("local_api", 10, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 10 -> 14 (2026-12-30, PR #184 census repair), re-measured from
+    // source: eight wrapper gates (the four lifecycle mutations and
+    // create/revoke/revoke-all keys on SETTINGS_EDIT, list keys on
+    // SETTINGS_READ) plus six door/helper gates (the served-store
+    // helper serving status SETTINGS_READ and mint/lifecycle
+    // SETTINGS_EDIT, set_store, and the four key doors mirroring
+    // their wrappers). Key set unchanged: reads are SETTINGS_READ,
+    // every mutation and credential door is SETTINGS_EDIT, each with
+    // the branch-scope check beside it.
+    ("local_api", 14, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // New row (2026-12-30, PR #184 census repair): the ADR-88 LAN
+    // doors were never pinned. Five counted calls -- the four
+    // wrapper gates plus the shared gate() helper the doors re-gate
+    // through. Status is SETTINGS_READ; update-config,
+    // rotate-identity and export-cert are SETTINGS_EDIT (export can
+    // generate the TLS identity, so it is a mutation, not a read),
+    // each with the served-store branch-scope check in gate().
+    ("local_api_lan", 5, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // New row (2026-12-30, PR #184 census repair): the ADR-89
+    // webhook doors were never pinned. Eighteen counted calls --
+    // nine commands, wrapper gate plus door gate each. List
+    // endpoints and list deliveries are SETTINGS_READ; create,
+    // update, set-active, rotate-secret, delete, ping (a real
+    // delivery) and requeue are SETTINGS_EDIT, each with the
+    // bound-store branch-scope check beside it.
+    (
+        "local_api_webhooks",
+        18,
+        &["SETTINGS_EDIT", "SETTINGS_READ"],
+    ),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
     // registered four payment_gateways commands on this module: get / list / set /
     // delete gateway config. The KEY SET is unchanged - the pin's SETTINGS_EDIT +
@@ -807,8 +836,17 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // 7 -> 13 (2026-12-28, slice A): the tablet's inline
         // floor-plan reads gate on SALES_PROCESS|SALES_VIEW (two
         // calls each), matching the bridge doors.
+        // 13 -> 9 (2026-12-30, PR #184 census repair): 46f157377
+        // collapsed the three reads' inline either-or pairs into the
+        // shared require_table_read helper (two calls serving
+        // list/get/list-sections), so four counted calls left with
+        // no door ungated -- the same collapse shape as the lease
+        // helper above. Key set unchanged; the helper names the
+        // constants as kasirmu_core::permissions::SALES_* so the
+        // census key collector still sees them (the bare import
+        // 46f157377 introduced was invisible to it).
         "tables",
-        13,
+        9,
         &[
             "SALES_PROCESS",
             "SALES_VIEW",
@@ -1548,7 +1586,7 @@ fn raw_permission_literals_reports_a_string_literal_argument() {
 /// walker's real behaviour on the shape it was written for, and the next one
 /// pins the shape the tree actually uses. Neither is a claim that the brace
 /// branch is LOAD-BEARING: test bodies are also excluded by FILENAME, since
-/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:1045)
+/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:1144)
 /// before this function is ever called. Recording the redundancy so nobody
 /// "removes the dead branch" without knowing what else depends on it.
 #[test]

@@ -304,6 +304,26 @@ fn open_reaper_connection_configures_wal_and_foreign_keys() {
 }
 
 #[test]
+fn open_handler_connection_configures_wal_and_foreign_keys() {
+    // The event handlers write audit/outbox/loyalty rows on this
+    // connection; FK OFF or a non-WAL journal survived mutation
+    // because only the reaper connection's pragmas were pinned.
+    let (_dir, db_path) = create_temp_db();
+
+    let conn = open_handler_connection(&db_path).unwrap();
+    let conn = conn.lock().unwrap();
+    let wal: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(wal.to_lowercase(), "wal", "handler connection must use WAL");
+
+    let fk: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk, 1, "handler connection must enforce foreign keys");
+}
+
+#[test]
 fn open_reaper_connection_fails_on_unopenable_path() {
     let dir = kasirmu_test_support::tempdir();
     let bad_path = dir.path().join("nonexistent_subdir").join("db.sqlite");
@@ -1091,4 +1111,34 @@ fn init_rate_sync_at_on_an_unopenable_db_skips_without_panicking() {
         !daemon_registry().dead().contains(&"rate-sync".to_string()),
         "a skipped rate-sync start must not be filed as dead"
     );
+}
+
+/// The shells call `spawn_daemon`, not the registered variant: a daemon
+/// future that simply returns must be recorded ExitedUnexpectedly in the
+/// process-global registry. Flipping the wrapper's announce flag to the
+/// one-shot meaning survived mutation before this pin.
+#[test]
+fn spawn_daemon_wrapper_records_an_early_exit_as_dead() {
+    let sentinel = format!("test wrapper daemon {}", std::process::id());
+    let name: &'static str = Box::leak(sentinel.clone().into_boxed_str());
+
+    spawn_daemon(name, async move {});
+
+    let state = wait_for_state(daemon_registry(), &sentinel, |s| s != DaemonState::Running);
+    assert_eq!(state, DaemonState::ExitedUnexpectedly);
+    assert!(daemon_registry().dead().contains(&sentinel));
+}
+
+/// The mirror pin: `spawn_once` is boot work, so a clean return is
+/// Completed, never dead. Flipping its announce flag survived mutation.
+#[test]
+fn spawn_once_wrapper_records_a_clean_return_as_completed() {
+    let sentinel = format!("test wrapper one-shot {}", std::process::id());
+    let name: &'static str = Box::leak(sentinel.clone().into_boxed_str());
+
+    spawn_once(name, async move {});
+
+    let state = wait_for_state(daemon_registry(), &sentinel, |s| s != DaemonState::Running);
+    assert_eq!(state, DaemonState::Completed);
+    assert!(!daemon_registry().dead().contains(&sentinel));
 }

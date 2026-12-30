@@ -18,24 +18,40 @@
 //! after auth), so the wrappers only add path resolution. Every transition holds
 //! `AppState::local_api_op` for its full check-then-act sequence, so a
 //! toggle can never interleave with the boot auto-start daemon.
+//!
+//! Store switches and secret rotations also restart a running LAN
+//! listener (ADR-88 Slice 6) under the same op lock, even when
+//! loopback is stopped — LAN is independent of the loopback toggle
+//! (D2), so its serve state must not keep the old store/secret. A
+//! LAN restart failure leaves LAN stopped with `last_error` set and
+//! surfaces as an error naming that the switch/rotation itself
+//! stands; it never reports success over a stale LAN listener.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use rusqlite::Connection;
-use tauri::Manager;
 use tokio::sync::Mutex;
 
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
-use crate::local_api::{self, LocalApiStatus};
+use crate::local_api::api_key_doors as key_doors;
+use crate::local_api::api_key_doors::{ApiKeyDto, CreatedApiKeyDto, KeyDoorError};
+use crate::local_api::{self, ApiKeyMount, LocalApiRotateResult, LocalApiStatus, StoreAuditSink};
 use crate::state::AppState;
 use kasirmu_core::permissions;
 
-/// Resolve the local image store directory (same layout as
+/// Read the image store directory resolved at startup (same layout as
 /// `commands::products_images`: `app_cache_dir()/images`).
-fn image_dir_for(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
-    crate::setup_local_api::resolve_local_api_image_dir(app.path().app_cache_dir())
+///
+/// Carried on [`AppState`] instead of computed from an `AppHandle`: the
+/// resolution keeps its refusal reason as data, so a relative or failed cache
+/// dir surfaces the cause verbatim, and the four Settings toggle wrappers stay
+/// drivable under `MockRuntime` where a real handle cannot be built.
+fn image_dir_for(state: &AppState) -> Result<PathBuf, AppError> {
+    state
+        .local_api_image_dir
+        .clone()
         .map_err(AppError::Internal)
 }
 
@@ -93,14 +109,14 @@ pub(crate) async fn start_and_store(
     }
     let (configured_port, secret, api_db, api_db_path, store_id) = prepare(state).await?;
     let port = if port == 0 { configured_port } else { port };
-    let sink = local_api::StoreAuditSink::new(api_db.clone(), store_id.clone());
-    let mut handle = local_api::start_with_audit(
-        api_db,
+    let mut handle = local_api::start_with_audit_and_keys(
+        api_db.clone(),
         api_db_path,
         image_dir,
         secret,
         port,
-        Some(Arc::new(sink)),
+        Some(Arc::new(StoreAuditSink::new(api_db, store_id.clone()))),
+        ApiKeyMount::new(state.db_path.clone(), &store_id),
     )
     .await
     .map_err(AppError::Internal)?;
@@ -284,11 +300,45 @@ async fn run_set_port(
     .await
 }
 
+/// Error for a LAN restart that failed after the loopback mutation
+/// already succeeded: the mutation stands (rolling it back would
+/// resurrect the old store/secret the operator just left), LAN is
+/// stopped rather than stale, and the remedy is re-enabling LAN.
+fn lan_restart_failure(change: &str, err: AppError) -> AppError {
+    AppError::Internal(format!(
+        "{change} succeeded and stands, but the LAN listener could not \
+         restart onto the new served state and is now stopped; re-enable \
+         LAN in Settings after fixing the cause (LAN status carries the \
+         last error): {err}"
+    ))
+}
+
+/// Restart a running LAN listener after a store switch / secret
+/// rotation succeeded (callers hold the op lock; a stopped LAN is a
+/// no-op). `already_serving` skips the restart when LAN already
+/// serves that store, so a no-change store save drops neither
+/// listener's clients. Failure surfaces via [`lan_restart_failure`].
+async fn restart_lan_after_served_change(
+    state: &AppState,
+    change: &str,
+    already_serving: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(target) = already_serving {
+        let serving = state.local_api_lan.lock().await;
+        if serving.as_ref().is_some_and(|h| h.store_id == target) {
+            return Ok(());
+        }
+    }
+    crate::commands::local_api_lan::restart_lan_for_served_change(state)
+        .await
+        .map_err(|err| lan_restart_failure(change, err))
+}
+
 /// Secret rotation. Logic body of the scoped command.
 async fn run_rotate_secret(
     state: &AppState,
     image_dir: PathBuf,
-) -> Result<LocalApiStatus, AppError> {
+) -> Result<LocalApiRotateResult, AppError> {
     let _op = state.local_api_op.lock().await;
 
     // Validate before mutating (same shape as the store switch): when
@@ -299,33 +349,58 @@ async fn run_rotate_secret(
     // while reporting Err: old tokens/admin key dead, server down.
     // Stopped rotation needs no preflight: it is also the recovery
     // path for a leaked secret and must not depend on store health.
+    // That holds even when LAN is running: refusing here would leave
+    // the leaked secret serving on LAN, so rotate first and let the
+    // LAN restart below stop LAN (surfacing the error) if it cannot
+    // come back up on the new secret.
     if state.local_api.lock().await.is_some() {
         prepare(state).await?;
     }
 
-    let old_secret = {
+    let (old_secret, revoked_api_keys) = {
         let db = state.db.lock().await;
         let old = local_api::load_or_create_secret(&db).map_err(AppError::Internal)?;
-        local_api::rotate_secret(&db).map_err(AppError::Internal)?;
-        old
+        let revoked = local_api::rotate_secret(&db).map_err(AppError::Internal)?;
+        (old, revoked.revoked_api_keys)
     };
+    // ADR-87 D5: the count the confirm copy names, carried in the
+    // IPC return (4C) and logged for the rollback path, whose Err
+    // cannot carry it.
+    tracing::info!(revoked_api_keys, "secret rotated; keys revoked");
 
     // Running server still holds the OLD secret in its AppState —
     // restart it so the new key takes effect immediately; a restart
     // failure restores the old secret + old server.
-    restart_or_roll_back(state, image_dir, None, async {
+    let status = restart_or_roll_back(state, image_dir, None, async {
+        // The secret rolls back; the key revocations do not. Rotation
+        // is the compromise-recovery act — resurrecting keys the
+        // operator just killed because a bind raced would undo the
+        // point of rotating. Re-minting is the remedy, and the count
+        // is logged so the operator can tell what died.
+        tracing::warn!(revoked_api_keys, "rolled back; keys stay revoked");
         let db = state.db.lock().await;
         kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
             .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))
     })
-    .await
+    .await?;
+    // LAN holds the old secret in its serve state too, independent
+    // of loopback: restart it onto the new secret (no-op when LAN
+    // is stopped). On failure the rotation stands and LAN is
+    // stopped — never silently serving the rotated-away secret.
+    restart_lan_after_served_change(state, "secret rotation", None).await?;
+    Ok(LocalApiRotateResult {
+        status,
+        revoked_api_keys: u32::try_from(revoked_api_keys).unwrap_or(u32::MAX),
+    })
 }
 
 /// Store selection. Logic body of the scoped command. `store_id` empty
 /// = back to the primary store. When the server is running it restarts
 /// against the newly selected store's database (the served DB lives in
 /// the serve state, not the socket — same restart shape as a port
-/// change).
+/// change). A running LAN listener restarts onto the new store too,
+/// even when loopback is stopped or already serves it (LAN may have
+/// diverged); LAN already serving the target is left untouched.
 async fn run_set_store(
     state: &AppState,
     image_dir: PathBuf,
@@ -360,6 +435,11 @@ async fn run_set_store(
     // does a stopped set (which only persists for enable/boot).
     if state.local_api_serves(&target).await {
         persist(state, local_api::SETTINGS_STORE, store_id).await?;
+        // Loopback needs no restart, but a diverged LAN listener
+        // still serves the old store: move it (skipped when LAN
+        // already serves the target, so a true no-change save
+        // drops neither listener's clients).
+        restart_lan_after_served_change(state, "store switch", Some(&target)).await?;
         return build_status(state).await;
     }
     // Validate before mutating: a registered store whose database
@@ -373,11 +453,15 @@ async fn run_set_store(
     // If the restart still fails after preflight (bind race), restore
     // the previous selection and restart the old server: a failed
     // switch must not kill the working API or leave boot auto-start
-    // retrying the new store while the port is dead.
-    restart_or_roll_back(state, image_dir, None, async {
+    // retrying the new store while the port is dead. LAN is only
+    // restarted after the switch stands: a rolled-back switch
+    // leaves LAN serving the restored store, which is correct.
+    let status = restart_or_roll_back(state, image_dir, None, async {
         persist(state, local_api::SETTINGS_STORE, &previous).await
     })
-    .await
+    .await?;
+    restart_lan_after_served_change(state, "store switch", Some(&target)).await?;
+    Ok(status)
 }
 
 /// Report whether the local API is enabled/running and on which port.
@@ -387,8 +471,7 @@ pub async fn local_api_status_scoped(
     session_token: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
+    require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_READ).await?;
     build_status(&state).await
 }
 
@@ -406,19 +489,22 @@ pub async fn local_api_status_scoped(
 pub async fn local_api_set_enabled_scoped(
     session_token: String,
     enabled: bool,
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
-    // Gate in the wrapper as well as the door: the registration sweep
-    // reads command bodies, and a gate only in the delegated helper
-    // reads as ungated debt. The door re-checks (defense in depth).
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    set_enabled_door(&state, &session_token, enabled, || image_dir_for(&app)).await
+    // The registered wrapper gates BEFORE the door body. The door gates too
+    // (it is callable from tests without an AppHandle), but the registration
+    // sweep reads the wrapper's own body: a gate that lives only in a local
+    // helper reads as ungated and inflates the debt ceiling, so the visible
+    // check stays here as well. Both call the same predicate.
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    set_enabled_door(&state, &session_token, enabled, || image_dir_for(&state)).await
 }
 
-/// Door body of `local_api_set_enabled_scoped`: session + `settings:edit`
-/// gate, then the lifecycle helper. Split from the wrapper (which only
+/// Door body of `local_api_set_enabled_scoped`: session + served-store
+/// `settings:edit` gate, then the lifecycle helper. Split from the wrapper (which only
 /// resolves the image dir) so the gate is testable without an
 /// `AppHandle`; the dir closure runs only after auth succeeds, so a
 /// refused caller never reaches path resolution or any mutation.
@@ -428,8 +514,7 @@ async fn set_enabled_door(
     enabled: bool,
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiStatus, AppError> {
-    let session = state.resolve_session(token)?;
-    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
     run_set_enabled(state, image_dir()?, enabled).await
 }
 
@@ -449,15 +534,18 @@ async fn set_enabled_door(
 pub async fn local_api_set_port_scoped(
     session_token: String,
     port: u16,
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
-    // Gate in the wrapper as well as the door: the registration sweep
-    // reads command bodies, and a gate only in the delegated helper
-    // reads as ungated debt. The door re-checks (defense in depth).
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    set_port_door(&state, &session_token, port, || image_dir_for(&app)).await
+    // The registered wrapper gates BEFORE the door body. The door gates too
+    // (it is callable from tests without an AppHandle), but the registration
+    // sweep reads the wrapper's own body: a gate that lives only in a local
+    // helper reads as ungated and inflates the debt ceiling, so the visible
+    // check stays here as well. Both call the same predicate.
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    set_port_door(&state, &session_token, port, || image_dir_for(&state)).await
 }
 
 /// Door body of `local_api_set_port_scoped` (see `set_enabled_door`).
@@ -467,41 +555,59 @@ async fn set_port_door(
     port: u16,
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiStatus, AppError> {
-    let session = state.resolve_session(token)?;
-    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
     run_set_port(state, image_dir()?, port).await
 }
 
-/// Branch-scope gate for the caller-supplied served store.
+/// Branch-scope gate for a caller-supplied store target under
+/// `permission`; returns the resolved target (empty = primary).
+/// Shared by the served-store switch and the API-key doors, and
+/// (via the served-store helper below) the lifecycle and mint doors.
 ///
-/// The command wrapper's session gate evaluates the SESSION store; the
-/// store the API will serve is an argument, so it must ALSO sit inside
-/// the caller's assignment branches — otherwise a branch-scoped
-/// `settings:edit` holder could point the loopback API (and its minted
-/// tokens) at another branch's database. Empty means the primary store,
-/// so the reset is gated on the primary it resolves to, not skipped.
-/// Global assignments and legacy users stay unrestricted (the scoped
-/// checker's documented carve-outs), mirroring the terminals binding fix.
-async fn authorize_set_store_target(
+/// The command wrapper's session gate evaluates the SESSION store; a
+/// target store named by (or served for) the call must ALSO sit
+/// inside the caller's assignment branches — otherwise a
+/// branch-scoped `settings:edit` holder could point the loopback
+/// API, or mint a token for it, at another branch's database. Empty
+/// means the primary store, so the reset is gated on the primary it
+/// resolves to, not skipped. Global assignments and legacy users
+/// stay unrestricted (the scoped checker's documented carve-outs),
+/// mirroring the terminals binding fix.
+async fn authorize_store_target(
     state: &AppState,
     session: &kasirmu_core::session::SessionContext,
     store_id: &str,
-) -> Result<(), AppError> {
+    permission: &str,
+) -> Result<String, AppError> {
     let db = state.db.lock().await;
-    let trimmed = store_id.trim();
-    let target = if trimmed.is_empty() {
-        local_api::primary_store_id(&db)
-    } else {
-        trimmed.to_string()
+    let target = match store_id.trim() {
+        "" => local_api::primary_store_id(&db),
+        trimmed => trimmed.to_string(),
     };
     let store = kasirmu_core::db::Store::new(&db);
     require_permission_for_user_scoped(
         &store,
         &session.user_id,
-        permissions::SETTINGS_EDIT,
+        permission,
         Some(&target),
         Some(&session.type_key),
-    )
+    )?;
+    Ok(target)
+}
+
+/// `permission` on the session store AND the served store (running
+/// handle's, else persisted selection): lifecycle/mint doors drive or
+/// credential that store and status names it with port/base URL, so
+/// branch-scoped holders need the grant inside its branches too.
+async fn require_permission_on_served_store(
+    state: &AppState,
+    token: &str,
+    permission: &str,
+) -> Result<String, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permission).await?;
+    let served = state.local_api_served_store_id().await;
+    authorize_store_target(state, &session, &served, permission).await
 }
 
 /// Choose which store the local API serves. Empty string resets to the
@@ -511,21 +617,28 @@ async fn authorize_set_store_target(
 /// new target; a
 /// target whose database cannot be opened is refused before the
 /// persisted setting or the running server is touched, and a restart
-/// failure restores the previous selection + old server.
+/// failure restores the previous selection + old server. A running
+/// LAN listener restarts onto the new store as well (even when
+/// loopback is stopped); if that restart fails, the switch stands,
+/// LAN is stopped with its last error set, and the failure is
+/// reported instead of a silent success over the old store.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_set_store_scoped(
     session_token: String,
     store_id: String,
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
-    // Gate in the wrapper as well as the door: the registration sweep
-    // reads command bodies, and a gate only in the delegated helper
-    // reads as ungated debt. The door re-checks (defense in depth).
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    set_store_door(&state, &session_token, &store_id, || image_dir_for(&app)).await
+    // The registered wrapper gates BEFORE the door body. The door gates too
+    // (it is callable from tests without an AppHandle), but the registration
+    // sweep reads the wrapper's own body: a gate that lives only in a local
+    // helper reads as ungated and inflates the debt ceiling, so the visible
+    // check stays here as well. Both call the same predicate.
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    set_store_door(&state, &session_token, &store_id, || image_dir_for(&state)).await
 }
 
 /// Door body of `local_api_set_store_scoped` (see `set_enabled_door`):
@@ -539,16 +652,20 @@ async fn set_store_door(
 ) -> Result<LocalApiStatus, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    authorize_set_store_target(state, &session, store_id).await?;
+    authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     run_set_store(state, image_dir()?, store_id).await
 }
 
 /// Rotate the per-install signing secret.
 ///
-/// Every previously minted token stops validating immediately and the
+/// Every previously minted token stops validating immediately, every
+/// live named API key is revoked (ADR-87 D5; the revoked count is
+/// returned with the status), and the
 /// operator `X-Admin-Key` changes with it — the UI confirms this with
-/// the merchant before calling. When the server is running it restarts
-/// on the same port with the new secret (the secret lives in the serve
+/// the merchant before calling. A restart failure restores the old
+/// secret and server, but the key revocations stand. When the
+/// server is running it restarts on the same port with the new
+/// secret (the secret lives in the serve
 /// state, not the socket); minted tokens must be regenerated from the
 /// panel afterwards. When the restart inputs no longer resolve (e.g.
 /// the served store became unopenable), rotation is refused before the
@@ -557,19 +674,24 @@ async fn set_store_door(
 /// server restarted before the error is reported. If restoring the
 /// old secret also fails, the rotated secret stands persisted and
 /// the server is restarted serving it, still reporting the failure.
+/// A running LAN listener restarts onto the new secret too (even
+/// when loopback is stopped); if that restart fails, the rotation
+/// stands, LAN is stopped with its last error set, and the failure
+/// is reported instead of a silent success over the old secret.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_rotate_secret_scoped(
     session_token: String,
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<LocalApiStatus, AppError> {
-    // Gate in the wrapper as well as the door: the registration sweep
-    // reads command bodies, and a gate only in the delegated helper
-    // reads as ungated debt. The door re-checks (defense in depth).
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    rotate_secret_door(&state, &session_token, || image_dir_for(&app)).await
+) -> Result<LocalApiRotateResult, AppError> {
+    // See local_api_set_enabled_scoped: the wrapper carries the visible gate
+    // as well as the door body, because the registration sweep reads the
+    // registered function's own body.
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    rotate_secret_door(&state, &session_token, || image_dir_for(&state)).await
 }
 
 /// Door body of `local_api_rotate_secret_scoped` (see
@@ -578,18 +700,21 @@ async fn rotate_secret_door(
     state: &AppState,
     token: &str,
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
-) -> Result<LocalApiStatus, AppError> {
-    let session = state.resolve_session(token)?;
-    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+) -> Result<LocalApiRotateResult, AppError> {
+    require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
     run_rotate_secret(state, image_dir()?).await
 }
 
 /// Mint a long-lived API token signed with the per-install secret.
 ///
-/// Returns the JWT + expiry; the secret itself never crosses the IPC
-/// boundary. Master-data writes additionally need
-/// `X-Admin-Key: <secret>` — the UI explains this and the secret is
-/// available to operators via the settings table only (deny-listed from
+/// Scope (ADR-87 D9 Stage A): `preset` names a
+/// `kasirmu_api::read_tiers::PRESET_NAMES` entry, `full_access:
+/// true` alone is the explicit legacy opt-in, and neither
+/// defaults to the `dashboard` read preset. Returns the JWT +
+/// expiry; the secret itself never crosses the IPC boundary.
+/// Master-data writes additionally need `X-Admin-Key: <secret>`
+/// — the UI explains this and the secret is available to
+/// operators via the settings table only (deny-listed from
 /// `get_setting`).
 #[tauri::command]
 #[specta::specta]
@@ -597,15 +722,293 @@ pub async fn local_api_mint_token_scoped(
     session_token: String,
     label: String,
     expiry_hours: Option<i64>,
+    preset: Option<String>,
+    full_access: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<kasirmu_api::auth::TokenResponse, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    // The token is a credential for the SERVED store and carries no
+    // store binding: this judges the store served at mint time, and
+    // secret rotation revokes outstanding tokens.
+    require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_EDIT).await?;
+    let scope = local_api::resolve_mint_permissions(preset.as_deref(), full_access)
+        .map_err(AppError::Invalid)?;
     let secret = {
         let db = state.db.lock().await;
         local_api::load_or_create_secret(&db).map_err(AppError::Internal)?
     };
-    local_api::mint_token(&secret, &label, expiry_hours).map_err(AppError::Internal)
+    local_api::mint_token_scoped(&secret, &label, expiry_hours, scope).map_err(AppError::Internal)
+}
+
+// ── Named API keys (ADR-87 D4/D5): IPC-only doors ──────────────────
+//
+// Mint/list/revoke live here and nowhere else — there is no HTTP
+// door, so a script holding the admin key cannot create a
+// persistent credential. Logic (presets, expiry, audit rows) is in
+// `kasirmu_local_api::api_key_doors`; these wrappers only gate:
+// `settings:edit` to create/revoke, `settings:read` to list, plus
+// the branch-scope check against the key's bound store (mirroring
+// `authorize_store_target`). Creation fails closed on audit:
+// the bound store is opened before minting, and an audit failure
+// revokes the just-created key rather than leaving an unaudited
+// live credential. Revocation is the opposite asymmetry — it is
+// never blocked by an audit failure (a compromised key must die
+// even if its store DB is broken); the failure is logged.
+
+fn key_err(e: KeyDoorError) -> AppError {
+    match e {
+        KeyDoorError::Invalid(m) => AppError::Invalid(m),
+        KeyDoorError::Internal(m) => AppError::Internal(m),
+    }
+}
+
+/// Authorize `permission` against the resolved target store
+/// (empty = primary) and require it to be a registered store.
+/// Permission refusal precedes the existence answer, so a
+/// branch-scoped caller cannot probe other branches.
+async fn resolve_key_store(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+    store_id: &str,
+    permission: &str,
+) -> Result<String, AppError> {
+    let target = authorize_store_target(state, session, store_id, permission).await?;
+    let db = state.db.lock().await;
+    if local_api::store_exists(&db, &target) {
+        Ok(target)
+    } else {
+        Err(AppError::Invalid(format!("unknown store: {target}")))
+    }
+}
+
+/// Best-effort audit into the bound store (revoke paths; creation
+/// uses the fail-closed inline form in `create_key_door`).
+async fn audit_key_best_effort(
+    state: &AppState,
+    actor: &str,
+    action: &str,
+    key: Option<&ApiKeyDto>,
+    store_id: &str,
+    revoked_count: Option<u32>,
+) {
+    let result = async {
+        let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id)
+            .map_err(|e| e.to_string())?;
+        let conn = conn.lock().await;
+        match (key, revoked_count) {
+            (Some(key), _) => key_doors::write_key_audit(&conn, actor, action, Some(key), None),
+            (None, Some(count)) => key_doors::write_revoke_all_audit(&conn, actor, store_id, count),
+            (None, None) => Ok(()),
+        }
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::error!(error = %e, action, "API key audit row failed; revocation stands");
+    }
+}
+
+/// Door body of `local_api_create_key_scoped`.
+#[allow(clippy::too_many_arguments)]
+async fn create_key_door(
+    state: &AppState,
+    token: &str,
+    name: &str,
+    store_id: &str,
+    preset: Option<String>,
+    permissions: Option<Vec<String>>,
+    never_expires: bool,
+    expires_in_days: Option<u32>,
+) -> Result<CreatedApiKeyDto, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    // Preflight the audit home before minting (see section doc).
+    let (store_conn, _path) = local_api::open_api_store_connection(&state.db_manager, &target)
+        .map_err(AppError::Internal)?;
+    let created = {
+        let db = state.db.lock().await;
+        key_doors::create_key(
+            &db,
+            name,
+            &target,
+            preset.as_deref(),
+            permissions,
+            never_expires,
+            expires_in_days,
+            &session.user_id,
+            chrono::Utc::now(),
+        )
+        .map_err(key_err)?
+    };
+    let audit = {
+        let conn = store_conn.lock().await;
+        key_doors::write_key_audit(
+            &conn,
+            &session.user_id,
+            key_doors::ACTION_KEY_CREATE,
+            Some(&created.key),
+            None,
+        )
+    };
+    if let Err(e) = audit {
+        let db = state.db.lock().await;
+        let _ = key_doors::revoke_key(&db, &created.key.id, chrono::Utc::now());
+        return Err(AppError::Internal(format!(
+            "API key creation audit failed; key revoked: {e}"
+        )));
+    }
+    Ok(created)
+}
+
+/// Door body of `local_api_list_keys_scoped`.
+async fn list_keys_door(
+    state: &AppState,
+    token: &str,
+    store_id: &str,
+) -> Result<Vec<ApiKeyDto>, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
+    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+    let db = state.db.lock().await;
+    key_doors::list_keys(&db, &target).map_err(key_err)
+}
+
+/// Door body of `local_api_revoke_key_scoped`.
+async fn revoke_key_door(state: &AppState, token: &str, key_id: &str) -> Result<bool, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    let key = {
+        let db = state.db.lock().await;
+        key_doors::get_key(&db, key_id).map_err(key_err)?
+    };
+    let Some(key) = key else { return Ok(false) };
+    // Authorize against the bound store before mutating; no
+    // existence requirement — revoking a key whose store profile
+    // was deleted must stay possible.
+    authorize_store_target(state, &session, &key.store_id, permissions::SETTINGS_EDIT).await?;
+    let transitioned = {
+        let db = state.db.lock().await;
+        key_doors::revoke_key(&db, key_id, chrono::Utc::now()).map_err(key_err)?
+    };
+    if transitioned {
+        audit_key_best_effort(
+            state,
+            &session.user_id,
+            key_doors::ACTION_KEY_REVOKE,
+            Some(&key),
+            &key.store_id,
+            None,
+        )
+        .await;
+    }
+    Ok(transitioned)
+}
+
+/// Door body of `local_api_revoke_all_keys_scoped`.
+async fn revoke_all_keys_door(
+    state: &AppState,
+    token: &str,
+    store_id: &str,
+) -> Result<u32, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    let count = {
+        let db = state.db.lock().await;
+        key_doors::revoke_all_keys(&db, &target, chrono::Utc::now()).map_err(key_err)?
+    };
+    audit_key_best_effort(
+        state,
+        &session.user_id,
+        key_doors::ACTION_KEY_REVOKE_ALL,
+        None,
+        &target,
+        Some(count),
+    )
+    .await;
+    Ok(count)
+}
+
+/// Mint a named API key bound to one store (ADR-87 D4). Exactly
+/// one of `preset` (a `PRESET_NAMES` entry) or an explicit
+/// `permissions` list from the mint allowlist; expiry defaults to
+/// 365 days, `expires_in_days` (1..=3650) chooses a lifetime, and
+/// `never_expires` is the explicit opt-out — never both. The
+/// plaintext is returned exactly once — lists never carry it or
+/// the hash.
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_arguments)]
+pub async fn local_api_create_key_scoped(
+    session_token: String,
+    name: String,
+    store_id: String,
+    preset: Option<String>,
+    permissions: Option<Vec<String>>,
+    never_expires: bool,
+    expires_in_days: Option<u32>,
+    state: tauri::State<'_, AppState>,
+) -> Result<CreatedApiKeyDto, AppError> {
+    // Visible gate in the wrapper (see local_api_set_enabled_scoped).
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    create_key_door(
+        &state,
+        &session_token,
+        &name,
+        &store_id,
+        preset,
+        permissions,
+        never_expires,
+        expires_in_days,
+    )
+    .await
+}
+
+/// List named API keys bound to one store (metadata/prefix only).
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_list_keys_scoped(
+    session_token: String,
+    store_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ApiKeyDto>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
+    list_keys_door(&state, &session_token, &store_id).await
+}
+
+/// Revoke one named API key by id; returns whether this call
+/// transitioned a live key (unknown/already-revoked is `false`).
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_revoke_key_scoped(
+    session_token: String,
+    key_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, AppError> {
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    revoke_key_door(&state, &session_token, &key_id).await
+}
+
+/// Revoke every live named API key bound to one store; returns
+/// how many transitioned.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_revoke_all_keys_scoped(
+    session_token: String,
+    store_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<u32, AppError> {
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    revoke_all_keys_door(&state, &session_token, &store_id).await
 }
 
 #[cfg(test)]

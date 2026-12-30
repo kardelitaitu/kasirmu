@@ -26,6 +26,9 @@ next: none | perf: N/A
 mod app_builder;
 /// Setup phases 1–8: ordered warm-up that precedes the daemons.
 mod app_setup;
+/// The browser-opener URL gate (https-only), kept out of
+/// `commands::browser` so it is testable without Tauri.
+mod browser_url;
 /// All `#[tauri::command]` handlers, organised by domain.
 pub mod commands;
 /// Background email report scheduler.

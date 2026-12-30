@@ -522,3 +522,350 @@ fn from_payload_without_merchant_account_needs_an_nmid() {
     assert_eq!(parsed.nmid(), "ID1020001234567");
     assert_eq!(parsed.merchant_name, "Test");
 }
+
+#[test]
+fn builder_refuses_known_duplicate_or_unemittable_extra_tags() {
+    // validate() refuses known/duplicate tags in `extra`, but build()
+    // carried `extra` from from_payload unchecked: a smuggled tag 54
+    // built fine and serialised as a SECOND amount after the typed
+    // 50000 -- first-vs-last ambiguous for the payer app (pay 1 or
+    // 50000) and refused by our own strict parser. Same for a smuggled
+    // merchant slot, a repeated unknown tag, a tag past the two-digit
+    // wire format, and known/unemittable nested extra sub-tags.
+    let dynamic = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+            .amount("50000")
+            .reference_label("INV-1")
+            .build()
+            .unwrap()
+    };
+    for (tag, value) in [(TAG_AMOUNT, "1"), (26, "x"), (TAG_CRC, "ABCD"), (100, "x")] {
+        let mut p = dynamic();
+        p.extra.push((tag, value.to_string()));
+        assert!(
+            QrisBuilder::from_payload(p).build().is_err(),
+            "extra tag {tag} must refuse at build"
+        );
+    }
+    let mut p = dynamic();
+    p.extra.push((64, "a".to_string()));
+    p.extra.push((64, "b".to_string()));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "duplicate unknown extra tag must refuse at build"
+    );
+    let mut p = dynamic();
+    p.additional_data
+        .as_mut()
+        .unwrap()
+        .extra
+        .push((SUB_TAG_REFERENCE_LABEL, "INV-2".to_string()));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "known additional-data sub-tag in extra must refuse at build"
+    );
+    let mut p = dynamic();
+    p.additional_data
+        .as_mut()
+        .unwrap()
+        .extra
+        .push((100, "x".to_string()));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "unemittable additional-data sub-tag must refuse at build"
+    );
+    // Legitimate unknown extra tags build and round-trip verbatim.
+    let mut p = dynamic();
+    p.extra.push((64, "top-ext".to_string()));
+    p.extra.push((99, "edge".to_string()));
+    let built = QrisBuilder::from_payload(p).build().unwrap();
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.extra, built.extra);
+    assert_eq!(reparsed.amount.as_deref(), Some("50000"));
+}
+
+#[test]
+fn from_payload_preserves_primary_slot_extra_sub_tags() {
+    // from_payload decomposed slot 0 into typed fields and silently
+    // dropped its unknown sub-tags, while extra slots, additional
+    // data, and top-level extra all round-tripped. A mutation through
+    // the builder must not lose acquirer sub-tags -- and a known
+    // sub-tag smuggled there (a second NMID) must refuse, not drop
+    // or emit.
+    let mut p = QrisBuilder::new()
+        .nmid("ID1020001234567")
+        .merchant_name("Test")
+        .merchant_city("Jakarta")
+        .merchant_category_code("5812")
+        .build()
+        .unwrap();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "acq-ext".to_string()));
+    let built = QrisBuilder::from_payload(p).build().unwrap();
+    assert_eq!(
+        built.merchant_accounts[0].extra_sub_tags,
+        vec![(4, "acq-ext".to_string())]
+    );
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(
+        reparsed.merchant_accounts[0].extra_sub_tags,
+        built.merchant_accounts[0].extra_sub_tags
+    );
+
+    let mut p = built;
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((SUB_TAG_NMID, "ID9999007654321".to_string()));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "second NMID in slot 0 extra_sub_tags must refuse at build"
+    );
+}
+
+#[test]
+fn builder_refuses_overlong_extra_values_and_nested_overflow() {
+    // build() refused known/duplicate/unemittable extra TAGS, but an
+    // extra VALUE past 99 bytes (two-digit length field) still built
+    // a payload the serializer then refused -- and nested extras
+    // could overflow the outer tag 62 / merchant slot aggregate
+    // while each sub-tag fit alone.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+            .reference_label("INV-1")
+            .build()
+            .unwrap()
+    };
+
+    let mut p = base();
+    p.extra.push((64, "A".repeat(100)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong { tag: 64, len: 100 })
+        ),
+        "overlong top-level extra value must refuse at build"
+    );
+
+    let mut p = base();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "A".repeat(100)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong { tag: 4, len: 100 })
+        ),
+        "overlong slot-0 extra sub-tag value must refuse at build"
+    );
+
+    let mut p = base();
+    p.additional_data
+        .as_mut()
+        .unwrap()
+        .extra
+        .push((9, "A".repeat(100)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong { tag: 9, len: 100 })
+        ),
+        "overlong additional-data extra value must refuse at build"
+    );
+
+    // Aggregate: reference label INV-1 (5+4) plus a 60-byte extra
+    // plus another 60-byte extra overflows tag 62.
+    let mut p = base();
+    let ad = p.additional_data.as_mut().unwrap();
+    ad.extra.push((9, "A".repeat(60)));
+    ad.extra.push((10, "B".repeat(60)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong {
+                tag: TAG_ADDITIONAL_DATA,
+                ..
+            })
+        ),
+        "additional-data aggregate past 99 bytes must refuse at build"
+    );
+
+    // Aggregate in slot 0: GUID+NMID use 37 bytes, a 60-byte extra
+    // sub-tag overflows the slot even though it fits alone.
+    let mut p = base();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "A".repeat(60)));
+    assert!(
+        matches!(
+            QrisBuilder::from_payload(p).build(),
+            Err(QrisError::FieldTooLong { tag: 26, len: 101 })
+        ),
+        "merchant slot aggregate past 99 bytes must refuse at build"
+    );
+
+    // Boundary: exactly 99 bytes top-level builds and round-trips.
+    let mut p = base();
+    p.extra.push((64, "A".repeat(99)));
+    let built = QrisBuilder::from_payload(p).build().unwrap();
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.extra, built.extra);
+}
+
+#[test]
+fn builder_refuses_typed_fields_past_99_bytes() {
+    // Typed fields were checked for shape/character caps but not the
+    // serializer's 99-BYTE ceiling: a 25-char merchant name of
+    // four-byte chars is 100 bytes, and GUID/PAN/criteria/labels,
+    // a long NMID, and leading-zero amount/tip strings have no byte
+    // cap at all. build() blessed payloads to_qris_string() refuses.
+    // (nested_overflow_error suppresses itself when a sub-tag is
+    // itself unemittable, so it never covered the typed sub-tags.)
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    let long = "A".repeat(100);
+    let cases: Vec<(Result<QrisPayload, QrisError>, u8)> = vec![
+        // 25 chars (at the EMVCo cap) but 100 bytes.
+        (base().merchant_name("\u{1f600}".repeat(25)).build(), 59),
+        (base().guid(long.clone()).build(), 0),
+        (base().merchant_pan(long.clone()).build(), 1),
+        (base().nmid(format!("ID1020{}", "1".repeat(94))).build(), 2),
+        (base().criteria(long.clone()).build(), 3),
+        (base().bill_number(long.clone()).build(), 1),
+        (base().reference_label(long.clone()).build(), 5),
+        (base().purpose(long.clone()).build(), 8),
+        // Leading zeros keep the value in range at any length.
+        (base().amount(format!("{}1", "0".repeat(99))).build(), 54),
+        (base().tip_fixed(format!("{}1", "0".repeat(99))).build(), 56),
+        (
+            base().tip_percent(format!("{}5", "0".repeat(99))).build(),
+            57,
+        ),
+    ];
+    for (result, tag) in cases {
+        assert!(
+            matches!(result, Err(QrisError::FieldTooLong { tag: t, len: 100 }) if t == tag),
+            "typed field for tag {tag} past 99 bytes must refuse at build, got {result:?}"
+        );
+    }
+
+    // Extra merchant slots carry the same typed sub-tags.
+    let mut account = MerchantAccountInfo {
+        tag: 51,
+        guid: long.clone(),
+        merchant_pan: None,
+        nmid: "ID1023269910700".to_string(),
+        criteria: None,
+        extra_sub_tags: Vec::new(),
+    };
+    assert!(matches!(
+        base().extra_merchant_account(account.clone()).build(),
+        Err(QrisError::FieldTooLong { tag: 0, len: 100 })
+    ));
+    account.guid = "ID.CO.QRIS.WWW".to_string();
+    account.merchant_pan = Some(long);
+    assert!(matches!(
+        base().extra_merchant_account(account).build(),
+        Err(QrisError::FieldTooLong { tag: 1, len: 100 })
+    ));
+
+    // Boundary: multibyte name/city/postal within both caps build
+    // and round-trip (24 four-byte chars = 96 bytes; city cap
+    // 15 chars = at most 60 bytes; postal cap 10 = at most 40).
+    let built = base()
+        .merchant_name("\u{1f600}".repeat(24))
+        .merchant_city("\u{1f600}".repeat(15))
+        .postal_code("\u{1f600}".repeat(10))
+        .build()
+        .unwrap();
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.merchant_name, built.merchant_name);
+    assert_eq!(reparsed.merchant_city, built.merchant_city);
+    assert_eq!(reparsed.postal_code, built.postal_code);
+}
+
+#[test]
+fn builder_refuses_display_control_characters_in_free_text_fields() {
+    // Merchant name/city are what the payer confirms before paying: a
+    // bidi override (U+202E) reorders the displayed name, a newline
+    // forges a second display line, ESC/C1 controls are terminal
+    // injection when the payload is logged, and a name of only
+    // zero-width/bidi marks is invisible identity that trim() does
+    // not catch. The same characters in GUID/PAN/criteria, postal
+    // code and additional-data labels make scanners, payer apps and
+    // reconciliation disagree on the text. Refuse at build, mirroring
+    // parse and validate.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    let cases: Vec<(Result<QrisPayload, QrisError>, u8)> = vec![
+        (base().merchant_name("Test\u{202e}EVIL").build(), 59),
+        (base().merchant_name("\u{200b}\u{202e}").build(), 59),
+        (base().merchant_city("Jakarta\nVerified").build(), 60),
+        (base().postal_code("10110\u{1b}[2J").build(), 61),
+        (base().guid("ID.CO.QRIS.WWW\u{200b}").build(), 0),
+        (base().merchant_pan("9360\u{2066}1234").build(), 1),
+        (base().criteria("UKE\u{85}").build(), 3),
+        (base().reference_label("INV-1\rINV-2").build(), 5),
+        (base().purpose("pay\u{feff}ment").build(), 8),
+    ];
+    for (result, tag) in cases {
+        assert!(
+            matches!(result, Err(QrisError::InvalidTagValue { tag: t, .. }) if t == tag),
+            "display-control value for tag {tag} must refuse at build, got {result:?}"
+        );
+    }
+
+    // Extra values carried through from_payload get the same refusal:
+    // an unknown tag is still text a reader may display or log.
+    let mut p = base().build().unwrap();
+    p.extra.push((64, "A\u{202e}B".to_string()));
+    assert!(matches!(
+        QrisBuilder::from_payload(p).build(),
+        Err(QrisError::InvalidTagValue { tag: 64, .. })
+    ));
+    let mut p = base().build().unwrap();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((9, "A\u{200b}B".to_string()));
+    assert!(matches!(
+        QrisBuilder::from_payload(p).build(),
+        Err(QrisError::InvalidTagValue { tag: 9, .. })
+    ));
+    let mut p = base().build().unwrap();
+    p.additional_data = Some(AdditionalData {
+        extra: vec![(9, "A\nB".to_string())],
+        ..Default::default()
+    });
+    assert!(matches!(
+        QrisBuilder::from_payload(p).build(),
+        Err(QrisError::InvalidTagValue { tag: 9, .. })
+    ));
+
+    // Legitimate text stays legitimate: accents, apostrophes and a
+    // ZWJ emoji sequence (U+200D shapes the glyph, it does not hide
+    // or reorder text) build and round-trip.
+    let built = base()
+        .merchant_name("Warung Caf\u{e9} \u{1f468}\u{200d}\u{1f469}")
+        .build()
+        .unwrap();
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.merchant_name, built.merchant_name);
+}

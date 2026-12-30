@@ -69,12 +69,18 @@ next: none — crate stable | perf: N/A
 //!   or elements, a non-Lua comparator or element `__lt` running
 //!   per comparison uncounted — refuse the same way. Ordinary
 //!   sorts of plain arrays are unaffected.
-//! - **Deadline-checked constructors**: `string.format`,
-//!   `string.rep`, and `table.concat` are linear in an output the
-//!   memory cap bounds, so they need no work budget; their doors
-//!   still check the invocation deadline before delegating, so a
-//!   loop of individually cheap-to-start C calls cannot outrun
-//!   the deadline between counting-hook firings.
+//! - **Deadline-checked size-scaled calls**: every stdlib C call
+//!   whose cost scales with a plugin-controlled input size
+//!   (`string.format`/`rep`/`upper`/`lower`/`reverse`/`sub`/
+//!   `byte`/`pack`/`packsize`/`unpack`/`dump`,
+//!   `table.concat`/`insert`/`remove`/`unpack`,
+//!   `utf8.len`/`codepoint`/`offset`, `os.date`) is linear in an
+//!   input or output the memory cap bounds, so it needs no work
+//!   budget; its door still checks the invocation deadline
+//!   before delegating, so a loop of individually
+//!   cheap-to-start C calls cannot outrun the deadline between
+//!   counting-hook firings (an unguarded `os.date` loop measured
+//!   about 2.1 s past a zero budget).
 //! - **Move range budget**: `table.move` copies element by
 //!   element in C, nils included, over a range no memory cap
 //!   bounds (measured about 310 ms for 10M nils, tens of seconds
@@ -96,6 +102,7 @@ next: none — crate stable | perf: N/A
 // with `#[allow(unsafe_code)]` and a `// SAFETY:` rationale.
 #![deny(unsafe_code)]
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -584,25 +591,58 @@ fn install_sort_guard(
     Ok(())
 }
 
-/// Wrap the remaining expensive stdlib constructors —
-/// `string.format`, `string.rep`, `table.concat` — with the
-/// deadline check alone, in the real library tables before the
-/// read-only proxies seal them. Each is linear in an output the
-/// memory cap bounds (`format` width/precision are capped by Lua
-/// itself), so no work estimate is needed; but a loop of them
-/// executes few instructions per call, so the counting hook can
-/// notice a breached deadline hundreds of milliseconds late
-/// (measured about 300 ms for a `rep` loop). Checking at the
-/// door bounds the overshoot to the single call in flight, the
-/// same deadline half the pattern and sort guards carry.
-/// Arguments and results pass through untouched, including
-/// method syntax (`("x"):rep(3)` resolves through the same
-/// string table).
+/// Wrap every remaining stdlib C call whose cost scales with a
+/// plugin-controlled input size — the constructors
+/// (`string.format`, `string.rep`, `table.concat`), the string
+/// transforms and codecs (`upper`/`lower`/`reverse`/`sub`/
+/// `byte`/`pack`/`packsize`/`unpack`/`dump`), the table range
+/// operations (`insert`/`remove` shift the array in C,
+/// `unpack` pushes a whole range), the `utf8` scans
+/// (`len`/`codepoint`/`offset`), and `os.date` (expands its
+/// format directive by directive) — with the deadline check
+/// alone, in the real library tables before the read-only
+/// proxies seal them. Each is linear in an input or output the
+/// memory cap bounds (`format` width/precision are capped by
+/// Lua itself), so no work estimate is needed; but a loop of
+/// them executes few instructions per call, so the counting
+/// hook can notice a breached deadline far too late (measured
+/// past a zero budget: about 2.1 s for an `os.date` loop over a
+/// 100 KB format, about 550 ms for `utf8.len` over 1 MB, about
+/// 300 ms for a `rep` loop). Checking at the door bounds the
+/// overshoot to the single call in flight, the same deadline
+/// half the pattern and sort guards carry. Scalar-cost doors
+/// (`math.*`, `os.time`/`clock`, `string.len`) and
+/// argument-count-bounded doors (`string.char`, `utf8.char`,
+/// `table.pack`) need no check: the hook counts the Lua loop
+/// around them at the same rate they burn time. Arguments and
+/// results pass through untouched, including method syntax
+/// (`("x"):rep(3)` resolves through the same string table) and
+/// multi-return doors (`string.byte`, `table.unpack`).
 fn install_deadline_guards(
     lua: &mlua::Lua,
     state: &Arc<Mutex<InvocationState>>,
 ) -> Result<(), LuaError> {
-    for (library, name) in [("string", "format"), ("string", "rep"), ("table", "concat")] {
+    for (library, name) in [
+        ("string", "format"),
+        ("string", "rep"),
+        ("string", "upper"),
+        ("string", "lower"),
+        ("string", "reverse"),
+        ("string", "sub"),
+        ("string", "byte"),
+        ("string", "pack"),
+        ("string", "packsize"),
+        ("string", "unpack"),
+        ("string", "dump"),
+        ("table", "concat"),
+        ("table", "insert"),
+        ("table", "remove"),
+        ("table", "unpack"),
+        ("utf8", "len"),
+        ("utf8", "codepoint"),
+        ("utf8", "offset"),
+        ("os", "date"),
+    ] {
         let library_tbl: mlua::Table = lua
             .globals()
             .get(library)
@@ -1603,16 +1643,67 @@ fn snapshot_top_level(table: &mlua::Table) -> Result<TopLevelSnapshot, LuaError>
     })
 }
 
+/// Hashable identity of a top-level key, for the rollback set in
+/// [`restore_top_level`]. Strings key by content (Lua table keys
+/// do, long strings included); reference types key by object
+/// identity, which is their table-key semantics and stays exact
+/// while the snapshot and the table hold the objects alive.
+/// Integral float keys are stored and yielded as integers by Lua,
+/// so a `Number` key here is never the float spelling of an
+/// `Integer` key. `None` is a value that cannot be a table key
+/// (nil, a Rust-side error); the caller falls back to a linear
+/// comparison for those, which iteration never yields.
+#[derive(PartialEq, Eq, Hash)]
+enum SnapshotKey {
+    Boolean(bool),
+    Integer(i64),
+    Number(u64),
+    String(Vec<u8>),
+    /// Type tag plus object identity (`Value::to_pointer`).
+    Reference(u8, usize),
+}
+
+fn snapshot_key(value: &mlua::Value) -> Option<SnapshotKey> {
+    let reference = |tag: u8| Some(SnapshotKey::Reference(tag, value.to_pointer() as usize));
+    match value {
+        mlua::Value::Boolean(b) => Some(SnapshotKey::Boolean(*b)),
+        mlua::Value::Integer(i) => Some(SnapshotKey::Integer(*i)),
+        mlua::Value::Number(f) => Some(SnapshotKey::Number(f.to_bits())),
+        mlua::Value::String(s) => Some(SnapshotKey::String(s.as_bytes().to_vec())),
+        mlua::Value::LightUserData(_) => reference(1),
+        mlua::Value::Table(_) => reference(2),
+        mlua::Value::Function(_) => reference(3),
+        mlua::Value::Thread(_) => reference(4),
+        mlua::Value::UserData(_) => reference(5),
+        mlua::Value::Other(_) => reference(6),
+        _ => None,
+    }
+}
+
 fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot) {
     // Remove keys added since the snapshot. Collect first: mutating
-    // a table while iterating it is undefined in Lua.
+    // a table while iterating it is undefined in Lua. Membership
+    // is a hash-set lookup, never a scan of the snapshot per key:
+    // the scan made rollback quadratic in the existing key count,
+    // and a plugin env that had accumulated 30 000 globals across
+    // earlier loads froze for ~34 s in this uninterruptible Rust
+    // loop on the next failed reload, past every VM budget.
+    let saved_keys: HashSet<SnapshotKey> = snapshot
+        .entries
+        .iter()
+        .filter_map(|(key, _)| snapshot_key(key))
+        .collect();
     let mut current_keys = Vec::new();
     let _ = table.for_each(|key: mlua::Value, _: mlua::Value| {
         current_keys.push(key);
         Ok(())
     });
     for key in current_keys {
-        if !snapshot.entries.iter().any(|(saved, _)| *saved == key) {
+        let was_saved = match snapshot_key(&key) {
+            Some(id) => saved_keys.contains(&id),
+            None => snapshot.entries.iter().any(|(saved, _)| *saved == key),
+        };
+        if !was_saved {
             let _ = table.raw_set(key, mlua::Value::Nil);
         }
     }

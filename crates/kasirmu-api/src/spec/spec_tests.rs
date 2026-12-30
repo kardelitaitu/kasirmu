@@ -101,11 +101,12 @@ fn local_spec_injects_loopback_server_and_title() {
     let spec = local_spec(3099);
     assert_eq!(spec["info"]["title"], "kasir.mu Local Terminal API");
     assert_eq!(spec["servers"][0]["url"], "http://127.0.0.1:3099");
-    // Same shared path set as the base document.
+    // The shared path set plus the local-only operations
+    // (ADR-87 D3): exactly one more path than the base document.
     let base = base_spec();
     assert_eq!(
         spec["paths"].as_object().unwrap().len(),
-        base["paths"].as_object().unwrap().len()
+        base["paths"].as_object().unwrap().len() + 1
     );
 }
 
@@ -366,5 +367,441 @@ fn sales_and_refunds_list_operations_are_in_the_base_spec() {
     assert_eq!(
         spec["paths"]["/api/v1/refunds"]["get"]["operationId"],
         json!("listRefunds")
+    );
+}
+
+/// ADR-87 D2: the stock-snapshot schemas declare exactly the fields
+/// the DTOs serialize, and the operation is in the base (both-scope)
+/// document.
+#[test]
+fn stock_snapshot_schemas_match_the_dtos() {
+    let location = crate::routes::inventory::StockLocationEntry {
+        location_id: "loc-1".into(),
+        location_name: "Store".into(),
+        location_type: "store".into(),
+        is_active: true,
+        qty: 5,
+        updated_at: "2026-01-01T00:00:00.000Z".into(),
+    };
+    assert_eq!(
+        schema_field_names("StockLocationEntry"),
+        field_names(&location)
+    );
+    let entry = crate::routes::inventory::StockSnapshotEntry {
+        sku: "SKU-A".into(),
+        name: "Alpha".into(),
+        stock_qty: None,
+        locations: Vec::new(),
+    };
+    assert_eq!(
+        schema_field_names("StockSnapshotEntry"),
+        field_names(&entry)
+    );
+    let page = crate::routes::inventory::StockSnapshotResponse {
+        stock: Vec::new(),
+        has_more: false,
+        next_after: None,
+        as_of: "2026-01-01T00:00:00.000Z".into(),
+    };
+    assert_eq!(
+        schema_field_names("StockSnapshotResponse"),
+        field_names(&page)
+    );
+
+    let spec = base_spec();
+    assert_eq!(
+        spec["paths"]["/api/v1/inventory/stock"]["get"]["operationId"],
+        json!("getStockSnapshot")
+    );
+    assert_eq!(
+        spec["paths"]["/api/v1/inventory/stock"]["get"]["x-oz-scope"],
+        json!("both"),
+        "stock snapshot is a both-scope operation (ADR-87 D2)"
+    );
+}
+
+/// Declared property names of a component schema in `spec`, sorted.
+fn schema_field_names_in(spec: &Value, schema: &str) -> Vec<String> {
+    let mut names: Vec<String> = spec["components"]["schemas"][schema]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("schema {schema} has no properties"))
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+/// ADR-87 D3 / SCOPE_LOCAL: the daily summary is documented ONLY in
+/// the local document, tagged `x-oz-scope: "local"`; the base
+/// (cloud-merged) document must not contain the path or its schemas
+/// — a local-only operation leaking into the cloud spec would tell
+/// integrators a route exists where it answers 404.
+#[test]
+fn daily_summary_is_local_scope_only() {
+    let base = base_spec();
+    assert!(
+        base["paths"].get("/api/v1/reports/daily").is_none(),
+        "base/cloud spec must not document the local-only daily summary"
+    );
+    for schema in [
+        "DailySummaryResponse",
+        "DailyRevenueRow",
+        "PaymentMethodRow",
+    ] {
+        assert!(
+            base["components"]["schemas"].get(schema).is_none(),
+            "base/cloud spec must not carry local-only schema {schema}"
+        );
+    }
+    // No base operation may carry the local scope.
+    for (path, item) in base["paths"].as_object().unwrap() {
+        for (verb, op) in item.as_object().unwrap() {
+            if is_operation_key(verb) {
+                assert_ne!(
+                    op["x-oz-scope"],
+                    json!("local"),
+                    "{verb} {path} is local-scoped in the base document"
+                );
+            }
+        }
+    }
+
+    let local = local_spec(3099);
+    let op = &local["paths"]["/api/v1/reports/daily"]["get"];
+    assert_eq!(op["operationId"], json!("getDailySummary"));
+    assert_eq!(
+        op["x-oz-scope"],
+        json!("local"),
+        "daily summary must carry x-oz-scope=local in the local document"
+    );
+    // Every local-document operation is both- or local-scoped, and
+    // the local-scoped set is exactly the daily summary.
+    let mut local_ops: Vec<String> = Vec::new();
+    for (path, item) in local["paths"].as_object().unwrap() {
+        for (verb, operation) in item.as_object().unwrap() {
+            if !is_operation_key(verb) {
+                continue;
+            }
+            let scope = operation["x-oz-scope"].as_str().unwrap_or_default();
+            assert!(
+                scope == "both" || scope == "local",
+                "{verb} {path} has scope {scope:?} in the local document"
+            );
+            if scope == "local" {
+                local_ops.push(format!("{} {path}", verb.to_uppercase()));
+            }
+        }
+    }
+    assert_eq!(local_ops, ["GET /api/v1/reports/daily"]);
+    // The census constant names the same set, so the cloud drift
+    // tests and this document cannot disagree about what is local.
+    assert_eq!(LOCAL_ONLY_OPERATIONS, &[("GET", "/api/v1/reports/daily")]);
+    assert_eq!(SCOPE_LOCAL, "local");
+
+    // Every $ref in the local document resolves inside it.
+    let mut refs = Vec::new();
+    collect_refs(&local["paths"], &mut refs);
+    collect_refs(&local["components"]["schemas"], &mut refs);
+    for pointer in &refs {
+        assert!(
+            ref_resolves(&local, pointer),
+            "dangling $ref {pointer} in the local document"
+        );
+    }
+}
+
+/// ADR-87 D3: the local-only schemas declare exactly the fields the
+/// response DTOs serialize.
+#[test]
+fn daily_summary_schemas_match_the_dtos() {
+    let local = local_spec(3099);
+    let body = crate::routes::reports::DailySummaryResponse {
+        from: "2026-07-10".into(),
+        to: "2026-07-12".into(),
+        utc_offset: "+07:00".into(),
+        days: Vec::new(),
+        payment_methods: Vec::new(),
+    };
+    assert_eq!(
+        schema_field_names_in(&local, "DailySummaryResponse"),
+        field_names(&body)
+    );
+    let day = kasirmu_core::db::reports::DailyRevenueRow {
+        date: "2026-07-10".into(),
+        total_minor: 150000,
+        currency: "IDR".into(),
+        sale_count: 2,
+        cogs_minor: 0,
+        gross_profit_minor: 150000,
+        gross_margin_percent: 100.0,
+        refund_minor: 0,
+        net_revenue_minor: 150000,
+    };
+    assert_eq!(
+        schema_field_names_in(&local, "DailyRevenueRow"),
+        field_names(&day)
+    );
+    let method = kasirmu_core::db::reports::PaymentMethodRow {
+        currency: "IDR".into(),
+        payment_method: "cash".into(),
+        total_minor: 110000,
+        sale_count: 2,
+    };
+    assert_eq!(
+        schema_field_names_in(&local, "PaymentMethodRow"),
+        field_names(&method)
+    );
+}
+
+// ── ADR-87 D6: machine-readable auth extensions ─────────────────────
+//
+// Every operation in the base (cloud-merged) and local documents must
+// carry `x-auth-class`, `x-required-permissions`, `x-admin-key` and
+// `x-legacy-full-access`, generated from READ_KEY_MAP / WRITE_KEY_MAP
+// plus the reasoned non-map census below. This test is the
+// independent expectation: it derives the map-backed rows from the
+// maps themselves and pins the factor rows (master-data admin factor,
+// admin-router, public/mint, operator writes) explicitly, so a spec
+// operation without a classification, a map entry without a spec
+// operation, a permission-list mismatch, or a wrong admin/legacy flag
+// fails naming the operation.
+
+type AuthExpectation = (&'static str, Vec<&'static str>, bool, bool);
+
+fn expected_auth(local: bool) -> std::collections::BTreeMap<(String, String), AuthExpectation> {
+    use crate::read_tiers::{READ_KEY_MAP, WRITE_KEY_MAP, WriteClass};
+    let mut expected: std::collections::BTreeMap<(String, String), AuthExpectation> =
+        std::collections::BTreeMap::new();
+    let mut insert = |method: &str, path: &str, row: AuthExpectation| {
+        let key = (method.to_string(), path.to_string());
+        assert!(
+            expected.insert(key.clone(), row).is_none(),
+            "duplicate auth expectation for {} {}",
+            key.0,
+            key.1
+        );
+    };
+    // Scoped reads: legacy full-read on every mount, no admin factor.
+    for entry in READ_KEY_MAP {
+        if entry.path == "/api/v1/reports/daily" && !local {
+            continue; // SCOPE_LOCAL: absent from the base/cloud document
+        }
+        insert(
+            entry.method,
+            entry.path,
+            ("scoped-read", vec![entry.key], false, true),
+        );
+    }
+    // The five grantable master-data writes whose handler keeps the
+    // admin factor for legacy tokens (routes/write_auth.rs census).
+    const MASTER_DATA: &[(&str, &str)] = &[
+        ("POST", "/api/v1/products"),
+        ("PATCH", "/api/v1/products/{sku}/stock"),
+        ("POST", "/api/v1/tax-rates"),
+        ("POST", "/api/v1/exchange-rates"),
+        ("DELETE", "/api/v1/exchange-rates/{id}"),
+    ];
+    for entry in WRITE_KEY_MAP {
+        let row: AuthExpectation = match entry.class {
+            WriteClass::Grantable if MASTER_DATA.contains(&(entry.method, entry.path)) => (
+                "grantable-master-data-write",
+                entry.keys.to_vec(),
+                true,
+                local,
+            ),
+            WriteClass::Grantable => ("grantable-write", entry.keys.to_vec(), false, local),
+            WriteClass::ReadClass => ("read-class-write", entry.keys.to_vec(), false, local),
+            WriteClass::TerminalChannel => ("terminal-channel", Vec::new(), false, false),
+            WriteClass::AdminOnly => match (entry.method, entry.path) {
+                // Public mint: admin-key path, or terminal client
+                // credentials in the body (cloud only).
+                ("POST", "/api/v1/tokens") => ("public-mint", Vec::new(), true, false),
+                // Admin-router: X-Admin-Key only, no bearer authority.
+                ("POST", "/api/v1/terminals")
+                | ("POST", "/api/v1/terminals/{terminal_id}/revoke")
+                | ("POST", "/api/v1/tokens/revoke")
+                | ("POST", "/api/v1/tokens/revoke-all")
+                | ("PUT", "/api/v1/tenants/{tenant_id}/plan")
+                | ("PUT", "/api/v1/settings") => ("admin-key", Vec::new(), true, false),
+                // Protected admin-only writes with an in-handler
+                // admin factor: scoped refused at the gate, legacy
+                // accepted only on the loopback mount, with the key.
+                ("POST", "/api/v1/users") | ("POST", "/api/v1/memos/sync") => {
+                    ("admin-only-write", Vec::new(), true, local)
+                }
+                // Protected admin-only write with NO admin factor:
+                // scoped refused at the gate, legacy loopback-only.
+                ("POST", "/api/v1/topology/publish") => {
+                    ("operator-write", Vec::new(), false, local)
+                }
+                other => panic!("unclassified AdminOnly operation {other:?} in auth census"),
+            },
+        };
+        insert(entry.method, entry.path, row);
+    }
+    // Non-map operations: public surface and the admin-router read.
+    insert(
+        "GET",
+        "/api/v1/health",
+        ("public", Vec::new(), false, false),
+    );
+    insert(
+        "GET",
+        "/api/openapi.json",
+        ("public", Vec::new(), false, false),
+    );
+    insert(
+        "GET",
+        "/api/v1/settings",
+        ("admin-key", Vec::new(), true, false),
+    );
+    expected
+}
+
+fn spec_operations(spec: &Value) -> std::collections::BTreeMap<(String, String), Value> {
+    let mut ops = std::collections::BTreeMap::new();
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for (verb, op) in item.as_object().unwrap() {
+            if is_operation_key(verb) {
+                ops.insert((verb.to_uppercase(), path.clone()), op.clone());
+            }
+        }
+    }
+    ops
+}
+
+fn assert_auth_extensions(spec: &Value, local: bool) {
+    let expected = expected_auth(local);
+    let ops = spec_operations(spec);
+    // Both directions: no unclassified spec operation, no classified
+    // operation missing from the document.
+    for key in ops.keys() {
+        assert!(
+            expected.contains_key(key),
+            "{} {} has no auth classification (map/census entry missing)",
+            key.0,
+            key.1
+        );
+    }
+    for key in expected.keys() {
+        assert!(
+            ops.contains_key(key),
+            "{} {} is classified but absent from the spec document",
+            key.0,
+            key.1
+        );
+    }
+    for ((method, path), (class, permissions, admin_key, legacy)) in &expected {
+        let op = &ops[&(method.clone(), path.clone())];
+        assert_eq!(
+            op["x-auth-class"],
+            json!(class),
+            "{method} {path} x-auth-class"
+        );
+        assert_eq!(
+            op["x-required-permissions"],
+            json!(permissions),
+            "{method} {path} x-required-permissions must equal the gate map"
+        );
+        assert_eq!(
+            op["x-admin-key"],
+            json!(admin_key),
+            "{method} {path} x-admin-key"
+        );
+        assert_eq!(
+            op["x-legacy-full-access"],
+            json!(legacy),
+            "{method} {path} x-legacy-full-access"
+        );
+    }
+}
+
+#[test]
+fn every_operation_carries_machine_readable_auth() {
+    let base = base_spec();
+    assert_eq!(spec_operations(&base).len(), 41, "base operation census");
+    assert_auth_extensions(&base, false);
+    let local = local_spec(3099);
+    assert_eq!(spec_operations(&local).len(), 42, "local operation census");
+    assert_auth_extensions(&local, true);
+    // SCOPE_LOCAL stays pinned: daily summary only in the local doc.
+    assert!(base["paths"].get("/api/v1/reports/daily").is_none());
+    assert_eq!(
+        local["paths"]["/api/v1/reports/daily"]["get"]["x-required-permissions"],
+        json!(["reports:view"])
+    );
+}
+
+#[test]
+fn security_schemes_match_the_mount() {
+    let base = base_spec();
+    let schemes = &base["components"]["securitySchemes"];
+    assert_eq!(schemes["bearerAuth"]["scheme"], json!("bearer"));
+    assert_eq!(schemes["bearerAuth"]["bearerFormat"], json!("JWT"));
+    assert_eq!(schemes["adminKeyAuth"]["type"], json!("apiKey"));
+    assert_eq!(schemes["adminKeyAuth"]["in"], json!("header"));
+    assert_eq!(schemes["adminKeyAuth"]["name"], json!("X-Admin-Key"));
+    // kasir_ keys are local-only: the cloud/base document must not
+    // advertise key auth anywhere.
+    assert!(
+        schemes.get("apiKeyAuth").is_none(),
+        "base/cloud spec must not advertise kasir_ API-key auth"
+    );
+    assert!(
+        !serde_json::to_string(&base).unwrap().contains("apiKeyAuth"),
+        "base/cloud spec must not reference apiKeyAuth"
+    );
+
+    let local = local_spec(3099);
+    let schemes = &local["components"]["securitySchemes"];
+    assert_eq!(schemes["apiKeyAuth"]["type"], json!("http"));
+    assert_eq!(schemes["apiKeyAuth"]["scheme"], json!("bearer"));
+    // A scoped-read operation accepts JWT or kasir_ key locally,
+    // JWT only in the base document.
+    assert_eq!(
+        base["paths"]["/api/v1/products"]["get"]["security"],
+        json!([{ "bearerAuth": [] }])
+    );
+    assert_eq!(
+        local["paths"]["/api/v1/products"]["get"]["security"],
+        json!([{ "bearerAuth": [] }, { "apiKeyAuth": [] }])
+    );
+    // Admin-router operations take the admin key and no bearer.
+    assert_eq!(
+        local["paths"]["/api/v1/settings"]["get"]["security"],
+        json!([{ "adminKeyAuth": [] }])
+    );
+    // Public operations declare no security requirement.
+    assert_eq!(
+        local["paths"]["/api/v1/health"]["get"]["security"],
+        json!([])
+    );
+    // The terminal channel and admin-only writes never accept a
+    // kasir_ key (no terminal identity; scoped gate refusal).
+    for (path, verb) in [
+        ("/api/v1/memos/{memo_id}/ack", "post"),
+        ("/api/v1/topology/revisions/pull", "get"),
+    ] {
+        assert_eq!(
+            local["paths"][path][verb]["security"],
+            json!([{ "bearerAuth": [] }]),
+            "{verb} {path} must not advertise kasir_ key auth"
+        );
+    }
+    // Admin-only JWT writes need bearer AND admin key together.
+    assert_eq!(
+        local["paths"]["/api/v1/users"]["post"]["security"],
+        json!([{ "bearerAuth": [], "adminKeyAuth": [] }])
+    );
+    // Mint: admin-key path or (cloud only) terminal credentials in
+    // the body; locally the terminal path is disabled.
+    assert_eq!(
+        base["paths"]["/api/v1/tokens"]["post"]["security"],
+        json!([{ "adminKeyAuth": [] }, {}])
+    );
+    assert_eq!(
+        local["paths"]["/api/v1/tokens"]["post"]["security"],
+        json!([{ "adminKeyAuth": [] }])
     );
 }

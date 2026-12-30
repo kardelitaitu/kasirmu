@@ -1974,3 +1974,230 @@ fn handler_refuses_when_canonical_summary_cannot_absorb_the_deduction() {
         assert_eq!(stock_summary_qty_at(&db, item_id, BRANCH_LOC), 41);
     }
 }
+
+/// An empty `SaleCompleted` names no deduction, so it must not
+/// settle — and above all must not be receipted. Receipting it
+/// poisons the sale_id: the real delivery of that sale (the one
+/// carrying lines) then reads as a replay and is ignored, so the
+/// stock is never deducted while every delivery reports success.
+/// Refuse the empty event like the other incoherent identities,
+/// leaving the sale_id free to settle when its lines arrive.
+#[test]
+fn handler_refuses_an_empty_sale_without_receipting_it() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, inventory 10, summary 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut empty = sale_event("COFFEE", 2);
+    empty.sale_id = "sale-empty-1".into();
+    empty.line_items.clear();
+    assert!(
+        handler.handle(&empty).is_err(),
+        "a SaleCompleted with no line items must refuse, not settle"
+    );
+    assert_eq!(inventory_qty(&db, "p1"), 10, "nothing may deduct");
+    assert_eq!(stock_summary_qty(&db, "p1"), 10);
+
+    // The same sale_id carrying its lines still settles: the
+    // refused empty delivery receipted nothing.
+    let mut real = sale_event("COFFEE", 2);
+    real.sale_id = "sale-empty-1".into();
+    handler.handle(&real).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+}
+
+/// Same sale_id, different lines: that is not a redelivery, it is
+/// two different sales claiming one identity (or one sale amended
+/// in flight). Settling it as a replay no-op silently keeps the
+/// FIRST deduction and reports success for the second, so stock
+/// drifts by the difference with no error anywhere — the sync
+/// appliers refuse this shape as a conflict for the same reason.
+/// An exact redelivery must still settle as a no-op, and the
+/// refused mismatch must not disturb the original receipt: the
+/// exact redelivery still settles afterwards.
+#[test]
+fn handler_refuses_a_redelivery_with_different_lines() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, inventory 10, summary 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut event = sale_event("COFFEE", 2);
+    event.sale_id = "sale-diff-1".into();
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+
+    // Exact redelivery: still a no-op.
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+
+    // Same identity, larger quantity: refuse, deduct nothing more.
+    let mut bigger = sale_event("COFFEE", 3);
+    bigger.sale_id = "sale-diff-1".into();
+    assert!(
+        handler.handle(&bigger).is_err(),
+        "a redelivery carrying different lines must refuse, not settle as a replay"
+    );
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+
+    // Same identity, different SKU: refuse too.
+    let mut other_sku = sale_event("TEA", 2);
+    other_sku.sale_id = "sale-diff-1".into();
+    assert!(handler.handle(&other_sku).is_err());
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+
+    // The original receipt is intact: exact redelivery still settles.
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+}
+
+/// Replay identity is the DEDUCTION, not the line spelling: the same
+/// sale redelivered with its lines reordered, or with one SKU's
+/// quantity split across lines differently, deducts exactly the same
+/// stock per SKU. A producer rebuilding the event on retry (lines
+/// re-queried without an ORDER BY, split lines merged) must still
+/// settle as a replay no-op. The receipt named lines in delivery
+/// order, so such a redelivery refused as "different lines" forever,
+/// even though stock was already correctly deducted. A redelivery
+/// whose per-SKU totals really differ must still refuse.
+#[test]
+fn handler_replay_with_reordered_or_resplit_lines_deducts_once() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, inventory 10, summary 10
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p2', 'TEA', 'Tea', 200, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 10, '2025-01-01T00:00:00.000Z');
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+             VALUES ('p2', '01926b3a-0000-7000-8000-000000000001', 10, '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let line = |sku: &str, qty: i64| kasirmu_core::events::SaleCompletedLine {
+        sku: sku.into(),
+        qty,
+        unit_price_minor: 100,
+        tax_minor: 0,
+        tax_rate_id: None,
+    };
+    let mut event = sale_event("COFFEE", 2);
+    event.sale_id = "sale-replay-resplit".into();
+    event.line_items = vec![line("COFFEE", 2), line("TEA", 1), line("COFFEE", 1)];
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 7);
+    assert_eq!(inventory_qty(&db, "p2"), 9);
+
+    // Same per-SKU totals, reordered and re-split: a replay, not a
+    // conflict, and no second deduction on either surface.
+    let mut redelivery = event.clone();
+    redelivery.line_items = vec![line("TEA", 1), line("COFFEE", 3)];
+    handler
+        .handle(&redelivery)
+        .expect("a redelivery with the same per-SKU totals must settle as a replay");
+    assert_eq!(inventory_qty(&db, "p1"), 7);
+    assert_eq!(stock_summary_qty(&db, "p1"), 7);
+    assert_eq!(inventory_qty(&db, "p2"), 9);
+    assert_eq!(stock_summary_qty(&db, "p2"), 9);
+
+    // A genuinely different total under the same identity still
+    // refuses and moves nothing.
+    let mut different = event.clone();
+    different.line_items = vec![line("TEA", 1), line("COFFEE", 4)];
+    assert!(
+        handler.handle(&different).is_err(),
+        "a redelivery with different per-SKU totals must refuse"
+    );
+    assert_eq!(inventory_qty(&db, "p1"), 7);
+    assert_eq!(inventory_qty(&db, "p2"), 9);
+}
+
+/// Boundary conservation for the simple arm, split/merge invariant:
+/// a sale whose lines sum to EXACTLY the on-hand quantity settles at
+/// zero on both surfaces, however the total is split across lines —
+/// the last unit on the shelf is sellable, not a shortage. The BOM
+/// arm's exact-zero boundary is pinned above; the simple arm's was
+/// reached only incidentally, mid-sequence, by the generated-sequence
+/// test (which seeds no `stock_summary` rows, so the summary landing
+/// on exactly zero was asserted nowhere for this arm). One unit past
+/// zero must still refuse and move nothing.
+#[test]
+fn handler_simple_sale_split_to_exactly_on_hand_settles_at_zero() {
+    // (on-hand, line splits that each sum to exactly on-hand)
+    let cases: &[(i64, &[&[i64]])] = &[
+        (1, &[&[1]]),
+        (7, &[&[7], &[3, 4], &[1, 1, 5]]),
+        (10, &[&[10], &[4, 6], &[1, 2, 3, 4], &[9, 1]]),
+    ];
+    for (case_no, (initial, splits)) in cases.iter().enumerate() {
+        for (split_no, split) in splits.iter().enumerate() {
+            assert_eq!(
+                split.iter().sum::<i64>(),
+                *initial,
+                "fixture split {split:?} must sum to on-hand {initial}"
+            );
+            let db = fresh_db();
+            {
+                let conn = db.lock().unwrap();
+                conn.execute_batch(&format!(
+                    "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+                     VALUES ('p1', 'COFFEE', 'Coffee', 350, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+                     INSERT INTO inventory (product_id, qty, updated_at)
+                     VALUES ('p1', {initial}, '2025-01-01T00:00:00.000Z');
+                     INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+                     VALUES ('p1', '01926b3a-0000-7000-8000-000000000001', {initial}, '2025-01-01T00:00:00.000Z');"
+                ))
+                .unwrap();
+            }
+            let handler = InventoryStockHandler::new(db.clone());
+            let mut event = sale_event("COFFEE", *initial);
+            event.sale_id = format!("sale-exact-zero-{case_no}-{split_no}");
+            event.line_items = split
+                .iter()
+                .map(|qty| kasirmu_core::events::SaleCompletedLine {
+                    sku: "COFFEE".into(),
+                    qty: *qty,
+                    unit_price_minor: 350,
+                    tax_minor: 0,
+                    tax_rate_id: None,
+                })
+                .collect();
+            handler.handle(&event).unwrap_or_else(|e| {
+                panic!("on-hand {initial} split {split:?} must settle at zero, refused: {e:#}")
+            });
+            assert_eq!(
+                inventory_qty(&db, "p1"),
+                0,
+                "on-hand {initial} split {split:?}: inventory must land on exactly zero"
+            );
+            assert_eq!(
+                stock_summary_qty(&db, "p1"),
+                0,
+                "on-hand {initial} split {split:?}: summary must land on exactly zero"
+            );
+
+            // One unit past zero is a genuine shortage: refuse, and
+            // neither surface moves (no negative stock, ever).
+            let mut past_zero = sale_event("COFFEE", 1);
+            past_zero.sale_id = format!("sale-past-zero-{case_no}-{split_no}");
+            let err = handler
+                .handle(&past_zero)
+                .expect_err("selling past zero must refuse");
+            assert!(
+                format!("{err:#}").contains("insufficient stock for SKU COFFEE"),
+                "past-zero sale must refuse as insufficient stock, got: {err:#}"
+            );
+            assert_eq!(inventory_qty(&db, "p1"), 0);
+            assert_eq!(stock_summary_qty(&db, "p1"), 0);
+        }
+    }
+}

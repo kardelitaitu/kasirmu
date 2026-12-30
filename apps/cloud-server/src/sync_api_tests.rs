@@ -2722,7 +2722,7 @@ async fn pull_returns_410_when_anchor_expired() {
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(json["error"], "anchor_expired");
-    assert_eq!(json["oldest_available"], "2026-04-15T00:00:00Z");
+    assert_eq!(json["oldest_available"], "2026-04-15T00:00:00.000Z");
 }
 
 #[tokio::test]
@@ -3703,4 +3703,88 @@ async fn pull_page_byte_budget_trims_and_cursor_continues() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), 20, "cursor continuation returns every row once");
+}
+
+/// A garbage or far-future anchor sorts above every real stamp as
+/// text, so the pull answered an empty 200 and the client believed it
+/// was current forever. It must take the recoverable 410 instead,
+/// even when rows are retained.
+#[tokio::test]
+async fn pull_returns_410_for_garbage_or_future_anchor_with_rows_retained() {
+    for since in ["zzzz", "9999-01-01T00:00:00Z", ""] {
+        let state = SyncState {
+            db: Arc::new(Mutex::new(fresh_db())),
+            snapshot_cache: SnapshotCache::default(),
+            rate_limiter: RateLimiterState::new(),
+            pg: None,
+            skip_push_validation: false,
+            tenant_count_cache: TenantCountCache::default(),
+        };
+        let app = test_router_with_state(state.clone());
+        {
+            let conn = state.db.lock().await;
+            conn.execute(
+                "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id)
+                 VALUES ('a1', 'act', '{}', 'pending', '2026-04-15T00:00:00.000Z', 'default')",
+                [],
+            )
+            .unwrap();
+        }
+        let req = authed_post(
+            "/api/sync/pull",
+            &format!(r#"{{"since":"{since}"}}"#),
+            Some("default"),
+        );
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::GONE,
+            "since={since:?} must fail closed"
+        );
+    }
+}
+
+/// A garbage cursor used to be dropped (no pipe) or compared as text
+/// above every row (pipe with garbage stamp): either way the page
+/// stream silently ended or restarted. A persisted cursor the server
+/// cannot order must take the recoverable 410, not an empty 200.
+#[tokio::test]
+async fn pull_returns_410_for_garbage_cursor() {
+    for cursor in [
+        "not-a-cursor",
+        "zzzz|a1",
+        "9999-01-01T00:00:00Z|a1",
+        "|a1",
+        "2026-04-15T00:00:00.000Z|",
+    ] {
+        let state = SyncState {
+            db: Arc::new(Mutex::new(fresh_db())),
+            snapshot_cache: SnapshotCache::default(),
+            rate_limiter: RateLimiterState::new(),
+            pg: None,
+            skip_push_validation: false,
+            tenant_count_cache: TenantCountCache::default(),
+        };
+        let app = test_router_with_state(state.clone());
+        {
+            let conn = state.db.lock().await;
+            conn.execute(
+                "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id)
+                 VALUES ('a1', 'act', '{}', 'pending', '2026-04-15T00:00:00.000Z', 'default')",
+                [],
+            )
+            .unwrap();
+        }
+        let req = authed_post(
+            "/api/sync/pull",
+            &format!(r#"{{"since":null,"cursor":"{cursor}"}}"#),
+            Some("default"),
+        );
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::GONE,
+            "cursor={cursor:?} must fail closed"
+        );
+    }
 }

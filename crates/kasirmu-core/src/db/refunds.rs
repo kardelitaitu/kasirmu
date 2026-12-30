@@ -562,6 +562,9 @@ impl Store<'_> {
         // credit path can still fail (a line absent from
         // `deduction_locations`), and it must take the queue row down with it.
         Store::enqueue_refund_outbox_in_tx(&tx, refund)?;
+        // ADR-89 D3: webhook capture at the same seat, before the
+        // stock credit, so a credit failure rolls the event back too.
+        super::webhook_capture::capture_refund_created_in_tx(&tx, refund)?;
 
         // ── 2. Read deduction_locations from the sale ──────────────
         let deduction_locations_json: Option<String> = match tx.query_row(

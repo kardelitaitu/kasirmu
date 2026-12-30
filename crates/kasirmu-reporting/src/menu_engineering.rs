@@ -199,6 +199,14 @@ impl MenuEngineeringResult {
 /// the query runs. Comparing the date strings directly made a day mean
 /// `00:00Z..24:00Z` for every store, which is only the store's day on UTC.
 ///
+/// The resolved unit cost is a GROUP BY key alongside `unit_minor`: without
+/// it, `unit_cost_minor`/`margin_per_unit` are bare columns over a group
+/// whose lines can carry different cost snapshots (the product cost changed
+/// between sales at one price), and SQLite picks an arbitrary line's cost —
+/// measured: one unit at cost 900 hid fifty at cost 0, reporting a unit
+/// margin of 100 on a product whose representative margin is 1000. Grouping
+/// by (price, cost) lets the merge keep the highest-revenue point (REP-B).
+///
 /// REP-05 residue: identity and label come from the sale-line snapshots
 /// (`product_id`, `product_name`) with the mutable `products` row as the
 /// legacy fallback, and both are GROUP BY keys. Reading `p.id`/`p.name`
@@ -223,8 +231,10 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, sl.sku), sl.currency, sl.unit_minor,
+                  COALESCE(sl.cost_minor, p.cost_minor, 0),
                   COALESCE(sl.product_name, p.name, sl.sku), sl.sku
-         ORDER BY total_revenue_minor DESC";
+         ORDER BY total_revenue_minor DESC, product_id, sku, currency, name,\
+                  unit_price_minor, unit_cost_minor";
 
 /// Refunded units and money per product, in the report window.
 ///
@@ -397,6 +407,11 @@ pub fn query_menu_engineering(
     // net sold. Leaving the zero row in would put a product with no sales into the
     // matrix — and, when every row nets to zero, into `Star` at a zero median.
     rows.retain(|row| row.total_volume > 0 || row.total_revenue_minor > 0);
+    // Netting rewrites total_revenue_minor after merge_same_product_rows
+    // sorted by the gross figure, so the documented revenue-descending
+    // order only holds if the rows are sorted again on the net figure:
+    // a product refunded below another must rank below it.
+    sort_menu_rows(&mut rows);
 
     let median_volume = volume_median_of(&rows);
     let margin_median = margin_median_of(&rows);
@@ -428,6 +443,8 @@ fn store_day_bounds(
     start_date: &str,
     end_date: &str,
 ) -> Result<(String, String), CoreError> {
+    check_calendar_day("start_date", start_date)?;
+    check_calendar_day("end_date", end_date)?;
     let inverse = negate_offset(&kasirmu_core::db::Store::new(conn).tz_modifier());
     let bounds = conn.query_row(
         "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1 || 'T00:00:00Z', ?3), strftime('%Y-%m-%dT%H:%M:%fZ', ?2 || 'T00:00:00Z', ?3, '+1 day')",
@@ -435,6 +452,30 @@ fn store_day_bounds(
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )?;
     Ok(bounds)
+}
+
+/// Refuse a bound that is not a real `YYYY-MM-DD` calendar day.
+///
+/// Twin parity with `kasirmu_core::db::reports::check_date_bound`, which
+/// every core report runs at the door: SQLite date functions silently
+/// NULL garbage (surfacing here as a database error from reading the
+/// NULL bound) and normalise a non-existent day such as `2026-02-31`
+/// into `2026-03-03`, serving a different day's money under the asked
+/// label. This gate is stricter than the core shape check in one
+/// respect: the day must exist, so February never rolls into March.
+/// The format round-trip also refuses non-padded spellings chrono's
+/// parser alone would accept (`2026-2-01`).
+fn check_calendar_day(field: &'static str, value: &str) -> Result<(), CoreError> {
+    let real_day = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .is_ok_and(|day| day.format("%Y-%m-%d").to_string() == value);
+    if real_day {
+        Ok(())
+    } else {
+        Err(CoreError::Validation {
+            field,
+            message: format!("expected a real YYYY-MM-DD calendar day, got {value:?}"),
+        })
+    }
 }
 
 /// The offset that turns a naive local midnight into its UTC instant.
@@ -513,10 +554,11 @@ fn merge_same_product_rows(
                 existing.total_margin_minor = total_margin_minor;
                 existing.total_revenue_minor = total_revenue_minor;
                 // REP-B: keep the first-seen unit price/cost. That is the row
-                // the SQL ordered first — the HIGHEST-REVENUE price point, not
-                // "the most common" as this comment used to claim. The merged
-                // margin_per_unit is therefore representative of the biggest
-                // price point rather than of the product overall; derive it from
+                // the SQL ordered first — the HIGHEST-REVENUE (price, cost)
+                // point, not "the most common" as this comment used to claim.
+                // The merged margin_per_unit is therefore representative of
+                // the biggest price/cost point rather than of the product
+                // overall; derive it from
                 // total_revenue/total_volume if an average is wanted.
             }
             Entry::Vacant(entry) => {
@@ -526,8 +568,25 @@ fn merge_same_product_rows(
     }
 
     let mut result: Vec<MenuEngineeringRow> = merged.into_values().collect();
-    result.sort_by_key(|b| std::cmp::Reverse(b.total_revenue_minor));
+    sort_menu_rows(&mut result);
     Ok(result)
+}
+
+/// Order rows by total revenue descending, breaking ties on the row
+/// identity (`sku`, then `product_id`, then `currency`).
+///
+/// The tie-break is load bearing: merged rows come out of a `HashMap`,
+/// so a revenue-only sort leaves equal-revenue rows in hash iteration
+/// order and the same period prints a different sheet on every query.
+/// Identity keys make the order a function of the data alone.
+fn sort_menu_rows(rows: &mut [MenuEngineeringRow]) {
+    rows.sort_by(|a, b| {
+        b.total_revenue_minor
+            .cmp(&a.total_revenue_minor)
+            .then_with(|| a.sku.cmp(&b.sku))
+            .then_with(|| a.product_id.cmp(&b.product_id))
+            .then_with(|| a.currency.cmp(&b.currency))
+    });
 }
 
 /// Turn a checked menu-engineering total into the query's error type.

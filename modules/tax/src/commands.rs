@@ -372,7 +372,11 @@ pub fn run_create_tax_rate(
 ///
 /// Same routing rule as [`run_create_tax_rate`]: scope/window args present
 /// route to the tier-scoped core fn, all absent keep the legacy global-arm
-/// write. F1 SURFACING DEBT: a tier change (new legal_entity_id or
+/// write — unless the stored row is itself scoped or windowed, in which
+/// case the all-absent shape preserves the stored scope/window through
+/// the scoped writer (the legacy writer would clear the global tier
+/// default on a default claim and report the wrong tier).
+/// F1 SURFACING DEBT: a tier change (new legal_entity_id or
 /// location_id) silently empties the vacated tier's default — the UI must
 /// warn before saving, because nothing re-fills that tier.
 ///
@@ -410,6 +414,36 @@ pub fn run_update_tax_rate(
         let mut dto = to_dto(rate);
         dto.scope = Some(scope_dto(&scope));
         dto.window = Some(window_dto(&window));
+        dto
+    } else if let Some(stored) = store
+        .list_tax_rate_scopes()?
+        .into_iter()
+        .find(|info| info.id == args.id)
+        .filter(|info| {
+            !matches!(info.scope, kasirmu_core::db::tax::TaxRateScope::Global)
+                || info.window.effective_from.is_some()
+                || info.window.effective_to.is_some()
+        })
+    {
+        // All-absent args on a row stored scoped or windowed: the
+        // legacy core writer preserves the stored scope/window
+        // columns but clears the GLOBAL tier default when the flag
+        // is claimed, and this arm used to report global/no-window
+        // regardless. Route through the scoped writer carrying the
+        // stored scope/window so the default claim clears only the
+        // tier the row belongs to and the DTO reports the stored tier.
+        let rate = store.update_tax_rate_scoped(
+            &args.id,
+            &args.name,
+            args.rate_bps,
+            args.is_default,
+            args.is_inclusive,
+            &stored.scope,
+            &stored.window,
+        )?;
+        let mut dto = to_dto(rate);
+        dto.scope = Some(scope_dto(&stored.scope));
+        dto.window = Some(window_dto(&stored.window));
         dto
     } else {
         let rate = store.update_tax_rate(

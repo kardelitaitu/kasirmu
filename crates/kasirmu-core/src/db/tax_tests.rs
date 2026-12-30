@@ -2397,3 +2397,183 @@ fn non_boolean_tax_flags_refuse_on_core_read_doors() {
     let ok = s.get_tax_rate(&rate.id).unwrap().unwrap();
     assert!(ok.is_default && !ok.is_inclusive);
 }
+
+/// `get_default_tax_rate` is the store-wide (tenant-global) answer the
+/// unscoped sale path prices from, so a default authored for one legal
+/// entity or one location must never leak into it: with only scoped
+/// defaults configured there is no global default, and beside a global
+/// default the global row wins regardless of insertion order. Pricing
+/// an unscoped sale at a branch rate taxes it at the wrong rate.
+#[test]
+fn get_default_tax_rate_ignores_scoped_tier_defaults() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_topology(&conn, "ent-a", "loc-a");
+    insert_scoped_rate(
+        &conn,
+        "r-ent",
+        "Entity rate",
+        500,
+        true,
+        Some("ent-a"),
+        None,
+        None,
+        None,
+    );
+    insert_scoped_rate(
+        &conn,
+        "r-loc",
+        "Location rate",
+        1100,
+        true,
+        None,
+        Some("loc-a"),
+        None,
+        None,
+    );
+    assert_eq!(
+        s.get_default_tax_rate().unwrap(),
+        None,
+        "scoped defaults are not the store-wide default"
+    );
+
+    let global = s.create_tax_rate("Global VAT", 1000, true, false).unwrap();
+    let default = s.get_default_tax_rate().unwrap().unwrap();
+    assert_eq!(default.id, global.id);
+    assert_eq!(default.rate_bps, 1000);
+    // The scoped walk is untouched: the location still prices at its
+    // own tier default.
+    let resolved = s
+        .resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2026-09-08")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.id, "r-loc");
+}
+
+/// The legacy `update_tax_rate` writer cannot author scope, but the
+/// row it updates may already carry one (scoped authoring, sync pull).
+/// Its default claim must clear the tier that row belongs to — the
+/// scoped twin's rule — never the tenant-global tier: re-pricing a
+/// location default through this door used to un-default the global
+/// row, so every unscoped sale lost its tax rate, and a location peer
+/// claiming the tier hit the per-tier unique index instead of taking
+/// the flag from its peer.
+#[test]
+fn update_tax_rate_default_claim_clears_only_the_rows_own_tier() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_topology(&conn, "ent-a", "loc-a");
+    let global = s.create_tax_rate("Global VAT", 1000, true, false).unwrap();
+    insert_scoped_rate(
+        &conn,
+        "r-loc",
+        "Location rate",
+        1100,
+        true,
+        None,
+        Some("loc-a"),
+        None,
+        None,
+    );
+    insert_scoped_rate(
+        &conn,
+        "r-loc-peer",
+        "Location peer",
+        1200,
+        false,
+        None,
+        Some("loc-a"),
+        None,
+        None,
+    );
+
+    // Re-price the sitting location default, flag claimed again.
+    s.update_tax_rate("r-loc", "Location rate", 1150, true, false)
+        .unwrap();
+    let default = s
+        .get_default_tax_rate()
+        .unwrap()
+        .expect("global default must survive a location-tier update");
+    assert_eq!(default.id, global.id);
+    assert!(s.get_tax_rate("r-loc").unwrap().unwrap().is_default);
+
+    // A peer in the same tier claiming the flag takes it from the
+    // sitting location default, still leaving the global row alone.
+    s.update_tax_rate("r-loc-peer", "Location peer", 1200, true, false)
+        .unwrap();
+    assert!(!s.get_tax_rate("r-loc").unwrap().unwrap().is_default);
+    assert!(s.get_tax_rate("r-loc-peer").unwrap().unwrap().is_default);
+    assert_eq!(s.get_default_tax_rate().unwrap().unwrap().id, global.id);
+    let resolved = s
+        .resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2026-09-08")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.id, "r-loc-peer");
+}
+
+/// HAZARD PIN — TAX-DEFAULT-WINDOW-BLIND-01 (P1, ruling needed).
+///
+/// A windowed tenant-global default is authorable today through the
+/// scoped door (and installable by sync pull, whose twins validate
+/// only window well-formedness). The scoped resolver honours the
+/// window: before `effective_from` and from `effective_to` on, the
+/// row prices nothing. `get_default_tax_rate` — the unscoped sale
+/// path's level-3 answer — takes no business date, so it returns
+/// the row regardless of window: an unscoped sale is taxed at a
+/// future or expired rate while a scoped sale on the same day is
+/// not. This pin records that divergence exactly; it must FAIL
+/// (and be rewritten, not deleted) when the ruling lands — an
+/// as-of-taking default door, window-blind-by-design, or refusing
+/// windowed global defaults at authoring.
+#[test]
+fn hazard_windowed_global_default_is_window_blind_unscoped() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_topology(&conn, "ent-a", "loc-a");
+    let future = TaxRateWindow {
+        effective_from: Some("2027-01-01".into()),
+        effective_to: Some("2028-01-01".into()),
+    };
+    let rate = s
+        .create_tax_rate_scoped(
+            "Future VAT",
+            1200,
+            true,
+            false,
+            &TaxRateScope::Global,
+            &future,
+        )
+        .unwrap();
+
+    // Scoped walk: outside the window the row does not exist.
+    assert_eq!(
+        s.resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2026-12-29")
+            .unwrap(),
+        None,
+        "scoped resolver must skip a not-yet-effective global default"
+    );
+    assert_eq!(
+        s.resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2028-01-01")
+            .unwrap(),
+        None,
+        "scoped resolver must skip an expired global default (exclusive end)"
+    );
+    // Inside the window both doors agree.
+    assert_eq!(
+        s.resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2027-06-01")
+            .unwrap()
+            .unwrap()
+            .id,
+        rate.id
+    );
+
+    // HAZARD: the unscoped default door has no date and ignores the
+    // window entirely, so it hands the future/expired rate to any
+    // unscoped sale priced today.
+    let default = s
+        .get_default_tax_rate()
+        .unwrap()
+        .expect("HAZARD: window-blind default door returns the windowed row");
+    assert_eq!(default.id, rate.id);
+    assert_eq!(default.rate_bps, 1200);
+}

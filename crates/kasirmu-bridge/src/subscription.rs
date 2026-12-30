@@ -337,12 +337,15 @@ fn gate_permission(feature: AvailabilityFeature) -> &'static str {
 fn server_grant_for(
     feature: AvailabilityFeature,
     loaded: Option<&TenantSubscription>,
+    conn: &rusqlite::Connection,
 ) -> Option<bool> {
     let sub = loaded?;
     if let Some(explicit) = sub.payload_feature_grant(feature.as_str()) {
         return Some(explicit);
     }
-    let allowed = |type_key: &str| sub.allows_workspace_type(type_key);
+    // Ledger time, like the gates this verdict explains: a rolled-back
+    // clock must not report a bundle type the ledger proves lapsed.
+    let allowed = |type_key: &str| sub.allows_workspace_type_for_connection(conn, type_key);
     match feature {
         // A warehouse workspace is an inventory-location surface; Free
         // tiers and withheld payload types both deny it server-side.
@@ -444,7 +447,9 @@ pub fn load_feature_verdict(
     // active Free row is promoted (no-op in release builds).
     let mut ent = loaded
         .as_ref()
-        .map(|sub| Entitlements::from_subscription(sub, gather_usage(&store, policy)))
+        .map(|sub| {
+            Entitlements::from_subscription_for_connection(sub, db, gather_usage(&store, policy))
+        })
         .unwrap_or_else(|| Entitlements::fail_closed(UsageCounts::default()));
     if policy.debug_upgrade {
         ent.apply_debug_upgrade();
@@ -461,7 +466,7 @@ pub fn load_feature_verdict(
     // a denial here is DIAGNOSED (reason `role`), not thrown.
     let role_granted = store.require_permission(user_id, permission).is_ok();
 
-    let server_grant = server_grant_for(feature, loaded.as_ref());
+    let server_grant = server_grant_for(feature, loaded.as_ref(), db);
 
     // Scope axis, evaluated with the same primitives the hard gates use so
     // a scope denial here is exactly the gate's answer for the caller's own

@@ -702,3 +702,316 @@ fn role_dto_counts_grants_holders_and_references_separately() {
     let owner = store.get_role("role-owner").unwrap().unwrap();
     assert!(role_dto(&store, owner).unwrap().is_builtin);
 }
+
+// ── Mutation pins round 2 (Coding Agent #3, 2026-12-29) ───────────
+// 40 manual mutants over policy.rs/repository.rs: 9 killed by the
+// existing suite, 31 survived. Each test below kills named
+// survivors; none changes production.
+
+#[test]
+fn staff_dto_carries_identity_status_and_unreadable_shape_verbatim() {
+    // Kills: is_active negated, username/id/role_id read from the
+    // wrong field, staff_code invented, unreadable scope rendered
+    // as organization or with a non-empty branch list, a Some
+    // assignment with no scope_type rendered as a location.
+    let user = User {
+        id: "user-9".into(),
+        username: "nina".into(),
+        pin_hash: "hash".into(),
+        display_name: "Nina Nine".into(),
+        role_id: "role-lite".into(),
+        is_active: false,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    let assignment = Assignment {
+        user_id: "user-9".into(),
+        role_id: "role-lite".into(),
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: false,
+        workspaces: vec!["retail-pos".into()],
+        scope_type: None,
+        scope_id: None,
+    };
+    let member = to_staff_dto(&user, &[], None, Some(&assignment));
+    assert_eq!(member.id, "user-9");
+    assert_eq!(member.username, "nina");
+    assert_eq!(member.display_name, "Nina Nine");
+    assert_eq!(member.role_id, "role-lite");
+    assert!(!member.is_active, "inactive stays inactive on the wire");
+    assert_eq!(member.staff_code, None);
+    assert_eq!(member.deleted_at, None);
+    assert_eq!(member.assignment.scope_type, "organization");
+    assert_eq!(member.assignment.scope_id, None);
+
+    let unreadable = assignment_dto_unreadable();
+    assert_eq!(unreadable.scope_type, "unreadable");
+    assert!(unreadable.branch_ids.is_empty());
+    assert!(unreadable.workspace_keys.is_empty());
+    assert_eq!(unreadable.scope_id, None);
+}
+
+#[test]
+fn assignment_spec_carries_mode_and_both_dimensions() {
+    // Kills: workspace list dropped, scope_mode forced to global,
+    // empty scope_type refused instead of read as organization.
+    let args = AssignmentArgs {
+        scope_mode: "scoped".into(),
+        branches_all: false,
+        branch_ids: vec!["b1".into()],
+        workspaces_all: false,
+        workspace_keys: vec!["retail-pos".into(), "kitchen".into()],
+        scope_type: Some(String::new()),
+        scope_id: None,
+    };
+    let spec = assignment_spec(&args).expect("empty scope_type is the org default");
+    assert_eq!(spec.scope_mode, ScopeMode::Scoped);
+    assert_eq!(spec.branches, vec!["b1".to_string()]);
+    assert_eq!(
+        spec.workspaces,
+        vec!["retail-pos".to_string(), "kitchen".to_string()]
+    );
+    assert_eq!(spec.scope_type, ScopeType::Organization);
+    assert_eq!(spec.scope_id, None);
+}
+
+#[test]
+fn role_dto_carries_id_name_and_description_verbatim() {
+    // Kills: name/description swapped, id read from the name.
+    let conn = seeded();
+    let store = Store::new(&conn);
+    let lite = store.get_role("role-lite").unwrap().unwrap();
+    let dto = role_dto(&store, lite).unwrap();
+    assert_eq!(dto.id, "role-lite");
+    assert_eq!(dto.name, "Lite");
+    assert_eq!(dto.description, "Limited");
+    assert_eq!(dto.deleted_at, None);
+}
+
+#[test]
+fn effective_role_comes_from_the_assignment_row_not_the_users_row() {
+    // Kills: effective-role resolution ignoring the assignment, so
+    // an account demoted by assignment would keep the wider
+    // users.role_id grants (and org-global reach) on paper.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-demoted',  'demoted',  'hash', 'Demoted',  'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-promoted', 'promoted', 'hash', 'Promoted', 'role-lite',  1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-demoted',  'role-lite',  'scoped', 'list', 'list', 'organization', NULL),
+            ('user-promoted', 'role-admin', 'global', 'all',  'all',  'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Assignment says Lite: the authoring ceiling is Lite's, and
+    // staff reach is restricted, whatever users.role_id claims.
+    let err = enforce_role_authoring_grants(&store, "user-demoted", &["sales:void".to_string()])
+        .expect_err("assignment-demoted caller authors only Lite grants");
+    assert!(matches!(err, StaffPolicyError::PermissionDenied(_)));
+    assert!(
+        caller_staff_reach(&store, "user-demoted")
+            .unwrap()
+            .is_some()
+    );
+
+    // Assignment says Admin: org-global reach follows it.
+    assert_eq!(caller_staff_reach(&store, "user-promoted").unwrap(), None);
+}
+
+#[test]
+fn authoring_ceiling_admin_is_not_exempt_and_grants_parse_whole() {
+    // Kills: Admin added to the Owner exemption (an Admin minting
+    // a `*` role is the escalation M5 exists to stop), and the
+    // requested-grants parse truncated to the first key.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let err = enforce_role_authoring_grants(&store, "user-admin", &["*".to_string()])
+        .expect_err("admin may not author a wildcard role");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == &format!("{ROLE_GRANT_REFUSAL}; missing '*'")),
+        "got {err:?}"
+    );
+    assert_eq!(
+        requested_role_grants(r#"["sales:view","sales:void"]"#),
+        vec!["sales:view".to_string(), "sales:void".to_string()]
+    );
+}
+
+#[test]
+fn subset_judges_a_trashed_target_by_its_grants() {
+    // Kills: trashed target read through the live-role door, so
+    // its (revivable) grants vanish from the subset judgement.
+    let conn = seeded();
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id IN ('role-lite', 'role-empty')",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let lite = Role::new("role-lite", "Lite").with_permissions_json(r#"["sales:view"]"#);
+    assert!(role_grants_subset_of_caller(&store, Some(&lite), "role-lite").unwrap());
+    assert!(role_grants_subset_of_caller(&store, Some(&lite), "role-empty").unwrap());
+    assert!(!role_grants_subset_of_caller(&store, None, "role-lite").unwrap());
+}
+
+#[test]
+fn unreadable_assignment_needs_manage_roles() {
+    // Kills: the unreadable-assignment arm dropped, so a caller
+    // without staff:manage_roles could edit an account whose
+    // scope row cannot be read (and therefore cannot be proven
+    // to sit within the caller's grants).
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-corrupt', 'corrupt', 'hash', 'Corrupt', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-corrupt', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL);",
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET branch_scope = 'bogus' WHERE user_id = 'user-corrupt'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let store = Store::new(&conn);
+
+    // Target role and current role are both within the cashier's
+    // grants; only the unreadable row forces the manage-roles arm.
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-cashier",
+        Some("user-corrupt"),
+        "role-empty",
+        true,
+    );
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "unreadable target must need staff:manage_roles, got {denied:?}"
+    );
+}
+
+#[test]
+fn last_owner_guard_is_scoped_to_owner_targets_and_zero_counts() {
+    // Kills: last-owner guard applied to every target (demoting a
+    // cashier refused while one Owner exists), and the count
+    // weakened from <=1 to ==1 (the sole, inactive Owner — the
+    // recovery path — demotable with no active Owner left).
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-cashier"),
+        "role-empty",
+        true,
+    )
+    .expect("demoting a non-owner is not the last-owner guard's business");
+
+    conn.execute("UPDATE users SET is_active = 0 WHERE id = 'user-owner'", [])
+        .unwrap();
+    let err =
+        enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+            .expect_err("sole owner stays protected at zero active owners");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn staff_within_reach_judges_restricted_reach() {
+    // Kills: restricted reach read as covering everyone (the read
+    // twin of the write scope policy).
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-target',  'target',  'hash', 'Target',  'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-outside', 'outside', 'hash', 'Outside', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-target',  'role-lite', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-outside', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-cashier', 'b1'), ('user-target', 'b1'), ('user-outside', 'b2');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-cashier', 'retail-pos'), ('user-target', 'retail-pos'),
+            ('user-outside', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let reach = caller_staff_reach(&store, "user-cashier").unwrap();
+    assert!(reach.is_some());
+    assert!(staff_within_reach(&store, &reach, "user-target").unwrap());
+    assert!(!staff_within_reach(&store, &reach, "user-outside").unwrap());
+}
+
+#[test]
+fn assignment_changed_judges_resource_axis_flags_and_all_lists() {
+    // Kills: scope_type/scope_id comparisons dropped, either
+    // dimension-flag comparison dropped, and list comparison
+    // applied where the dimension is `all` (a stray list under an
+    // all/all scope manufacturing a change/audit event).
+    let current = Assignment {
+        user_id: "user-1".into(),
+        role_id: "role-lite".into(),
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: Some(ScopeType::Organization),
+        scope_id: None,
+    };
+    let mut spec = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec!["b9".into()],
+        workspaces_all: true,
+        workspaces: vec!["w9".into()],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    assert!(
+        !assignment_changed(Some(&current), &spec),
+        "lists under all/all dimensions are not part of the grant"
+    );
+    spec.branches_all = false;
+    spec.branches = vec![];
+    assert!(assignment_changed(Some(&current), &spec), "branch flag");
+    spec.branches_all = true;
+    spec.workspaces_all = false;
+    spec.workspaces = vec![];
+    assert!(assignment_changed(Some(&current), &spec), "workspace flag");
+    spec.workspaces_all = true;
+    spec.scope_type = ScopeType::Location;
+    spec.scope_id = None;
+    assert!(assignment_changed(Some(&current), &spec), "scope type");
+
+    let located = Assignment {
+        scope_type: Some(ScopeType::Location),
+        scope_id: Some("loc-1".into()),
+        ..current.clone()
+    };
+    spec.scope_id = Some("loc-2".into());
+    assert!(assignment_changed(Some(&located), &spec), "scope id");
+}

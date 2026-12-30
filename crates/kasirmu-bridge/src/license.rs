@@ -31,9 +31,9 @@ use kasirmu_core::license_verification::{
     ActivateLicenseRequest, CrlPayload, RenewLicenseRequest, SignedSubscriptionPayload,
     activate_license as core_activate_license, apply_crl_to_cache, apply_license_verdict_to_cache,
     check_license_status as core_check_license_status, fetch_license_crl,
-    pause_subscription as core_pause_subscription, renew_license as core_renew_license,
-    resume_subscription as core_resume_subscription, store_subscription, verify_crl_signature,
-    verify_license_signature,
+    pause_subscription as core_pause_subscription, refresh_subscription_status_from_server,
+    renew_license as core_renew_license, resume_subscription as core_resume_subscription,
+    store_subscription, verify_crl_signature, verify_license_signature,
 };
 use kasirmu_core::subscription::{SubscriptionTier, TenantSubscription};
 use platform_core::settings::keys;
@@ -597,7 +597,7 @@ pub async fn check_license_status(
     // device that cannot be fingerprinted is never refused a renewal for it.
     let build_fingerprint = crate::build_integrity::apk_signing_fingerprint();
 
-    let resp = core_check_license_status(
+    let resp = match core_check_license_status(
         &api_key,
         &machine_id,
         build_fingerprint.as_deref(),
@@ -605,7 +605,21 @@ pub async fn check_license_status(
         hardware_token.as_deref(),
     )
     .await
-    .map_err(|e| BridgeError::Internal(e.to_string()))?;
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            // A revoked/suspended tenant is refused by /status with a
+            // generic 401 (the server never confirms which), so the
+            // success-path CRL refresh below never ran for exactly the
+            // tenants the CRL names — revocation starved behind the
+            // error and the cached row stayed `active` forever. The CRL
+            // endpoint is unauthenticated and signed, so fetch and apply
+            // it on the error path too, matched against the stored
+            // identity, then return the original error unchanged.
+            refresh_crl_opportunistically(ctx, None, &machine_id).await;
+            return Err(BridgeError::Internal(e.to_string()));
+        }
+    };
 
     // Refresh local capability cache upon successful license-server response,
     // and learn whether the tenant verdict is a revocation.
@@ -656,11 +670,7 @@ pub async fn check_license_status(
     // same failures, because there the CRL is the whole request.
     // Only a payload that verified against the embedded key reaches
     // the apply half; a fetch or verification failure is `None`.
-    let verified_crl = match fetch_license_crl(None).await {
-        Ok(crl_resp) => verify_crl_signature(&crl_resp.payload, &crl_resp.signature).ok(),
-        Err(_) => None,
-    };
-    apply_crl_opportunistically(ctx, verified_crl.as_ref(), &resp.tenant_id, &machine_id).await;
+    refresh_crl_opportunistically(ctx, Some(&resp.tenant_id), &machine_id).await;
 
     let max_locations = resp.effective_max_locations();
 
@@ -724,6 +734,40 @@ async fn finish_crl_refresh(
     };
 
     apply_verified_crl(ctx, crl_payload, tenant_id.as_deref(), &machine_id).await
+}
+
+/// Fetch, verify and opportunistically apply the CRL, swallowing every
+/// failure. `tenant_id` is the status response's tenant on the success
+/// path; on the error path there is no response, so the stored identity
+/// (`crl_identity`) is resolved instead — that is what lets a revoked
+/// tenant's 401 still land the revocation locally.
+async fn refresh_crl_opportunistically(
+    ctx: &BridgeCtx<'_>,
+    tenant_id: Option<&str>,
+    machine_id: &str,
+) {
+    let verified_crl = match fetch_license_crl(None).await {
+        Ok(crl_resp) => verify_crl_signature(&crl_resp.payload, &crl_resp.signature).ok(),
+        Err(_) => None,
+    };
+    let Some(crl_payload) = verified_crl else {
+        return;
+    };
+    let tenant_id = match tenant_id {
+        Some(tid) => Some(tid.to_string()),
+        None => {
+            let conn = ctx.lock_global().await;
+            crl_identity(&conn).ok().and_then(|(tid, _)| tid)
+        }
+    };
+    match tenant_id.as_deref() {
+        Some(tid) => {
+            apply_crl_opportunistically(ctx, Some(&crl_payload), tid, machine_id).await;
+        }
+        None => {
+            let _ = apply_verified_crl(ctx, &crl_payload, None, machine_id).await;
+        }
+    }
 }
 
 /// The status door's opportunistic CRL apply: a verified list is
@@ -878,6 +922,31 @@ pub fn grace_deadline_for(tier_key: &str, expires_at: DateTime<Utc>) -> DateTime
     )
 }
 
+/// Bridge wrapper over `kasirmu_license::local_payload_verdict`:
+/// supplies the tier's grace window and maps the verdict class onto
+/// the IPC status enum. The classification (status verdicts,
+/// malformed dates, bounded grace) lives in kasirmu-license.
+fn local_payload_verdict(
+    payload: &SignedSubscriptionPayload,
+    now: DateTime<Utc>,
+) -> (bool, LicenseVerificationStatus, Option<String>, bool) {
+    let grace_days = SubscriptionTier::from_db(&payload.tier_key).offline_grace_days();
+    let (active, verdict, message, forgivable) =
+        kasirmu_core::license_verification::local_payload_verdict(payload, now, grace_days);
+    let status = match verdict {
+        kasirmu_core::license_verification::LocalPayloadVerdict::Valid => {
+            LicenseVerificationStatus::Valid
+        }
+        kasirmu_core::license_verification::LocalPayloadVerdict::GracePeriod => {
+            LicenseVerificationStatus::GracePeriod
+        }
+        kasirmu_core::license_verification::LocalPayloadVerdict::Expired => {
+            LicenseVerificationStatus::Expired
+        }
+    };
+    (active, status, message, forgivable)
+}
+
 /// Analyzes the local license state and returns a comprehensive status response.
 pub async fn get_license_status(ctx: &BridgeCtx<'_>) -> Result<LicenseStatusDto, BridgeError> {
     let conn = ctx.lock_global().await;
@@ -925,88 +994,33 @@ pub async fn get_license_status(ctx: &BridgeCtx<'_>) -> Result<LicenseStatusDto,
             }
         };
 
-        let now = Utc::now();
-
-        let expires_at = DateTime::parse_from_rfc3339(&payload.expires_at)
-            .map_or(now, |dt| dt.with_timezone(&Utc));
-
-        let grace_until = DateTime::parse_from_rfc3339(&payload.grace_until)
-            .map_or(now, |dt| dt.with_timezone(&Utc));
-
-        // The grace verdict uses the published per-tier contract (§B,
-        // `offline_grace_days`: 7/14/14/30/60) — the SAME table
-        // `TenantSubscription::lifecycle_state()` applies on the
-        // capabilities path — NOT the payload's grace_until, which
-        // servers before the per-tier fix signed as a flat 14 days.
-        // Keeping both desktop verdicts on the tier table makes them
-        // agree even for stale payloads.
-        let grace_deadline = grace_deadline_for(&payload.tier_key, expires_at);
-        let _ = &grace_until; // display data only (see above)
-
-        if now < expires_at {
-            Ok(LicenseStatusDto {
+        let (is_active, status, message, debug_forgivable_lapse) =
+            local_payload_verdict(&payload, Utc::now());
+        // Debug forgives a plain date lapse (and a missing payload,
+        // below) so development is never blocked by an expired dev
+        // licence. It does NOT forgive an explicit server verdict
+        // (paused/canceled/revoked/expired), an unknown status, or a
+        // malformed date — those are the fail-closed answers in every
+        // profile.
+        #[cfg(debug_assertions)]
+        if debug_forgivable_lapse {
+            tracing::debug!("License expired in debug mode — returning Valid with payload");
+            return Ok(LicenseStatusDto {
                 is_active: true,
                 status: LicenseVerificationStatus::Valid,
                 tier: Some(payload.tier_key),
                 payload: Some(p),
                 message: None,
-            })
-        } else if now < grace_deadline {
-            Ok(LicenseStatusDto {
-                is_active: true,
-                status: LicenseVerificationStatus::GracePeriod,
-                tier: Some(payload.tier_key),
-                payload: Some(p),
-                message: Some(format!(
-                    "License expired on {}. You are in the grace period until {}.",
-                    expires_at.format("%Y-%m-%d"),
-                    grace_deadline.format("%Y-%m-%d")
-                )),
-            })
-        } else {
-            #[cfg(debug_assertions)]
-            {
-                tracing::debug!("License expired in debug mode — returning Valid with payload");
-                Ok(LicenseStatusDto {
-                    is_active: true,
-                    status: LicenseVerificationStatus::Valid,
-                    tier: Some(payload.tier_key),
-                    payload: Some(p),
-                    message: None,
-                })
-            }
-            // ── PARKED ARM — unreachable by construction (owner ruling, 2026-09-20) ──
-            // This release-only branch cannot be executed from this crate, and the
-            // reason is structural rather than an oversight: reaching it needs a
-            // payload whose signature VERIFIES, and `verify_license_signature` takes
-            // no key parameter — it reads a build-time `include_str!` public key at
-            // `kasirmu-license/src/lib.rs (LICENSE_PUBLIC_KEY_PEM)`, while the private half
-            // is gitignored (`*.key`) and absent from this checkout. No fixture here
-            // can mint a signature that verifies, so no seeded row reaches this arm.
-            //
-            // Ruled 2026-09-20 (`todo-owner-rulings.md` R1; box
-            // `docs/plans/_done/done-todo-open-debt-program.md:138`): leave it parked. Both alternatives
-            // change the licence path itself — injecting a verification seam puts a
-            // substitution point on the one code path whose job is to refuse forged
-            // licences, and compiling a test key into the crate ships a private key
-            // in the source tree — while the payoff is one branch of an expiry
-            // ladder whose siblings are already covered. The forged-row refusal
-            // stays pinned in both profiles at `auth_tests.rs:400-402`.
-            #[cfg(not(debug_assertions))]
-            {
-                return Ok(LicenseStatusDto {
-                    is_active: false,
-                    status: LicenseVerificationStatus::Expired,
-                    tier: Some(payload.tier_key),
-                    payload: Some(p),
-                    message: Some(format!(
-                        "License expired on {}. Grace period ended on {}.",
-                        expires_at.format("%Y-%m-%d"),
-                        grace_deadline.format("%Y-%m-%d")
-                    )),
-                });
-            }
+            });
         }
+        let _ = debug_forgivable_lapse;
+        Ok(LicenseStatusDto {
+            is_active,
+            status,
+            tier: Some(payload.tier_key),
+            payload: Some(p),
+            message,
+        })
     } else {
         // ── No stored payload/signature ─────────────────────
         #[cfg(debug_assertions)]
@@ -1033,6 +1047,22 @@ pub async fn get_license_status(ctx: &BridgeCtx<'_>) -> Result<LicenseStatusDto,
     }
 }
 
+/// Persist a pause/resume server verdict locally: these doors used
+/// to write nothing, so the cached row stayed `active` after a pause
+/// and every local entitlement door kept granting the paid tier until
+/// some later status check resynced it. Written verbatim (ADR-81 D4
+/// lifecycle lane); an unrecognised spelling fails closed in the
+/// subscription engines.
+async fn persist_pause_resume_verdict(
+    ctx: &BridgeCtx<'_>,
+    status: &str,
+    verb: &str,
+) -> Result<(), BridgeError> {
+    let conn = ctx.lock_global().await;
+    refresh_subscription_status_from_server(&conn, "default", status, None)
+        .map_err(|e| BridgeError::Internal(format!("persist {verb} verdict: {e}")))
+}
+
 /// Pause the current subscription for 1–3 months.
 ///
 /// Reads the stored API key, calls the license server's pause endpoint,
@@ -1055,6 +1085,8 @@ pub async fn pause_subscription(
     let resp = core_pause_subscription(&api_key, pause_months)
         .await
         .map_err(|e| BridgeError::Internal(e.to_string()))?;
+
+    persist_pause_resume_verdict(ctx, &resp.status, "pause").await?;
 
     Ok(PauseResumeDto {
         status: resp.status,
@@ -1082,6 +1114,8 @@ pub async fn resume_subscription(ctx: &BridgeCtx<'_>) -> Result<PauseResumeDto, 
     let resp = core_resume_subscription(&api_key)
         .await
         .map_err(|e| BridgeError::Internal(e.to_string()))?;
+
+    persist_pause_resume_verdict(ctx, &resp.status, "resume").await?;
 
     Ok(PauseResumeDto {
         status: resp.status,

@@ -1654,3 +1654,142 @@ fn sale_update_status_invalid_transition_is_validation_and_keeps_status() {
         "a refused transition must not move the sale"
     );
 }
+
+// ── Mutation pins (Coding Agent #3, 2026-12-30): sale render/void mutants
+//    that survived the existing sale-filter suite. Each assertion names a
+//    field the old tests executed but never checked, with values chosen so
+//    no two columns can be swapped without failing.
+
+#[test]
+fn sale_list_text_row_pins_items_status_and_date_columns() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-cols', 'u1', 'completed', 1150, 'cash', 'USD', 7, 1150, 0,
+                     '2026-12-24T10:00:00.000Z', '2026-12-24T10:00:00.000Z');",
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    let sales = store.list_sales().unwrap();
+    let text = render_sale_list(&sales, "text").unwrap();
+    let row = text
+        .lines()
+        .find(|l| l.contains("sale-cols"))
+        .unwrap_or_else(|| panic!("sale row missing from:\n{text}"));
+    let columns: Vec<&str> = row.split_whitespace().collect();
+    assert_eq!(
+        columns,
+        ["sale-cols", "11.50", "USD", "7", "completed", "2026-12-24"],
+        "id, total, currency, items, status and date each render their own field"
+    );
+}
+
+#[test]
+fn sale_get_text_pins_header_fields_and_line_columns() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-hdr','u1','active',1750,'cash','USD',4,1750,0,
+                     '2026-12-20T09:00:00.000Z','2026-12-24T10:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+             VALUES ('l-hdr','sale-hdr','COFFEE',5,350,1750,'USD',2);",
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    let sale = store.get_sale("sale-hdr").unwrap().unwrap();
+    let text = render_sale_get(&sale, "text").unwrap();
+    for expected in [
+        "ID:           sale-hdr",
+        "Status:       active",
+        "Total:        17.50 USD",
+        "Line count:   4",
+        "Currency:     USD",
+        "Created:      2026-12-20T09:00:00.000Z",
+        "Updated:      2026-12-24T10:00:00.000Z",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+    let line_row = text
+        .lines()
+        .find(|l| l.contains("COFFEE"))
+        .unwrap_or_else(|| panic!("line row missing from:\n{text}"));
+    let columns: Vec<&str> = line_row.split_whitespace().collect();
+    assert_eq!(
+        columns,
+        ["2", "COFFEE", "5", "3.50", "USD"],
+        "position, sku, qty and unit price each render their own field"
+    );
+}
+
+#[test]
+fn sale_void_through_status_verb_pins_audit_actor_and_reason() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+    run_sale_update_status(&store, "sale-1", "voided").unwrap();
+    let (user_id, details): (String, String) = conn
+        .query_row(
+            "SELECT user_id, details FROM audit_log WHERE action = 'sale.void'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(user_id, "system", "the CLI void actor is the system actor");
+    assert!(
+        details.contains("cli status override"),
+        "the audit details carry the CLI override reason: {details}"
+    );
+}
+
+#[test]
+fn sale_update_status_missing_sale_names_the_sale_entity() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    // The id deliberately does not contain the word "sale": an entity
+    // assertion that passes on the id substring alone pins nothing.
+    for status in ["completed", "voided"] {
+        let error = run_sale_update_status(&store, "missing-1", status)
+            .expect_err("a missing sale must fail");
+        let cli = error
+            .downcast::<CliError>()
+            .expect("the not-found must stay a typed CliError");
+        match &cli {
+            CliError::NotFound { entity, id } => {
+                assert_eq!(*entity, "sale", "status {status}");
+                assert_eq!(id, "missing-1", "status {status}");
+            }
+            other => panic!("expected NotFound for {status}, got {other:?}"),
+        }
+        assert_eq!(cli.exit_code(), 3);
+    }
+}
+
+#[test]
+fn sale_update_status_unknown_word_is_validation_and_keeps_status() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+    let error = run_sale_update_status(&store, "sale-1", "bogus")
+        .expect_err("an unknown status word must be refused");
+    let cli = error
+        .downcast::<CliError>()
+        .expect("the refusal must stay a typed CliError");
+    assert!(
+        matches!(
+            cli,
+            CliError::Validation {
+                field: "status",
+                ..
+            }
+        ),
+        "an unknown status is a status-field validation: {cli:?}"
+    );
+    assert_eq!(cli.exit_code(), 4);
+    assert_eq!(
+        store.get_sale("sale-1").unwrap().unwrap().status,
+        SaleStatus::Active,
+        "a refused status word must not move the sale"
+    );
+}

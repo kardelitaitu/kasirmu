@@ -259,7 +259,7 @@ func TestTrialFraudBlocked_SaltAbsentWithRetainedRowsWarnsOrphaned(t *testing.T)
 	app, _ := dashboardMux(t)
 	defer app.Cleanup()
 	const email = "orphaned-lock@example.com"
-	const device = "orphaned-device-1"
+	const device = "eeeeeeeeeeeeeee"
 	if retained, err := retainTrialFraudHashes(app, email, []string{device}); err != nil || retained != 3 {
 		t.Fatalf("retain = (%d, %v), want (3, nil)", retained, err)
 	}
@@ -424,7 +424,7 @@ func TestTrialFraudRetain_AbsentCollectionWarnsEntriesLost(t *testing.T) {
 	}
 
 	const email = "retention-lost@example.com"
-	devices := []string{"lost-device-1", "lost-device-2"}
+	devices := []string{"ffffffffffffff1", "ffffffffffffff2"}
 	var retained int
 	var retainErr error
 	out := tfCaptureLog(t, func() {

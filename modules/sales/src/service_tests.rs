@@ -270,3 +270,22 @@ fn void_sale_refunded_stored_status_refused_without_overwrite() {
     );
     assert_eq!(row(&conn), before, "refunded row must not be overwritten");
 }
+
+#[test]
+fn process_checkout_persists_the_cashier_user_id() {
+    // Mutation pin: dropping user_id (constructing the sale with
+    // None) survived — the checkout pins asserted payment and total
+    // but never the cashier. A sale with no cashier breaks per-user
+    // accountability and shift reconciliation.
+    let mut conn = fresh_conn();
+    let sale = SalesService::process_checkout(
+        &mut conn,
+        &cart_with_line(),
+        Some("cashier-7".to_string()),
+        "cash".to_string(),
+    )
+    .unwrap();
+    assert_eq!(sale.user_id.as_deref(), Some("cashier-7"));
+    let fetched = SalesService::get_sale(&conn, &sale.id).unwrap().unwrap();
+    assert_eq!(fetched.user_id.as_deref(), Some("cashier-7"));
+}

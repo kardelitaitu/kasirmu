@@ -62,6 +62,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::{Json, Router};
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use rusqlite::Connection;
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -89,7 +90,9 @@ impl HealthDepthCache {
         let guard = self.0.lock().await;
         guard
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < Self::TTL)
+            .filter(|(at, _)| {
+                deadline_verdict(at.elapsed(), Self::TTL, Boundary::Exclusive).is_live()
+            })
             .map(|(_, count)| *count)
     }
 
@@ -1128,15 +1131,16 @@ pub fn build_router_with_plan_cache(
         // production config whose `OZ_API_SECRET` is unset or empty, and the
         // loader filters an empty env var to `None` first (`config.rs:231-232`),
         // so it cannot pass as a non-empty secret. `kasirmu-api`'s standalone
-        // `serve()` has the mirror-image guard (`kasirmu-api/src/lib.rs:430`,
+        // `serve()` has the mirror-image guard (`kasirmu-api/src/lib.rs:764`,
         // API-1). An empty secret therefore never reaches a production router;
         // in dev it is the intended no-JWT-signing mode.
         api_secret: config.api_secret.clone().unwrap_or_default(),
         allow_terminal_credentials: true,
-        // ADR-75: the cloud mount is multi-tenant, so a legacy token
-        // (no `permissions` claim, e.g. minted by a local door) is
-        // read-only here; writes need a scoped token.
-        multi_tenant: true,
+        // ADR-75/ADR-88 D4: the cloud surface is multi-tenant, so a
+        // legacy token (no `permissions` claim, e.g. minted by a
+        // local door) is read-only here; writes need a scoped token
+        // and `kasir_` keys are refused.
+        surface: kasirmu_api::mount::MountSurface::Cloud,
         db_path: config.db_path.clone(),
         port: config.port,
         cors_origins: cors_origins.clone(),
@@ -1217,7 +1221,10 @@ pub fn build_router_with_plan_cache(
             kasirmu_api::door::concurrency_shed_middleware,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            config.admin_key.clone(),
+            (
+                kasirmu_api::mount::MountSurface::Cloud,
+                config.admin_key.clone(),
+            ),
             kasirmu_api::door::require_admin_middleware,
         ));
 

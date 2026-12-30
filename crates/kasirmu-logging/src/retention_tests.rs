@@ -991,14 +991,20 @@ fn sweep_keeps_calendar_impossible_stamps() {
     let apr31 = backdated(&dir, "kasirmu.2026-04-31-00", 90);
     let non_leap = backdated(&dir, "kasirmu.2025-02-29-00", 90);
     let non_digit = backdated(&dir, "kasirmu.abcd-ef-gh-ij", 90);
+    let day_zero = backdated(&dir, "kasirmu.2026-01-00-00", 90);
     let leap = backdated(&dir, "kasirmu.2024-02-29-00", 90);
+    let jan31 = backdated(&dir, "kasirmu.2026-01-31-00", 90);
 
     let report = retainer.run_now();
-    assert_eq!(report.removed, 1, "only the real leap-day log is swept");
-    for kept in [&feb31, &apr31, &non_leap, &non_digit] {
+    assert_eq!(
+        report.removed, 2,
+        "only the real leap-day and Jan-31 logs are swept"
+    );
+    for kept in [&feb31, &apr31, &non_leap, &non_digit, &day_zero] {
         assert!(kept.exists(), "{kept:?} is not an appender log file");
     }
     assert!(!leap.exists(), "a real leap-day log is still swept");
+    assert!(!jan31.exists(), "a Jan-31 log is still swept");
 }
 
 // A remove that fails (read-only directory) is reported with its
@@ -1075,4 +1081,206 @@ fn stop_is_observable_for_the_heartbeat_shutdown() {
     assert!(!retainer.is_stopped(), "a fresh retainer is running");
     retainer.stop();
     assert!(retainer.is_stopped(), "stop() must latch for the heartbeat");
+}
+
+// ── Mutation pins (2026-12-29, Coding Agent #3 slice C) ─────────────
+// A 36-mutant manual batch over retention/lib/visitor found the exact
+// boundaries and shape rules below executing without assertions:
+// cutoff equality, the day length, hour 24, the century leap rule,
+// whitespace/`..`-containing/NUL prefixes, the exact sweep deadline,
+// `SweepReport::is_empty`, heartbeat prefix matching, flush-triggered
+// sweeps, and which failure a continuous report names all survived.
+
+#[test]
+fn sweep_cutoff_boundary_and_day_length_are_exact() {
+    let (_scratch, dir) = temp_dir("cutoff-boundary");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        1,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    // 18h old: inside a 1-day window, outside a half-day one.
+    let eighteen_hours = dir.join("kasirmu.2026-10-01-00");
+    std::fs::write(&eighteen_hours, b"log line").unwrap();
+    stamp(&eighteen_hours, EPOCH_SECS - 18 * 3_600);
+    // Exactly at the cutoff: "older than retention" does not include it.
+    let exactly = dir.join("kasirmu.2026-10-01-01");
+    std::fs::write(&exactly, b"log line").unwrap();
+    stamp(&exactly, EPOCH_SECS - 86_400);
+    // One second past the cutoff: swept.
+    let past = dir.join("kasirmu.2026-10-01-02");
+    std::fs::write(&past, b"log line").unwrap();
+    stamp(&past, EPOCH_SECS - 86_401);
+
+    let report = retainer.run_now();
+    assert_eq!(
+        report.removed, 1,
+        "only the file past the cutoff: {report:?}"
+    );
+    assert!(eighteen_hours.exists(), "18h is inside a 1-day window");
+    assert!(exactly.exists(), "a file exactly at the cutoff is kept");
+    assert!(!past.exists(), "one second past the cutoff is swept");
+}
+
+#[test]
+fn sweep_keeps_hour_24_and_century_non_leap_stamps() {
+    let (_scratch, dir) = temp_dir("hour24-century");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let hour24 = backdated(&dir, "kasirmu.2026-09-01-24", 90);
+    let century = backdated(&dir, "kasirmu.1900-02-29-00", 90);
+    let quad_century = backdated(&dir, "kasirmu.2000-02-29-00", 90);
+
+    let report = retainer.run_now();
+    assert_eq!(report.removed, 1, "only the real leap-day log: {report:?}");
+    assert!(hour24.exists(), "hour 24 is not an hourly stamp");
+    assert!(century.exists(), "1900 was not a leap year");
+    assert!(!quad_century.exists(), "2000 was a leap year");
+}
+
+#[test]
+fn validate_file_prefix_refuses_whitespace_dotdot_and_nul() {
+    for prefix in ["   ", "a..b", "a\0b"] {
+        assert!(
+            validate_file_prefix(prefix).is_err(),
+            "prefix {prefix:?} must be refused"
+        );
+    }
+    assert!(validate_file_prefix("kasirmu").is_ok());
+}
+
+#[test]
+fn run_due_fires_at_the_exact_deadline_not_before() {
+    let (_scratch, dir) = temp_dir("exact-deadline");
+    let (clock, _secs) = Clock::start();
+    let epoch = Instant::now();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_secs(60),
+        clock.boxed(),
+        epoch,
+    )
+    .unwrap();
+    // Arm the deadline at exactly epoch + 60s, deterministically.
+    retainer
+        .due
+        .store(nanos_to_isize(Duration::from_secs(60)), Ordering::Relaxed);
+    assert!(
+        retainer.run_due(epoch + Duration::from_secs(59)).is_none(),
+        "before the deadline nothing runs"
+    );
+    assert!(
+        retainer.run_due(epoch + Duration::from_secs(60)).is_some(),
+        "at the deadline the sweep is due"
+    );
+}
+
+#[test]
+fn sweep_report_is_empty_means_nothing_removed_and_nothing_failed() {
+    assert!(SweepReport::default().is_empty());
+    assert!(
+        !SweepReport {
+            removed: 1,
+            failed: Vec::new()
+        }
+        .is_empty(),
+        "a sweep that removed a file is not empty"
+    );
+    assert!(
+        !SweepReport {
+            removed: 0,
+            failed: vec![(PathBuf::from("x"), "remove: denied".to_owned())]
+        }
+        .is_empty(),
+        "a sweep that failed is not empty"
+    );
+}
+
+#[test]
+fn a_line_starting_with_nul_is_forwarded_not_eaten_as_heartbeat() {
+    let (_scratch, dir) = temp_dir("nul-line");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_secs(60),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let mut sink: Vec<u8> = Vec::new();
+    {
+        let mut writer = RetainerWriter::new(&mut sink, Arc::clone(&retainer));
+        std::io::Write::write_all(&mut writer, b"\x00real line\n").unwrap();
+    }
+    assert_eq!(
+        sink, b"\x00real line\n",
+        "only a whole-buffer heartbeat is swallowed"
+    );
+}
+
+#[test]
+fn a_flush_alone_runs_the_due_sweep() {
+    let (_scratch, dir) = temp_dir("flush-sweep");
+    let old = backdated(&dir, "kasirmu.2026-09-01-00", 90);
+    let (clock, _secs) = Clock::start();
+    let interval = Duration::from_millis(10);
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        interval,
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    await_interval(interval);
+    let mut writer = RetainerWriter::new(std::io::sink(), Arc::clone(&retainer));
+    std::io::Write::flush(&mut writer).unwrap();
+    assert!(!old.exists(), "flush must run the due sweep");
+}
+
+#[test]
+fn continuous_report_names_the_first_failure() {
+    let (_scratch, dir) = temp_dir("first-failure");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let failed = SweepReport {
+        removed: 0,
+        failed: vec![
+            (dir.join("first.log"), "remove: first reason".to_owned()),
+            (dir.join("second.log"), "remove: second reason".to_owned()),
+        ],
+    };
+    let line = retainer
+        .continuous_report_line(&failed, Instant::now())
+        .expect("failures must report");
+    assert!(line.contains("failed 2 time(s)"), "{line}");
+    assert!(line.contains("first.log"), "{line}");
+    assert!(line.contains("first reason"), "{line}");
+    assert!(!line.contains("second"), "{line}");
 }

@@ -83,6 +83,12 @@ mod doors {
     use std::sync::OnceLock;
     use tauri::Manager as _;
 
+    /// The licence-server override every pairing case below points at
+    /// its mock server. Aliases the production definition: a
+    /// misspelled literal at one set/remove pair would leak the
+    /// override into the next case instead of failing here.
+    const LICENSE_SERVER_URL_ENV: &str = kasirmu_core::server_origin::ORIGIN_ENV_OVERRIDE;
+
     /// Async because every caller holds the guard across the door
     /// calls' awaits: a std MutexGuard there is clippy's
     /// await_holding_lock, and acquiring it would block a runtime
@@ -183,7 +189,7 @@ mod doors {
         ]);
         // SAFETY: the process-wide lock above is held for the whole case, and the
         // variable is removed before it is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
 
         request_email_login_code("owner@kasir.mu".into())
             .await
@@ -202,7 +208,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         assert_eq!(seen.len(), 3);
         assert!(seen[0].contains("owner@kasir.mu"), "{}", seen[0]);
         assert!(
@@ -217,7 +223,7 @@ mod doors {
         let (origin, server) = multi_shot_server(vec![
             (
                 "HTTP/1.1 200 OK",
-                r#"{"code":"ABCD-1234","poll_token":"token-xyz","expires_at":"2026-10-04T12:00:00Z","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}"#.to_string(),
+                r#"{"code":"ABCD-1234","poll_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires_at":"2026-10-04T12:00:00Z","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}"#.to_string(),
             ),
             ("HTTP/1.1 200 OK", r#"{"status":"pending"}"#.to_string()),
         ]);
@@ -226,7 +232,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -235,7 +241,10 @@ mod doors {
             .expect("a pairing session starts against the resolved origin");
         assert_eq!(session.code, "ABCD-1234");
         assert_eq!(session.qr_url, "https://kasir.mu/pair?code=ABCD-1234");
-        assert!(!format!("{session:?}").contains("token-xyz"));
+        assert!(
+            !format!("{session:?}")
+                .contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
 
         let pending = poll_device_pairing(session.poll_token.clone(), state.clone())
             .await
@@ -247,9 +256,13 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         assert!(seen[0].contains("Counter tablet"), "{}", seen[0]);
-        assert!(seen[1].contains("token-xyz"), "{}", seen[1]);
+        assert!(
+            seen[1].contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            "{}",
+            seen[1]
+        );
     }
 
     #[tokio::test]
@@ -264,7 +277,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -275,7 +288,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         assert_eq!(claimed.status, "claimed");
         assert_eq!(claimed.tenant_id.as_deref(), Some("tenant-99"));
@@ -320,7 +333,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
 
@@ -345,7 +358,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         assert_eq!(seen.len(), 2);
         for request in &seen {
             assert!(
@@ -370,13 +383,13 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
 
         let consume = link_device_email_consume("expired-code".into(), state.clone()).await;
         let _ = server.join().expect("server thread");
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         let text = format!("{consume:?}");
         assert!(consume.is_err(), "an expired code must refuse");
@@ -397,7 +410,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
 
@@ -408,7 +421,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         assert_eq!(account.tenant_id, "t-2");
         assert!(
@@ -435,14 +448,14 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
         let refused = link_device_google(state.clone()).await;
         let seen = server.join().expect("server thread");
         // SAFETY: the env_lock guard is still held here.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         let text = format!("{refused:?}");
         assert!(refused.is_err(), "{text}");
@@ -470,14 +483,14 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
 
         let refused = link_device_google(state.clone()).await;
         let seen = server.join().expect("server thread");
         // SAFETY: the env_lock guard is still held here.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         let text = format!("{refused:?}");
         assert!(refused.is_err(), "{text}");
@@ -487,5 +500,251 @@ mod doors {
             "a seeded key is not declared pre-activation: {}",
             seen[0]
         );
+    }
+
+    #[tokio::test]
+    async fn an_unrecognised_poll_status_is_refused_and_stores_nothing() {
+        // The wire vocabulary is exactly "pending" | "claimed": the
+        // server maps its internal "claiming" to "pending" and answers
+        // an expired session with 404, never a third status. The wizard
+        // acts only on exact "claimed" and keeps polling otherwise, so
+        // passing an unknown, padded, or case-variant status through
+        // would strand pairing until local expiry -- and a padded
+        // "claimed " would have its terminal secret redacted without
+        // ever being stored. Refuse, without echoing the refused
+        // status (it is server-supplied junk), and store nothing.
+        let _guard = env_lock().await;
+        let claimed_body = |status: &str| {
+            format!(
+                r#"{{"status":"{status}","tenant_id":"tenant-99","email":"owner@kasir.mu","terminal":{{"issued":true,"terminalId":"mach-desktop-1","deviceSecret":"sec-123"}}}}"#
+            )
+        };
+        let (origin, server) = multi_shot_server(vec![
+            ("HTTP/1.1 200 OK", claimed_body("expired")),
+            ("HTTP/1.1 200 OK", claimed_body("claimed ")),
+            ("HTTP/1.1 200 OK", claimed_body("Claimed")),
+        ]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let mut replies = Vec::new();
+        for _ in 0..3 {
+            replies.push(poll_device_pairing("token-xyz".into(), state.clone()).await);
+        }
+        let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
+
+        for (label, reply) in [
+            ("unknown", &replies[0]),
+            ("padded", &replies[1]),
+            ("case-variant", &replies[2]),
+        ] {
+            let err = reply.as_ref().expect_err(label);
+            assert!(
+                matches!(err, AppError::Internal(msg)
+                    if !msg.contains("expired") && !msg.contains("laimed")),
+                "{label}: refused status must not be echoed: {err:?}"
+            );
+        }
+        let stored: i64 = state
+            .db
+            .lock()
+            .await
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'sync_terminal_id'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count stored credential");
+        assert_eq!(stored, 0, "an unrecognised status stores no credential");
+    }
+
+    #[tokio::test]
+    async fn a_claimed_poll_without_tenant_or_terminal_is_not_a_pairing() {
+        // The server publishes "claimed" only with the tenant and the
+        // terminal payload attached ("claiming" polls as pending), so a
+        // claimed reply missing either half is malformed. Returning it
+        // as Ok would let the wizard toast success and activate with
+        // tenant "" and no stored credential -- a pairing that never
+        // happened. Every missing half is refused, nothing is stored.
+        let _guard = env_lock().await;
+        let (origin, server) = multi_shot_server(vec![
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","email":"owner@kasir.mu","terminal":{"issued":true,"terminalId":"mach-desktop-1","deviceSecret":"sec-123"}}"#.to_string(),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"  ","email":"owner@kasir.mu","terminal":{"issued":true,"terminalId":"mach-desktop-1","deviceSecret":"sec-123"}}"#.to_string(),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu"}"#.to_string(),
+            ),
+        ]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let mut replies = Vec::new();
+        for _ in 0..3 {
+            replies.push(poll_device_pairing("token-xyz".into(), state.clone()).await);
+        }
+        let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
+
+        for (label, reply) in [
+            ("tenantless", &replies[0]),
+            ("blank-tenant", &replies[1]),
+            ("terminalless", &replies[2]),
+        ] {
+            let err = reply.as_ref().expect_err(label);
+            assert!(
+                matches!(err, AppError::Internal(msg) if msg.contains("claimed")),
+                "{label}: {err:?}"
+            );
+        }
+        let stored: i64 = state
+            .db
+            .lock()
+            .await
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'sync_terminal_id'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count stored credential");
+        assert_eq!(stored, 0, "a malformed claim stores no credential");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_pairing_start_is_refused_not_rendered() {
+        // The server mints exactly: an 8-char Crockford code rendered
+        // XXXX-XXXX, a 64-hex poll token, an RFC 3339 expiry, and an
+        // https QR URL on a kasir.mu/ozpos.my.id host carrying that
+        // same code. Anything else strands the wizard: a blank or
+        // truncated token polls 404 until expiry, a garbage expiry
+        // parses to NaN in the UI so the session never refreshes, and
+        // a mismatched or downgraded QR sends the operator's phone to
+        // claim a different (or no) session. Refuse every malformed
+        // field without echoing the server-supplied token.
+        let _guard = env_lock().await;
+        let body = |code: &str, token: &str, expires: &str, qr: &str| {
+            format!(
+                r#"{{"code":"{code}","poll_token":"{token}","expires_at":"{expires}","qr_url":"{qr}"}}"#
+            )
+        };
+        let token = "b".repeat(64);
+        let expiry = "2026-10-04T12:00:00Z";
+        let qr = "https://kasir.mu/pair?code=ABCD-1234";
+        let cases = [
+            (
+                "blank code",
+                body("", &token, expiry, "https://kasir.mu/pair?code="),
+            ),
+            (
+                "excluded letter",
+                body(
+                    "ABCI-1234",
+                    &token,
+                    expiry,
+                    "https://kasir.mu/pair?code=ABCI-1234",
+                ),
+            ),
+            ("short token", body("ABCD-1234", "token-xyz", expiry, qr)),
+            (
+                "padded token",
+                body("ABCD-1234", &format!("{token} "), expiry, qr),
+            ),
+            (
+                "garbage expiry",
+                body("ABCD-1234", &token, "not-a-date", qr),
+            ),
+            (
+                "qr code mismatch",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://kasir.mu/pair?code=WXYZ-9876",
+                ),
+            ),
+            (
+                "qr foreign host",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "https://evil.example/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr downgrade",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "http://kasir.mu/pair?code=ABCD-1234",
+                ),
+            ),
+            (
+                "qr loopback",
+                body(
+                    "ABCD-1234",
+                    &token,
+                    expiry,
+                    "http://127.0.0.1:5173/pair?code=ABCD-1234",
+                ),
+            ),
+        ];
+        let responses = cases
+            .iter()
+            .map(|(_, b)| ("HTTP/1.1 200 OK", b.clone()))
+            .collect::<Vec<_>>();
+        let (origin, server) = multi_shot_server(responses);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let mut replies = Vec::new();
+        for _ in 0..cases.len() {
+            replies.push(start_device_pairing(None, state.clone()).await);
+        }
+        let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
+
+        for ((label, _), reply) in cases.iter().zip(replies.iter()) {
+            let err = reply.as_ref().expect_err(label);
+            assert!(
+                matches!(err, AppError::Internal(msg)
+                    if msg.contains("malformed") && !msg.contains(&token)),
+                "{label}: {err:?}"
+            );
+        }
     }
 }

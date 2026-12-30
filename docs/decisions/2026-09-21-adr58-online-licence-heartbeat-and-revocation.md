@@ -68,12 +68,14 @@ the merchant needs that password to import the package later.
 
 **Amendment 2026-12-29 — the server status verdict is read spelling-insensitively.** The stored `status` is written verbatim from the server response, so the grace, lifecycle, and revoked checks now match its trimmed, case-insensitive form: a verdict spelled `Expired`, `Canceled`, ` Paused `, or `REVOKED` narrows the grant exactly like its lowercase spelling (never within grace, no paid tier, `Revoked` still locked), instead of the grace/lifecycle engines keeping the paid tier for a verdict the revoked check already honoured. An unrecognised status still resolves to `Unavailable`.
 
+**Amendment 2026-12-30:** a legacy CRL entry may omit `key_hash` entirely; the digest is derived from the cleartext `key` instead of refusing the payload, and `merge_crl_payloads` dedupes by that derived digest so distinct legacy revocations all survive the union.
+
 **Amendment 2026-12-28 — the cached CRL is monotonic.** A signed CRL stays
 signature-valid forever, so `apply_crl_to_cache` refuses an incoming list
 whose `issued_at` instant is older than the cached one (compared as
 instants, never strings), and likewise an incoming list whose `issued_at`
 does not parse when the cached one does; equal instants still replace, and
-an unparseable cached value establishes no floor and is replaced. A refused
+an unparseable cached value establishes no floor and is replaced. **Amendment 2026-12-29:** the CRL cache decision now lives in `kasirmu-license` (`crl_cache_decision`): same-instant lists union instead of replacing; future-dated (>300 s skew) or unparseable lists are enforced as the union with the cache but never stored as the freshness floor; older-than-cache still enforces the cache. The local payload verdict (`local_payload_verdict`) is likewise fail-closed: non-active/unknown status or malformed expiry/grace dates are inactive, and grace is bounded by expiry plus tier grace days. A refused
 replay restamps neither the cache nor `CRL_CHECKED_AT` — each replay must
 not push the next genuine poll a TTL further out — and the revocation
 verdict and session enforcement run against the cached list, so callers

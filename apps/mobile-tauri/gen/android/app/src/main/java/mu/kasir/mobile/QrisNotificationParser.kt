@@ -16,13 +16,16 @@ data class ParsedQrisPayment(
  * Parses push notification content from Indonesian banking and e-wallet apps
  * to extract settled QRIS payments with zero payment gateway MDR fees.
  *
- * Stricter than the Rust parser in `crates/qris-core/src/notification.rs`:
- * same package allowlist and reject phrasing (non-settled, negated, promo,
- * and plain outgoing forms), but exact case-sensitive package matching,
- * abbreviated-amount refusal, wallet top-up refusal, and
- * outgoing ke-direction refusal that the Rust parser does not
- * yet implement. This listener path is the live auto-confirm
- * surface, so it must not be relaxed to the Rust twin's current rules.
+ * Twin of the Rust parser in `crates/qris-core/src/notification.rs`:
+ * same package allowlist with exact case-sensitive matching, same
+ * payment and reject phrasing (non-settled, negated, promo, and
+ * plain outgoing forms), abbreviated-amount refusal, wallet top-up
+ * refusal, and outgoing direction/spend/auxiliary-subject refusal.
+ * The literal lists are graded phrase for phrase by
+ * scripts/verify/verify-qris-parser-parity.py; the pattern refusals
+ * live in code on both sides. This listener path is the live
+ * auto-confirm surface, so a refusal added on either side must be
+ * ported to the other, never relaxed here to match a weaker twin.
  */
 object QrisNotificationParser {
     // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
@@ -93,6 +96,16 @@ object QrisNotificationParser {
     private val FORMAT_CHARS = setOf(
         '\u00AD', '\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF'
     )
+
+    // Keyword-scan normalisation (see keywordScanVariants): Unicode
+    // whitespace -- NBSP and friends, U+0085 included as in the Rust
+    // twin, which \s and \p{Z} alone miss -- and the invisible format
+    // characters above.
+    private val SCAN_WHITESPACE_REGEX = Regex("[\\s\\p{Z}\u0085]+")
+    private val SCAN_FORMAT_REGEX =
+        Regex("[\u00AD\u200B-\u200D\u2060\uFEFF]+")
+    private val SCAN_SPACED_REGEX =
+        Regex("[\\s\\p{Z}\u0085\u00AD\u200B-\u200D\u2060\uFEFF]+")
 
     // Currency token immediately before a figure, stripped before
     // the balance/fee clause check in isNonPaymentFigure: the dot
@@ -229,8 +242,8 @@ object QrisNotificationParser {
     // sebesar Rp 50.000 berhasil" read as money arriving and could
     // auto-confirm a pending sale against the owner's own money. A
     // pattern, not REJECT_KEYWORDS entries: that list is graded phrase
-    // for phrase against the Rust twin, which does not yet refuse
-    // top-ups, and this listener path must not wait for it. Refusing
+    // for phrase against the Rust twin, which carries this same
+    // pattern in code (is_wallet_top_up). Refusing
     // is fail-safe -- a settled payment mentioning a top-up falls
     // back to manual confirmation.
     private val TOP_UP_REGEX = Regex(
@@ -259,9 +272,10 @@ object QrisNotificationParser {
     // is another party's account and refuses. A pattern, not
     // REJECT_KEYWORDS entries, for the same parity reason as
     // TOP_UP_REGEX: that list is graded phrase for phrase against
-    // the Rust twin, which does not yet refuse these forms.
-    // Refusing is fail-safe -- a settled payment whose text also
-    // carries an outgoing clause falls back to manual confirmation.
+    // the Rust twin, which carries these same patterns in code
+    // (is_outgoing_payment). Refusing is fail-safe -- a settled
+    // payment whose text also carries an outgoing clause falls
+    // back to manual confirmation.
     private val OUTGOING_DIRECTION_REGEX = Regex(
         """\b(?:dana|uang|saldo)\s+keluar\b""" +
             """|\bpayment\s+sent\b""" +
@@ -274,6 +288,64 @@ object QrisNotificationParser {
             """(?!(?:(?:rekening|saldo|akun|dompet|toko|merchant|""" +
             """account|wallet)\s+)?(?:kamu|anda|you|your)\b)""" +
             """(?!(?:rekening|saldo|akun|dompet)(?:\s*[.,;|]|\s*$))"""
+    )
+
+    // Outgoing spend without a ke/to destination: the owner paying
+    // a bill or spending from the same bank/e-wallet app the POS
+    // listens to. "Pembayaran PLN Rp 50.000 berhasil", "Belanja
+    // QRIS Rp 50.000 berhasil", "Isi ulang e-money Rp 50.000
+    // berhasil" (a top-up by another name), "Withdraw Rp 50.000
+    // berhasil" and "Pembayaran cicilan Rp 50.000 berhasil" carry
+    // the pembayaran/berhasil/qris payment keywords, name no
+    // destination for OUTGOING_DIRECTION_REGEX, and match no
+    // reject phrase, so money that just left read as money
+    // arriving and could auto-confirm a pending sale of that
+    // amount. Belanja is anchored to its spend forms (qris/
+    // online/di/Rp) so a settled text that merely mentions
+    // belanja ("QRIS masuk ... untuk belanja") still parses. A
+    // pattern, not REJECT_KEYWORDS entries, for the same parity
+    // reason as TOP_UP_REGEX: that list is graded phrase for
+    // phrase against the Rust twin, which carries these same
+    // patterns in code (is_outgoing_payment). Refusing is
+    // fail-safe -- a settled payment whose text also carries one
+    // of these forms falls back to manual confirmation.
+    private val OUTGOING_SPEND_REGEX = Regex(
+        """\b(?:berbelanja\b|belanja\s+(?:qris|online|di|rp\.?)""" +
+            """(?![a-z])|withdraw(?:al|n)?\b|cash[\s-]?out\b|""" +
+            """isi\s+ulang\b|cicilan\b|angsuran\b)""" +
+            """|\bpembayaran\s+(?:pln|listrik|bpjs|pdam|telkom|""" +
+            """indihome|internet|telepon|pascabayar|pajak|""" +
+            """kartu\s+kredit)\b"""
+    )
+
+    // Outgoing subject with an auxiliary the reject phrases do not
+    // spell: REJECT_KEYWORDS anchors anda/kamu to telah/berhasil or
+    // the bare verb ("anda telah membayar", "anda berhasil
+    // membayar", "anda membayar"), so "Anda sudah membayar
+    // Rp 50.000. Transaksi berhasil.", "Anda telah berhasil
+    // membayar ..." and the very common bank phrasing "Anda telah
+    // melakukan pembayaran Rp 50.000 berhasil" matched no reject
+    // phrase, named no ke destination for OUTGOING_DIRECTION_REGEX,
+    // and read as money arriving -- auto-confirming a pending sale
+    // against money the owner just paid out. The subject stays
+    // anchored on anda/kamu and the verb must follow the auxiliary
+    // chain immediately, so payer-subject incoming text ("BUDI
+    // membayar ..., dana masuk") and owner-receiving text ("anda
+    // sudah menerima pembayaran", "sudah masuk ke akun kamu")
+    // still parse; passive forms (dibayar/dikirim) are excluded
+    // because they describe money arriving. A pattern, not
+    // REJECT_KEYWORDS entries, for the same parity reason as
+    // TOP_UP_REGEX: that list is graded phrase for phrase against
+    // the Rust twin, which carries these same patterns in code
+    // (is_outgoing_payment). Refusing is fail-safe -- a settled
+    // payment whose text also carries one of these forms falls
+    // back to manual confirmation.
+    private val OUTGOING_SUBJECT_REGEX = Regex(
+        """\b(?:anda|kamu)\s+""" +
+            """(?:(?:telah|sudah|baru\s+saja|berhasil)\s+){0,2}""" +
+            """(?:melakukan\s+(?:pembayaran|transfer|pengiriman)|""" +
+            """membayar(?:kan)?|bayar|mengirim(?:kan)?|kirim(?:kan)?|""" +
+            """mentransfer|transfer(?!\s+masuk))\b"""
     )
 
     /**
@@ -291,29 +363,30 @@ object QrisNotificationParser {
         content: String,
         postTime: Long = System.currentTimeMillis()
     ): ParsedQrisPayment? {
-        // Keyword phrases are spelled with ASCII spaces, but bank
-        // notifications join words with NBSP and friends (and
-        // zero-width format characters hide inside words): scan a
-        // copy with every Unicode-whitespace/format run collapsed
-        // to one space, or "tidak\u00A0diterima" evades the reject
-        // list while still containing "diterima". Amount and
-        // sender extraction keep the original text -- their
-        // guards already treat those characters as separators,
-        // and rawText identity must stay byte-faithful. Collapsing
-        // newlines can only widen a refusal (the outgoing clause
-        // window), never create a payment the phrases do not say.
-        val lowerContent = content
-            .replace(Regex("[\\s\\p{Z}\u00AD\u200B-\u200D\u2060\uFEFF]+"), " ")
-            .lowercase()
+        val scanTexts = keywordScanVariants(content)
 
         // Exact match on the package as Android reports it: lowercasing
         // first would admit case-variant spoofs (`COM.BCA` is not
         // `com.bca`; see the allowlist comment above).
         if (!isKnownPaymentApp(packageName)) return null
-        if (PAYMENT_KEYWORDS.none { lowerContent.contains(it) }) return null
-        if (REJECT_KEYWORDS.any { lowerContent.contains(it) }) return null
-        if (TOP_UP_REGEX.containsMatchIn(lowerContent)) return null
-        if (OUTGOING_DIRECTION_REGEX.containsMatchIn(lowerContent)) return null
+        val hasPaymentKeyword = scanTexts.any { text ->
+            PAYMENT_KEYWORDS.any { text.contains(it) }
+        }
+        if (!hasPaymentKeyword) return null
+        val hasRejectKeyword = scanTexts.any { text ->
+            REJECT_KEYWORDS.any { text.contains(it) }
+        }
+        if (hasRejectKeyword) return null
+        if (scanTexts.any { TOP_UP_REGEX.containsMatchIn(it) }) return null
+        if (scanTexts.any { OUTGOING_DIRECTION_REGEX.containsMatchIn(it) }) {
+            return null
+        }
+        if (scanTexts.any { OUTGOING_SPEND_REGEX.containsMatchIn(it) }) {
+            return null
+        }
+        if (scanTexts.any { OUTGOING_SUBJECT_REGEX.containsMatchIn(it) }) {
+            return null
+        }
 
         val amountMinor = extractAmount(content) ?: return null
         if (amountMinor <= 0) return null
@@ -327,6 +400,41 @@ object QrisNotificationParser {
             timestamp = postTime,
             senderName = extractSenderName(content)
         )
+    }
+
+    /**
+     * Lowercased copies of the notification text for keyword
+     * scanning, twin of the Rust parser's keyword_scan_variants.
+     *
+     * Keyword phrases are spelled with ASCII spaces, but bank
+     * notifications join words with NBSP and friends, and zero-width
+     * format characters hide inside words. A format character is
+     * ambiguous, so both readings are scanned: spaced, it separates
+     * joined words ("isi\u200Bsaldo" -> "isi saldo",
+     * "tidak\u00A0diterima" -> "tidak diterima"); stripped, it
+     * rejoins a split word ("mem\u200Bbayar" -> "membayar",
+     * "ga\u200Cgal" -> "gagal"). Scanning only the spaced reading
+     * let an outgoing or non-settled text evade every refusal while
+     * still containing a plain payment keyword, so money that left
+     * (or never settled) read as money arriving. Either reading
+     * matching a refusal refuses; a payment keyword in either
+     * reading counts as present. Unicode whitespace collapses to
+     * one ASCII space in both readings. Amount and sender
+     * extraction keep the original text -- their guards already
+     * treat those characters as separators, and rawText identity
+     * must stay byte-faithful. Collapsing newlines can only widen a
+     * refusal (the outgoing clause window), never create a payment
+     * the phrases do not say.
+     */
+    private fun keywordScanVariants(content: String): List<String> {
+        val spaced = content
+            .replace(SCAN_SPACED_REGEX, " ")
+            .lowercase()
+        val stripped = content
+            .replace(SCAN_FORMAT_REGEX, "")
+            .replace(SCAN_WHITESPACE_REGEX, " ")
+            .lowercase()
+        return listOf(spaced, stripped)
     }
 
     private fun isKnownPaymentApp(pkg: String): Boolean =

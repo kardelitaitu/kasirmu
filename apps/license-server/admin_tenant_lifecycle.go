@@ -146,6 +146,20 @@ type tenantUpdateRequest struct {
 // handleAdminUpdateTenant edits a tenant's contact details.
 // Email changes are normalized, validated, and uniqueness-checked (409 on
 // collision). The admin tenant's email is immutable (adminAuth maps to it).
+// lockAndRefetchTenant takes the per-tenant lock and re-fetches the
+// tenant row under it, so a handler that saves the whole record edits
+// the fresh row rather than a snapshot fetched before the lock. The
+// caller defers unlock only when handled is false.
+func lockAndRefetchTenant(app core.App, e *core.RequestEvent, tenantID string) (*core.Record, func(), error, bool) {
+	unlock := tenantLocks.lock(tenantID)
+	fresh, err := app.FindRecordById("tenants", tenantID)
+	if err != nil {
+		unlock()
+		return nil, nil, e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"}), true
+	}
+	return fresh, unlock, nil, false
+}
+
 func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
@@ -166,6 +180,27 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		if req.Email == "" && req.Phone == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "nothing to update"})
 		}
+
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin activate/revoke/renew/
+		// tier-override/grant hold, and re-fetch the tenant row under
+		// it: this handler saves the whole record, so editing the
+		// snapshot fetched above let a concurrent tenant-row write
+		// (revoke/activate status flip, grant un-revoke, region move)
+		// landing between fetch and save be overwritten by the stale
+		// snapshot — a phone edit racing a revoke silently restored
+		// status=active. The fetch above only proves existence for
+		// the 404/body-validation order; the row edited and saved
+		// below is the one re-fetched here, so oldEmail and the
+		// admin-tenant guard also read the fresh row. Mirrors
+		// handleAdminGrantSubscription below.
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
+		}
+		defer unlock()
+		tenant = fresh
+
 		oldEmail := normalizeEmail(tenant.GetString("email"))
 
 		if req.Email != "" && !strings.EqualFold(normalizeEmail(req.Email), tenant.GetString("email")) {
@@ -343,6 +378,26 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
 		}
 
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin activate/revoke/renew/
+		// tier-override/grant/contact-edit hold, and re-fetch the
+		// tenant row under it: this handler saves the whole record,
+		// so moving the snapshot fetched above let a concurrent
+		// tenant-row write (revoke/activate status flip, grant
+		// un-revoke, contact edit) landing between fetch and save be
+		// overwritten by the stale snapshot — a region move racing a
+		// revoke silently restored status=active, and the idempotent
+		// already-there check below read the stale region. The fetch
+		// above only proves existence for the 404/body-validation
+		// order; the row checked, audited and saved below is the one
+		// re-fetched here. Mirrors handleAdminUpdateTenant above.
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
+		}
+		defer unlock()
+		tenant = fresh
+
 		// An EMPTY stored region is "not yet set", not "already global". Those
 		// are different states and merging them would make the write
 		// unreachable for exactly the rows that need it: a tenant that
@@ -426,6 +481,19 @@ func handleAdminRevokeDevice(app core.App) func(e *core.RequestEvent) error {
 		if deviceID == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "device id is required"})
 		}
+		// Serialize load-check-save on the per-tenant lock, mirroring
+		// the tenant's own handleWebRevokeDevice: unlocked, this
+		// handler raced that path (both observe "not revoked", the
+		// second save overwrites the first revoked_at, breaking the
+		// idempotent one-timestamp answer) and grant-subscription's
+		// clearTenantDeviceRevocations, which clears revoked_at under
+		// this lock — a stale snapshot saved after the clear
+		// re-revoked a device the grant had just released. The
+		// machine row is loaded under the lock, so the ownership and
+		// already-revoked checks below read the fresh row; the 404
+		// still covers both "missing" and "belongs to someone else".
+		unlock := tenantLocks.lock(tenantID)
+		defer unlock()
 		machine, err := app.FindRecordById("tenant_machines", deviceID)
 		if err != nil || machine.GetString("tenant_id") != tenantID {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "device not found"})
@@ -553,6 +621,26 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 			}
 			expiresAt = now.AddDate(0, req.Months, 0)
 		}
+
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin activate/revoke/renew/
+		// tier-override hold, and re-fetch the tenant row under it:
+		// the active-subscription check below, the create, and the
+		// tenant status flip are a check-then-act on shared rows.
+		// Unlocked, two concurrent grants both passed the check and
+		// stacked two active subscriptions, and a concurrent
+		// tenant-row write (contact edit, region move, revoke)
+		// landing between the fetch above and the flip save was
+		// overwritten by the stale snapshot. The fetch above only
+		// proves existence for the 404/body-validation order; the
+		// row saved below is the one re-fetched here. Mirrors
+		// handleAdminRenew (admin_dashboard.go).
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
+		}
+		defer unlock()
+		tenant = fresh
 
 		// Conflict: stacking a manual grant on an active subscription
 		// would shadow it (subscriptionSummary returns the latest record).

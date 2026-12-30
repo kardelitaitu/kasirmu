@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, waitFor } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import { useContext } from 'react';
 import { LocaleProvider } from '@/i18n/LocaleContext';
 import { LocaleContext } from '@/i18n/locale-context';
@@ -115,5 +115,53 @@ describe('OrgLocaleSync', () => {
     wsState.current = null;
     rerender(<Tree />);
     await waitFor(() => expect(probeLocale()).resolves.toBe('en'));
+  });
+
+  it('ignores a slow org read from a previous session after a session switch', async () => {
+    // Session A's primary-location read hangs; the cashier hot-swaps to
+    // session B, whose chain answers built_in (no org default, browser
+    // 'en' keeps answering). A's read then lands late carrying an
+    // organization-configured 'id-ID'. That answer belongs to a session
+    // that no longer exists: applying it would flip session B's UI to
+    // the previous org's language, so the late answer must be dropped.
+    let resolvePrimaryA: (v: { id: string; is_primary: boolean }) => void = () => {};
+    mockGetPrimaryLocationScoped.mockImplementation((token: string) =>
+      token === 'tok-a'
+        ? new Promise((resolve) => { resolvePrimaryA = resolve; })
+        : Promise.resolve({ id: 'loc-b', is_primary: true }),
+    );
+    mockGetRegionalConfigScoped.mockImplementation((token: string) =>
+      Promise.resolve(
+        token === 'tok-a'
+          ? { location_id: 'loc-a', locale: { value: 'id-ID', scope: 'organization' } }
+          : { location_id: 'loc-b', locale: { value: 'en-US', scope: 'built_in' } },
+      ),
+    );
+    wsState.current = 'tok-a';
+    const { rerender } = render(<Tree />);
+    await waitFor(() =>
+      expect(mockGetPrimaryLocationScoped).toHaveBeenCalledWith('tok-a'),
+    );
+
+    wsState.current = 'tok-b';
+    rerender(<Tree />);
+    await waitFor(() =>
+      expect(mockGetRegionalConfigScoped).toHaveBeenCalledWith('tok-b', 'loc-b'),
+    );
+    await waitFor(() => expect(probeLocale()).resolves.toBe('en'));
+
+    // A's hanging read finally answers, and its chain read completes too:
+    // the config call for tok-a proves the late answer was processed up
+    // to the cancellation guard rather than merely never arriving.
+    await act(async () => {
+      resolvePrimaryA({ id: 'loc-a', is_primary: true });
+    });
+    await waitFor(() =>
+      expect(mockGetRegionalConfigScoped).toHaveBeenCalledWith('tok-a', 'loc-a'),
+    );
+    await act(async () => {});
+    expect(await probeLocale()).toBe('en');
+    const probe = document.querySelector('[data-testid="locale-probe"]') as HTMLElement;
+    expect(probe.dataset['org']).toBe('');
   });
 });

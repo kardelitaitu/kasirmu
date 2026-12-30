@@ -17,7 +17,7 @@ fn schedule_config_defaults() {
     let cfg = ReportScheduleConfig::default();
     assert!(!cfg.enabled);
     assert_eq!(cfg.cadence, "daily");
-    assert_eq!(cfg.report_types.len(), 2);
+    assert_eq!(cfg.report_types, vec!["daily_revenue", "top_products"]);
     assert_eq!(cfg.recipients, [] as [std::string::String; 0]);
     assert_eq!(cfg.send_at_time, "08:00");
     assert_eq!(cfg.timezone, "UTC");
@@ -203,6 +203,25 @@ fn csv_cell_quotes_bare_carriage_return() {
     // Leading CR is both neutralised and quoted.
     assert_eq!(csv_cell("\rfoo"), "\"'\rfoo\"");
     assert_eq!(csv_cell("a\nb"), "\"a\nb\"");
+}
+
+#[test]
+fn csv_cell_padding_scan_and_delimiter_contract() {
+    // The trigger scan skips whitespace AND control padding in any
+    // order: a control char after a space must not hide the trigger
+    // (mutation survivor: trimming whitespace only).
+    assert_eq!(csv_cell(" \u{1}=2+5"), "' \u{1}=2+5");
+    assert_eq!(csv_cell(" \t @SUM(A1)"), "' \t @SUM(A1)");
+    // Any leading control char neutralises, not only TAB/CR.
+    assert_eq!(csv_cell("\u{1}foo"), "'\u{1}foo");
+    // Non-breaking space is whitespace padding too.
+    assert_eq!(csv_cell("\u{a0}=2+5"), "'\u{a0}=2+5");
+    // Padding without a trigger stays untouched.
+    assert_eq!(csv_cell(" \u{1}plain"), " \u{1}plain");
+    // Comma is the only delimiter: a semicolon neither quotes the
+    // cell nor splits it (mutation survivor: quoting on ';').
+    assert_eq!(csv_cell("a;b"), "a;b");
+    assert_eq!(csv_cell(";"), ";");
 }
 
 #[test]
@@ -499,6 +518,38 @@ fn bundle_csv_writes_every_section_exactly() {
         read_exported(&files, "category_forecast.csv"),
         "category_id,category_name,forecast_units,trend_per_period,recent_avg_units\n\
          c1,Minuman,42,'-1.50,40.25\n,,0,0.00,0.00\n"
+    );
+}
+
+#[test]
+fn bundle_csv_popularity_unnamed_category_writes_empty_name_cell() {
+    // Mutation survivor: the full-bundle fixture's unnamed category
+    // has no top products, so it emits no row and the name fallback
+    // was never exercised. An unnamed category WITH a ranked product
+    // must write an empty name cell, not an invented label a reader
+    // would take for a real category.
+    let mut bundle = empty_bundle();
+    bundle.category_popularity.push(CategoryPopularityRow {
+        category_id: "c-none".to_string(),
+        category_name: None,
+        product_count: 1,
+        mean_score: 0.25,
+        catalog_ratio: 0.5,
+        top_products: vec![CategoryTopProduct {
+            sku: "SKU-1".to_string(),
+            name: "Widget".to_string(),
+            popularity_score: 0.75,
+            rank: 1,
+            percentile: 0.5,
+        }],
+    });
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-pop-unnamed");
+    let files = write_analytics_bundle_csv(&bundle, scratch.path().to_str().unwrap()).unwrap();
+    assert_eq!(
+        read_exported(&files, "category_popularity.csv"),
+        "category_id,category_name,product_count,mean_score,catalog_ratio,rank,sku,\
+         product_name,popularity_score,percentile\n\
+         c-none,,1,0.2500,0.5000,1,SKU-1,Widget,0.7500,0.5000\n"
     );
 }
 
@@ -1925,6 +1976,82 @@ fn custom_report_limit_clamp_offset_and_truncation() {
     assert_eq!(resp.rows, [] as [std::vec::Vec<std::string::String>; 0]);
     assert!(resp.truncated);
     assert!(store.queries.borrow()[0].0.ends_with("LIMIT 1 OFFSET 0"));
+}
+
+#[test]
+fn custom_report_limit_boundary_and_refusal_precedence() {
+    // A limit exactly at the cap and one past it both fetch cap+1:
+    // the clamp boundary itself, not only the far side of it.
+    for limit in [1000, 1001] {
+        let store = FakeReportStore::default();
+        let mut req = report_req("inventory", &["sku"]);
+        req.limit = Some(limit);
+        build_custom_report(&store, req).unwrap();
+        assert!(
+            store.queries.borrow()[0]
+                .0
+                .ends_with("ORDER BY id LIMIT 1001 OFFSET 0"),
+            "limit {limit}: {}",
+            store.queries.borrow()[0].0
+        );
+    }
+
+    // A store over-returning past the probe row still yields exactly
+    // the page plus the flag (mutation survivor: truncated decided by
+    // equality with the fetch size instead of exceeding the limit).
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = (0..5).map(|i| vec![format!("r{i}")]).collect();
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(2);
+    let resp = build_custom_report(&store, req).unwrap();
+    assert_eq!(
+        resp.rows,
+        vec![vec!["r0".to_string()], vec!["r1".to_string()]]
+    );
+    assert!(resp.truncated);
+
+    // Only-unknown columns refuse; they do not read as the empty
+    // request. Whitespace-padded names are not trimmed into the
+    // whitelist (mutation survivor: trimming requested names).
+    for columns in [&["currency"][..], &[" id"][..], &["id "][..]] {
+        let store = FakeReportStore::default();
+        let err = build_custom_report(&store, report_req("sales", columns))
+            .expect_err("unknown-only columns must refuse");
+        assert!(
+            matches!(
+                err,
+                ExportError::Validation {
+                    field: "columns",
+                    ..
+                }
+            ),
+            "{columns:?}: got {err:?}"
+        );
+        assert!(
+            store.queries.borrow().is_empty(),
+            "{columns:?} must not query"
+        );
+    }
+
+    // The dataset key is not trimmed either, and it is validated
+    // before the empty-columns short-circuit (mutation survivor:
+    // trimming the dataset key).
+    for key in [" sales", "sales "] {
+        let store = FakeReportStore::default();
+        let err = build_custom_report(&store, report_req(key, &[]))
+            .expect_err("padded dataset key must refuse");
+        assert!(
+            matches!(
+                err,
+                ExportError::Validation {
+                    field: "dataset",
+                    ..
+                }
+            ),
+            "{key:?}: got {err:?}"
+        );
+        assert!(store.queries.borrow().is_empty(), "{key:?} must not query");
+    }
 }
 
 #[test]

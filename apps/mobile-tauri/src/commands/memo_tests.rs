@@ -1,4 +1,5 @@
 use super::*;
+use kasirmu_bridge::memo::MemoDto;
 use kasirmu_core::memo::{ActiveMemo, Memo};
 use kasirmu_core::session::SessionContext;
 use tauri::Manager as _;
@@ -921,4 +922,48 @@ fn seed_live_staff(conn: &rusqlite::Connection) {
         [],
     )
     .unwrap();
+}
+
+/// The cloud ack interpolates `memo_id` into the request path
+/// (`POST /api/v1/memos/{memo_id}/ack` in core `sync_client`), so an
+/// id carrying path syntax is not an identity but a route: `../sync`,
+/// a bare `..`, an encoded slash, or a `?`/`#` suffix would send the
+/// terminal credential to an endpoint the ack door never named. The
+/// producer mints UUIDs, so a single-segment refusal loses no real
+/// memo; it must land before any cloud contact, not as a local
+/// not-found after the wire has already been touched.
+#[tokio::test]
+async fn ack_refuses_a_memo_id_that_is_not_one_path_segment_before_cloud_contact() {
+    let body = r#"{"memo_id":"m-1","terminal_id":"terminal-1","delivery_status":"acknowledged","acknowledged_at":"2026-09-07T09:00:00.000Z","changed":true}"#;
+    let (server_url, captured) = fake_cloud(body).await;
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_live_staff(&conn);
+    kasirmu_core::settings::Settings::set_sync_enabled(&conn, true).unwrap();
+    kasirmu_core::settings::Settings::set_sync_server_url(&conn, &server_url).unwrap();
+    kasirmu_core::settings::Settings::set_sync_api_key(&conn, "jwt-test").unwrap();
+    let app = tauri::test::mock_builder()
+        .manage(AppState::for_test_with_conn(conn))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    app.state::<AppState>()
+        .session_store
+        .write()
+        .unwrap()
+        .insert("tok".into(), tablet_session("terminal-1"));
+
+    for memo_id in [
+        "..", "../sync", "a/b", "a%2fb", "a?x=1", "a#frag", "a\\b", "", " m-1", "m 1",
+    ] {
+        assert!(
+            matches!(
+                acknowledge_memo_scoped(memo_id.into(), "tok".into(), app.state()).await,
+                Err(AppError::Invalid(_))
+            ),
+            "memo_id {memo_id:?} must refuse as Invalid"
+        );
+    }
+    assert!(
+        captured.lock().await.is_none(),
+        "a refused memo_id must never reach the cloud"
+    );
 }

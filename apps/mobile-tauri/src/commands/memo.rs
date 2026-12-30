@@ -30,12 +30,16 @@ use kasirmu_core::Store;
 use kasirmu_core::sync_client::{self, SyncConfig};
 use tauri::State;
 
-use crate::error::AppError;
-use crate::state::AppState;
+use crate::{error::AppError, state::AppState};
 
-pub use kasirmu_bridge::memo::{
-    ActiveMemoDto, DEFAULT_TENANT_ID, MemoCadenceDto, MemoDisplayDto, MemoDto,
-};
+pub use kasirmu_bridge::memo::{ActiveMemoDto, MemoCadenceDto, MemoDisplayDto};
+
+/// Load the sync config, dropping the connection guard before return
+/// so no caller holds it across an HTTP await (it is not `Send`).
+async fn sync_config(state: &AppState) -> Result<Option<SyncConfig>, AppError> {
+    let db = state.db.lock().await;
+    SyncConfig::from_settings(&Store::new(&db)).map_err(Into::into)
+}
 
 /// List the memos the caller's terminal should display, tier-stacked, plus
 /// the server-issued display cadence. Authenticated-only: the recipient set
@@ -65,13 +69,7 @@ pub async fn list_active_memos_scoped(
     let ctx = state.bridge_ctx();
     ctx.require_holder_live(&session).await?;
 
-    // Scoped block: the connection guard must never be held across the
-    // HTTP await below (it is not `Send`).
-    let config = {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-        SyncConfig::from_settings(&store)?
-    };
+    let config = sync_config(&state).await?;
     // Only a configured terminal has a cloud to ask; an unconfigured one goes
     // straight to the local half, which resolves the identity for itself.
     let recipient = match config.as_ref() {
@@ -150,14 +148,20 @@ pub async fn acknowledge_memo_scoped(
     let session = state.resolve_session(&session_token)?;
     let ctx = state.bridge_ctx();
     ctx.require_holder_live(&session).await?;
+    // The cloud ack interpolates this id into its request path, so it
+    // must name one segment: path syntax would route the terminal
+    // credential to an endpoint this door never named.
+    let segment = !memo_id.is_empty()
+        && memo_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+    if !segment {
+        return Err(AppError::Invalid(
+            "memo_id must be a single path segment".into(),
+        ));
+    }
 
-    // Scoped block: the connection guard must never be held across the
-    // HTTP awaits below (they are not `Send`).
-    let config = {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-        SyncConfig::from_settings(&store)?
-    };
+    let config = sync_config(&state).await?;
 
     if let Some(config) = config.as_ref() {
         // A terminal-scoped token is minted on demand so the claim matches the

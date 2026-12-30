@@ -51,6 +51,7 @@ function params(sessionToken: string) {
     changeQty: noop,
     updateLinePrice: noop,
     removeLine: noop,
+    lines: [],
     setLines: noop,
     setDiscount: noop,
     discountInput: '',

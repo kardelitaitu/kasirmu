@@ -590,3 +590,32 @@ async fn pg_memos_invalid_snapshot_refuses_atomically() {
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+#[test]
+fn stored_deadline_live_boundary_null_unparseable_and_offset() {
+    // The PG twin of the core store verdict, without a database:
+    // Exclusive boundary, NULL live, garbage fail-closed, offset
+    // spellings judged as instants.
+    let now = parse_stamp("2026-06-01T00:00:00.000Z").unwrap();
+    assert!(
+        stored_deadline_live(None, now, Boundary::Exclusive),
+        "NULL never expires"
+    );
+    assert!(stored_deadline_live(
+        Some("2026-06-01T00:00:01.000Z"),
+        now,
+        Boundary::Exclusive
+    ));
+    assert!(
+        !stored_deadline_live(Some("2026-06-01T00:00:00.000Z"), now, Boundary::Exclusive),
+        "at the expiry instant the memo is already expired"
+    );
+    assert!(
+        !stored_deadline_live(Some("zzz"), now, Boundary::Exclusive),
+        "garbage fails closed"
+    );
+    assert!(
+        !stored_deadline_live(Some("2026-06-01T06:00:00+07:00"), now, Boundary::Exclusive),
+        "06:00+07:00 is 23:00Z the previous day, though the text sorts later"
+    );
+}

@@ -28,7 +28,18 @@ use super::appliers_validation::{
 /// a row under that id carrying a different sale, total or currency is
 /// divergence, not a replay. That returns Conflict (permanent) instead
 /// of silently keeping the first refund; only a content-identical row
-/// is a benign already-applied.
+/// is a benign already-applied. The LINES are content too: the stored
+/// `refund_lines` rows exist to compare against (no payload hash
+/// needed for this cell), so a same-header redelivery whose lines
+/// credit a different SKU or claim different line money Conflicts
+/// instead of being suppressed with the first credit standing.
+/// Aggregation, not row equality (the complete_sale precedent):
+/// reordered or re-split lines aggregating to the same
+/// (sale_line_id, sku, currency) quantity and line money are the same
+/// refund — `unit_minor` is derived from those two and is not
+/// compared, and `location_id` is not stored on the row, so it cannot
+/// be. An absent row (absent-sale consumption) compares nothing and
+/// stays the payload-hash hazard pinned in the queue tests.
 pub(super) fn refund_already_applied(
     conn: &rusqlite::Connection,
     payload: &RefundPayload,
@@ -47,7 +58,54 @@ pub(super) fn refund_already_applied(
                 && total_minor == payload.total_minor
                 && normalised_currency(&currency) == normalised_currency(&payload.currency) =>
         {
-            Ok(true)
+            // Header identical; the lines decide replay vs divergence.
+            type LineKey = (String, String, String);
+            let mut stored: std::collections::BTreeMap<LineKey, (i128, i128)> =
+                std::collections::BTreeMap::new();
+            let mut stmt = conn.prepare(
+                "SELECT sale_line_id, sku, qty, line_minor, currency \
+                 FROM refund_lines WHERE refund_id = ?1",
+            )?;
+            let stored_rows = stmt
+                .query_map(rusqlite::params![payload.id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            for (sale_line_id, sku, qty, line_minor, currency) in stored_rows {
+                let entry = stored
+                    .entry((sale_line_id, sku, normalised_currency(&currency)))
+                    .or_default();
+                entry.0 += i128::from(qty);
+                entry.1 += i128::from(line_minor);
+            }
+            let mut sent: std::collections::BTreeMap<LineKey, (i128, i128)> =
+                std::collections::BTreeMap::new();
+            for line in &payload.lines {
+                let entry = sent
+                    .entry((
+                        line.sale_line_id.clone(),
+                        line.sku.clone(),
+                        normalised_currency(&line.currency),
+                    ))
+                    .or_default();
+                entry.0 += i128::from(line.qty);
+                entry.1 += i128::from(line.line_minor);
+            }
+            if stored == sent {
+                Ok(true)
+            } else {
+                Err(CoreError::Conflict {
+                    entity: "refund",
+                    field: "lines",
+                })
+            }
         }
         Some(_) => Err(CoreError::Conflict {
             entity: "refund",

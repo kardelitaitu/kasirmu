@@ -35,3 +35,27 @@ fn loyalty_error_from_rusqlite() {
     let err = LoyaltyError::from(rusqlite_err);
     assert!(matches!(err, LoyaltyError::Db(_)));
 }
+
+#[test]
+fn loyalty_error_from_namespace_keeps_its_variant() {
+    // Mutation pin: the Db/Namespace display prefixes could be swapped
+    // without any test noticing, and the Namespace `#[from]` conversion
+    // was never exercised directly. A namespace refusal (the repository
+    // reaching outside its grant) must surface as its own variant, not
+    // be misreported as a database failure an operator would chase in
+    // the wrong layer.
+    let err = LoyaltyError::from(NamespaceError::Sql("ungranted table".into()));
+    assert!(matches!(err, LoyaltyError::Namespace(_)));
+    assert!(
+        format!("{err}").starts_with("namespace error: ")
+            && format!("{err}").contains("ungranted table"),
+        "Namespace variant must keep its own prefix, got: {err}"
+    );
+
+    let err = LoyaltyError::from(rusqlite::Error::QueryReturnedNoRows);
+    assert!(matches!(err, LoyaltyError::Db(_)));
+    assert!(
+        format!("{err}").starts_with("database error: "),
+        "Db variant must keep its own prefix, got: {err}"
+    );
+}

@@ -148,28 +148,41 @@ pub struct PluginCapabilities {
 ///
 /// See [`PluginPermissions::required_permissions`] for the full list of
 /// allowed values. Each permission governs access to a specific POS domain.
+/// The serde name of each variant is its canonical `domain:action`
+/// permission name -- the same spelling `Display`, [`permission_from_str`],
+/// the grants file and the signed digest use. A derived kebab-case name
+/// (`cart-read`) would be a second accepted spelling that every other
+/// parser refuses, so the names are pinned per variant instead.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum Permission {
     /// Read cart contents and prices.
+    #[serde(rename = "cart:read")]
     CartRead,
     /// Modify cart totals (apply discounts).
+    #[serde(rename = "cart:write")]
     CartWrite,
     /// Read tax rates and configuration.
+    #[serde(rename = "tax:read")]
     TaxRead,
     /// Override line tax rates via the legacy `calc_line_tax` hook.
     /// Separate from `tax:read`: reading rates must not arm a plugin to
     /// zero them.
+    #[serde(rename = "tax:write")]
     TaxWrite,
     /// Read inventory stock levels.
+    #[serde(rename = "inventory:read")]
     InventoryRead,
     /// Write inventory stock levels (adjust stock).
+    #[serde(rename = "inventory:write")]
     InventoryWrite,
     /// Read reporting/analytics data.
+    #[serde(rename = "reporting:read")]
     ReportingRead,
     /// Access system time (non-sensitive).
+    #[serde(rename = "system:time")]
     SystemTime,
     /// Write log entries.
+    #[serde(rename = "log:write")]
     LogWrite,
 }
 

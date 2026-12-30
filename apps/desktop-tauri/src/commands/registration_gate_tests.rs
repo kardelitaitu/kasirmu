@@ -281,7 +281,32 @@ mod debt;
 /// this is deletion, not a gate. The seventh row paid in the same
 /// slice, `sync::pg_sync_status_scoped`, stays registered and
 /// gates on SYNC_MANAGE in the shell.
-const REGISTERED_FLOOR: usize = 497;
+/// The 497 -> 501 step, 2026-12-29 (ADR-87 D4/D5 local API keys, `53a9fae53`):
+/// four mint/list/revoke doors arrived ALREADY GATED on SETTINGS_EDIT /
+/// SETTINGS_READ and moved no ledger row — `local_api::local_api_create_key_scoped`,
+/// `local_api::local_api_list_keys_scoped`,
+/// `local_api::local_api_revoke_key_scoped` and
+/// `local_api::local_api_revoke_all_keys_scoped`. Raising this floor records that
+/// they landed; it does not approve them.
+/// The 501 -> 508 step, 2026-12-30 (ADR-89 D9 webhook doors): seven
+/// endpoint lifecycle doors arrived ALREADY GATED on SETTINGS_EDIT /
+/// SETTINGS_READ in `commands::local_api_webhooks` and moved no ledger
+/// row. Raising this floor records that they landed.
+/// The 508 -> 512 step, 2026-12-30 (ADR-88 D? LAN lifecycle doors,
+/// `2a2f010c9`): four LAN doors arrived ALREADY GATED on SETTINGS_READ /
+/// SETTINGS_EDIT in `commands::local_api_lan` and moved no ledger row —
+/// `local_api_lan_status_scoped`, `local_api_lan_update_config_scoped`,
+/// `local_api_lan_rotate_identity_scoped` and
+/// `local_api_lan_export_cert_scoped`. The four touched no ceiling, which
+/// makes this leg the only thing in the file able to see them. Raising
+/// this floor records that they landed; it does not approve them.
+/// The 512 -> 514 step, 2026-12-30 (ADR-89 delivery log and requeue
+/// doors, `23453d29b`): two doors arrived ALREADY GATED in
+/// `commands::local_api_webhooks` and moved no ledger row —
+/// `local_api_list_webhook_deliveries_scoped` (SETTINGS_READ) and
+/// `local_api_requeue_webhook_delivery_scoped` (SETTINGS_EDIT). Raising
+/// this floor records that they landed; it does not approve them.
+const REGISTERED_FLOOR: usize = 514;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

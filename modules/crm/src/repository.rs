@@ -100,6 +100,45 @@ impl<'a> CrmRepository<'a> {
                 ),
             ));
         }
+        // Twin parity with the kasirmu-core and bridge create doors: a blank
+        // or padded id plants an unreachable or duplicate identity, a blank
+        // or overlong name plants an unnamed customer, and `currency` labels
+        // `total_spent_minor`, so it is stored as the canonical uppercase
+        // code or refused — never verbatim garbage.
+        if customer.id.trim().is_empty() || customer.id.trim() != customer.id {
+            return Err(CrmError::validation(
+                "id",
+                "customer id must not be empty or whitespace-padded",
+            ));
+        }
+        let name = customer.name.trim();
+        if name.is_empty() {
+            return Err(CrmError::validation(
+                "name",
+                "customer name must not be empty",
+            ));
+        }
+        if name.chars().count() > 255 {
+            return Err(CrmError::validation(
+                "name",
+                format!(
+                    "customer name must not exceed 255 characters, got {}",
+                    name.chars().count()
+                ),
+            ));
+        }
+        let currency = match customer.currency.trim().parse::<foundation::Currency>() {
+            Ok(parsed) => parsed.to_string(),
+            Err(_) => {
+                return Err(CrmError::validation(
+                    "currency",
+                    format!(
+                        "customer {} carries invalid currency code {:?}",
+                        customer.id, customer.currency
+                    ),
+                ));
+            }
+        };
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // The transaction is a property of the connection, not this handle: a
         // store over the same transaction writes inside it. We build the store
@@ -115,15 +154,15 @@ impl<'a> CrmRepository<'a> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 customer.id,
-                customer.name,
+                name,
                 customer.email.as_ref().map(|e| e.as_str()),
                 customer.phone.as_ref().map(|p| p.as_str()),
                 customer.loyalty_points,
                 customer.total_spent_minor,
-                customer.currency,
+                currency,
                 customer.notes,
-                if customer.created_at.is_empty() { &now } else { &customer.created_at },
-                if customer.updated_at.is_empty() { &now } else { &customer.updated_at },
+                if customer.created_at.trim().is_empty() { &now } else { &customer.created_at },
+                if customer.updated_at.trim().is_empty() { &now } else { &customer.updated_at },
             ],
         )?;
         Ok(())

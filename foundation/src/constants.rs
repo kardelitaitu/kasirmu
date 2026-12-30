@@ -65,6 +65,35 @@ pub const MAX_SKU_LENGTH: usize = 64;
 /// (product name, customer name, category name, etc.).
 pub const MAX_NAME_LENGTH: usize = 255;
 
+/// Session TTL when the configured value is non-positive: 24 hours.
+/// No TTL value means "never expires" — a 0/negative (typo, bad sync
+/// payload, leftover dev-mode row) fails closed to this default
+/// instead of minting an immortal session.
+pub const DEFAULT_SESSION_TTL_SECONDS: i64 = 86_400;
+
+/// Ceiling for a session TTL (366 days): an absurd value clamps
+/// instead of overflowing `now + ttl` at mint.
+pub const MAX_SESSION_TTL_SECONDS: i64 = 366 * 86_400;
+
+/// The TTL actually stamped on a session: the configured value when
+/// positive (clamped to [`MAX_SESSION_TTL_SECONDS`]), else
+/// [`DEFAULT_SESSION_TTL_SECONDS`]. Always positive, always bounded.
+#[must_use]
+pub fn effective_session_ttl_seconds(configured: i64) -> i64 {
+    if configured > 0 {
+        configured.min(MAX_SESSION_TTL_SECONDS)
+    } else {
+        DEFAULT_SESSION_TTL_SECONDS
+    }
+}
+
+/// Expiry instant for a session minted/refreshed at `now_ts` under
+/// the configured TTL. Saturating: never a wrap, never a panic.
+#[must_use]
+pub fn session_expiry_from(configured_ttl_seconds: i64, now_ts: i64) -> i64 {
+    now_ts.saturating_add(effective_session_ttl_seconds(configured_ttl_seconds))
+}
+
 #[cfg(test)]
 #[path = "constants_tests.rs"]
 mod tests;

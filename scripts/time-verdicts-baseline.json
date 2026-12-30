@@ -1,0 +1,5 @@
+{
+ "schema_version": 1,
+ "description": "Baseline for scripts/verify/verify-time-verdicts.py: hand-rolled time-verdict comparisons. EMPTY since 2026-12-29: all 28 entries recorded at gate creation (31 comparisons) migrated to foundation::time_verdict in three slices (cache/monotonic, SQL/lease/session/gift-card judged in Rust, licence/revocation) plus the settings origin-stamp funnel now enforcing its canonical stamp shape, which the gate recognises only with both the is_canonical_origin_stamp check and the stored-poison NOT GLOB guard present. SHRINK-ONLY: a new hand-rolled verdict fails the gate; adding an entry is a reviewed decision recorded in its reason, not a way to silence the gate. Entries are keyed by path + fn + params + detail (vocabulary+operator tokens), never line numbers.",
+ "entries": []
+}

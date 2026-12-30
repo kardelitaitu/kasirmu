@@ -213,6 +213,24 @@ impl SubscriptionTier {
         }
     }
 
+    /// Maximum ACTIVE outbound webhook endpoints per store (ADR-89 D9).
+    ///
+    /// `Some(0)` below Pro: webhooks are a Pro+ integration surface, so a
+    /// lower tier cannot register one at all — the same zero-below-its-gate
+    /// shape as [`max_kds_screens`](Self::max_kds_screens). Pro is capped
+    /// at 5 active endpoints per store; Premium/Enterprise at 20. There is
+    /// deliberately no unlimited tier: every active endpoint is a delivery
+    /// obligation the desktop retries for days. This is the tier answer
+    /// only — lifecycle and fail-closed handling live in
+    /// [`Entitlements::max_webhook_endpoints`](crate::entitlements::Entitlements::max_webhook_endpoints).
+    pub fn max_webhook_endpoints(&self) -> Option<i64> {
+        match self {
+            Self::Free | Self::OneTime | Self::Plus => Some(0),
+            Self::Pro => Some(5),
+            Self::Premium | Self::Enterprise => Some(20),
+        }
+    }
+
     /// Whether this tier supports dynamic QRIS payment processing (Midtrans).
     ///
     /// Every tier does, including Free and the legacy OneTime tier: the owner

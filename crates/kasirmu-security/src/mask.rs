@@ -234,8 +234,19 @@ fn find_ascii_case_insensitive(haystack: &str, needle: &str, from: usize) -> Opt
 /// line can carry the old credential and the new one side by side.
 fn redact_bearer_tokens(clean: &mut String) {
     let mut cursor = 0;
-    while let Some(idx) = find_ascii_case_insensitive(clean, "bearer ", cursor) {
-        let start = idx + "bearer ".len();
+    while let Some(idx) = find_ascii_case_insensitive(clean, "bearer", cursor) {
+        // The separator is a whitespace RUN, not exactly one space: with a
+        // single-space needle, "Bearer  <token>" made the redaction window
+        // empty (it ended at the second space) and left the token itself
+        // in the line, and a tab separator was not recognised at all.
+        let after = idx + "bearer".len();
+        let rest = &clean[after..];
+        let separator_len = rest.len() - rest.trim_start().len();
+        if separator_len == 0 {
+            cursor = after;
+            continue;
+        }
+        let start = after + separator_len;
         let end = clean[start..]
             .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
             .map_or(clean.len(), |offset| start + offset);
@@ -261,7 +272,22 @@ fn redact_json_string_values(clean: &mut String, key: &str) {
             continue;
         };
         let value_start = clean.len() - value.len();
-        let Some(end_quote) = value.find('"') else {
+        // The value ends at the first UNESCAPED quote: a password may
+        // contain \" and everything after it is still secret, so
+        // stopping at the escaped quote leaked the remainder.
+        let mut end_quote = None;
+        let mut escaped = false;
+        for (offset, c) in value.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                end_quote = Some(offset);
+                break;
+            }
+        }
+        let Some(end_quote) = end_quote else {
             cursor = after_key;
             continue;
         };

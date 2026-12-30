@@ -1073,3 +1073,116 @@ fn s21d_error_taxonomy_and_wire_shapes_are_stable() {
     assert_eq!(value["skippedCount"], 2);
     assert_eq!(TopologyReplicationReport::default().pulled_count, 0);
 }
+
+// ── agent3 property: containment precedes the duplicate shortcut ──────
+
+#[test]
+fn stale_cross_boundary_revisions_are_refused_not_skipped_as_duplicates() {
+    // Invariant: idempotence (I4) is a property of a revision inside
+    // this terminal's tenant/org/branch boundary (I5). A stale
+    // revision from outside the boundary must be refused whole,
+    // never reported as a successful duplicate skip — otherwise a
+    // misdirected or forged replay is indistinguishable from a
+    // legitimate one in the replication report.
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config).unwrap();
+    apply_single_replicated_revision(&mut conn, &s21d_rev(2, Some(1)), &config).unwrap();
+
+    // Seed a second branch at revision 1 so a cross-branch replay of
+    // revision 1 is stale relative to its own branch watermark.
+    let other_config = test_config("branch-other", "tenant-1");
+    let other_rev1 = create_signed_remote_revision(
+        "branch-other",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    apply_single_replicated_revision(&mut conn, &other_rev1, &other_config).unwrap();
+
+    let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+    let setting_before = kasirmu_core::Settings::get(&conn, &setting_key)
+        .unwrap()
+        .expect("topology setting must exist");
+    let rows_before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+        .unwrap();
+
+    let cross_tenant = create_signed_remote_revision(
+        "branch-main",
+        "tenant-attacker",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let err = apply_single_replicated_revision(&mut conn, &cross_tenant, &config)
+        .expect_err("stale cross-tenant revision must be refused, not skipped");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::TenantMismatch { ref expected, ref received }
+                if expected == "tenant-1" && received == "tenant-attacker"
+        ),
+        "got {err:?}"
+    );
+
+    let cross_org = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-other",
+        2,
+        Some(1),
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let err = apply_single_replicated_revision(&mut conn, &cross_org, &config)
+        .expect_err("stale cross-org revision must be refused, not skipped");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::OrgMismatch { ref expected, ref received }
+                if expected == "org-hq" && received == "org-other"
+        ),
+        "got {err:?}"
+    );
+
+    let err = apply_single_replicated_revision(&mut conn, &other_rev1, &config)
+        .expect_err("stale cross-branch revision must be refused, not skipped");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::BranchMismatch { ref expected, ref received }
+                if expected == "branch-main" && received == "branch-other"
+        ),
+        "got {err:?}"
+    );
+
+    // Refusal atomicity: nothing moved.
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        2
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, &setting_key)
+            .unwrap()
+            .expect("topology setting must still exist"),
+        setting_before
+    );
+    let rows_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows_after, rows_before);
+
+    // The legitimate stale replay inside the boundary still skips.
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect("legitimate stale replay must remain an idempotent skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+}

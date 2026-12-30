@@ -485,3 +485,106 @@ mod service_doors {
         );
     }
 }
+
+/// Mobile carries no lease tracker (unlike desktop): the claim door
+/// broadcasts `LockAcquired` keyed by the table number while the release
+/// door only carries the cart/tab id. Publishing the tab id as the
+/// release `table_id` matched nothing on a peer (its tracker keys leases
+/// by table id), so the lease lingered until TTL and kept raising
+/// conflicts after the bill closed. The claim must remember its table
+/// key for the release to publish, a foreign terminal must not resolve
+/// another terminal's claim, and a poisoned key map must recover rather
+/// than wedge both doors for the session (desktop parity, 7eae368e6).
+#[tokio::test]
+async fn lease_release_resolves_claimed_table_and_recovers_poison() {
+    let (app, _temp) = tables_app(&[("owner-token", "user-owner")]);
+    let claim = |tab: &str, table: &str| {
+        claim_table_lease_scoped(
+            "owner-token".into(),
+            tab.into(),
+            Some(table.into()),
+            app.state(),
+        )
+    };
+
+    // The claim remembers the table key it broadcast under.
+    claim("sale-42", "Table 7").await.expect("claim");
+    assert_eq!(
+        take_lease_table("local-terminal", "sale-42").as_deref(),
+        Some("Table 7"),
+        "release must be able to resolve the claimed table key"
+    );
+
+    // A release resolved through the remembered key clears a peer lease;
+    // the old tab-id key cleared nothing.
+    claim("sale-43", "Table 8").await.expect("claim");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut peer = kasirmu_lan::TableLeaseTracker::default();
+    peer.try_acquire(
+        kasirmu_lan::TableLockAcquired {
+            table_id: "Table 8".into(),
+            terminal_id: "local-terminal".into(),
+            terminal_label: None,
+            held_cart_id: Some("sale-43".into()),
+            lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+            acquired_at: chrono::Utc::now().to_rfc3339(),
+        },
+        now_ms,
+    )
+    .unwrap();
+    let released = kasirmu_lan::TableLockReleased {
+        table_id: take_lease_table("local-terminal", "sale-43").unwrap_or_else(|| "sale-43".into()),
+        terminal_id: "local-terminal".into(),
+        released_at: chrono::Utc::now().to_rfc3339(),
+    };
+    assert!(
+        peer.release(&released),
+        "a release keyed by the claimed table must clear the peer lease"
+    );
+    assert!(peer.get_lease("Table 8", now_ms).is_none());
+
+    // The release door itself consumes the remembered key.
+    claim("sale-44", "Table 9").await.expect("claim");
+    release_table_lease_scoped("owner-token".into(), "sale-44".into(), app.state())
+        .await
+        .expect("release");
+    assert_eq!(
+        take_lease_table("local-terminal", "sale-44"),
+        None,
+        "the release door must consume the remembered key it published"
+    );
+
+    // Another terminal cannot resolve (or consume) this claim, and an
+    // unknown tab resolves to nothing so the door falls back to the tab
+    // id, which is the claim key when no table number was given.
+    remember_lease_table("terminal-a", "sale-45", "Table 10");
+    assert_eq!(take_lease_table("terminal-b", "sale-45"), None);
+    assert_eq!(
+        take_lease_table("terminal-a", "sale-45").as_deref(),
+        Some("Table 10")
+    );
+    assert_eq!(take_lease_table("local-terminal", "sale-never"), None);
+
+    // Poison must not wedge the doors: the map holds whole entries
+    // written by single insert/remove steps, so recovery is safe.
+    let keys = lease_table_keys();
+    std::thread::spawn(move || {
+        let _guard = keys.lock().unwrap();
+        panic!("poison the lease key map");
+    })
+    .join()
+    .ok();
+    claim("sale-46", "Table 11")
+        .await
+        .expect("claim must recover a poisoned lease key map");
+    assert_eq!(
+        take_lease_table("local-terminal", "sale-46").as_deref(),
+        Some("Table 11")
+    );
+    release_table_lease_scoped("owner-token".into(), "sale-46".into(), app.state())
+        .await
+        .expect("release must recover a poisoned lease key map");
+}

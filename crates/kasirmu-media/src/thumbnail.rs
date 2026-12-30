@@ -54,6 +54,10 @@ pub fn generate_thumbnail(
     image_data: &[u8],
     max_dimensions: ImageDimensions,
 ) -> Result<(Vec<u8>, ImageDimensions), MediaError> {
+    // Refuse a degenerate or over-cap box before decoding untrusted
+    // bytes: the bound is known without touching the image.
+    validate_max_dimensions(max_dimensions)?;
+
     let img = image::load_from_memory(image_data)
         .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
 
@@ -65,6 +69,23 @@ pub fn generate_thumbnail(
         .map_err(|e| MediaError::InvalidImage(format!("encode: {e}")))?;
 
     Ok((out, dims))
+}
+
+/// Refuse a degenerate or over-cap thumbnail box. Shared by the
+/// byte-level entry point (which validates before decoding) and
+/// [`thumbnail_img`].
+fn validate_max_dimensions(max_dimensions: ImageDimensions) -> Result<(), MediaError> {
+    if max_dimensions.width == 0 || max_dimensions.height == 0 {
+        return Err(MediaError::InvalidDimensions(
+            "max dimensions must be positive".into(),
+        ));
+    }
+    if max_dimensions.width > MAX_THUMBNAIL_SIDE || max_dimensions.height > MAX_THUMBNAIL_SIDE {
+        return Err(MediaError::InvalidDimensions(
+            "max dimensions exceed the 8192px side cap".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Generate a thumbnail from an already-decoded image (M-2: lets the
@@ -83,16 +104,7 @@ pub fn thumbnail_img(
     img: &image::DynamicImage,
     max_dimensions: ImageDimensions,
 ) -> Result<(image::DynamicImage, ImageDimensions), MediaError> {
-    if max_dimensions.width == 0 || max_dimensions.height == 0 {
-        return Err(MediaError::InvalidDimensions(
-            "max dimensions must be positive".into(),
-        ));
-    }
-    if max_dimensions.width > MAX_THUMBNAIL_SIDE || max_dimensions.height > MAX_THUMBNAIL_SIDE {
-        return Err(MediaError::InvalidDimensions(
-            "max dimensions exceed the 8192px side cap".into(),
-        ));
-    }
+    validate_max_dimensions(max_dimensions)?;
 
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {

@@ -119,3 +119,150 @@ fn models_surface_reexports_types_and_pure_rules() {
         }
     ));
 }
+
+fn gift_card(balance_minor: i64, status: &str, expiry_date: Option<&str>) -> GiftCard {
+    GiftCard {
+        id: "card-1".into(),
+        card_number: "GC-1".into(),
+        initial_balance_minor: balance_minor,
+        current_balance_minor: balance_minor,
+        currency: "IDR".into(),
+        status: status.into(),
+        issued_to: String::new(),
+        issue_date: "2026-01-01T00:00:00.000Z".into(),
+        expiry_date: expiry_date.map(str::to_owned),
+        created_by: None,
+        updated_at: "2026-01-01T00:00:00.000Z".into(),
+    }
+}
+
+fn settlement_row(total_minor: i64) -> models::SaleSettlementRow {
+    models::SaleSettlementRow {
+        status: "pending".into(),
+        tenant_id: models::LOCAL_TENANT_ID.into(),
+        store_id: None,
+        total_minor,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        currency: "IDR".into(),
+    }
+}
+
+/// One redemption attempt through the doors exactly as checkout
+/// composes them: positive amount, card state/balance, then the
+/// sale's amount due. `Ok` means stored value may leave the card.
+fn attempt_redemption(
+    card: &GiftCard,
+    amount_minor: i64,
+    currency: Option<&str>,
+    sale: &models::SaleSettlementRow,
+    already_tendered: i64,
+) -> Result<(), GiftCardRefusal> {
+    models::validate_redeem_amount(amount_minor)?;
+    models::validate_card_for_redemption(card, amount_minor, currency)?;
+    models::validate_redemption_due(amount_minor, sale, "sale-1", 0, 0, 0, already_tendered)?;
+    Ok(())
+}
+
+#[test]
+fn split_redemptions_conserve_balance_and_sale_ceiling_under_failure_injection() {
+    // Money conservation at this vertical's public surface: however a
+    // card's stored value is split across redemption attempts against
+    // one sale, the parts that leave the card never exceed the
+    // opening balance or the sale ceiling, the balance never goes
+    // negative, and refused attempts (non-positive amounts, frozen or
+    // expired cards, wrong denomination, over-balance, over-due)
+    // debit nothing. Deterministic LCG; no proptest dev-dependency
+    // in this package.
+    let opening_balance = 50_000_i64;
+    let sale_ceiling = 30_000_i64;
+    let sale = settlement_row(sale_ceiling);
+    let mut remaining = opening_balance;
+    let mut redeemed = 0_i64;
+    let mut accepted = 0_u32;
+    let mut refused = 0_u32;
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+
+    for attempt in 0..512_u32 {
+        // SplitMix64 step, then map onto a signed amount domain that
+        // straddles zero, the balance, and the ceiling.
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let amount = if attempt == 0 {
+            100
+        } else {
+            (z % 70_001) as i64 - 10_000
+        };
+
+        // Failure injection on a fixed cadence: a frozen card, an
+        // expired card, and a wrong-denomination tender must refuse
+        // and leave every counter untouched, whatever the amount.
+        let (card, currency) = if attempt % 7 == 3 {
+            (gift_card(remaining, "frozen", None), Some("IDR"))
+        } else if attempt % 11 == 5 {
+            (
+                gift_card(remaining, "active", Some("2020-01-01T00:00:00Z")),
+                Some("IDR"),
+            )
+        } else if attempt % 13 == 6 {
+            (gift_card(remaining, "active", None), Some("USD"))
+        } else {
+            (gift_card(remaining, "active", None), Some("IDR"))
+        };
+        let injected = attempt % 7 == 3 || attempt % 11 == 5 || attempt % 13 == 6;
+
+        let before = (remaining, redeemed);
+        match attempt_redemption(&card, amount, currency, &sale, redeemed) {
+            Ok(()) => {
+                assert!(
+                    !injected,
+                    "injected failure must refuse (attempt {attempt})"
+                );
+                assert!(amount > 0, "accepted amount must be positive");
+                assert!(amount <= before.0, "accepted amount within balance");
+                assert!(
+                    amount <= sale_ceiling - before.1,
+                    "accepted amount within amount due"
+                );
+                remaining -= amount;
+                redeemed += amount;
+                accepted += 1;
+            }
+            Err(_) => {
+                assert_eq!(
+                    (remaining, redeemed),
+                    before,
+                    "refused attempt {attempt} must debit nothing"
+                );
+                refused += 1;
+            }
+        }
+
+        assert!(remaining >= 0, "balance never negative");
+        assert!(redeemed <= opening_balance.min(sale_ceiling));
+        assert_eq!(remaining + redeemed, opening_balance);
+    }
+
+    assert!(accepted > 0, "sequence must accept some redemptions");
+    assert!(refused > 0, "sequence must refuse some attempts");
+
+    // Exact split drain: parts summing to the whole leave zero, and
+    // the next minor unit refuses at the balance door.
+    let drain_sale = settlement_row(1_000);
+    let mut drain_remaining = 1_000_i64;
+    let mut drain_redeemed = 0_i64;
+    for part in [333, 333, 334] {
+        let card = gift_card(drain_remaining, "active", None);
+        attempt_redemption(&card, part, Some("IDR"), &drain_sale, drain_redeemed)
+            .expect("split part within balance and due");
+        drain_remaining -= part;
+        drain_redeemed += part;
+    }
+    assert_eq!(drain_remaining, 0);
+    assert_eq!(drain_redeemed, 1_000);
+    let empty = gift_card(drain_remaining, "active", None);
+    assert!(attempt_redemption(&empty, 1, Some("IDR"), &drain_sale, drain_redeemed).is_err());
+}

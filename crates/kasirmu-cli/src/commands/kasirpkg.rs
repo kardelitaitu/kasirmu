@@ -160,6 +160,85 @@ fn json_kind(value: &serde_json::Value) -> &'static str {
     }
 }
 
+/// Refuse an export output path that already exists as something
+/// other than a regular file.
+///
+/// `std::fs::write` to a FIFO blocks until a reader appears, so an
+/// export pointed at a named pipe (or a symlink to one — metadata
+/// follows the link) hung forever instead of refusing; a directory
+/// or device is likewise never a package target. This is the export
+/// twin of the import reader's regular-file refusal. A path that
+/// does not exist yet is fine — the write creates it — and a symlink
+/// to a regular file keeps the long-standing follow-and-truncate
+/// behaviour.
+fn refuse_non_regular_output(output: &str) -> Result<()> {
+    if let Ok(metadata) = std::fs::metadata(output)
+        && !metadata.is_file()
+    {
+        anyhow::bail!(
+            "export output '{output}' is not a regular file; choose a different --output path"
+        );
+    }
+    Ok(())
+}
+
+/// Write the encrypted package without ever blocking on a FIFO.
+///
+/// [`refuse_non_regular_output`] runs before any data is collected,
+/// but the path could still be swapped for a FIFO between that stat
+/// and the write; a plain truncating open would then block waiting
+/// for a reader. Opening with `O_NONBLOCK` (unix) makes that open
+/// fail immediately instead, and the opened handle is re-statted so
+/// a device swapped in is refused by name rather than written to.
+/// Regular files ignore `O_NONBLOCK`, so the normal
+/// create-or-truncate behaviour is unchanged.
+fn write_package_output(output: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NONBLOCK: i32 = 0x0004;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "linux",
+            target_os = "android"
+        )))]
+        const O_NONBLOCK: i32 = 0;
+        options.custom_flags(O_NONBLOCK);
+    }
+    let mut file = options
+        .open(output)
+        .with_context(|| format!("writing {output}"))?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("writing {output}"))?;
+    if !metadata.is_file() {
+        anyhow::bail!(
+            "export output '{output}' is not a regular file; choose a different --output path"
+        );
+    }
+    file.write_all(bytes)
+        .with_context(|| format!("writing {output}"))
+}
+
 /// Export store data to an encrypted .kasirpkg file.
 pub(crate) fn run_export_kasirpkg(
     conn: &Connection,
@@ -287,6 +366,11 @@ pub(crate) fn run_export_kasirpkg(
             );
         }
     }
+
+    // A FIFO/device/directory output must refuse before any data is
+    // collected or encrypted — `std::fs::write` to a FIFO would block
+    // forever waiting for a reader (see `refuse_non_regular_output`).
+    refuse_non_regular_output(output)?;
 
     crate::output::status_line(format_args!("exporting data..."));
 
@@ -454,7 +538,7 @@ pub(crate) fn run_export_kasirpkg(
     // does. The self-target guard above already ran, so creating a directory
     // can never race a live store here.
     super::ensure_output_parent(output)?;
-    std::fs::write(output, &kasirpkg_bytes).with_context(|| format!("writing {output}"))?;
+    write_package_output(output, &kasirpkg_bytes)?;
 
     eprintln!("exported to {output} ({} bytes)", kasirpkg_bytes.len());
     if crate::output::is_json() {

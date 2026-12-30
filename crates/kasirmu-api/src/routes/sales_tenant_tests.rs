@@ -56,7 +56,22 @@ struct Ctx {
 }
 
 fn ctx() -> Ctx {
+    // Loopback surface (the `AppState::test` default): legacy
+    // tokens may write here, and a tenant claim, when present, is
+    // still the tenant authority these pins exercise.
     let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    let db = state.db.clone();
+    Ctx {
+        app: router(state),
+        db,
+    }
+}
+
+fn cloud_ctx() -> Ctx {
+    // The multi-tenant (cloud) surface: no single-tenant marker,
+    // so a tenantless token must refuse rather than default.
+    let mut state = AppState::test(kasirmu_core::migrations::fresh_db());
+    state.surface = crate::mount::MountSurface::Cloud;
     let db = state.db.clone();
     Ctx {
         app: router(state),
@@ -130,8 +145,8 @@ async fn sale(
 /// id. The embedded (local) surface is exempt ON PURPOSE: it declares itself with
 /// `SingleTenantSurface`, so absent really does mean "the one store".
 #[tokio::test]
-async fn a_tenantless_token_is_refused_by_a_multi_tenant_surface() {
-    let ctx = ctx();
+async fn a_tenantless_token_is_refused_by_the_cloud_surface() {
+    let ctx = cloud_ctx();
     let req = Request::builder()
         .uri("/api/v1/products")
         .header("authorization", format!("Bearer {}", token(None)))
@@ -149,8 +164,8 @@ async fn a_tenantless_token_is_refused_by_a_multi_tenant_surface() {
 }
 
 #[tokio::test]
-async fn a_scoped_token_still_reads_on_a_multi_tenant_surface() {
-    let ctx = ctx();
+async fn a_scoped_token_still_reads_on_the_cloud_surface() {
+    let ctx = cloud_ctx();
     let req = Request::builder()
         .uri("/api/v1/products")
         .header("authorization", format!("Bearer {}", token(Some(TENANT_A))))

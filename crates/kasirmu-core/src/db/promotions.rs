@@ -16,6 +16,25 @@ use crate::{Promotion, PromotionApplication};
 
 use super::Store;
 
+/// Parse a promotion's window via the foundation stamp seam,
+/// naming the offending field on refusal (see
+/// `foundation::timestamp::parse_half_open_window`).
+fn parse_promotion_window(promo: &Promotion) -> Result<PromotionWindow, CoreError> {
+    foundation::timestamp::parse_half_open_window(
+        promo.starts_at.as_deref(),
+        promo.ends_at.as_deref(),
+    )
+    .map_err(|field| CoreError::Validation {
+        field,
+        message: format!("invalid {field}: unparseable or empty promotion window"),
+    })
+}
+
+type PromotionWindow = (
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
 /// Validate a promotion before it reaches the database (create and
 /// update — the previous create-only, name-only asymmetry was COR-12
 /// class). Rules (PROMO-8):
@@ -26,6 +45,8 @@ use super::Store;
 /// - `min_order_minor` must not be negative
 /// - `buy_x_get_y` requires a non-empty `trigger_sku` and, when set,
 ///   `min_qty >= 1` and `reward_qty >= 1`
+/// - `starts_at`/`ends_at`, when set, parse as RFC 3339 and form a
+///   non-empty half-open window
 fn validate_promotion(promo: &Promotion) -> Result<(), CoreError> {
     if promo.name.trim().is_empty() {
         return Err(CoreError::Validation {
@@ -106,6 +127,7 @@ fn validate_promotion(promo: &Promotion) -> Result<(), CoreError> {
             });
         }
     }
+    parse_promotion_window(promo)?;
     Ok(())
 }
 
@@ -258,11 +280,9 @@ impl Store<'_> {
         Ok(())
     }
 
-    /// List all currently active promotions.
-    ///
-    /// A promotion is active when `active = 1` AND (`starts_at` IS NULL OR
-    /// `starts_at` <= current time) AND (`ends_at` IS NULL OR `ends_at` >
-    /// current time).
+    /// List promotions active now: `active = 1` and `now` in the
+    /// half-open window [`starts_at`, `ends_at`), compared as parsed
+    /// instants. A stored unparseable/empty window refuses the list.
     pub fn get_active_promotions(&self) -> Result<Vec<Promotion>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, description, promo_type, value_minor,
@@ -271,12 +291,26 @@ impl Store<'_> {
                     active, created_at, updated_at
              FROM promotions
              WHERE active = 1
-               AND (ends_at IS NULL OR ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-               AND (starts_at IS NULL OR starts_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
              ORDER BY name",
         )?;
         let rows = stmt.query_map([], row_to_promotion)?;
-        rows.map(|r| super::exact_stored_active(r?)).collect()
+        let promos: Vec<Promotion> = rows
+            .map(|r| super::exact_stored_active(r?))
+            .collect::<Result<_, _>>()?;
+        let now = chrono::Utc::now();
+        promos
+            .into_iter()
+            .filter_map(|promo| match parse_promotion_window(&promo) {
+                Ok((starts_at, ends_at))
+                    if starts_at.is_none_or(|start| start <= now)
+                        && ends_at.is_none_or(|end| now < end) =>
+                {
+                    Some(Ok(promo))
+                }
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
+            })
+            .collect()
     }
 
     /// Record a promotion application against a sale.

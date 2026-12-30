@@ -59,7 +59,7 @@ impl Store<'_> {
         sub: &TenantSubscription,
     ) -> Result<Vec<WorkspaceDto>, CoreError> {
         let mut results = self.list_workspaces_inner(role_id, user_id, store_id)?;
-        results.retain(|dto| sub.allows_workspace_type(&dto.type_key));
+        results.retain(|dto| sub.allows_workspace_type_for_connection(self.conn, &dto.type_key));
         Ok(results)
     }
 

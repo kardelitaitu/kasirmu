@@ -36,6 +36,9 @@ mod setup_lan;
 /// desktop twin lives inside its `setup_daemons`).
 #[cfg_attr(test, allow(dead_code))]
 mod audit_retention;
+/// The browser-opener URL gate (https-only), kept out of
+/// `commands::browser` so it is testable without Tauri.
+mod browser_url;
 /// All `#[tauri::command]` handlers.
 pub mod commands;
 /// Single error type for every Tauri command.
@@ -60,6 +63,12 @@ mod lan_crdt;
 /// `setup_lan` so it is testable (same reason as `lan_backoff`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_dial;
+/// Discovery-snapshot announcement decisions (announce only snapshots
+/// this store applied or attempted to ingest), kept out of `setup_lan` so
+/// they are testable (same reason as `lan_table_status`:
+/// `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_discovery;
 /// The tablet LAN identity loader, kept out of `setup_lan` so it is testable
 /// (same reason as `lan_backoff`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
@@ -74,6 +83,11 @@ mod lan_raw_event;
 /// as `lan_raw_event`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_table_lease;
+/// Table-status announcement decisions (announce only transitions this
+/// store applied), kept out of `setup_lan` so they are testable (same
+/// reason as `lan_crdt`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_table_status;
 /// Sync-URL derivation from the attested origin, kept out of
 /// `app_setup` so it is testable (same reason as `lan_identity`:
 /// `app_setup` is `cfg(not(test))`).

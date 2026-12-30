@@ -242,9 +242,9 @@ fn looks_like_ciphertext_shape_gate() {
 /// **RED (round 34).** A legacy plaintext credential written in a base64
 /// dialect this crate never emits was unreadable AND unrecoverable.
 ///
-/// `base64_encode` (`lib.rs:1006`) is `URL_SAFE_NO_PAD`, so a stored value
+/// `base64_encode` (`lib.rs:1997`) is `URL_SAFE_NO_PAD`, so a stored value
 /// carrying `+`, `/` or `=` is provably NOT this crate's ciphertext. But
-/// `base64_decode` (`lib.rs:1012`) accepts the STANDARD engines too, so
+/// `base64_decode` (`lib.rs:2003`) accepts the STANDARD engines too, so
 /// [`looks_like_ciphertext`] answered "our format" for it — and every reader
 /// gated on that answer then refused the legacy passthrough its own doc
 /// (`lib.rs:578-581`) promises, returning `Err` for a password the operator
@@ -1107,15 +1107,15 @@ fn the_previous_branch_adds_nothing_outside_a_rotation() {
 
 /// Every family carries its OWN domain and its OWN legacy closure (hazard H5).
 ///
-/// Ten families, ten distinct domains, and rows 7–10 on `derive_static_key`
-/// while rows 1–6 use `derive_key(d, "static")`. Unifying the two closures — the
+/// Twelve families, twelve distinct domains, and rows 7–10 on `derive_static_key`
+/// while rows 1–6 and the webhook / LAN-TLS rows use `derive_key(d, "static")`. Unifying the two closures — the
 /// "tidy" refactor — would silently change what existing ciphertext means for one
 /// group, so the difference is pinned rather than left to a comment.
 #[test]
 fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
     use AtRestFamily::{
-        CloudExportAtRest, LanPsk, LocalApiSecret, PaymentGatewayAtRest, PgSyncPassword,
-        ProfileAtRest, RateApiKey, SmtpAtRest, SyncApiKey, SyncTerminalSecret,
+        CloudExportAtRest, LanPsk, LanTlsKey, LocalApiSecret, PaymentGatewayAtRest, PgSyncPassword,
+        ProfileAtRest, RateApiKey, SmtpAtRest, SyncApiKey, SyncTerminalSecret, WebhookSecret,
     };
 
     let families = [
@@ -1129,6 +1129,8 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
         ProfileAtRest,
         CloudExportAtRest,
         PaymentGatewayAtRest,
+        WebhookSecret,
+        LanTlsKey,
     ];
     let mut seen = std::collections::HashSet::new();
     for family in families {
@@ -1147,7 +1149,7 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
             "the wrong legacy closure is attached to {family:?} (hazard H5)"
         );
     }
-    assert_eq!(seen.len(), 10, "all ten families must be distinct");
+    assert_eq!(seen.len(), 12, "all twelve families must be distinct");
 }
 
 /// A legacy plaintext row is re-encrypted for every family, and the result opens
@@ -1156,8 +1158,11 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
 /// The fixture differs for `LocalApiSecret` on purpose: that family accepts only its
 /// real pre-encryption shape (64 lowercase hex), because its legacy form is
 /// base64-shaped and the shared gate cannot tell it from ciphertext. So "a legacy
-/// row" is not one string across the ten families, and a test that used one would
-/// be asserting the wrong contract for the LocalApiSecret family.
+/// row" is not one string across the families, and a test that used one would
+/// be asserting the wrong contract for the LocalApiSecret family. `WebhookSecret`
+/// and `LanTlsKey` are in the census with the opposite expectation: they have
+/// no legacy plaintext form at all (ADR-89 / ADR-88 secrets are sealed from
+/// birth), so a plaintext row is unreadable to a sweep, never converted.
 #[test]
 fn rewrap_converts_a_legacy_plaintext_row_into_ciphertext_for_every_family() {
     use AtRestFamily::*;
@@ -1173,7 +1178,23 @@ fn rewrap_converts_a_legacy_plaintext_row_into_ciphertext_for_every_family() {
         ProfileAtRest,
         CloudExportAtRest,
         PaymentGatewayAtRest,
+        WebhookSecret,
+        LanTlsKey,
     ] {
+        if matches!(family, WebhookSecret | LanTlsKey) {
+            let plaintext = if family == WebhookSecret {
+                format!("whsec_{}", "0123456789abcdef".repeat(4))
+            } else {
+                "-----BEGIN PRIVATE KEY-----\nplaintext-pem\n-----END PRIVATE KEY-----\n"
+                    .to_string()
+            };
+            assert_eq!(
+                rewrap(family, &plaintext).unwrap(),
+                None,
+                "{family:?} must refuse a plaintext row, not convert it"
+            );
+            continue;
+        }
         let plaintext = match family {
             LocalApiSecret => "3f2a91c4e07b5d6812ab34cd56ef7890a1b2c3d4e5f60718293a4b5c6d7e8f90",
             _ => "kafe-lima-0725",
@@ -1475,6 +1496,158 @@ fn local_api_secret_legacy_shape_collides_with_the_shape_test() {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
         "ciphertext must never look like lowercase hex"
     );
+}
+
+// ── ADR-89: the webhook signing-secret family ────────────────────────
+
+/// The webhook family round-trips its real plaintext shape (`whsec_` + 64
+/// hex) under envelope v2 and is not interchangeable with its siblings.
+#[test]
+fn webhook_secret_round_trips_and_is_not_interchangeable() {
+    let secret = format!("whsec_{}", "0123456789abcdef".repeat(4));
+    let ciphertext = encrypt_webhook_secret(&secret).expect("encrypt");
+
+    assert_ne!(ciphertext, secret, "the stored form must not be the secret");
+    assert!(
+        ciphertext.starts_with("kasirmu.v2."),
+        "writer must emit the v2 envelope, got {ciphertext}"
+    );
+    assert_eq!(
+        decrypt_webhook_secret(&ciphertext).expect("decrypt"),
+        secret
+    );
+    assert!(is_current_envelope(
+        AtRestFamily::WebhookSecret,
+        &ciphertext
+    ));
+    assert!(opens_under_current_key_only(
+        AtRestFamily::WebhookSecret,
+        &ciphertext
+    ));
+
+    // Domain separation, both directions.
+    assert!(decrypt_local_api_secret(&ciphertext).is_err());
+    assert!(decrypt_sync_api_key(&ciphertext).is_err());
+    assert!(decrypt_smtp_at_rest(&ciphertext).is_err());
+    let sibling = encrypt_local_api_secret(&secret).expect("encrypt sibling");
+    assert!(decrypt_webhook_secret(&sibling).is_err());
+}
+
+/// **The ADR-89 trap, pinned.** There is no legacy plaintext form: secrets
+/// are sealed from birth, so `accepts_legacy_plaintext` is explicitly false
+/// for this family. The plaintext shape (`whsec_` + 64 hex) LOOKS
+/// ciphertext-shaped, but it never passes the crate's shape test: 70
+/// characters is 2 mod 4, so canonical base64url-no-pad requires the final
+/// character's low four bits to be zero, and no hex character satisfies
+/// that. The shared gate (`!looks_like_ciphertext`) would therefore
+/// classify a stored plaintext secret as legacy plaintext — a passthrough
+/// reader would hand it back and a sweep would seal over it as if it were
+/// a pre-encryption row. Both must refuse plaintext instead, of the real
+/// shape and of no shape at all.
+#[test]
+fn webhook_secret_plaintext_is_refused_never_passed_through() {
+    let plaintext = format!("whsec_{}", "0123456789abcdef".repeat(4));
+    assert!(
+        !looks_like_ciphertext(&plaintext),
+        "THE TRAP: whsec_+64hex fails the shape test, so the shared legacy \
+         gate would accept it as legacy plaintext; the explicit false in \
+         accepts_legacy_plaintext is the only thing refusing it"
+    );
+    for value in [plaintext.as_str(), "not-a-secret", ""] {
+        assert!(
+            decrypt_webhook_secret(value).is_err(),
+            "plaintext {value:?} must be refused, never passed through"
+        );
+        assert_eq!(
+            rewrap(AtRestFamily::WebhookSecret, value).unwrap(),
+            None,
+            "a sweep must leave a plaintext webhook row untouched: {value:?}"
+        );
+        assert_eq!(
+            rewrap_resumable(AtRestFamily::WebhookSecret, value).unwrap(),
+            RewrapOutcome::Unreadable,
+            "plaintext is unreadable to this family, not legacy: {value:?}"
+        );
+        assert!(
+            !AtRestFamily::WebhookSecret.accepts_legacy_plaintext(value),
+            "accepts_legacy_plaintext is explicitly false: {value:?}"
+        );
+    }
+}
+
+// ── ADR-88: the LAN TLS private-key family ───────────────────────────
+
+/// A synthetic PKCS#8-shaped PEM: the real plaintext shape the LAN
+/// listener stores sealed.
+const LAN_TLS_PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
+                           MC4CAQAwBQYDK2VwBCIEIExampleSyntheticKeyMaterialOnly0000\n\
+                           -----END PRIVATE KEY-----\n";
+
+/// The LAN TLS family round-trips a PEM under envelope v2 and is not
+/// interchangeable with its siblings (ADR-88 D3).
+#[test]
+fn lan_tls_key_round_trips_and_is_not_interchangeable() {
+    let ciphertext = encrypt_lan_tls_key(LAN_TLS_PEM).expect("encrypt");
+
+    assert_ne!(
+        ciphertext, LAN_TLS_PEM,
+        "the stored form must not be the key"
+    );
+    assert!(
+        !ciphertext.contains("PRIVATE KEY"),
+        "no PEM armour may survive sealing"
+    );
+    assert!(
+        ciphertext.starts_with("kasirmu.v2."),
+        "writer must emit the v2 envelope, got {ciphertext}"
+    );
+    assert_eq!(
+        decrypt_lan_tls_key(&ciphertext).expect("decrypt"),
+        LAN_TLS_PEM
+    );
+    assert!(is_current_envelope(AtRestFamily::LanTlsKey, &ciphertext));
+    assert!(opens_under_current_key_only(
+        AtRestFamily::LanTlsKey,
+        &ciphertext
+    ));
+
+    // Domain separation, both directions: a sibling family's ciphertext
+    // is refused here, and this family's is refused by the siblings.
+    assert!(decrypt_local_api_secret(&ciphertext).is_err());
+    assert!(decrypt_webhook_secret(&ciphertext).is_err());
+    assert!(decrypt_lan_psk(&ciphertext).is_err());
+    let sibling = encrypt_webhook_secret(LAN_TLS_PEM).expect("encrypt sibling");
+    assert!(decrypt_lan_tls_key(&sibling).is_err());
+    let sibling = encrypt_local_api_secret(LAN_TLS_PEM).expect("encrypt sibling");
+    assert!(decrypt_lan_tls_key(&sibling).is_err());
+}
+
+/// **Sealed from birth (ADR-88 D3).** There is no legacy plaintext era:
+/// a stored plaintext PEM is corruption or a transplant, so the reader
+/// refuses it and a rotation sweep leaves it unreadable — never passes
+/// it through, never seals over it.
+#[test]
+fn lan_tls_key_plaintext_pem_is_refused_never_passed_through() {
+    for value in [LAN_TLS_PEM, "not-a-key", ""] {
+        assert!(
+            decrypt_lan_tls_key(value).is_err(),
+            "plaintext {value:?} must be refused, never passed through"
+        );
+        assert_eq!(
+            rewrap(AtRestFamily::LanTlsKey, value).unwrap(),
+            None,
+            "a sweep must leave a plaintext LAN TLS row untouched: {value:?}"
+        );
+        assert_eq!(
+            rewrap_resumable(AtRestFamily::LanTlsKey, value).unwrap(),
+            RewrapOutcome::Unreadable,
+            "plaintext is unreadable to this family, not legacy: {value:?}"
+        );
+        assert!(
+            !AtRestFamily::LanTlsKey.accepts_legacy_plaintext(value),
+            "accepts_legacy_plaintext is explicitly false: {value:?}"
+        );
+    }
 }
 
 // ── G5.1 envelope v2 ─────────────────────────────────────────────────
@@ -2184,11 +2357,11 @@ fn envelope_key_id_and_audit_mac_are_known_answers() {
 /// Mutation survivor (one family's domain constant edited): the domain
 /// strings are stored wire format. Encrypt/decrypt share the constant,
 /// so a typo round-trips cleanly while orphaning every existing row of
-/// that family; only the literal table catches it. All eleven families,
+/// that family; only the literal table catches it. All thirteen families,
 /// including the licence family the distinctness test does not list.
 #[test]
 fn every_family_domain_is_the_stored_wire_format() {
-    let expected: [(AtRestFamily, &[u8]); 11] = [
+    let expected: [(AtRestFamily, &[u8]); 13] = [
         (AtRestFamily::SyncApiKey, b"oz-pos.sync-api-key.v1:"),
         (
             AtRestFamily::SyncTerminalSecret,
@@ -2212,6 +2385,8 @@ fn every_family_domain_is_the_stored_wire_format() {
             b"kasirmu.payment-gateway-at-rest.v1:",
         ),
         (AtRestFamily::LicenseApiKey, b"oz-pos.license-api-key.v1:"),
+        (AtRestFamily::WebhookSecret, b"oz-pos.webhook-secret.v1:"),
+        (AtRestFamily::LanTlsKey, b"oz-pos.lan-tls-key.v1:"),
     ];
     for (family, domain) in expected {
         assert_eq!(
@@ -2332,5 +2507,251 @@ fn standard_base64_v1_payload_still_decrypts() {
     assert_eq!(
         decrypt(&encoded, &key).expect("standard-dialect v1 row must read"),
         "standard-dialect-secret"
+    );
+}
+
+/// Property (deterministic, exhaustive over positions): flipping any single
+/// byte of the sealed payload — nonce, ciphertext or tag region — truncating
+/// the payload or the whole envelope at any length, or extending either must
+/// refuse, never return altered plaintext. The pre-existing tamper cases flip
+/// only the final character; a tag check that covered only part of the
+/// payload, or a reader that ignored trailing bytes, would survive those.
+#[test]
+fn every_payload_byte_flip_truncation_and_extension_refuses() {
+    let key = [0x5au8; 32];
+    let plaintext = "tamper-evidence-secret";
+    let sealed = encrypt(plaintext, &key).expect("seal");
+    let (header, payload) = sealed.rsplit_once('.').expect("v2 envelope");
+    let combined = base64_decode(payload).expect("payload decodes");
+    assert_eq!(
+        combined.len(),
+        12 + plaintext.len() + 16,
+        "fixture shape: nonce || ciphertext || tag"
+    );
+
+    let mut failures = Vec::new();
+    for i in 0..combined.len() {
+        for mask in [0x01u8, 0x80] {
+            let mut tampered = combined.clone();
+            tampered[i] ^= mask;
+            let value = format!("{header}.{}", base64_encode(&tampered));
+            if decrypt(&value, &key).is_ok() {
+                failures.push(format!("payload byte {i} flip mask {mask:#04x} opened"));
+            }
+        }
+    }
+    for len in 0..combined.len() {
+        let value = format!("{header}.{}", base64_encode(&combined[..len]));
+        if decrypt(&value, &key).is_ok() {
+            failures.push(format!("payload truncated to {len} bytes opened"));
+        }
+    }
+    for extra in [0x00u8, 0xff] {
+        let mut extended = combined.clone();
+        extended.push(extra);
+        let value = format!("{header}.{}", base64_encode(&extended));
+        if decrypt(&value, &key).is_ok() {
+            failures.push(format!("payload extended with {extra:#04x} opened"));
+        }
+    }
+    // String-level truncation at every length and extension of the envelope.
+    for len in 0..sealed.len() {
+        if decrypt(&sealed[..len], &key).is_ok() {
+            failures.push(format!("envelope truncated to {len} chars opened"));
+        }
+    }
+    for suffix in ["A", "=", ".extra", " "] {
+        if decrypt(&format!("{sealed}{suffix}"), &key).is_ok() {
+            failures.push(format!("envelope extended with {suffix:?} opened"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "tampered envelopes must refuse, but: {}",
+        failures.join("; ")
+    );
+}
+
+/// Property (deterministic, exhaustive over single-character edits): no
+/// one-character substitution, deletion or insertion in the v2 header
+/// (brand, separators, version, key id) may demote a sealed row to legacy
+/// plaintext in a passthrough family. Demotion is worse than a wrong read:
+/// the passthrough reader hands the corrupted envelope back as the credential
+/// itself, and a rotation sweep would seal over the corrupted string,
+/// destroying the row it was meant to migrate. The pre-existing cases cover
+/// a brand-letter substitution only; separator, version and non-alphanumeric
+/// brand corruptions take different parse paths.
+#[test]
+fn single_char_header_corruptions_never_demote_to_legacy_plaintext() {
+    if master_key_from_env_checked().is_err() {
+        return; // ambient malformed key: writers refuse; covered by the env-process suite
+    }
+    let sealed = encrypt_smtp_at_rest("header-secret").expect("seal");
+    let header_end = sealed.rfind('.').expect("payload separator");
+    assert!(
+        sealed[..header_end].starts_with("kasirmu.v2."),
+        "fixture precondition: v2 header, got {sealed}"
+    );
+
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for pos in 0..=header_end {
+        let original = sealed.as_bytes()[pos] as char;
+        for replacement in ['x', '-', '0', '.'] {
+            if replacement != original {
+                let mut value = sealed.clone();
+                value.replace_range(pos..pos + 1, &replacement.to_string());
+                cases.push((
+                    format!("substitute {original:?} at {pos} with {replacement:?}"),
+                    value,
+                ));
+            }
+        }
+        let mut deleted = sealed.clone();
+        deleted.remove(pos);
+        cases.push((format!("delete {original:?} at {pos}"), deleted));
+        for inserted in ['x', '-', '0', '.'] {
+            let mut value = sealed.clone();
+            value.insert(pos, inserted);
+            cases.push((format!("insert {inserted:?} at {pos}"), value));
+        }
+    }
+    assert!(cases.len() > 200, "edit census must be exhaustive");
+
+    let mut failures = Vec::new();
+    for (label, value) in &cases {
+        if decrypt_smtp_at_rest(value).is_ok() {
+            failures.push(format!("{label}: passthrough reader returned {value:?}"));
+        }
+        if survey_envelope(value) == EnvelopeSurvey::LegacyPlaintext {
+            failures.push(format!("{label}: surveyed as legacy plaintext"));
+        }
+        match rewrap_resumable(AtRestFamily::SmtpAtRest, value) {
+            Ok(RewrapOutcome::Unreadable) => {}
+            other => failures.push(format!("{label}: rewrap outcome {other:?}, not Unreadable")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "single-char header corruptions must refuse, but: {}",
+        failures.join("; ")
+    );
+}
+
+/// Roundtrip identity across payload sizes and content classes: empty,
+/// block-boundary lengths, a large value, and strings carrying NUL, control
+/// characters and multi-byte Unicode. The pre-existing roundtrips use short
+/// ASCII values only, so an empty-plaintext or boundary-length defect in the
+/// nonce/tag framing would not be observed.
+#[test]
+fn roundtrip_identity_across_sizes_and_content_classes() {
+    let key = [0x11u8; 32];
+    let mut plaintexts: Vec<String> = [0usize, 1, 15, 16, 17, 31, 32, 33, 255, 1024, 65_536]
+        .iter()
+        .map(|&size| "x".repeat(size))
+        .collect();
+    plaintexts.push("\0\0leading and embedded\0nul".to_string());
+    plaintexts.push("line one\nline two\r\n\ttabbed".to_string());
+    plaintexts.push("caf\u{e9} \u{1f510} combining e\u{301} \u{65e5}\u{672c}\u{8a9e}".to_string());
+    plaintexts.push("kasirmu.v2.not-an-envelope".to_string());
+
+    for plaintext in &plaintexts {
+        let sealed = encrypt(plaintext, &key).expect("seal");
+        assert_ne!(&sealed, plaintext, "sealed form must not be the plaintext");
+        assert_eq!(
+            decrypt(&sealed, &key).expect("open"),
+            *plaintext,
+            "roundtrip must be identity for {} bytes",
+            plaintext.len()
+        );
+    }
+
+    // The empty plaintext through a public family: the sealed form is a
+    // 28-byte nonce+tag payload and must read back as empty, not as legacy
+    // passthrough of the envelope.
+    if master_key_from_env_checked().is_ok() {
+        let sealed = encrypt_sync_api_key("").expect("seal empty");
+        assert_eq!(decrypt_sync_api_key(&sealed).expect("open empty"), "");
+    }
+}
+
+/// Nonce freshness at volume: 128 seals of one plaintext under one key must
+/// carry 128 distinct nonces (and therefore distinct envelopes). The
+/// pre-existing case compares two seals; this pins the property a broken or
+/// counter-reset RNG seam would violate at scale. GCM nonce reuse under one
+/// key leaks the plaintext XOR and the authentication key.
+#[test]
+fn many_seals_of_one_plaintext_use_distinct_nonces() {
+    let key = [0x42u8; 32];
+    let mut nonces = std::collections::HashSet::new();
+    let mut envelopes = std::collections::HashSet::new();
+    for _ in 0..128 {
+        let sealed = encrypt("same-secret", &key).expect("seal");
+        let payload = sealed.rsplit('.').next().expect("payload segment");
+        let combined = base64_decode(payload).expect("payload decodes");
+        nonces.insert(combined[..12].to_vec());
+        envelopes.insert(sealed);
+    }
+    assert_eq!(nonces.len(), 128, "every seal must draw a fresh nonce");
+    assert_eq!(envelopes.len(), 128, "every envelope must be distinct");
+}
+
+/// Cross-context refusal, exhaustively over families: a row sealed under one
+/// family's legacy derivation must not open under any other family's —
+/// including the licence family the domain-distinctness census omits — and
+/// flipping any single byte of the sealing key must refuse. A domain or
+/// closure mix-up that made two families share a key would otherwise surface
+/// only as a credential transplant between columns.
+#[test]
+fn a_row_sealed_for_one_family_opens_under_no_other_family_or_near_key() {
+    use AtRestFamily::*;
+    let families = [
+        SyncApiKey,
+        SyncTerminalSecret,
+        PgSyncPassword,
+        RateApiKey,
+        LanPsk,
+        LocalApiSecret,
+        SmtpAtRest,
+        ProfileAtRest,
+        CloudExportAtRest,
+        PaymentGatewayAtRest,
+        LicenseApiKey,
+        WebhookSecret,
+        LanTlsKey,
+    ];
+    let keys: Vec<[u8; 32]> = families
+        .iter()
+        .map(|family| {
+            let (domain, legacy) = family.derivation();
+            legacy(domain)
+        })
+        .collect();
+
+    let mut failures = Vec::new();
+    for (i, family) in families.iter().enumerate() {
+        let sealed = encrypt("transplant-secret", &keys[i]).expect("seal");
+        assert_eq!(
+            decrypt(&sealed, &keys[i]).expect("own family opens"),
+            "transplant-secret"
+        );
+        for (j, other) in families.iter().enumerate() {
+            if i != j && decrypt(&sealed, &keys[j]).is_ok() {
+                failures.push(format!("{family:?} row opened under {other:?}"));
+            }
+        }
+        for byte in 0..32 {
+            let mut near_key = keys[i];
+            near_key[byte] ^= 0x01;
+            if decrypt(&sealed, &near_key).is_ok() {
+                failures.push(format!(
+                    "{family:?} row opened with key byte {byte} flipped"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "cross-context opens must refuse, but: {}",
+        failures.join("; ")
     );
 }

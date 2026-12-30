@@ -1,4 +1,7 @@
 use super::*;
+// `app.state()` comes from Manager; the trait is only needed by these tests
+// now that the production doors no longer take an AppHandle.
+use tauri::Manager as _;
 
 #[tokio::test]
 async fn ping_returns_pong() {
@@ -163,4 +166,152 @@ async fn storage_health_probes_the_state_db_directory() {
         health.total_bytes > 0 || health.available_bytes > 0,
         "a storage answer with no capacity at all cannot be trusted: {health:?}"
     );
+}
+
+// ── the log-dir seam: both diagnostics doors, no AppHandle ────────
+
+fn diagnostics_state(token: &str, log_dir: Option<std::path::PathBuf>) -> crate::state::AppState {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::session::SessionContext;
+    let conn = kasirmu_core::migrations::fresh_db();
+    Store::new(&conn).seed_default_roles().unwrap();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let mut state = crate::state::AppState::for_test_with_conn(conn);
+    state.log_dir = log_dir;
+    state.session_store.write().unwrap().insert(
+        token.to_string(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "default".into(),
+            "default-restaurant-pos".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+    state
+}
+
+#[tokio::test]
+async fn export_diagnostics_packs_the_archive_from_the_state_log_dir() {
+    let dir = kasirmu_test_support::tempdir();
+    let db_file = dir.path().join("kasir.db");
+    std::fs::write(&db_file, b"sqlite").unwrap();
+    let logs = dir.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("kasirmu-desktop.log"), "boot ok\n").unwrap();
+
+    let mut state = diagnostics_state("diag-token", Some(logs));
+    state.db_path = db_file;
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let out = dir.path().join("diag.zip");
+    let result = export_diagnostics(
+        "diag-token".into(),
+        out.to_string_lossy().to_string(),
+        app.state(),
+    )
+    .await
+    .expect("the diagnostics archive must be writable from an injected log dir");
+
+    assert_eq!(result.path, out.to_string_lossy());
+    for required in [
+        "system_info.json",
+        "sync_diagnostics.json",
+        "audit_summary.json",
+    ] {
+        assert!(
+            result.files_included.iter().any(|f| f == required),
+            "the archive must carry {required}: {:?}",
+            result.files_included
+        );
+    }
+    assert!(
+        result.files_included.iter().any(|f| f.starts_with("logs/")),
+        "an injected log dir must contribute its files: {:?}",
+        result.files_included
+    );
+    assert!(
+        result.size_bytes > 0 && out.is_file(),
+        "the result must describe a real archive"
+    );
+    assert!(
+        !out.to_string_lossy().is_empty(),
+        "the path is echoed, not invented"
+    );
+    // A refusal must not leave the archive behind, so the same path refusing
+    // means the door validated before it wrote: an unknown session writes none.
+    let refused = export_diagnostics(
+        "ghost-token".into(),
+        dir.path().join("ghost.zip").to_string_lossy().to_string(),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(AppError::InvalidSession)),
+        "an unknown session is refused before any file is created: {refused:?}"
+    );
+    assert!(!dir.path().join("ghost.zip").exists());
+}
+
+#[tokio::test]
+async fn record_crash_report_appends_into_the_state_log_dir() {
+    let dir = kasirmu_test_support::tempdir();
+    let logs = dir.path().join("crash-logs");
+    let state = diagnostics_state("crash-token", Some(logs.clone()));
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let mut crash = CrashReport {
+        timestamp: "2026-12-29T23:00:00Z".into(),
+        kind: "panic".into(),
+        message: "renderer exploded".into(),
+        stack: None,
+        component_stack: None,
+        location: None,
+        app_version: None,
+        shell: Some("desktop".into()),
+    };
+    record_crash_report(crash.clone(), app.state())
+        .await
+        .expect("a crash report with a log dir must append");
+    crash.message = "second crash".into();
+    record_crash_report(crash.clone(), app.state())
+        .await
+        .expect("the append path must accept a second entry");
+
+    let log = logs.join("crash_telemetry.log");
+    let body = std::fs::read_to_string(&log).expect("the crash log must exist");
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.len(), 2, "each report is one line: {body}");
+    assert!(body.contains("renderer exploded"));
+    assert!(body.contains("second crash"));
+    assert!(body.contains("\"kind\":\"panic\""));
+    assert!(
+        !body.contains("crash-token"),
+        "the session token must never reach crash telemetry"
+    );
+
+    // No log dir: the door still answers Ok (the bridge logs to stderr) and
+    // creates nothing — a headless launch must not fabricate a directory.
+    let bare = crate::state::AppState::for_test();
+    let bare_app = tauri::test::mock_builder()
+        .manage(bare)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    record_crash_report(crash, bare_app.state())
+        .await
+        .expect("no log dir is a warn path, not a failure");
 }

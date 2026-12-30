@@ -139,10 +139,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as u64;
-                lease_tracker
-                    .read()
-                    .map(|t| t.active_leases(now_ms))
-                    .unwrap_or_default()
+                active_table_leases(&lease_tracker, now_ms)
             });
         (json, provider, table_provider, table_lease_provider)
     };
@@ -243,6 +240,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // into the store's outbox, so a batch led by this
                             // store's item (or a blank one) smuggled another
                             // tenant's mutations in behind it.
+                            let mut outcomes = Vec::new();
                             for store_id in uplink_db_manager.open_store_ids() {
                                 if let Ok(conn) = uplink_db_manager.open_store(&store_id)
                                     && let Ok(db) = conn.lock()
@@ -260,24 +258,36 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                             store = %store_id,
                                             "skipping a replicated CRDT delta for another tenant"
                                         );
+                                        outcomes.push(CrdtStoreOutcome::ForeignTenant);
                                         continue;
                                     }
                                     // One transaction per store, integer priority tier,
                                     // and a failed write is reported rather than dropped.
                                     let store = kasirmu_core::db::Store::new(&db);
-                                    if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
-                                        tracing::warn!(
-                                            error = %e,
-                                            store = %store_id,
-                                            "failed to apply a replicated CRDT delta batch"
-                                        );
+                                    match store.apply_crdt_delta_batch(&delta.batch) {
+                                        Ok(_) => outcomes.push(CrdtStoreOutcome::Applied),
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                store = %store_id,
+                                                "failed to apply a replicated CRDT delta batch"
+                                            );
+                                            outcomes.push(CrdtStoreOutcome::ApplyFailed);
+                                        }
                                     }
                                 }
                             }
-                            let _ = uplink_app_handle.emit(
-                                "sync:crdt-delta-received",
-                                serde_json::to_value(&delta).unwrap_or_default(),
-                            );
+                            // Announce only what landed. The emit used to be
+                            // unconditional, so a foreign-tenant batch, a batch
+                            // every store failed to apply, and a batch received
+                            // with no store open were all announced to the UI as
+                            // replicated though nothing was written.
+                            if crdt_delta_should_announce(outcomes) {
+                                let _ = uplink_app_handle.emit(
+                                    "sync:crdt-delta-received",
+                                    serde_json::to_value(&delta).unwrap_or_default(),
+                                );
+                            }
                         }
                     }
                 }
@@ -324,6 +334,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // here would guess which store DB it belongs to. Creation
                             // travels with the discovery handshake instead.
                             let mut applied = None;
+                            let mut outcomes = Vec::new();
                             for store_id in uplink_db_manager.open_store_ids() {
                                 if let Ok(conn) = uplink_db_manager.open_store(&store_id)
                                     && let Ok(db) = conn.lock()
@@ -333,35 +344,49 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         &change.table,
                                         &change.occurred_at,
                                     ) {
-                                        Ok(Some(table)) => applied = Some(table),
-                                        Ok(None) => {}
-                                        Err(e) => tracing::warn!(
-                                            error = %e,
-                                            table_id = %change.table.id,
-                                            "failed to apply a remote table status transition"
-                                        ),
+                                        Ok(Some(table)) => {
+                                            applied = Some(table);
+                                            outcomes.push(TableStatusStoreOutcome::Applied);
+                                        }
+                                        Ok(None) => {
+                                            outcomes.push(TableStatusStoreOutcome::NotApplied);
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                table_id = %change.table.id,
+                                                "failed to apply a remote table status transition"
+                                            );
+                                            outcomes.push(TableStatusStoreOutcome::ApplyFailed);
+                                        }
                                     }
                                 }
                             }
-                            match applied {
-                                Some(table) => {
-                                    let payload = serde_json::to_value(&table)
-                                        .unwrap_or(serde_json::Value::Null);
-                                    let _ =
-                                        uplink_app_handle.emit("tables:status-changed", payload);
-                                }
-                                None => {
-                                    let _ = uplink_app_handle
-                                        .emit("tables:status-changed", serde_json::Value::Null);
-                                }
+                            // Announce only what landed, like the CRDT and
+                            // lease arms: the emits used to be unconditional,
+                            // so an unknown/stale table, a failed apply, and
+                            // a frame received with no store open all emitted
+                            // a null status payload (ignored by the floor-plan
+                            // listener) plus `tabs:changed`, forcing a reload
+                            // of the floor plan and the open bills for a
+                            // transition that never landed.
+                            if table_status_should_announce(outcomes)
+                                && let Some(table) = applied
+                            {
+                                let payload =
+                                    serde_json::to_value(&table).unwrap_or(serde_json::Value::Null);
+                                let _ = uplink_app_handle.emit("tables:status-changed", payload);
+                                let _ =
+                                    uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
                             }
-                            let _ = uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
                         }
                     }
                 } else {
-                    let _ =
-                        uplink_app_handle.emit("tables:status-changed", serde_json::Value::Null);
-                    let _ = uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
+                    // A table frame this build cannot parse applied
+                    // nothing, so it announces nothing: the old null
+                    // emits forced a floor-plan/open-bills reload for a
+                    // frame that was never understood, let alone landed.
+                    tracing::debug!("dropping an unparseable LAN table event frame");
                 }
             }
         });
@@ -429,11 +454,82 @@ fn uplink_rebroadcast_deferred(raw_msg: &str) -> bool {
         )
 }
 
+/// What one open store did with a replicated CRDT delta batch. A store
+/// that could not be opened or locked contributes no outcome, so an
+/// empty outcome list means nothing was even attempted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrdtStoreOutcome {
+    Applied,
+    ForeignTenant,
+    ApplyFailed,
+}
+
+/// Whether a replicated CRDT delta batch may be announced to the UI as
+/// received: only when at least one store actually applied it. A batch
+/// every store skipped as another tenant's, failed to apply, or never
+/// saw (no store open / lock unavailable) landed nowhere and must not
+/// be announced as replicated.
+fn crdt_delta_should_announce(outcomes: impl IntoIterator<Item = CrdtStoreOutcome>) -> bool {
+    outcomes
+        .into_iter()
+        .any(|outcome| outcome == CrdtStoreOutcome::Applied)
+}
+
+/// What one open store did with a replicated table-status transition.
+/// A store that could not be opened or locked contributes no outcome,
+/// so an empty outcome list means nothing was even attempted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableStatusStoreOutcome {
+    /// The transition was newer than the local row and applied.
+    Applied,
+    /// Nothing to apply: the table is unknown in this store (creation
+    /// travels with the discovery handshake) or the transition was
+    /// stale/replayed.
+    NotApplied,
+    /// The apply was attempted and failed.
+    ApplyFailed,
+}
+
+/// Whether a replicated table-status transition may be announced to the
+/// UI (`tables:status-changed` with the applied row, plus
+/// `tabs:changed`): only when at least one store actually applied it.
+/// In a multi-store install the table lives in one store and the rest
+/// report `NotApplied` for the same frame, so one `Applied` suffices.
+fn table_status_should_announce(
+    outcomes: impl IntoIterator<Item = TableStatusStoreOutcome>,
+) -> bool {
+    outcomes
+        .into_iter()
+        .any(|outcome| outcome == TableStatusStoreOutcome::Applied)
+}
+
 /// A table-lease transition the tracker accepted, to announce to the UI.
 #[derive(Debug, PartialEq, Eq)]
 enum TableLeaseAnnouncement {
     Acquired(crate::lan_server::TableLockAcquired),
     Released(crate::lan_server::TableLockReleased),
+}
+
+/// Active leases for the discovery payload, recovering a poisoned
+/// tracker guard for the same reason `apply_uplink_table_lease` does.
+/// The provider used to map a poisoned read to an empty list, which a
+/// reconnecting peer cannot tell from "no table is held": it then
+/// acquired a table another terminal still held, and this terminal
+/// dropped the conflicting frame it could no longer judge. An empty
+/// answer must mean genuinely no live lease.
+fn active_table_leases(
+    tracker: &std::sync::RwLock<crate::lan_server::TableLeaseTracker>,
+    now_ms: u64,
+) -> Vec<crate::lan_server::TableLease> {
+    match tracker.read() {
+        Ok(trk) => trk.active_leases(now_ms),
+        Err(poisoned) => {
+            tracing::warn!(
+                "table lease tracker lock poisoned; recovering guard to serve active leases"
+            );
+            poisoned.into_inner().active_leases(now_ms)
+        }
+    }
 }
 
 /// Apply one replicated table-lease event to the lease tracker.
@@ -450,11 +546,20 @@ fn apply_uplink_table_lease(
     event: &crate::lan_server::TableSyncEvent,
     now_ms: u64,
 ) -> Option<TableLeaseAnnouncement> {
+    // Recover a poisoned guard instead of dropping the event: the
+    // tracker is a plain map of whole leases mutated by single
+    // insert/remove/retain steps, so a panic under the guard cannot
+    // leave a lease half-written -- at worst a transition did not land,
+    // which event ordering already allows. Dropping made this terminal
+    // lease-blind for the rest of the session (every later acquire and
+    // release discarded) while peers kept acting on their holders.
     let mut trk = match tracker.write() {
         Ok(trk) => trk,
-        Err(e) => {
-            tracing::warn!(error = %e, "table lease tracker lock poisoned; lease event dropped");
-            return None;
+        Err(poisoned) => {
+            tracing::warn!(
+                "table lease tracker lock poisoned; recovering guard to apply lease event"
+            );
+            poisoned.into_inner()
         }
     };
     match event {
@@ -555,6 +660,24 @@ fn apply_uplink_kds_event(db: &rusqlite::Connection, event: &crate::lan_server::
                     order = %recalled.kds_order_id,
                     line = %line_item_id,
                     "refusing a line-scoped KDS recall: no line-recall writer, not escalating it to a whole-ticket recall"
+                );
+                return;
+            }
+            // Both producers publish Recalled only for a resulting
+            // status of preparing or pending (ready has its own
+            // OrderReady event; served/cancelled publish nothing).
+            // The core router sends a non-served ticket through the
+            // forward-only writer, so an implausible recall_to was
+            // not refused there: cancelled cancelled a live ticket,
+            // served served a ready one, and ready un-served a
+            // served ticket under a spelling no producer emits.
+            // Refuse wire drift whole, like the mobile
+            // placed/discovered status-plausibility gate.
+            if !matches!(recalled.recall_to.as_str(), "preparing" | "pending") {
+                tracing::warn!(
+                    order = %recalled.kds_order_id,
+                    recall_to = %recalled.recall_to,
+                    "refusing a KDS recall with an implausible target status"
                 );
                 return;
             }
@@ -955,6 +1078,44 @@ mod tests {
             .collect()
     }
 
+    fn pending_entries(db: &rusqlite::Connection) -> Vec<kasirmu_lan::enrolment::PendingLanPeer> {
+        let raw =
+            kasirmu_core::Settings::get(db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING).unwrap();
+        kasirmu_lan::enrolment::parse_pending_peers(raw.as_deref()).unwrap()
+    }
+
+    fn pending_peer(
+        key: String,
+        first_seen: i64,
+        addr: &str,
+    ) -> kasirmu_lan::enrolment::PendingLanPeer {
+        kasirmu_lan::enrolment::PendingLanPeer {
+            key,
+            first_seen,
+            last_seen: first_seen,
+            addr: addr.to_string(),
+        }
+    }
+
+    fn seed_pending(db: &rusqlite::Connection, peers: &[kasirmu_lan::enrolment::PendingLanPeer]) {
+        kasirmu_core::Settings::set(
+            db,
+            kasirmu_lan::enrolment::PENDING_PEERS_SETTING,
+            &kasirmu_lan::enrolment::serialize_pending_peers(peers),
+        )
+        .unwrap();
+    }
+
+    fn full_pending_list(now: i64) -> Vec<kasirmu_lan::enrolment::PendingLanPeer> {
+        (0..kasirmu_lan::enrolment::MAX_PENDING_LAN_PEERS as u64)
+            .map(|i| {
+                let mut bytes = [0u8; 32];
+                bytes[..8].copy_from_slice(&i.to_be_bytes());
+                pending_peer(hex::encode(bytes), now, "192.168.1.40:51000")
+            })
+            .collect()
+    }
+
     #[test]
     fn first_seen_key_is_persisted_as_pending_once() {
         let db = kasirmu_core::migrations::fresh_db();
@@ -1012,6 +1173,152 @@ mod tests {
         .unwrap();
         record_pending_lan_peer(&db, &key_hex(2), "192.168.1.41:51000", 1_800_000_000);
         assert_eq!(pending_keys(&db), [] as [std::string::String; 0]);
+    }
+
+    #[test]
+    fn full_pending_list_refuses_new_key_without_evicting_or_auditing() {
+        // A flood of junk keys must not push a legitimate terminal
+        // awaiting an operator decision out of the pending list, and
+        // a key that was never recorded must not be catalogued as a
+        // first sighting or a pin mismatch either.
+        let now = 1_800_000_000;
+        let db = kasirmu_core::migrations::fresh_db();
+        let seeded = full_pending_list(now);
+        let seeded_keys: Vec<String> = seeded.iter().map(|peer| peer.key.clone()).collect();
+        seed_pending(&db, &seeded);
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(0xdd)),
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(0xee), "192.168.1.99:51000", now);
+        assert_eq!(
+            pending_keys(&db),
+            seeded_keys,
+            "a full pending list refuses the new key and evicts nobody"
+        );
+        assert!(
+            lan_audit_actions(&db).is_empty(),
+            "an unrecorded key gets no first_seen/pin_mismatch event"
+        );
+    }
+
+    #[test]
+    fn expired_entry_in_a_full_pending_list_frees_its_slot_for_a_new_key() {
+        // Expiry is pruned before the cap is judged, and the pruned
+        // list is what persists: one entry at its window edge must
+        // not keep a full list full for a returning terminal.
+        let now = 1_800_000_000;
+        let db = kasirmu_core::migrations::fresh_db();
+        let mut seeded = full_pending_list(now);
+        seeded[0].first_seen = now - kasirmu_lan::enrolment::PENDING_LAN_PEER_TTL_SECS;
+        seeded[0].last_seen = now - 60;
+        let expired_key = seeded[0].key.clone();
+        seed_pending(&db, &seeded);
+        record_pending_lan_peer(&db, &key_hex(0xee), "192.168.1.99:51000", now);
+        let keys = pending_keys(&db);
+        assert_eq!(keys.len(), kasirmu_lan::enrolment::MAX_PENDING_LAN_PEERS);
+        assert!(
+            keys.contains(&key_hex(0xee)),
+            "the new key takes the freed slot"
+        );
+        assert!(!keys.contains(&expired_key), "the expired entry is pruned");
+        assert_eq!(
+            lan_audit_actions(&db),
+            vec![(
+                "lan.peer.first_seen".to_string(),
+                key_hex(0xee),
+                "success".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn pinned_key_drops_its_stale_pending_row_and_keeps_other_entries() {
+        // A key approved through another path can still hold a stale
+        // pending row; re-announcing (in any hex case, from a new
+        // address) must drop that row from the persisted list, not
+        // refresh it, and must leave other pending entries untouched.
+        let now = 1_800_000_000;
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_pending(
+            &db,
+            &[
+                pending_peer(key_hex(2), now, "192.168.1.41:51000"),
+                pending_peer(key_hex(3), now, "192.168.1.42:51000"),
+            ],
+        );
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(2)),
+        )
+        .unwrap();
+        record_pending_lan_peer(
+            &db,
+            &key_hex(2).to_uppercase(),
+            "192.168.1.41:51099",
+            now + 60,
+        );
+        assert_eq!(
+            pending_entries(&db),
+            vec![pending_peer(key_hex(3), now, "192.168.1.42:51000")],
+            "the pinned key's stale row is dropped and persisted as dropped"
+        );
+        assert!(
+            lan_audit_actions(&db).is_empty(),
+            "a pinned key re-announcing is not a first sighting or mismatch"
+        );
+    }
+
+    #[test]
+    fn clock_step_back_prunes_future_dated_entries_and_rerecords_at_the_new_time() {
+        // Current enrolment semantics, pinned at the shell boundary:
+        // a future-dated entry is outside its window, so a sighting
+        // stamped after a clock step back prunes every entry dated
+        // after the new time and re-records the returning key fresh
+        // at that time, with a second first_seen event. An operator
+        // therefore loses other pending entries to a clock step
+        // until those devices reconnect; changing that is a core
+        // enrolment decision, not a shell one.
+        let now = 1_800_000_000;
+        let db = kasirmu_core::migrations::fresh_db();
+        record_pending_lan_peer(&db, &key_hex(7), "192.168.1.47:51000", now);
+        record_pending_lan_peer(&db, &key_hex(8), "192.168.1.48:51000", now);
+        record_pending_lan_peer(
+            &db,
+            &key_hex(7).to_uppercase(),
+            "192.168.1.47:51001",
+            now - 3600,
+        );
+        let entries = pending_entries(&db);
+        assert_eq!(entries.len(), 1, "the other future-dated entry is pruned");
+        assert_eq!(entries[0].key, key_hex(7));
+        assert_eq!(entries[0].first_seen, now - 3600);
+        assert_eq!(entries[0].last_seen, now - 3600);
+        assert_eq!(entries[0].addr, "192.168.1.47:51001");
+        assert_eq!(
+            lan_audit_actions(&db),
+            vec![
+                (
+                    "lan.peer.first_seen".to_string(),
+                    key_hex(7),
+                    "success".to_string()
+                ),
+                (
+                    "lan.peer.first_seen".to_string(),
+                    key_hex(8),
+                    "success".to_string()
+                ),
+                (
+                    "lan.peer.first_seen".to_string(),
+                    key_hex(7),
+                    "success".to_string()
+                ),
+            ],
+            "the re-recorded key is catalogued as a fresh first sighting"
+        );
     }
 
     #[test]
@@ -1138,6 +1445,69 @@ fn collect_kds_tickets(
     Ok(tickets)
 }
 
+/// Whether a ticket's line positions are a shape the producer
+/// mints: it enumerates the ticket's lines, so positions are
+/// 0-based and unique, and the peer board orders by course then
+/// position with no tiebreak. A negative or duplicated position
+/// is a ticket the peer refuses whole on discovery, so neither
+/// snapshot writer may publish it. Gaps are not refused.
+fn kds_line_positions_plausible(lines: &[kasirmu_core::KdsLineItem]) -> bool {
+    let mut positions = std::collections::HashSet::with_capacity(lines.len());
+    lines
+        .iter()
+        .all(|item| item.line_position >= 0 && positions.insert(item.line_position))
+}
+
+/// Whether a snapshot status is in the kitchen vocabulary a
+/// producer can store (`KdsStatus::as_str` values), mirroring the
+/// peer's discovered-ticket gate.
+fn kds_snapshot_status_known(status: &str) -> bool {
+    matches!(
+        status,
+        "pending" | "preparing" | "ready" | "served" | "cancelled"
+    )
+}
+
+/// Whether one snapshot ticket is publishable at all: ticket, line
+/// and station identities are producer-minted and matched verbatim
+/// downstream, so a blank or padded spelling names nothing a peer
+/// bump/recall or scoped subscription can exact-match, and its
+/// line positions must be a producer shape (above). The header and
+/// line shapes must also be ones the peer accepts on discovery --
+/// a positive header count, a display number from the daily
+/// counter (or `None` legacy), a non-negative prep time, header
+/// and line statuses in the kitchen vocabulary, every line naming
+/// this ticket as its parent, and quantities of at least 1 whose
+/// sum fits `i64` -- because publishing a ticket the peer refuses
+/// whole drops it on reconnect instead of keeping the last
+/// trustworthy snapshot here. The header count is not required to
+/// equal the quantity sum: a summary-only update can set it
+/// independently. Shared by both snapshot writers; cross-ticket
+/// ambiguity stays with each caller.
+pub(crate) fn kds_snapshot_ticket_plausible(ticket: &crate::lan_server::KdsQueueTicket) -> bool {
+    let order = &ticket.order;
+    let quantity_sum = ticket.line_items.iter().try_fold(0i64, |sum, item| {
+        (item.qty >= 1).then_some(())?;
+        sum.checked_add(item.qty)
+    });
+    foundation::identity::classify_identity(&order.id).is_ok()
+        && order.item_count >= 1
+        && order.display_number.is_none_or(|n| n >= 1)
+        && order.prep_time_seconds >= 0
+        && kds_snapshot_status_known(&order.status)
+        && quantity_sum.is_some()
+        && ticket.line_items.iter().all(|item| {
+            foundation::identity::classify_identity(&item.id).is_ok()
+                && item.kds_order_id == order.id
+                && kds_snapshot_status_known(&item.item_status)
+        })
+        && ticket
+            .stations
+            .iter()
+            .all(|station| foundation::identity::classify_identity(station).is_ok())
+        && kds_line_positions_plausible(&ticket.line_items)
+}
+
 /// Replace the cached snapshot only from a complete rebuild.
 ///
 /// `per_store` carries one result per open store. Any failure — or no
@@ -1156,6 +1526,12 @@ fn collect_kds_tickets(
 /// can exact-match — publishing it would strand the ticket (or, for
 /// a blank station entry, make it look routed while no scoped peer
 /// can see it) instead of keeping the last trustworthy snapshot.
+/// So is an implausible `line_position` (see
+/// [`kds_line_positions_plausible`]), and every other header/line
+/// shape the peer refuses whole on discovery (see
+/// [`kds_snapshot_ticket_plausible`]): publishing any of them would
+/// drop the ticket on the peer instead of keeping the last
+/// snapshot here.
 fn apply_kds_snapshot_rebuild(
     cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
     per_store: Vec<Result<Vec<crate::lan_server::KdsQueueTicket>, String>>,
@@ -1182,16 +1558,7 @@ fn apply_kds_snapshot_rebuild(
     // tickets is the same ambiguity as one carried twice.
     let mut line_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for ticket in &tickets {
-        let malformed = foundation::identity::classify_identity(&ticket.order.id).is_err()
-            || ticket
-                .line_items
-                .iter()
-                .any(|item| foundation::identity::classify_identity(&item.id).is_err())
-            || ticket
-                .stations
-                .iter()
-                .any(|station| foundation::identity::classify_identity(station).is_err());
-        if malformed
+        if !kds_snapshot_ticket_plausible(ticket)
             || !ticket_ids.insert(ticket.order.id.as_str())
             || ticket
                 .line_items

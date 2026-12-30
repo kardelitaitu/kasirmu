@@ -30,33 +30,82 @@ pub(crate) fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
     let Some(obj) = value.as_object() else {
         return RawLanEvent::Other;
     };
-    match obj
-        .get("type")
-        .or_else(|| obj.get("event"))
-        .and_then(|v| v.as_str())
-    {
-        Some("order.course_fired") => return RawLanEvent::CourseFired(value),
-        Some("sale.completed") => return RawLanEvent::SaleCompleted,
-        _ => {}
+    // Consult both tag keys: a `type` carrying no recognised tag
+    // (non-string, null, or a generic wrapper name) must not mask a
+    // recognised `event` tag, just as an unrecognised tag already
+    // falls through to shape classification below. A recognised
+    // `type` still wins over a conflicting `event`.
+    for key in ["type", "event"] {
+        match obj.get(key).and_then(|v| v.as_str()) {
+            Some("order.course_fired") => return RawLanEvent::CourseFired(value),
+            Some("sale.completed") => return RawLanEvent::SaleCompleted,
+            _ => {}
+        }
     }
-    let non_blank = |key: &str| {
-        obj.get(key)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    if !non_blank("sale_id") {
+    // Shape fields must look like what the producers emit (UUID/cart
+    // id, canonical course name, ISO currency code): unpadded,
+    // non-blank and control-free, so a malformed id never rides the
+    // verbatim CourseFired payload into the tablet UI.
+    let clean_field = |key: &str| clean_identity(obj.get(key));
+    if !clean_field("sale_id") {
         return RawLanEvent::Other;
     }
-    if non_blank("course_id") && obj.get("items").is_some_and(|v| v.is_array()) {
+    if clean_field("course_id") && valid_items(obj.get("items"), false) {
         return RawLanEvent::CourseFired(value);
     }
-    if obj.get("line_items").is_some_and(|v| v.is_array())
-        && obj.get("total_minor").is_some_and(|v| v.is_number())
-        && non_blank("currency")
+    // `total_minor` is an `i64` of minor units on the producer: a
+    // negative, fractional, float-spelled or out-of-range total is a
+    // shape no sale emits and must not fire the refresh.
+    if valid_items(obj.get("line_items"), true)
+        && obj
+            .get("total_minor")
+            .and_then(|v| v.as_i64())
+            .is_some_and(|total| total >= 0)
+        && clean_field("currency")
     {
         return RawLanEvent::SaleCompleted;
     }
     RawLanEvent::Other
+}
+
+/// An identity field as producers emit it: a non-blank, unpadded,
+/// control-free string (UUID/cart id, SKU, course id trimmed by
+/// `normalize_course`, ISO currency code).
+fn clean_identity(value: Option<&serde_json::Value>) -> bool {
+    value
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| foundation::identity::validate_identity_exact("identity", s).is_ok())
+}
+
+/// Every element of a shape's items array must match the producer
+/// element shape: an object with a clean `sku` identity and a
+/// positive `i64` `qty`, plus a control-free `name` for course items
+/// (`CourseItem`, carried verbatim to the UI; a padded display name
+/// is tolerated, names are not identities) or a non-negative `i64`
+/// `unit_price_minor` for sale lines (`SaleCompletedLine`). An empty
+/// array stays valid, as before.
+fn valid_items(value: Option<&serde_json::Value>, priced: bool) -> bool {
+    value.and_then(|v| v.as_array()).is_some_and(|items| {
+        items.iter().all(|item| {
+            let Some(item) = item.as_object() else {
+                return false;
+            };
+            clean_identity(item.get("sku"))
+                && item
+                    .get("qty")
+                    .and_then(|v| v.as_i64())
+                    .is_some_and(|qty| qty > 0)
+                && if priced {
+                    item.get("unit_price_minor")
+                        .and_then(|v| v.as_i64())
+                        .is_some_and(|price| price >= 0)
+                } else {
+                    item.get("name")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|name| !name.chars().any(char::is_control))
+                }
+        })
+    })
 }
 
 #[cfg(test)]

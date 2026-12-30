@@ -129,6 +129,11 @@
             "id": "boolean-reads",
             "order": 18,
             "folded_label": "Boolean reads"
+          },
+          {
+            "id": "time-verdicts",
+            "order": 19,
+            "folded_label": "Time verdicts"
           }
         ]
       },
@@ -137,7 +142,7 @@
         "gates": [
           {
             "id": "rust-compile",
-            "order": 19
+            "order": 20
           }
         ]
       }

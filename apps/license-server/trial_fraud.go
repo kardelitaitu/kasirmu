@@ -35,6 +35,22 @@ package main
 // would punish legitimate claims for an operator-side gap, whereas a
 // database error is transient and retryable, so failing closed costs
 // a retry instead of silently resetting the lock.
+//
+// Email canonicalization (fraud hashing only, never account identity):
+// trim + lowercase, strip the +tag on every domain, fold Gmail dots
+// and googlemail.com to gmail.com, strip one trailing domain dot.
+// Dots on other domains are kept (distinct mailboxes there), and no
+// IDN/punycode or unicode normalization is applied — a unicode domain
+// and its xn-- spelling hash differently, as do composed/decomposed
+// local parts. Rows retained before canonicalization hold the legacy
+// spelling's hash; checks dual-check canonical and legacy spellings,
+// so the legacy spelling still blocks, but a different spelling of
+// that mailbox cannot match the legacy row and only expiry clears it.
+//
+// Retention expiry: retained rows live two years from retained_at
+// (the security-audit retention period), then are purged in bounded
+// batches on boot ensure and on the retain path; an expired match
+// never blocks even before a purge runs. The salt never expires.
 
 import (
 	"crypto/hmac"
@@ -49,6 +65,52 @@ import (
 )
 
 const trialFraudCollection = "trial_fraud_hashes"
+
+// trialFraudRetentionYears is how long a retained hash blocks a
+// re-claim: two years from retained_at, matching the security-audit
+// log retention period in the privacy policy. After that the row is
+// purged and the email/device may claim again.
+const trialFraudRetentionYears = 2
+
+// trialFraudPurgeBatch bounds one expiry purge so a large backlog
+// cannot stall boot or an erasure; the next ensure/retain continues.
+const trialFraudPurgeBatch = 500
+
+// trialFraudNow is the clock seam for retention stamps and expiry.
+var trialFraudNow = func() time.Time { return time.Now().UTC() }
+
+// trialFraudCutoff is the expiry boundary: rows retained at or before
+// it are expired.
+func trialFraudCutoff() time.Time {
+	return trialFraudNow().AddDate(-trialFraudRetentionYears, 0, 0)
+}
+
+// purgeExpiredTrialFraudHashes deletes up to trialFraudPurgeBatch
+// expired retained rows (never the salt) and reports how many.
+func purgeExpiredTrialFraudHashes(app core.App) (int, error) {
+	// The cutoff is formatted in PocketBase stored-date layout: the
+	// filter compares textually, and an RFC3339 T separator would sort
+	// after the stored space separator and purge same-day fresh rows.
+	rows, err := app.FindRecordsByFilter(trialFraudCollection,
+		"kind != {:kind} && retained_at <= {:cutoff}", "+retained_at,+id",
+		trialFraudPurgeBatch, 0,
+		map[string]any{"kind": "salt", "cutoff": trialFraudCutoff().Format("2006-01-02 15:04:05.000Z")})
+	if err != nil {
+		if isNoRowsError(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("listing expired trial fraud hashes: %w", err)
+	}
+	for _, row := range rows {
+		if err := app.Delete(row); err != nil {
+			return 0, fmt.Errorf("purging expired trial fraud hash: %w", err)
+		}
+	}
+	if len(rows) > 0 {
+		log.Printf("trial fraud: purged %d expired retained hash row(s) past the %d-year retention period", len(rows), trialFraudRetentionYears)
+	}
+	return len(rows), nil
+}
 
 // trialFraudSaltIndex is the partial unique index that makes the salt
 // a singleton at the database level: at most one kind="salt" row can
@@ -70,7 +132,11 @@ func ensureTrialFraudHashes(app core.App) error {
 		if err := ensureTrialFraudSaltSingletonIndex(app, existing); err != nil {
 			return err
 		}
-		return ensureTrialFraudSalt(app)
+		if err := ensureTrialFraudSalt(app); err != nil {
+			return err
+		}
+		_, err := purgeExpiredTrialFraudHashes(app)
+		return err
 	}
 	coll := core.NewBaseCollection(trialFraudCollection)
 	coll.Fields.Add(&core.TextField{Name: "hash", Required: true, Pattern: "^[a-f0-9]{64}$", Min: 64, Max: 64})
@@ -89,7 +155,11 @@ func ensureTrialFraudHashes(app core.App) error {
 		return fmt.Errorf("failed to create %s collection: %w", trialFraudCollection, err)
 	}
 	log.Println("migrated: created trial_fraud_hashes collection (erasure trial-abuse retention)")
-	return ensureTrialFraudSalt(app)
+	if err := ensureTrialFraudSalt(app); err != nil {
+		return err
+	}
+	_, err := purgeExpiredTrialFraudHashes(app)
+	return err
 }
 
 // trialFraudSaltRows lists every salt row in deterministic primary
@@ -184,7 +254,7 @@ func ensureTrialFraudSalt(app core.App) error {
 	rec := core.NewRecord(coll)
 	rec.Set("hash", hex.EncodeToString(raw))
 	rec.Set("kind", "salt")
-	rec.Set("retained_at", time.Now().UTC())
+	rec.Set("retained_at", trialFraudNow())
 	if err := app.Save(rec); err != nil {
 		// Losing the mint race is success: the singleton index refused
 		// this row because a concurrent winner's salt now exists, and
@@ -232,48 +302,125 @@ func hasClaimedDevice(devices []string) bool {
 	return false
 }
 
+// canonicalTrialFraudEmail folds an email to the spelling hashed for
+// fraud retention: trim + lowercase, +tag stripped on every domain,
+// Gmail/googlemail dots removed and domain folded to gmail.com, one
+// trailing domain dot stripped. Dots elsewhere are kept. A malformed
+// address (no single @ split with non-empty sides, or a local part
+// that is only a +tag) is returned lowercased/trimmed unchanged rather
+// than folded into a shared bucket. No IDN/punycode conversion and no
+// unicode normalization: those spellings hash distinctly.
+func stripPlusTag(local string) (string, bool) {
+	base, _, tagged := strings.Cut(local, "+")
+	if !tagged {
+		return local, true
+	}
+	return base, base != ""
+}
+
+func foldGmailDomain(local, domain string) (string, string) {
+	if domain == "gmail.com" || domain == "googlemail.com" {
+		return strings.ReplaceAll(local, ".", ""), "gmail.com"
+	}
+	return local, domain
+}
+
+func canonicalTrialFraudEmail(email string) string {
+	email = normalizeEmail(email)
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return email
+	}
+	local, ok = stripPlusTag(local)
+	if !ok {
+		return email
+	}
+	domain = strings.TrimSuffix(domain, ".")
+	local, domain = foldGmailDomain(local, domain)
+	if local == "" || domain == "" {
+		return email
+	}
+	return local + "@" + domain
+}
+
 // normalizeTrialFraudDevice canonicalizes a device fingerprint for
-// hashing. Retention captures raw strings (trial_claims.device_id is the
-// unvalidated machine_id from activation) while claim checks query the
-// normalizeHardwareFingerprint form, so the bare 64-hex spelling of an
-// hw_-prefixed fingerprint must hash identically or the device lock is
-// silently lost across spellings.
-func normalizeTrialFraudDevice(device string) string {
-	device = strings.ToLower(strings.TrimSpace(device))
-	if len(device) == 64 {
-		bare := true
-		for _, c := range device {
-			if !((c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) {
-				bare = false
-				break
-			}
-		}
-		if bare {
-			return "hw_" + device
+// hashing and reports whether it is a recognized shape: the 15-char
+// hex machine_id, the hw_<64 hex> form, or the bare 64-hex spelling
+// of the latter (retention captures raw trial_claims.device_id while
+// claim checks query the hw_ form, so both must hash identically).
+// Anything else is garbage: it retains no device/pair row and blocks
+// nobody, instead of over-retaining a hash of an unvalidated string.
+func isLowerHex(v string) bool {
+	for _, c := range v {
+		if !((c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) {
+			return false
 		}
 	}
-	return device
+	return len(v) > 0
+}
+
+func normalizeTrialFraudDevice(device string) (string, bool) {
+	device = strings.ToLower(strings.TrimSpace(device))
+	switch {
+	case len(device) == 15 && isLowerHex(device):
+		return device, true
+	case len(device) == 64 && isLowerHex(device):
+		return "hw_" + device, true
+	case strings.HasPrefix(device, "hw_") && len(device) == 67 && isLowerHex(device[3:]):
+		return device, true
+	}
+	return "", false
 }
 
 // trialFraudEntries builds the email/device/pair entries for an erased
-// tenant: the normalized email (when present), each distinct normalized
-// device, and the (email, device) pair for each device.
+// tenant: the canonical email (when present), each distinct valid
+// device, and the (email, device) pair for each device. Garbage
+// devices contribute nothing; the email row is still retained.
 func trialFraudEntries(email string, devices []string) []trialFraudEntry {
 	entries := []trialFraudEntry{}
-	email = normalizeEmail(email)
+	email = canonicalTrialFraudEmail(email)
 	if email != "" {
 		entries = append(entries, trialFraudEntry{"email", email})
 	}
 	seen := map[string]bool{}
-	for _, device := range devices {
-		device = normalizeTrialFraudDevice(device)
-		if device == "" || seen[device] {
+	for _, raw := range devices {
+		device, ok := normalizeTrialFraudDevice(raw)
+		if !ok || seen[device] {
 			continue
 		}
 		seen[device] = true
 		entries = append(entries, trialFraudEntry{"device", device})
 		if email != "" {
 			entries = append(entries, trialFraudEntry{"pair", email + "|" + device})
+		}
+	}
+	return entries
+}
+
+// trialFraudCheckEntries builds lookup entries for a claim: canonical
+// email/device/pair plus, when the legacy (pre-canonicalization)
+// email spelling differs, its email/pair entries, so rows retained
+// under the legacy spelling still block that spelling.
+func trialFraudCheckEntries(email, device string) []trialFraudEntry {
+	canonical := canonicalTrialFraudEmail(email)
+	legacy := normalizeEmail(email)
+	spellings := []string{canonical}
+	if legacy != "" && legacy != canonical {
+		spellings = append(spellings, legacy)
+	}
+	dev, devOK := normalizeTrialFraudDevice(device)
+	entries := []trialFraudEntry{}
+	for _, spelling := range spellings {
+		if spelling != "" {
+			entries = append(entries, trialFraudEntry{"email", spelling})
+		}
+	}
+	if devOK {
+		entries = append(entries, trialFraudEntry{"device", dev})
+		for _, spelling := range spellings {
+			if spelling != "" {
+				entries = append(entries, trialFraudEntry{"pair", spelling + "|" + dev})
+			}
 		}
 	}
 	return entries
@@ -289,7 +436,7 @@ func retainTrialFraudEntry(txApp core.App, coll *core.Collection, salt string, e
 	rec := core.NewRecord(coll)
 	rec.Set("hash", hash)
 	rec.Set("kind", e.kind)
-	rec.Set("retained_at", time.Now().UTC())
+	rec.Set("retained_at", trialFraudNow())
 	if err := txApp.Save(rec); err != nil {
 		return false, fmt.Errorf("retaining trial fraud hash: %w", err)
 	}
@@ -327,13 +474,7 @@ func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int
 		// nothing rather than failing the erasure (see the asymmetry
 		// note above). The dropped lock is loud and counted by kind,
 		// with no email or device values in the log.
-		counts := map[string]int{}
-		entries := trialFraudEntries(email, devices)
-		for _, e := range entries {
-			counts[e.kind]++
-		}
-		log.Printf("WARNING trial fraud: %s collection absent, retention skipped and trial lock dropped for this erasure: %d entries not retained (%d email, %d device, %d pair); erasure proceeds because it must not fail on an unprovisioned fraud collection",
-			trialFraudCollection, len(entries), counts["email"], counts["device"], counts["pair"])
+		logAbsentTrialFraudCollection(email, devices)
 		return 0, nil
 	}
 	if err := ensureTrialFraudSalt(txApp); err != nil {
@@ -347,8 +488,25 @@ func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int
 	if err != nil {
 		return 0, err
 	}
+	if _, err := purgeExpiredTrialFraudHashes(txApp); err != nil {
+		return 0, err
+	}
+	return retainTrialFraudEntries(txApp, coll, salt, trialFraudEntries(email, devices))
+}
+
+func logAbsentTrialFraudCollection(email string, devices []string) {
+	counts := map[string]int{}
+	entries := trialFraudEntries(email, devices)
+	for _, e := range entries {
+		counts[e.kind]++
+	}
+	log.Printf("WARNING trial fraud: %s collection absent, retention skipped and trial lock dropped for this erasure: %d entries not retained (%d email, %d device, %d pair); erasure proceeds because it must not fail on an unprovisioned fraud collection",
+		trialFraudCollection, len(entries), counts["email"], counts["device"], counts["pair"])
+}
+
+func retainTrialFraudEntries(txApp core.App, coll *core.Collection, salt string, entries []trialFraudEntry) (int, error) {
 	retained := 0
-	for _, e := range trialFraudEntries(email, devices) {
+	for _, e := range entries {
 		added, err := retainTrialFraudEntry(txApp, coll, salt, e)
 		if err != nil {
 			return retained, err
@@ -413,20 +571,17 @@ func trialFraudBlocked(app core.App, email, device string) (bool, error) {
 	if strings.TrimSpace(salt) == "" {
 		return trialFraudSaltAbsentAllow(app, "salt row has an empty hash")
 	}
-	entries := []trialFraudEntry{}
-	email = normalizeEmail(email)
-	device = normalizeTrialFraudDevice(device)
-	if email != "" {
-		entries = append(entries, trialFraudEntry{"email", email})
-	}
-	if device != "" {
-		entries = append(entries, trialFraudEntry{"device", device})
-	}
-	if email != "" && device != "" {
-		entries = append(entries, trialFraudEntry{"pair", email + "|" + device})
-	}
-	for _, e := range entries {
-		if _, err := app.FindFirstRecordByData(trialFraudCollection, "hash", trialFraudHash(salt, e.kind, e.value)); err == nil {
+	for _, e := range trialFraudCheckEntries(email, device) {
+		row, err := app.FindFirstRecordByData(trialFraudCollection, "hash", trialFraudHash(salt, e.kind, e.value))
+		if err == nil {
+			if !row.GetDateTime("retained_at").Time().After(trialFraudCutoff()) {
+				// Expired rows never block, purge or no purge; delete
+				// opportunistically so the backlog drains on checks too.
+				if err := app.Delete(row); err != nil {
+					return false, fmt.Errorf("purging expired trial fraud hash: %w", err)
+				}
+				continue
+			}
 			return true, nil
 		} else if !isNoRowsError(err) {
 			return false, fmt.Errorf("checking retained trial fraud hash: %w", err)

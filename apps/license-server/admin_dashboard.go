@@ -151,6 +151,18 @@ func adminAuth(app core.App, e *core.RequestEvent) bool {
 
 // handleAdminListTenants returns a paginated tenant list with summary
 // counts. Supports ?page=, ?perPage=, and ?search= query params.
+// refusePausedOrRevoked is the shared 409 contract for admin writes
+// that must not silently unpause or resurrect a subscription.
+func refusePausedOrRevoked(e *core.RequestEvent, sub *core.Record, action string) (error, bool) {
+	switch sub.GetString("status") {
+	case "paused":
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before " + action}), true
+	case "revoked":
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"}), true
+	}
+	return nil, false
+}
+
 func handleAdminListTenants(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
@@ -285,6 +297,20 @@ func handleAdminActivate(app core.App) func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
 			return nil
 		}
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin renew/tier-override
+		// hold, and fetch the tenant row only under it: this
+		// handler saves the whole record, so fetching outside the
+		// lock let a concurrent tenant-row write (contact edit,
+		// region move, grant status flip) land between fetch and
+		// save and be overwritten by the stale snapshot. Unlike
+		// renew/tier-override, which fetch the tenant first but
+		// only use its id, the tenant row itself is the record
+		// saved here, so the lock is taken on the path id first;
+		// the sharded lock allocates nothing for a nonexistent id.
+		unlock := tenantLocks.lock(e.Request.PathValue("id"))
+		defer unlock()
+
 		tenant, err := app.FindRecordById("tenants", e.Request.PathValue("id"))
 		if err != nil {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
@@ -329,6 +355,16 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			return err
 		}
 
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths hold, and fetch the subscription
+		// only under it: this handler saves the whole record, so
+		// fetching outside the lock let a concurrent pause or
+		// renewal land between fetch and save and be overwritten
+		// by the stale snapshot (pause silently undone, renewed
+		// expiry rewound). Mirrors handlePause (pause.go).
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
 		// Find the latest subscription.
 		subs, err := app.FindRecordsByFilter("subscriptions",
 			"tenant_id = {:tid}", "-starts_at", 1, 0,
@@ -337,6 +373,16 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "no subscription found"})
 		}
 		sub := subs[0]
+
+		// Renew extends a live or lapsed subscription; it must not
+		// silently unpause (destroying the freeze credit resume
+		// pays out, with the pause window still set) or resurrect
+		// a revoked subscription. Unpausing is resume; revival is
+		// grant-subscription, which also flips the tenant and
+		// clears device revocations.
+		if handledErr, handled := refusePausedOrRevoked(e, sub, "renewing"); handled {
+			return handledErr
+		}
 
 		newExpiry, handled, err := renewExpiry(e, req, sub)
 		if handled {
@@ -444,6 +490,20 @@ func handleAdminRevoke(app core.App) func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
 			return nil
 		}
+		// Serialize on the per-tenant lock and fetch the tenant
+		// row only under it, as in handleAdminActivate above:
+		// this handler saves the whole record, so an unlocked
+		// fetch let a concurrent tenant-row write be overwritten
+		// by the stale snapshot. The session/exchange-code drops
+		// below stay inside the lock so a concurrent reactivation
+		// (which now takes the same lock) cannot interleave
+		// between the revoked save and the drops and have its
+		// fresh sessions/codes killed — or, read the other way,
+		// slip a session in after the drops but before the
+		// revocation is the settled state.
+		unlock := tenantLocks.lock(e.Request.PathValue("id"))
+		defer unlock()
+
 		tenant, err := app.FindRecordById("tenants", e.Request.PathValue("id"))
 		if err != nil {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
@@ -503,6 +563,16 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
 		}
 
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths hold, and fetch the subscription
+		// only under it: this handler saves the whole record, so
+		// fetching outside the lock let a concurrent pause or
+		// renewal land between fetch and save and be overwritten
+		// by the stale snapshot (pause silently undone, renewed
+		// expiry rewound). Mirrors handleAdminRenew above.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
 		// Update the latest subscription's tier. A missing row or a
 		// failed read is NOT a successful override.
 		subs, err := app.FindRecordsByFilter("subscriptions",
@@ -516,6 +586,18 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "no subscription found"})
 		}
 		sub := subs[0]
+
+		// A tier change must not silently unpause (destroying the
+		// freeze credit resume pays out, with the pause window
+		// still set) or resurrect a revoked subscription — this
+		// handler forces status="active" below. Unpausing is
+		// resume; revival is grant-subscription, which also flips
+		// the tenant and clears device revocations. Same 409
+		// contract as handleAdminRenew.
+		if handledErr, handled := refusePausedOrRevoked(e, sub, "changing tier"); handled {
+			return handledErr
+		}
+
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
 		sub.Set("tier_key", req.TierKey)
 		sub.Set("status", "active")

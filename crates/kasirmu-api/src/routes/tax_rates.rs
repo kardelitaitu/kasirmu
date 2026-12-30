@@ -31,6 +31,7 @@ use crate::AppState;
 use crate::auth::ApiTokenClaims;
 use crate::pg::{self, TaxRateWrite};
 use crate::routes::tokens::require_admin_write;
+use crate::routes::write_auth::authorize_grantable_write;
 
 /// Request body for creating a tax rate.
 ///
@@ -250,9 +251,16 @@ pub async fn create_tax_rate(
     Extension(claims): Extension<ApiTokenClaims>,
     Json(body): Json<CreateTaxRateRequest>,
 ) -> Response {
-    // D1 residual (API-4): tax-rate creation mutates money-relevant master
-    // data — gate on the operator admin key + reject terminal credentials.
-    if let Err(resp) = require_admin_write(&headers, &claims, state.admin_key.as_deref()) {
+    // ADR-87 D6/D7: `reference:write` scope replaces the admin
+    // factor; legacy keeps it, terminal identity is denied
+    // (see `routes::write_auth`).
+    if let Err(resp) = authorize_grantable_write(
+        state.surface,
+        &headers,
+        &claims,
+        state.admin_key.as_deref(),
+        &["reference:write"],
+    ) {
         return resp;
     }
 
@@ -381,7 +389,12 @@ pub async fn update_tax_rate(
     Json(body): Json<UpdateTaxRateRequest>,
 ) -> Response {
     // Same operator tier as the create path: master data, never a device.
-    if let Err(resp) = require_admin_write(&headers, &claims, state.admin_key.as_deref()) {
+    // This handler is NOT routed (only POST /api/v1/tax-rates is), so it
+    // is not a grantable operation and keeps the admin factor; the
+    // write_auth census allowlists exactly this call site.
+    if let Err(resp) =
+        require_admin_write(state.surface, &headers, &claims, state.admin_key.as_deref())
+    {
         return resp;
     }
 

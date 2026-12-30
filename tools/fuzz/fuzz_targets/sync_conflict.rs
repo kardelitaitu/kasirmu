@@ -17,13 +17,32 @@
 //! delta would all have passed. Every strategy is now checked against
 //! an exact reference winner (the whole item, byte for byte), the
 //! dispatch gate (tenant / entity / unknown-action quarantine) and
-//! family routing are checked exactly, and the stock envelope must
+//! family routing are checked exactly against a reference vocabulary
+//! encoded here — never derived from the production predicates under
+//! test, which would let a dropped known action (the `customer.erased`
+//! tombstone was exactly that, 2026-12-29) quarantine in both the
+//! resolver and its oracle and pass — and the stock envelope must
 //! equal the reference flatten-dedupe of both payloads — every leaf
 //! delta present exactly once, in order, with the winner metadata
 //! (retry/v maxima, local origin fields) pinned. The reference
 //! encodes the documented contracts in `conflict.rs` (remote wins
 //! ties, unknown status ranks below active, lose-no-fact flattening);
 //! it is a regression oracle, not a second implementation to drift.
+//!
+//! Strengthened again 2026-12-30: the exact oracle above only ever
+//! saw stock-merge metadata (envelope `v`, priority, origin, sale id,
+//! status, `last_error`, `synced_at`) at equal defaults — table-mode
+//! items share every default and both wire seeds carried nulls — so
+//! a merge laundering a newer remote `v` down to the local one
+//! (the G3.1 refusal bypass `conflict.rs` documents), taking the
+//! remote origin/priority, or keeping a stale `synced_at` would have
+//! passed corpus replay. Wire seeds now pin differing metadata in
+//! both directions, the stock winner id must be fresh (distinct
+//! from both inputs, not merely non-empty: reusing an input id
+//! collides with that queue row), every pair is checked in BOTH
+//! orders (commutativity of the exact winner, quarantine and
+//! remote-wins-ties included), and each item must resolve against
+//! itself to itself (idempotence) for every non-stock strategy.
 //!
 //! Input grammar (structure-aware, so mutations stay inside the
 //! payload JSON instead of dying on an outer envelope):
@@ -60,8 +79,14 @@ use platform_sync::conflict::{
 #[cfg(feature = "platform-sync-fuzz")]
 use platform_sync::queue::ResolvedItem;
 
-/// Every dispatch family plus the quarantine cases: unknown/future
-/// actions and names that merely resemble a family prefix.
+/// Every dispatch family, every exact action the pull appliers
+/// implement, plus the quarantine cases: unknown/future actions and
+/// names that merely resemble a family prefix. Appended entries keep
+/// the earlier indices stable so committed seeds keep their meaning;
+/// `assert_action_table_parity` pins the exact-applier set so a
+/// future applier action cannot silently stay ungenerated (as
+/// `customer.erased` did: known to both appliers, absent here, so
+/// tombstone conflicts were never fuzzed).
 #[cfg(feature = "platform-sync-fuzz")]
 const ACTIONS: &[&str] = &[
     "sale.completed",
@@ -86,7 +111,142 @@ const ACTIONS: &[&str] = &[
     "stock",
     "sale",
     "",
+    // Appended 2026-12-29 (indices above are seed-stable): the exact
+    // applier actions that had no representative at all
+    // (`customer.erased`, its own entity) or only a family sibling
+    // (`product.created`, `location.created`/`location.deleted`,
+    // `settings.change`), plus the audit-only erasure spelling that
+    // must keep quarantining.
+    "customer.erased",
+    "product.created",
+    "location.created",
+    "location.deleted",
+    "settings.change",
+    "customer.deleted",
 ];
+
+/// The exact actions both pull dispatchers implement
+/// (`platform/sync/src/queue.rs`, `queue/legacy_apply.rs`). Every one
+/// must be generatable, or its conflict shape is never fuzzed.
+#[cfg(feature = "platform-sync-fuzz")]
+const APPLIER_ACTIONS: &[&str] = &[
+    "complete_sale",
+    "finalize_sale",
+    "void_sale",
+    "refund_sale",
+    "payment.recorded",
+    "customer.erased",
+    "stock.adjusted",
+    "stock.movement",
+    "product.created",
+    "product.deleted",
+    "location.created",
+    "location.updated",
+    "location.deleted",
+    "settings.update",
+    "settings.change",
+];
+
+/// Reference known-action vocabulary: the dispatched families plus
+/// the exact applier actions with no family (`payment.recorded`,
+/// `customer.erased`) and the sale transitions. Encoded independently
+/// of `is_known_sync_action` so dropping an entry there fails here
+/// instead of moving the oracle with it.
+#[cfg(feature = "platform-sync-fuzz")]
+fn expected_known(action: &str) -> bool {
+    [
+        "sale.",
+        "stock.",
+        "product.",
+        "category.",
+        "tax.",
+        "user.",
+        "staff.",
+        "location.",
+        "setting.",
+        "settings.",
+        "preference.",
+    ]
+    .iter()
+    .any(|prefix| action.starts_with(prefix))
+        || matches!(
+            action,
+            "complete_sale"
+                | "void_sale"
+                | "refund_sale"
+                | "finalize_sale"
+                | "payment.recorded"
+                | "customer.erased"
+        )
+}
+
+/// Reference entity family, likewise independent of
+/// `conflict_entity`: sale transitions share the sale entity, the
+/// three settings spellings share one, exact actions with no family
+/// (`payment.recorded`, `customer.erased`) are their own entity.
+#[cfg(feature = "platform-sync-fuzz")]
+fn expected_entity(action: &str) -> &str {
+    if action.starts_with("sale.")
+        || matches!(
+            action,
+            "complete_sale" | "void_sale" | "refund_sale" | "finalize_sale"
+        )
+    {
+        "sale"
+    } else if action.starts_with("stock.") {
+        "stock"
+    } else if action.starts_with("product.") {
+        "product"
+    } else if action.starts_with("category.") {
+        "category"
+    } else if action.starts_with("tax.") {
+        "tax"
+    } else if action.starts_with("user.") {
+        "user"
+    } else if action.starts_with("staff.") {
+        "staff"
+    } else if action.starts_with("location.") {
+        "location"
+    } else if action.starts_with("setting.")
+        || action.starts_with("settings.")
+        || action.starts_with("preference.")
+    {
+        "settings"
+    } else {
+        action
+    }
+}
+
+/// Generation parity, checked on every input: every exact applier
+/// action is in the generation table, and every table entry is
+/// classified by production exactly as the reference says — known
+/// actions known, quarantine spellings (`customer.deleted`,
+/// `future.action`, bare prefixes, empty) unknown.
+#[cfg(feature = "platform-sync-fuzz")]
+fn assert_action_table_parity() {
+    for action in APPLIER_ACTIONS {
+        assert!(
+            ACTIONS.contains(action),
+            "applier action {action} must be generatable by the fuzz table"
+        );
+        assert!(
+            is_known_sync_action(action),
+            "applier action {action} must be known to the resolver"
+        );
+    }
+    for action in ACTIONS {
+        assert_eq!(
+            is_known_sync_action(action),
+            expected_known(action),
+            "known-action classification of {action:?}"
+        );
+        assert_eq!(
+            conflict_entity(action),
+            expected_entity(action),
+            "conflict entity of {action:?}"
+        );
+    }
+}
 
 #[cfg(feature = "platform-sync-fuzz")]
 fn item(action: &str, payload: &[u8], created_at: &str, retry_count: i64) -> OfflineQueueItem {
@@ -320,7 +480,24 @@ fn envelope_leaves(payload: &str) -> Vec<String> {
 }
 
 #[cfg(feature = "platform-sync-fuzz")]
-fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
+fn check_pair_directed(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
+    assert_action_table_parity();
+    // The pair itself (wire inputs can carry actions outside the
+    // table) must be classified exactly as the reference says.
+    for item in [local, remote] {
+        assert_eq!(
+            is_known_sync_action(&item.action),
+            expected_known(&item.action),
+            "known-action classification of {:?}",
+            item.action
+        );
+        assert_eq!(
+            conflict_entity(&item.action),
+            expected_entity(&item.action),
+            "conflict entity of {:?}",
+            item.action
+        );
+    }
     // Every strategy directly, checked exactly: a strategy must be
     // total over arbitrary payloads even for an action family
     // dispatch would never route to it, and must pick the reference
@@ -391,6 +568,14 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
     );
     assert_eq!(stock.winner.sale_id, local.sale_id, "stock: local sale_id");
     assert!(!stock.winner.id.is_empty(), "stock: fresh id present");
+    assert_ne!(
+        stock.winner.id, local.id,
+        "stock: winner id must not reuse the local row id"
+    );
+    assert_ne!(
+        stock.winner.id, remote.id,
+        "stock: winner id must not reuse the remote row id"
+    );
 
     // Convergence: merging in the opposite order carries the same
     // multiset of leaf deltas (slot order may differ).
@@ -428,9 +613,9 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
     // otherwise the local action's family strategy decides.
     let resolved = resolve_conflict(local, remote);
     let quarantined = local.tenant_id != remote.tenant_id
-        || conflict_entity(&local.action) != conflict_entity(&remote.action)
-        || !is_known_sync_action(&local.action)
-        || !is_known_sync_action(&remote.action);
+        || expected_entity(&local.action) != expected_entity(&remote.action)
+        || !expected_known(&local.action)
+        || !expected_known(&remote.action);
     if quarantined {
         assert_exact(
             &resolved,
@@ -457,6 +642,14 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
             "stock dispatch retry_count"
         );
         assert_eq!(resolved.winner.v, stock.winner.v, "stock dispatch v");
+        assert_ne!(
+            resolved.winner.id, local.id,
+            "stock dispatch: winner id must not reuse the local row id"
+        );
+        assert_ne!(
+            resolved.winner.id, remote.id,
+            "stock dispatch: winner id must not reuse the remote row id"
+        );
     } else {
         let expected = if local.action.starts_with("sale.")
             || matches!(
@@ -476,7 +669,8 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
         {
             expected_version_lww(local, remote)
         } else {
-            // payment.recorded: known, own entity, created-at LWW.
+            // payment.recorded / customer.erased: known, own
+            // entity, created-at LWW (remote wins ties).
             expected_lww(local, remote)
         };
         assert_exact(
@@ -486,6 +680,52 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
             expected,
             "resolve_conflict dispatch",
         );
+    }
+}
+
+/// Both orders, exactly: replicas presenting the same pair from
+/// opposite sides must reach the oracle winner for their direction
+/// (remote-wins-ties and quarantine are directional by contract, so
+/// this pins each direction rather than demanding one winner), and
+/// an item resolved against itself must come back itself — a
+/// converged replica re-presenting its own row must not drift.
+#[cfg(feature = "platform-sync-fuzz")]
+fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
+    check_pair_directed(local, remote);
+    check_pair_directed(remote, local);
+    for item in [local, remote] {
+        assert_exact(
+            &resolve_lww(item, item),
+            item,
+            item,
+            item,
+            "resolve_lww idempotent",
+        );
+        assert_exact(
+            &resolve_version_lww(item, item),
+            item,
+            item,
+            item,
+            "resolve_version_lww idempotent",
+        );
+        assert_exact(
+            &resolve_sale_lww(item, item),
+            item,
+            item,
+            item,
+            "resolve_sale_lww idempotent",
+        );
+        if !item.action.starts_with("stock.") {
+            // Stock dispatch merges into a fresh envelope by design;
+            // its self-merge is pinned by the no-growth check above.
+            assert_exact(
+                &resolve_conflict(item, item),
+                item,
+                item,
+                item,
+                "resolve_conflict idempotent",
+            );
+        }
     }
 }
 

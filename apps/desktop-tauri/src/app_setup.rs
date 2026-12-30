@@ -138,42 +138,89 @@ fn install_at_rest_key_logged() {
     // machine with no usable keychain must still start, because with no
     // key installed the at-rest families derive exactly as they did
     // before this seam existed. See `kasirmu_bridge::security`.
-    match kasirmu_bridge::security::install_at_rest_key() {
-        kasirmu_bridge::security::InstallKeyOutcome::Ready {
+    log_at_rest_key_notice(classify_at_rest_key_outcome(
+        kasirmu_bridge::security::install_at_rest_key(),
+    ));
+}
+
+/// The boot-log verdict for one at-rest key install outcome.
+///
+/// Split from the logging so every outcome can be exercised without a
+/// keychain: on a machine that boots with the at-rest derivation off, the
+/// boot log is the only diagnosis support has, so what it says about each
+/// outcome is worth pinning. `Installed` keeps the two facts a reader needs
+/// (did this boot install it, was it generated or loaded) because "already
+/// installed" and "installed now" are different support answers, as are a
+/// loaded key and a freshly minted one — only the latter can orphan rows
+/// written under an earlier key.
+#[derive(Debug, PartialEq, Eq)]
+enum AtRestKeyNotice {
+    /// A key is installed. `installed_now` is false when a previous boot
+    /// installed it (not an error); `generated` distinguishes a freshly
+    /// minted key from one loaded out of the keychain.
+    Installed {
+        installed_now: bool,
+        generated: bool,
+    },
+    /// No key was generated because the keyring cannot hold one across a
+    /// restart (hazard H3). Not an error: generating one would orphan every
+    /// row written under it.
+    KeyringNotDurable,
+    /// The keychain could not be read or written. Carries the reason for the
+    /// log, never key material.
+    KeychainUnavailable(String),
+    /// A variant this build does not know, because `InstallKeyOutcome` is
+    /// `#[non_exhaustive]`. Degrades to the same safe statement as the two
+    /// refusals rather than aborting a boot it cannot classify.
+    Unrecognised,
+}
+
+fn classify_at_rest_key_outcome(
+    outcome: kasirmu_bridge::security::InstallKeyOutcome,
+) -> AtRestKeyNotice {
+    use kasirmu_bridge::security::{InstallKeyOutcome, InstallKeySource};
+    match outcome {
+        InstallKeyOutcome::Ready {
             installed_now,
             source,
+        } => AtRestKeyNotice::Installed {
+            installed_now,
+            generated: matches!(source, InstallKeySource::Generated),
+        },
+        InstallKeyOutcome::RefusedNonDurableKeyring => AtRestKeyNotice::KeyringNotDurable,
+        InstallKeyOutcome::Unavailable(reason) => AtRestKeyNotice::KeychainUnavailable(reason),
+        _ => AtRestKeyNotice::Unrecognised,
+    }
+}
+
+fn log_at_rest_key_notice(notice: AtRestKeyNotice) {
+    match notice {
+        AtRestKeyNotice::Installed {
+            installed_now,
+            generated,
         } => {
             tracing::info!(
                 installed_now,
-                source = ?source,
+                generated,
                 "per-install at-rest key installed"
             );
         }
-        kasirmu_bridge::security::InstallKeyOutcome::RefusedNonDurableKeyring => {
-            // Hazard H3. Not an error: the keyring on this machine
-            // cannot hold a key across a restart, so generating one
-            // would orphan every row written under it — including two
-            // families that have no production setter to re-enter.
+        AtRestKeyNotice::KeyringNotDurable => {
             tracing::error!(
                 "the OS keychain is not durable on this machine, so no \
                          per-install at-rest key was created; at-rest values keep \
                          using the previous derivation"
             );
         }
-        kasirmu_bridge::security::InstallKeyOutcome::Unavailable(reason) => {
+        AtRestKeyNotice::KeychainUnavailable(reason) => {
             tracing::error!(
                 reason = %reason,
                 "could not reach the OS keychain for the per-install at-rest \
                  key; at-rest values keep using the previous derivation for READS; new credential writes are REFUSED until the keychain works"
             );
         }
-        // `InstallKeyOutcome` is `#[non_exhaustive]`, so a future variant
-        // must not break this build. Nothing here is fatal by design, so
-        // an unknown arm degrades to the same safe statement as the two
-        // above rather than aborting a boot it cannot classify.
-        other => {
+        AtRestKeyNotice::Unrecognised => {
             tracing::warn!(
-                outcome = ?other,
                 "unrecognised per-install at-rest key outcome; at-rest values \
                  keep using the previous derivation"
             );

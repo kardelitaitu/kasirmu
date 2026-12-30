@@ -1065,3 +1065,69 @@ fn a_read_only_log_dir_fails_the_write_probe() {
         .collect();
     assert!(leftovers.is_empty(), "probe litter left: {leftovers:?}");
 }
+
+// ── Mutation pins (2026-12-29, Coding Agent #3 slice C) ─────────────
+// The same 36-mutant batch found the retention upper-boundary value
+// and the file subscribers' output shape unasserted: refusing exactly
+// MAX_RETENTION_DAYS, shrinking the constant, showing the target, and
+// flattening/span-annotating the JSON all survived.
+
+#[test]
+fn max_retention_days_is_accepted_and_is_ten_years() {
+    let _l1 = L1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(crate::MAX_RETENTION_DAYS, 3650);
+    let (_scratch, base) = scratch("kasirmu-logging-retention-max");
+    let dir = base.join("logs");
+    let result =
+        crate::try_init_with_file(dir.to_str().unwrap(), "maxbound", crate::MAX_RETENTION_DAYS);
+    assert!(
+        !matches!(result, Err(LoggingError::InvalidRetentionDays(_))),
+        "exactly MAX_RETENTION_DAYS must be accepted: {result:?}"
+    );
+    assert!(
+        dir.exists(),
+        "an accepted retention proceeds to prepare the log directory"
+    );
+}
+
+#[test]
+fn text_file_output_shows_no_target() {
+    let shared = SharedWriter::default();
+    let subscriber = crate::text_file_subscriber(EnvFilter::new("info"), shared.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!("shape check line");
+    });
+    let bytes = shared.0.lock().unwrap().clone();
+    let output = String::from_utf8_lossy(&bytes);
+    assert!(output.contains("shape check line"), "{output}");
+    assert!(
+        !output.contains("kasirmu_logging"),
+        "the target must not appear in file output: {output}"
+    );
+}
+
+#[test]
+fn json_file_output_is_unflattened_without_span_or_target() {
+    let shared = SharedWriter::default();
+    let subscriber = crate::json_file_subscriber(EnvFilter::new("info"), shared.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let span = tracing::info_span!("shape_span", marker = "span-marker");
+        let _entered = span.enter();
+        tracing::info!(field = "v", "json shape check");
+    });
+    let bytes = shared.0.lock().unwrap().clone();
+    let output = String::from_utf8_lossy(&bytes);
+    assert!(output.contains("json shape check"), "{output}");
+    assert!(
+        output.contains("\"fields\":{"),
+        "fields stay nested (not flattened): {output}"
+    );
+    assert!(
+        !output.contains("shape_span") && !output.contains("span-marker"),
+        "no current-span or span-list annotation: {output}"
+    );
+    assert!(
+        !output.contains("kasirmu_logging"),
+        "the target must not appear in JSON file output: {output}"
+    );
+}

@@ -693,8 +693,8 @@ fn read_session_ttl_defaults_and_parses() {
     kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "0").unwrap();
     assert_eq!(
         super::read_session_ttl_seconds(&conn),
-        0,
-        "0 is the documented expiry-disable value"
+        86400,
+        "0 must not disable expiry; it falls back to 24h"
     );
     kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "garbage").unwrap();
     assert_eq!(super::read_session_ttl_seconds(&conn), 86400, "unparseable");
@@ -810,9 +810,8 @@ fn poisoned_store_prune_still_removes_expired() {
 #[test]
 fn read_session_ttl_negative_falls_back_to_default() {
     let conn = migrated_conn();
-    // The mint sites treat ttl <= 0 as "no expiry", so a negative
-    // setting (typo, bad sync payload) would silently disable session
-    // expiry forever. Only the documented 0 may do that.
+    // A non-positive setting (typo, bad sync payload) must never
+    // disable session expiry; it falls back to the 24h default.
     kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "-5").unwrap();
     assert_eq!(super::read_session_ttl_seconds(&conn), 86400);
     kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "-86400").unwrap();

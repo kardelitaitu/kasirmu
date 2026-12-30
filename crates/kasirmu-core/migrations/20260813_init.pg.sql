@@ -926,6 +926,46 @@ BEGIN
             ('promotions', 'active', 'BIGINT', '1', true),
             ('promotions', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('promotions', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('api_keys', 'id', 'TEXT', NULL::text, true),
+            ('api_keys', 'name', 'TEXT', NULL::text, true),
+            ('api_keys', 'store_id', 'TEXT', NULL::text, true),
+            ('api_keys', 'key_hash', 'TEXT', NULL::text, true),
+            ('api_keys', 'key_prefix', 'TEXT', NULL::text, true),
+            ('api_keys', 'permissions', 'TEXT', NULL::text, true),
+            ('api_keys', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('api_keys', 'expires_at', 'TEXT', NULL::text, false),
+            ('api_keys', 'revoked_at', 'TEXT', NULL::text, false),
+            ('api_keys', 'last_used_at', 'TEXT', NULL::text, false),
+            ('api_keys', 'created_by', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'id', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'store_id', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'name', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'url', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'destination_class', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'event_types', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'secret_ciphertext', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'secret_prefix', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'active', 'BIGINT', '1', true),
+            ('webhook_endpoints_local', 'pause_reason', 'TEXT', NULL::text, false),
+            ('webhook_endpoints_local', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('webhook_endpoints_local', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('webhook_endpoints_local', 'created_by', 'TEXT', NULL::text, true),
+            ('webhook_endpoints_local', 'last_success_at', 'TEXT', NULL::text, false),
+            ('webhook_endpoints_local', 'last_failure_at', 'TEXT', NULL::text, false),
+            ('webhook_endpoints_local', 'consecutive_dead_letters', 'BIGINT', '0', true),
+            ('webhook_events', 'id', 'TEXT', NULL::text, true),
+            ('webhook_events', 'type', 'TEXT', NULL::text, true),
+            ('webhook_events', 'entity_id', 'TEXT', NULL::text, true),
+            ('webhook_events', 'endpoint_id', 'TEXT', NULL::text, false),
+            ('webhook_events', 'store_id', 'TEXT', NULL::text, true),
+            ('webhook_events', 'occurred_at', 'TEXT', NULL::text, true),
+            ('webhook_events', 'body', 'TEXT', NULL::text, true),
+            ('webhook_events', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('webhook_disabled_intervals', 'id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'endpoint_id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'store_id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'disabled_from', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'disabled_until', 'TEXT', NULL::text, false),
             ('exchange_rates', 'id', 'TEXT', NULL::text, true),
             ('exchange_rates', 'from_currency', 'TEXT', NULL::text, true),
             ('exchange_rates', 'to_currency', 'TEXT', NULL::text, true),
@@ -1075,6 +1115,18 @@ BEGIN
             ('held_carts', 'bill_type', 'TEXT', '''hold''', true),
             ('held_carts', 'customer_name', 'TEXT', NULL::text, false),
             ('held_carts', 'deduction_location_id', 'TEXT', NULL::text, false),
+            ('webhook_deliveries', 'id', 'TEXT', NULL::text, true),
+            ('webhook_deliveries', 'endpoint_id', 'TEXT', NULL::text, true),
+            ('webhook_deliveries', 'event_id', 'TEXT', NULL::text, true),
+            ('webhook_deliveries', 'status', 'TEXT', '''pending''', true),
+            ('webhook_deliveries', 'attempts', 'BIGINT', '0', true),
+            ('webhook_deliveries', 'next_attempt_at', 'TEXT', NULL::text, true),
+            ('webhook_deliveries', 'lease_until', 'TEXT', NULL::text, false),
+            ('webhook_deliveries', 'last_error', 'TEXT', NULL::text, false),
+            ('webhook_deliveries', 'window_started_at', 'TEXT', NULL::text, true),
+            ('webhook_deliveries', 'delivered_at', 'TEXT', NULL::text, false),
+            ('webhook_deliveries', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('webhook_deliveries', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('assignments', 'user_id', 'TEXT', NULL::text, true),
             ('assignments', 'role_id', 'TEXT', NULL::text, true),
             ('assignments', 'scope_mode', 'TEXT', '''global''', true),
@@ -2727,6 +2779,42 @@ BEGIN
 END
 $oz_bool_chk$;
 
+-- webhook_endpoints_local.active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.webhook_endpoints_local') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'webhook_endpoints_local'
+                      AND column_name = 'active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'webhook_endpoints_local'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
+                   FROM public.webhook_endpoints_local WHERE active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: webhook_endpoints_local.active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.webhook_endpoints_local SET active = 0 WHERE active NOT IN (0, 1);
+        ALTER TABLE public.webhook_endpoints_local
+            ADD CONSTRAINT chk_webhook_endpoints_local_active_boolean CHECK (active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
 -- workspace_inventory_locations.allow_negative_stock
 DO $oz_bool_chk$
 DECLARE
@@ -3493,6 +3581,79 @@ CREATE TABLE IF NOT EXISTS "promotions" (
     updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 );
 
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           TEXT PRIMARY KEY,  -- UUID v4
+    name         TEXT NOT NULL CHECK (length(name) > 0),
+    store_id     TEXT NOT NULL CHECK (length(store_id) > 0),
+    -- SHA-256 hex digest of the full `kasir_...` plaintext (never the plaintext).
+    key_hash     TEXT NOT NULL CHECK (length(key_hash) = 64),
+    -- First 12 characters of the plaintext: the display/audit handle.
+    key_prefix   TEXT NOT NULL CHECK (length(key_prefix) = 12),
+    -- JSON text list of mint-allowlisted permission keys.
+    permissions  TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    expires_at   TEXT,              -- NULL = explicit never-expire
+    revoked_at   TEXT,              -- NULL = live
+    last_used_at TEXT,              -- throttled touch, off the request path
+    created_by   TEXT NOT NULL CHECK (length(created_by) > 0)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_key_hash
+    ON api_keys(key_hash);
+
+CREATE TABLE IF NOT EXISTS webhook_endpoints_local (
+    id                       TEXT PRIMARY KEY,  -- UUID v4
+    store_id                 TEXT NOT NULL CHECK (length(store_id) > 0),
+    name                     TEXT NOT NULL CHECK (length(name) > 0),
+    url                      TEXT NOT NULL CHECK (length(url) > 0),
+    destination_class        TEXT NOT NULL
+        CHECK (destination_class IN ('public_https', 'private')),
+    -- JSON text array of v1 event types, store-validated.
+    event_types              TEXT NOT NULL,
+    -- Sealed signing secret (never the plaintext, never a hash).
+    secret_ciphertext        TEXT NOT NULL CHECK (length(secret_ciphertext) > 0),
+    -- First 12 characters of the plaintext: the display/audit handle.
+    secret_prefix            TEXT NOT NULL CHECK (length(secret_prefix) = 12),
+    active                   BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    pause_reason             TEXT,              -- NULL while active
+    created_at               TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at               TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    created_by               TEXT NOT NULL CHECK (length(created_by) > 0),
+    last_success_at          TEXT,              -- last 2xx delivery
+    last_failure_at          TEXT,              -- last failed attempt
+    consecutive_dead_letters BIGINT NOT NULL DEFAULT 0
+        CHECK (consecutive_dead_letters >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id            TEXT PRIMARY KEY,  -- evt_<uuid v7>
+    type          TEXT NOT NULL
+        CHECK (type IN ('sale.completed', 'sale.voided',
+                        'refund.created', 'ping')),
+    entity_id     TEXT NOT NULL CHECK (length(entity_id) > 0),
+    -- Ping target only; NULL for the three money events. No FK:
+    -- the registry is authoritative in the global DB, so this
+    -- store-DB copy of that table is empty by design.
+    endpoint_id   TEXT,
+    store_id      TEXT NOT NULL CHECK (length(store_id) > 0),
+    occurred_at   TEXT NOT NULL,
+    -- Canonical envelope JSON, byte-identical on every attempt.
+    body          TEXT NOT NULL CHECK (length(body) > 0),
+    created_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_type_entity
+    ON webhook_events(type, entity_id) WHERE type <> 'ping';
+
+CREATE TABLE IF NOT EXISTS webhook_disabled_intervals (
+    id             TEXT PRIMARY KEY,  -- UUID v4
+    endpoint_id    TEXT NOT NULL CHECK (length(endpoint_id) > 0),
+    store_id       TEXT NOT NULL CHECK (length(store_id) > 0),
+    disabled_from  TEXT NOT NULL,
+    disabled_until TEXT,              -- NULL while still disabled
+    CHECK (disabled_until IS NULL OR disabled_until >= disabled_from)
+);
+
 CREATE TABLE IF NOT EXISTS exchange_rates (
     id              TEXT PRIMARY KEY,
     from_currency   TEXT NOT NULL REFERENCES currencies(code),
@@ -3709,6 +3870,28 @@ CREATE TABLE IF NOT EXISTS held_carts (
     created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 , bill_type TEXT NOT NULL DEFAULT 'hold', customer_name TEXT, deduction_location_id TEXT
     REFERENCES inventory_locations(id) ON DELETE RESTRICT);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id                TEXT PRIMARY KEY,
+    -- Registry row id in the global DB; no FK for the same reason
+    -- as webhook_events.endpoint_id above.
+    endpoint_id       TEXT NOT NULL CHECK (length(endpoint_id) > 0),
+    event_id          TEXT NOT NULL REFERENCES webhook_events(id),
+    status            TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'delivering', 'delivered',
+                          'dead_letter', 'cancelled')),
+    attempts          BIGINT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at   TEXT NOT NULL,
+    lease_until       TEXT,  -- NULL unless claimed (delivering)
+    last_error        TEXT,  -- stable code only, never response content
+    window_started_at TEXT NOT NULL,
+    delivered_at      TEXT,  -- NULL until a 2xx lands
+    created_at        TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at        TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_deliveries_endpoint_event
+    ON webhook_deliveries(endpoint_id, event_id);
 
 CREATE TABLE IF NOT EXISTS assignments (
     user_id         TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -5129,6 +5312,21 @@ CREATE INDEX IF NOT EXISTS idx_users_trash
     WHERE deleted_at IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due
+    ON webhook_deliveries(status, next_attempt_at);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_disabled_intervals_endpoint
+    ON webhook_disabled_intervals(endpoint_id, disabled_from);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_local_store
+    ON webhook_endpoints_local(store_id);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_local_store_active
+    ON webhook_endpoints_local(store_id, active);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_events_occurred_id
+    ON webhook_events(occurred_at, id);
 
 CREATE INDEX IF NOT EXISTS idx_webhook_tenant
     ON webhook_endpoints(tenant_id, active);

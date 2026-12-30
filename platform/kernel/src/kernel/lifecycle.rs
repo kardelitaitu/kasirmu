@@ -252,7 +252,8 @@ impl Kernel {
     ///
     /// Idempotent for already-loaded modules: a retry after a partial
     /// failure (module N's `on_load` failed) skips modules 1..N-1 that
-    /// already reached [`Loaded`](ModuleStatus::Loaded) state, so their
+    /// already reached [`Loaded`](ModuleStatus::Loaded) or
+    /// [`Started`](ModuleStatus::Started) state, so their
     /// `on_load` (and thus event-bus handler registration) is not
     /// re-run. Without this guard, a retry would double-register
     /// handlers (1 → 2 → 3 ... per retry), so every published event
@@ -278,10 +279,14 @@ impl Kernel {
         self.verify_capabilities()?;
 
         for &id in &order {
-            // Skip modules that already loaded successfully — this makes
-            // load_all idempotent across retries after a partial failure
-            // (and across accidental double load_all calls). Re-running
-            // on_load would double-register event-bus handlers (the
+            // Skip modules that already loaded successfully (Loaded, or
+            // Started, which implies loaded) — this makes load_all
+            // idempotent across retries after a partial failure, across
+            // accidental double load_all calls, and across a stray
+            // load_all after start_all, which must neither re-run
+            // on_load nor demote a started module back to Loaded.
+            // Re-running on_load would double-register event-bus
+            // handlers (the
             // Module contract documents on_load as the handler-
             // registration hook), corrupting the subscriber registry.
             let current_status = self
@@ -289,7 +294,7 @@ impl Kernel {
                 .get(id)
                 .copied()
                 .unwrap_or(ModuleStatus::Registered);
-            if current_status == ModuleStatus::Loaded {
+            if current_status == ModuleStatus::Loaded || current_status == ModuleStatus::Started {
                 debug!(module = id, "already loaded — skipping on_load");
                 continue;
             }
