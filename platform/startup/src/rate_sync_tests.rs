@@ -939,3 +939,63 @@ async fn enabled_tick_refuses_a_non_padded_future_dated_response() {
     assert_eq!(stored_rates(&db).len(), 1, "only the seeded rate may exist");
     assert_eq!(stored_rates(&db)[0].2, 900_000);
 }
+
+#[tokio::test]
+async fn enabled_tick_refuses_duplicate_normalized_rate_keys() {
+    // The repository normalizes target codes (trim + uppercase), so
+    // "EUR" and "eur" in one response are two different values for
+    // the same stored pair. HashMap iteration order would pick the
+    // winner nondeterministically and rates_updated would count
+    // both. An ambiguous response must be refused whole, like an
+    // amount/base mismatch, leaving the seeded good rate untouched.
+    let db = enabled_tick_db();
+    seed_good_eur_rate(&db);
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"EUR":0.5,"eur":0.9,"GBP":0.79}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("EUR"),
+        "expected the duplicated code in the error, got: {error}"
+    );
+    drop(s);
+    assert_eq!(
+        stored_rates(&db),
+        vec![(
+            "USD".into(),
+            "EUR".into(),
+            900_000,
+            "manual".into(),
+            "2026-06-29".into()
+        )],
+        "no rate from an ambiguous response may be stored"
+    );
+}
+
+#[tokio::test]
+async fn enabled_tick_refuses_padded_duplicate_rate_keys() {
+    // Twin of the case-variant refusal: the repository trims codes
+    // before storing, so " EUR " collides with "EUR" exactly like
+    // "eur" does.
+    let db = enabled_tick_db();
+    seed_good_eur_rate(&db);
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"EUR":0.5," EUR ":0.9}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_error.is_some(), "duplicate code must be refused");
+    drop(s);
+    assert_eq!(stored_rates(&db).len(), 1, "only the seeded rate may exist");
+    assert_eq!(stored_rates(&db)[0].2, 900_000);
+}

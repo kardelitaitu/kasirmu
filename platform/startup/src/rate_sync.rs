@@ -480,6 +480,33 @@ impl RateSyncDaemon {
             }
         }
 
+        // Target codes must be unique after the repository's
+        // normalization (trim + uppercase): "EUR" and "eur" are two
+        // different values for the same stored pair, and HashMap
+        // iteration order would pick the winner nondeterministically
+        // while rates_updated counted both. An ambiguous response is
+        // refused whole, like an amount/base mismatch.
+        {
+            let mut seen = std::collections::HashSet::new();
+            let duplicate = parsed
+                .rates
+                .keys()
+                .map(|code| code.trim().to_uppercase())
+                .find(|code| !seen.insert(code.clone()));
+            if let Some(code) = duplicate {
+                let msg = format!(
+                    "Frankfurter response refused: duplicate rate for {code} after normalization"
+                );
+                tracing::error!(error = %msg, "rate sync response refused");
+                let mut s = daemon_status.write().await;
+                s.last_sync_at =
+                    Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                s.last_error = Some(msg);
+                s.rates_updated = 0;
+                return;
+            }
+        }
+
         // All rates returned are FROM base_currency TO target_currency
         let effective_date = parsed.date.clone();
         let source = "auto-sync";
