@@ -1002,6 +1002,221 @@ async fn extreme_created_must_not_poison_the_watermark() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_subscription_events_never_regress_plan_or_watermark() {
+    // Fully concurrent deliveries of an older grant (t=1000) and a newer
+    // cancellation (t=2000) for the same tenant: whichever handler runs
+    // first, the settled state must be the newer event's -- plan Free
+    // and watermark 2000:free. A check-then-write watermark lets both
+    // handlers pass the stale check before either writes, so the older
+    // grant can land last, resurrecting Pro and regressing the
+    // watermark to 1000:pro (which then also admits other stale
+    // events). Many tenants race at once so the interleaving is
+    // exercised, but the asserted outcome is order-independent.
+    let state = test_state_with_stripe("whsec_sub_test");
+    let mut joins = Vec::new();
+    for i in 0..32 {
+        let tenant = format!("tenant-race-{i}");
+        let customer = format!("cus_race_{i}");
+        {
+            // `lock().await`, not `try_lock`: earlier pairs are
+            // already racing on this connection while later tenants
+            // are seeded.
+            let conn = state.db.lock().await;
+            let store = kasirmu_core::Store::new(&conn);
+            store
+                .set_tenant_plan(&tenant, kasirmu_core::TenantPlan::Pro)
+                .unwrap();
+            store.set_stripe_customer(&customer, &tenant).unwrap();
+        }
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let grant_state = state.clone();
+        let grant_barrier = Arc::clone(&barrier);
+        let grant_tenant = tenant.clone();
+        let grant_customer = customer.clone();
+        joins.push(tokio::spawn(async move {
+            grant_barrier.wait().await;
+            post_stripe_subscription_at(
+                &grant_state,
+                "customer.subscription.updated",
+                1000,
+                serde_json::json!({
+                    "id": "sub_race",
+                    "customer": grant_customer,
+                    "status": "active",
+                    "metadata": { "tenant_id": grant_tenant },
+                    "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+                }),
+            )
+            .await
+        }));
+        let cancel_state = state.clone();
+        joins.push(tokio::spawn(async move {
+            barrier.wait().await;
+            post_stripe_subscription_at(
+                &cancel_state,
+                "customer.subscription.deleted",
+                2000,
+                serde_json::json!({
+                    "id": "sub_race",
+                    "customer": customer,
+                    "metadata": { "tenant_id": tenant },
+                }),
+            )
+            .await
+        }));
+    }
+    for join in joins {
+        let (status, _) = join.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+    }
+    for i in 0..32 {
+        let tenant = format!("tenant-race-{i}");
+        assert_eq!(
+            tenant_plan(&state, &tenant),
+            Some(kasirmu_core::TenantPlan::Free),
+            "{tenant}: the newer cancellation must win a concurrent delivery"
+        );
+        let conn = state.db.try_lock().unwrap();
+        let watermark: Option<String> = conn
+            .query_row(
+                "SELECT event_type FROM processed_webhooks WHERE event_id = ?1",
+                rusqlite::params![format!("stripe-subscription-watermark:{tenant}")],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            watermark.as_deref(),
+            Some("2000:free"),
+            "{tenant}: the watermark must never regress to the older grant"
+        );
+    }
+}
+
+#[tokio::test]
+async fn subscription_watermark_claim_is_atomic_and_fail_closed() {
+    // The claim matrix behind the concurrent-delivery guarantee,
+    // pinned deterministically at the seam: a claim wins only over
+    // an older watermark, a same-second grant it downgrades, or its
+    // own identical stamp (a retry after a post-claim failure). A
+    // corrupt watermark refuses with a 500, never a silent stale
+    // acknowledgement and never an overwrite.
+    let state = test_state_with_stripe("whsec_sub_test");
+    use kasirmu_core::TenantPlan::{Free, Pro};
+    assert!(
+        claim_subscription_watermark(&state, "tenant-a", 2000, Free)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !claim_subscription_watermark(&state, "tenant-a", 1000, Pro)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !claim_subscription_watermark(&state, "tenant-a", 2000, Pro)
+            .await
+            .unwrap(),
+        "a same-second grant must not override the cancellation"
+    );
+    assert!(
+        claim_subscription_watermark(&state, "tenant-a", 2000, Free)
+            .await
+            .unwrap()
+    );
+    assert!(
+        claim_subscription_watermark(&state, "tenant-a", 3000, Pro)
+            .await
+            .unwrap()
+    );
+    assert!(
+        claim_subscription_watermark(&state, "tenant-a", 3000, Pro)
+            .await
+            .unwrap(),
+        "an identical re-claim is the post-claim-failure retry path"
+    );
+    assert!(
+        claim_subscription_watermark(&state, "tenant-a", 3000, Free)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        read_subscription_watermark(&state, "tenant-a")
+            .await
+            .unwrap(),
+        Some((3000, Free))
+    );
+
+    for corrupt in ["banana", "2000:banana", "99999999999999999999:pro"] {
+        {
+            let conn = state.db.try_lock().unwrap();
+            conn.execute(
+                "INSERT INTO processed_webhooks (event_id, provider, event_type) \
+                 VALUES ('stripe-subscription-watermark:tenant-corrupt', 'stripe', ?1) \
+                 ON CONFLICT(event_id) DO UPDATE SET event_type = excluded.event_type",
+                rusqlite::params![corrupt],
+            )
+            .unwrap();
+        }
+        let err = claim_subscription_watermark(&state, "tenant-corrupt", 4000, Pro)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR, "{corrupt}");
+    }
+
+    // Reconcile pin: an older handler whose plan write landed after
+    // a newer claim must repair the plan to the watermark's, not
+    // acknowledge its own stale write.
+    {
+        let conn = state.db.try_lock().unwrap();
+        kasirmu_core::Store::new(&conn)
+            .set_tenant_plan("tenant-a", Pro)
+            .unwrap();
+    }
+    reconcile_plan_with_watermark(&state, "tenant-a", 1000, Pro)
+        .await
+        .unwrap();
+    assert_eq!(
+        tenant_plan(&state, "tenant-a"),
+        Some(Free),
+        "reconcile must settle on the watermark plan (3000:free)"
+    );
+
+    // Behavioural retry: the watermark already names this grant (a
+    // first attempt claimed it, then failed before the plan landed),
+    // so the redelivery must still apply the plan.
+    {
+        let conn = state.db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        store.set_tenant_plan("tenant-retry", Free).unwrap();
+        store
+            .set_stripe_customer("cus_retry", "tenant-retry")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO processed_webhooks (event_id, provider, event_type) \
+             VALUES ('stripe-subscription-watermark:tenant-retry', 'stripe', '2000:pro')",
+            [],
+        )
+        .unwrap();
+    }
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.updated",
+        2000,
+        serde_json::json!({
+            "id": "sub_retry",
+            "customer": "cus_retry",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-retry" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "pro");
+    assert_eq!(tenant_plan(&state, "tenant-retry"), Some(Pro));
+}
+
 #[tokio::test]
 async fn stale_subscription_event_must_not_rewrite_the_customer_mapping() {
     // The ordering guard refuses a stale event's PLAN change, but the
@@ -1769,6 +1984,76 @@ async fn pg_integration_webhooks_read_write_postgres() {
             .await
             .unwrap();
     }
+}
+
+/// Integration test: the Postgres watermark claim refuses to regress
+/// exactly like the SQLite one — the conditional upsert is the
+/// production multi-instance guard, so its conflict arm needs a live
+/// pin, not just the insert arm the subscription flow above covers.
+/// Skips when Postgres is unreachable (the established pattern).
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_subscription_watermark_claim_never_regresses() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => pool,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG watermark claim test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let state = CloudServerState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        pg: Some(pool.clone()),
+        started_at: Instant::now(),
+        health_depth_cache: crate::HealthDepthCache::default(),
+        stripe_webhook_secret: None,
+        square_webhook_signature_key: None,
+        square_webhook_url: None,
+        midtrans_server_key: None,
+        midtrans_sandbox: false,
+        midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
+    };
+    let tenant = format!("pg-watermark-{}", uuid::Uuid::now_v7());
+    use kasirmu_core::TenantPlan::{Free, Pro};
+    assert!(
+        claim_subscription_watermark(&state, &tenant, 2000, Free)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !claim_subscription_watermark(&state, &tenant, 1000, Pro)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !claim_subscription_watermark(&state, &tenant, 2000, Pro)
+            .await
+            .unwrap()
+    );
+    assert!(
+        claim_subscription_watermark(&state, &tenant, 3000, Pro)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        read_subscription_watermark(&state, &tenant).await.unwrap(),
+        Some((3000, Pro))
+    );
+    let client = pool.get().await.unwrap();
+    client
+        .execute(
+            "DELETE FROM processed_webhooks WHERE event_id = $1",
+            &[&subscription_watermark_key(&tenant)],
+        )
+        .await
+        .unwrap();
 }
 
 /// Integration test: the full webhook path works as the restricted
