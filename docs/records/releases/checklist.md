@@ -87,6 +87,8 @@
       `scripts/coverage.sh` printed a percentage and exited 0 whatever it was.
       The floors are a ratchet two points below the 2026-09-27 measurement, and
       they are PER-CRATE because a workspace average hides the risky crate),
+      `coverage-floors-gate` (merges the six coverage shard profraw sets
+      and grades the floors under the required Coverage Floors context),
       `cargo-nextest`,
       `cargo-nextest-gate`,
       `rls-cutover-acceptance` (builds a throwaway database from the generated

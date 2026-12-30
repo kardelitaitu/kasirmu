@@ -63,7 +63,7 @@
           "unit tests"
         ]
       },
-      "_note": "Was ci.yml#ui-test. dev-ci.yml#ui-test runs `cd ui && npm test` (vitest) -- the same suite under the same job name.",
+      "_note": "Was ci.yml#ui-test. dev-ci.yml#ui-test runs `cd ui && npm run test:coverage` (one run gates both suite and floors) (vitest) -- the same suite under the same job name.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test"
@@ -1738,8 +1738,7 @@
         "workflow": "dev-ci.yml",
         "job": "coverage-floors",
         "steps": [
-          "Coverage report",
-          "Grade against the floors"
+          "Coverage report"
         ]
       },
       "_note": "Added 2026-09-27 with P1-2. Coverage INSTRUMENTATION has existed for a long time (scripts/dev/coverage.sh, cargo-llvm-cov, HTML + lcov output) and coverage ENFORCEMENT did not: the script prints a percentage and exits 0 whatever the number is, and the `coverage` gate above has been `retired` since ci.yml was renamed to .bak. A report nobody reads cannot fire. This closes that, on the rule the checklist states for itself -- 'an unrecorded threshold is not a threshold' -- so the figure lives in scripts/coverage-floors.json rather than in prose. PER-CRATE, not a workspace average, because P1-2 says a global average 'hides the crates that matter' and the measurement bears it out: measured 2026-09-27, foundation 99.4%, kasirmu-core 83.8%, modules-inventory 78.4%, platform-sync 68.7%, workspace 73.9%. A single 70% floor would have passed with platform-sync -- the crate this checklist calls the highest-risk surface -- dropping a full point, because foundation's 99.4% carried it. Each floor sits 2 points BELOW its measured value: a ratchet that freezes the level reached and fires on regression, not a target that goes red on day one and teaches people to ignore it. The checker is unit-tested in both directions (`--self-test`, 13 cases, including that a 95% workspace average still fails a 60% crate and that summing cannot become averaging). Two constraints worth naming: cargo llvm-cov RUNS THE SUITE and aborts on any failing test (measured: an unrelated in-flight failure in kasirmu-bridge aborted a workspace run), so in check.sh a measurement failure is reported as 'could not measure' rather than 'coverage regressed' -- those are different problems; and the job needs the same system dependencies as cargo-nextest because it links the workspace. Re-baselined 2026-12-25: targets Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97; floors foundation 97.0, core 81.0, inventory 76.0, platform-sync 56.6, payment 57.9, qris-core 68.3, crypto 91.7, sales 89.7, tax 91.5, currency 94.3, notification 48.9, plugin 60.4; security/api/lua deliberately unfloored with reasons in coverage-floors.json. Update 2026-12-28: 39 floor entries in scripts/coverage-floors.json (5 exemptions); security/api/lua are now floored; a floor that is not a finite JSON number in [0, 100] refuses (exit 1) rather than coercing."
