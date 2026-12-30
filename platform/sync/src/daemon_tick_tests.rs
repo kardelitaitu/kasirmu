@@ -1736,12 +1736,12 @@ async fn http_harness_undecryptable_terminal_secret_demotes_to_fallback_grant() 
     );
     assert_eq!(
         mock.token_bodies.lock().unwrap().as_slice(),
-        // The open/unpaired mint is the legacy full-access opt-in
-        // (`kasirmu_core::sync_auth`: label plus full_access true):
-        // what must NOT be presented is a client_id/client_secret
-        // pair, which is the terminal grant this demotion replaces.
-        [serde_json::json!({ "label": "pos-terminal", "full_access": true })],
-        "an undecryptable secret demotes to the fallback grant:          no client credentials may be presented"
+        // Demoted is NOT unpaired: the open/unpaired mint opts
+        // into legacy full_access (pinned in kasirmu-core
+        // sync_auth tests), but an integrity failure must not
+        // widen privilege, nor present client credentials.
+        [serde_json::json!({ "label": "pos-terminal" })],
+        "an undecryptable secret demotes to the label-only fallback grant"
     );
     assert_eq!(
         mock.push_auth.lock().unwrap().len(),
