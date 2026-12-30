@@ -527,3 +527,58 @@ fn configure_does_not_report_the_autostart_launcher_as_a_dead_daemon() {
         "a healthy auto-started server must not sit in the dead set"
     );
 }
+
+#[tokio::test]
+async fn a_loopback_intent_with_an_image_dir_starts_the_server() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-autostart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    let state = state_with(&[("local_api.enabled", "1")]);
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+    let started = state.local_api.lock().await.is_some();
+    assert!(
+        started,
+        "an enabled loopback surface with an image dir must bind"
+    );
+    // Stop it so the listener does not outlive the test.
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop();
+    }
+}
+
+#[tokio::test]
+async fn a_lan_intent_with_an_image_dir_never_blocks_the_boot() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-autostart-lan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    let state = state_with(&[("local_api.lan_enabled", "1")]);
+    // The LAN cannot start here (no store binding, no identity), and the
+    // boot path must record why instead of failing the whole configure.
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+    let err = state.local_api_lan_last_error.lock().await.clone();
+    assert!(
+        err.is_some(),
+        "a LAN intent that could not start must surface a reason"
+    );
+}
+
+#[tokio::test]
+async fn both_intents_with_an_image_dir_start_the_loopback_and_report_the_lan() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-autostart-both-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    let state = state_with(&[("local_api.enabled", "1"), ("local_api.lan_enabled", "1")]);
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+
+    assert!(
+        state.local_api.lock().await.is_some(),
+        "the loopback surface still starts when the LAN intent is present"
+    );
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_some(),
+        "the LAN half reports its own failure independently"
+    );
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop();
+    }
+}
