@@ -85,6 +85,7 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   add-on grant, or admin pause. The receipt email is sent after the lock is
   released, but still whenever a key was minted, even if the subscription save
   then fails.
+- **Tenant creation adopts a race winner.** If a concurrent first purchase, trial claim, self-signup, or activation commits the tenant row between lookup and insert, the unique-email rejection adopts the winner — in webhook upsert and in activation alike — instead of failing a paid flow; a save failure with no winner row stays an honest error. The activation loser discards its never-stored minted `api_key`, re-locks tenant→key, and passes the same existing-tenant gates, so the race cannot bypass the `api_key` requirement.
 - **Field names on the wire are frozen.** A rename is a client break, not a
   cleanup.
 - **No secrets in the repository.** Keys come from the environment.
