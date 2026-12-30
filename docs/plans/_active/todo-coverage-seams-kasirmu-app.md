@@ -7,7 +7,7 @@ door driven); seam 2 landed 2026-12-29 in altered shape (`log_dir` and
 awaits an opener seam); seam 3 partially landed 2026-12-30 (`setup_cloud::configure` is runtime-generic and mock-driven; `setup_local_api` gained the `boot_local_api_intents`/`autostart_local_api_surfaces`/`log_webhook_tick_outcome` seams, its `configure`/`spawn_webhook_daemon` wrappers still take `&tauri::App`) and the remainder still awaits owner decision (`todo-` token retained
 deliberately for the seam-2 opener remainder and the seam-3 remainder; the
 >= 88% acceptance threshold was met 2026-12-30 — round 408 pair
-10808/12008 = 90.01% and 10807/12008 = 90.00%, floor ratcheted to 88.0). Opened 2026-12-29 by
+10808/12008 = 90.01% and 10807/12008 = 90.00%, floor ratcheted to 88.0; since ratcheted to 88.4 in round 415). Opened 2026-12-29 by
 the testing department.
 
 ## Why this file exists

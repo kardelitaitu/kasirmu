@@ -13,11 +13,11 @@ the specs README it names says the same date.)*
 
 | Folder | Meaning | Files |
 |---|---|---|
-| [`_active/`](./_active/) | Being worked right now | 12 |
+| [`_active/`](./_active/) | Being worked right now | 14 |
 | [`_backlog/`](./_backlog/) | Recognised, not started | 9 |
 | [`_done/`](./_done/) | Finished; acceptance command passed | 76 |
 
-*(Counts re-derived 2026-12-26 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — active rose 10 → 12 with `plan-january-2027-successor.md` and `plan-security-remediation-0.0.43.md`, and done rose 75 → 76 with `done-plan-coverage-completeness.md` (its acceptance command ran and passed 2026-12-26); the
+*(Counts re-derived 2026-12-30: `_active` 14 (boolean-check and coverage-seams plans joined since the 2026-12-26 derivation below), `_backlog` 9, `_done` 76. Earlier derivation, 2026-12-26, with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — active rose 10 → 12 with `plan-january-2027-successor.md` and `plan-security-remediation-0.0.43.md`, and done rose 75 → 76 with `done-plan-coverage-completeness.md` (its acceptance command ran and passed 2026-12-26); the
 hand-written numbers this table carried before were stale, which is the drift the table exists to
 prevent. Re-derive rather than restating them.)*
 
