@@ -2229,8 +2229,19 @@ fn webhook_events(conn: &Connection) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Checkout captures exactly one sale.completed with status pending,
-/// and finalize (a shared helper) captures nothing more.
+/// Events of one type only. A stock-deducting sale also captures
+/// `stock.changed` (ADR-89 section 9), so the total row count is
+/// not the count of any one sale event.
+fn webhook_events_of_type(conn: &Connection, event_type: &str) -> Vec<(String, String, String)> {
+    webhook_events(conn)
+        .into_iter()
+        .filter(|event| event.0 == event_type)
+        .collect()
+}
+
+/// Checkout captures exactly one sale.completed with status pending
+/// (plus the deduction's stock.changed, ADR-89 section 9), and
+/// finalize (a shared helper) captures nothing more.
 #[test]
 fn checkout_captures_pending_sale_completed_once_even_after_finalize() {
     let conn = fresh();
@@ -2248,15 +2259,37 @@ fn checkout_captures_pending_sale_completed_once_even_after_finalize() {
         false,
     )
     .unwrap();
-    let events = webhook_events(&conn);
-    assert_eq!(events.len(), 1, "one capture at settlement: {events:?}");
-    assert_eq!(events[0].0, "sale.completed");
-    assert_eq!(events[0].1, sale.id);
-    let body: serde_json::Value = serde_json::from_str(&events[0].2).unwrap();
+    let completed = webhook_events_of_type(&conn, "sale.completed");
+    assert_eq!(
+        completed.len(),
+        1,
+        "one sale.completed at settlement: {completed:?}"
+    );
+    assert_eq!(completed[0].1, sale.id);
+    let body: serde_json::Value = serde_json::from_str(&completed[0].2).unwrap();
     assert_eq!(body["data"]["status"], "pending");
+    // The deduction itself announces too (ADR-89 section 9): one
+    // stock.changed for the sold line, absolute qty after the sale.
+    let stock = webhook_events_of_type(&conn, "stock.changed");
+    assert_eq!(stock.len(), 1, "{stock:?}");
+    let stock_body: serde_json::Value = serde_json::from_str(&stock[0].2).unwrap();
+    assert_eq!(stock_body["data"]["sku"], "WH-CHECKOUT-SKU");
+    assert_eq!(stock_body["data"]["delta"], -1);
+    assert_eq!(stock_body["data"]["qty"], 9);
+    assert_eq!(stock_body["data"]["reason"], "sale");
+    let total_before_finalize = webhook_events(&conn).len();
     s.finalize_sale(&sale.id).unwrap();
     s.finalize_sale(&sale.id).unwrap();
-    assert_eq!(webhook_events(&conn).len(), 1, "finalize captures nothing");
+    assert_eq!(
+        webhook_events_of_type(&conn, "sale.completed").len(),
+        1,
+        "finalize captures no second sale.completed"
+    );
+    assert_eq!(
+        webhook_events(&conn).len(),
+        total_before_finalize,
+        "finalize captures nothing at all"
+    );
 }
 
 /// A failure after the capture seat rolls the event back with the sale.
