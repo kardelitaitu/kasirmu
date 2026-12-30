@@ -354,25 +354,27 @@ fn sweep(
     let mut cancelled = 0usize;
     for (id, endpoint_id, status, lease_until, window) in rows {
         if !live.contains(endpoint_id.as_str()) {
-            store.execute(
+            cancelled += store.execute(
                 "UPDATE webhook_deliveries SET status='cancelled', lease_until=NULL, \
-                 updated_at=?2 WHERE id=?1",
+                 updated_at=?2 WHERE id=?1 AND status IN ('pending', 'delivering')",
                 rusqlite::params![id, fmt_ts(now)],
             )?;
-            cancelled += 1;
             continue;
         }
         let aged = parse_ts(&window).is_some_and(|w| {
             now.signed_duration_since(w) > chrono::Duration::from_std(MAX_AGE).unwrap_or_default()
         });
         if aged {
-            store.execute(
+            let changed = store.execute(
                 "UPDATE webhook_deliveries SET status='dead_letter', lease_until=NULL, \
-                 last_error='age_cap', updated_at=?2 WHERE id=?1",
+                 last_error='age_cap', updated_at=?2 WHERE id=?1 \
+                 AND status IN ('pending', 'delivering')",
                 rusqlite::params![id, fmt_ts(now)],
             )?;
-            bump_dead_letter(global, store_id, &endpoint_id, now)?;
-            dead += 1;
+            if changed > 0 {
+                bump_dead_letter(global, store_id, &endpoint_id, now)?;
+            }
+            dead += changed;
             continue;
         }
         if status == "delivering"
@@ -385,7 +387,7 @@ fn sweep(
             // redeliver with the same event id (at-least-once, D6).
             store.execute(
                 "UPDATE webhook_deliveries SET status='pending', lease_until=NULL, \
-                 next_attempt_at=?2, updated_at=?2 WHERE id=?1",
+                 next_attempt_at=?2, updated_at=?2 WHERE id=?1 AND status='delivering'",
                 rusqlite::params![id, fmt_ts(now)],
             )?;
         }
@@ -510,11 +512,19 @@ fn record_outcome(
     let endpoint_id = &claimed.endpoint.id;
     match outcome {
         SendOutcome::Delivered { .. } => {
-            store.execute(
+            // CAS on the claim: a row another worker already
+            // finished (lease reclaimed and redelivered) or that
+            // was cancelled in flight keeps that verdict; this
+            // stale outcome must not resurrect or overwrite it.
+            let changed = store.execute(
                 "UPDATE webhook_deliveries SET status='delivered', lease_until=NULL, \
-                 last_error=NULL, delivered_at=?2, updated_at=?2 WHERE id=?1",
+                 last_error=NULL, delivered_at=?2, updated_at=?2 \
+                 WHERE id=?1 AND status='delivering'",
                 rusqlite::params![claimed.delivery_id, fmt_ts(now)],
             )?;
+            if changed == 0 {
+                return Ok((0, 0, 0));
+            }
             global.execute(
                 "UPDATE webhook_endpoints_local SET last_success_at=?3, \
                  consecutive_dead_letters=0, updated_at=?3 \
@@ -526,11 +536,15 @@ fn record_outcome(
         SendOutcome::HttpFailure { status: 410, .. } => {
             // The receiver has said the subscription is over (D7):
             // dead-letter this row, disable the endpoint, audit.
-            store.execute(
+            let changed = store.execute(
                 "UPDATE webhook_deliveries SET status='dead_letter', lease_until=NULL, \
-                 last_error='http_410', updated_at=?2 WHERE id=?1",
+                 last_error='http_410', updated_at=?2 \
+                 WHERE id=?1 AND status='delivering'",
                 rusqlite::params![claimed.delivery_id, fmt_ts(now)],
             )?;
+            if changed == 0 {
+                return Ok((0, 0, 0));
+            }
             bump_dead_letter(global, store_id, endpoint_id, now)?;
             if let Ok(endpoint) =
                 webhooks::set_active_on(global, store_id, endpoint_id, false, Some("http_410"), now)
@@ -549,11 +563,15 @@ fn record_outcome(
                     > chrono::Duration::from_std(MAX_AGE).unwrap_or_default()
             });
             if aged {
-                store.execute(
+                let changed = store.execute(
                     "UPDATE webhook_deliveries SET status='dead_letter', lease_until=NULL, \
-                     last_error=?2, updated_at=?3 WHERE id=?1",
+                     last_error=?2, updated_at=?3 \
+                     WHERE id=?1 AND status='delivering'",
                     rusqlite::params![claimed.delivery_id, code, fmt_ts(now)],
                 )?;
+                if changed == 0 {
+                    return Ok((0, 0, 0));
+                }
                 bump_dead_letter(global, store_id, endpoint_id, now)?;
                 return Ok((0, 0, 1));
             }
@@ -567,11 +585,15 @@ fn record_outcome(
                 delay = delay.max((*hint).min(RETRY_AFTER_CAP));
             }
             let next = now + chrono::Duration::from_std(delay).unwrap_or_default();
-            store.execute(
+            let changed = store.execute(
                 "UPDATE webhook_deliveries SET status='pending', lease_until=NULL, \
-                 last_error=?2, next_attempt_at=?3, updated_at=?4 WHERE id=?1",
+                 last_error=?2, next_attempt_at=?3, updated_at=?4 \
+                 WHERE id=?1 AND status='delivering'",
                 rusqlite::params![claimed.delivery_id, code, fmt_deadline(next), fmt_ts(now)],
             )?;
+            if changed == 0 {
+                return Ok((0, 0, 0));
+            }
             global.execute(
                 "UPDATE webhook_endpoints_local SET last_failure_at=?3, updated_at=?3 \
                  WHERE id=?1 AND store_id=?2",
