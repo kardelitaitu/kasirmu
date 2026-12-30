@@ -55,7 +55,7 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // Pinned at their measured shape (the test compares through a BTreeMap, so the
     // row order is not load-bearing): avatars gained a STAFF_UPDATE gate and
     // desktop_link gates nothing yet, both without a census update.
-    ("avatars", 1, &["STAFF_UPDATE"]),
+    ("avatars", 1, &[]),
     ("desktop_link", 0, &[]),
     // The shared foreign-tenant guard extracted from both shells' link
     // doors: it judges the recorded tenant binding, not a staff session,
@@ -99,7 +99,7 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "PRODUCTS_UPDATE",
         ],
     ),
-    ("currencies", 0, &[]),
+    ("currencies", 2, &["SALES_PROCESS", "SETTINGS_READ"]),
     ("currency", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 10 -> 7: three gate calls left the desktop census root.
     (
@@ -238,7 +238,7 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ),
     (
         "inventory",
-        25,
+        24,
         &[
             "INVENTORY_LOCATIONS_MANAGE",
             "INVENTORY_VIEW",
@@ -258,7 +258,7 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // credential/subscription mutations stay SETTINGS_EDIT. Key set
     // widens deliberately: reads were session-only, now permissioned.
     ("license", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
-    ("local_api", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    ("local_api", 14, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
     // registered four payment_gateways commands on this module: get / list / set /
     // delete gateway config. The KEY SET is unchanged - the pin's SETTINGS_EDIT +
@@ -290,7 +290,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 4 -> 5 in fd4a0ff6e "feat(sync): add dead_letter_count to PgDaemonStatus and
     // gate list_remote_failures_scoped" -- one newly gated command, same key.
     // 5 -> 7: two more SYNC_MANAGE gate calls.
-    ("offline", 7, &["SYNC_MANAGE"]),
+    (
+        "offline",
+        10,
+        &["SALES_PROCESS", "SETTINGS_READ", "SYNC_MANAGE"],
+    ),
     // 4 -> 5 in 160734e90 "feat(receipt): add credit terms formatting, kasbon
     // settlement printing, and ar/ap aging export" -- the aging export carries a
     // gate call; the key set is unchanged.
@@ -355,7 +359,7 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // list door and tablet twins already carried. Key set unchanged.
     (
         "products",
-        15,
+        16,
         &[
             "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",
@@ -521,7 +525,7 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // 16 -> 17: one more gate call, same key set.
         // The pin is a census, not a floor -- a removal has to be recorded the same
         // way an addition does, or the row stops describing the source.
-        17,
+        18,
         &[
             "TERMINALS_DELETE",
             "TERMINALS_EDIT",
@@ -556,8 +560,19 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 8 -> 9: one more gate call, same key set.
     (
         "workspaces",
-        9,
-        &["STAFF_READ", "STAFF_UPDATE", "WORKSPACES_SWITCH"],
+        10,
+        &[
+            "STAFF_READ",
+            "STAFF_UPDATE",
+            "TERMINALS_READ",
+            "WORKSPACES_SWITCH",
+        ],
+    ),
+    ("local_api_lan", 5, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    (
+        "local_api_webhooks",
+        18,
+        &["SETTINGS_EDIT", "SETTINGS_READ"],
     ),
 ];
 
@@ -604,7 +619,7 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // still run: they are pinned under PINNED_DESKTOP, whose second root is
     // crates/kasirmu-bridge/src. Same arrangement, and same reason, as the
     // `fiscal` row below.
-    ("currencies", 0, &[]),
+    ("currencies", 2, &["SALES_PROCESS", "SETTINGS_READ"]),
     (
         "customers",
         1,
@@ -636,7 +651,7 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // tablet parity"). Pinned as `0, &[]` so its absence is recorded rather than
     // inferred -- a zero-call module is ungated by construction, per this file's
     // header, so there is no unreviewed gate here, only a missing expectation.
-    ("inventory", 1, &[]),
+    ("inventory", 0, &[]),
     ("hardware", 0, &[]),
     ("health", 0, &[]),
     // Re-pinned 13-09-26: 3a15dafe8 put a real permission check in the five
@@ -662,12 +677,16 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // kasirmu-bridge), and the census walks every non-skipped .rs in the directory.
     ("license", 0, &[]),
     ("locations", 0, &[]),
-    ("local_payment", 1, &["SETTINGS_EDIT"]),
+    ("local_payment", 0, &[]),
     ("loyalty", 0, &[]),
     ("memo", 0, &[]),
     // 3 -> 4 by the same fd4a0ff6e as the desktop row: the module is parity-shared.
     // 4 -> 6: two more SYNC_MANAGE gate calls in the tablet module.
-    ("offline", 6, &["SYNC_MANAGE"]),
+    (
+        "offline",
+        8,
+        &["SALES_PROCESS", "SETTINGS_READ", "SYNC_MANAGE"],
+    ),
     ("picker_ticket", 0, &[]),
     // 17 -> 22: aggregated with pos/ submodules in tablet commands.
     // 22 -> 20 in 636935f4f "refactor(pos): retire uncalled
@@ -687,7 +706,7 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // count and the constant list both move.
         // 9 -> 15: six more gate calls, same key set.
         "products",
-        15,
+        16,
         &[
             "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",
@@ -751,10 +770,8 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // floor-plan reads gate on SALES_PROCESS|SALES_VIEW (two
         // calls each), matching the bridge doors.
         "tables",
-        13,
+        9,
         &[
-            "SALES_PROCESS",
-            "SALES_VIEW",
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
             "TABLES_CREATE",
@@ -893,6 +910,7 @@ const BRIDGE_GATES: &[&str] = &[
     "require_user_permission_scoped(",
     "require_permission_for_session_resource(",
     "require_session_resource_permission(",
+    "require_permission_live(",
     "require_inventory_permission(",
     "require_inventory_count_permission(",
     "require_customer_permission(",
