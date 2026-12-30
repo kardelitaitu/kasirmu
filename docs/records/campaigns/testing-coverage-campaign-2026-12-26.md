@@ -19009,3 +19009,18 @@ Measured on a same-filter pair (`-- 'state::tests::'`): `state.rs` **416/596 = 6
 **Facts worth keeping:** `LocalApiHandle` has private `shutdown`/`task` fields, so a test cannot build one literally — it must be started (`kasirmu_local_api::start(..., port 0)`), and `store_id` is set afterwards by the lifecycle (`apps/desktop-tauri/src/commands/local_api.rs:123`). `AppState::for_test` opens an **in-memory connection with no migrations**, so any test that writes settings must use `for_test_with_conn(migrations::fresh_db())` — the first draft failed with `no such table: settings`. And `resolve_store_id` does **not** read the `local_api.store_id` setting (it answers the primary store), so the fallback branch cannot be steered by writing that key; it is steered by which store the database actually selects.
 
 **Process note:** a foreground test run hit the 120 s tool cap after its shell had already appended the test block; the retry appended it a second time and the duplicate had to be trimmed. After a timed-out call, look at the file before re-running the same append.
+### Round 390 — the data-dir preparation seam (2026-12-30)
+
+The fresh probe on `state.rs` ranked what is left: the `resolve_scope` family, `start_plugin_watcher`, `resolve_db_path` (`:1207-1232`), the `LocalApiGuard` drop path and the picker/plugin-path helpers. The cheapest real block was `resolve_db_path`, because everything it does after the `AppHandle` hands over a directory is a filesystem decision.
+
+`prepare_db_path(dir: &Path) -> Result<PathBuf, AppError>` now owns that half: the one-time legacy migration (`<base>/com.ozpos.app/oz-pos.db` -> `<dir>/kasir.db`), the owner-only `harden_dir` repair, and the canonical file name. `resolve_db_path` keeps only the `app_data_dir()` resolution. Order is deliberate and documented in the code: migrate first, because that call verifies the copy and secure-deletes the unprotected original; harden second, so a directory this boot created is repaired by the same pass.
+
+**Three cases** (`c6e604b42`, state module 78 -> 81):
+
+* a fresh directory answers `<dir>/kasir.db` and creates nothing;
+* a legacy database is migrated — contents preserved byte for byte, and the unprotected original is gone (the secure delete is part of the contract, not an accident);
+* a refused migration names **both** paths — the source is blocked by putting a directory where `oz-pos.db` must be, because `migrate_legacy_db` short-circuits when the *target* already exists, so a blocked target proves nothing.
+
+Measured on a same-filter pair: `state.rs` **439/596 = 73.7% -> 453/599 = 75.6%** (+14 lines).
+
+**Process note:** the first commit attempt aborted on the pre-commit compile step, and not on anything of mine — another lane had left `apps/desktop-tauri/src/setup_lan_tests.rs:718` calling a `kds_queue_snapshot` helper it had just removed (`E0425`), so `cargo check -p kasirmu-app --all-targets` was red for the whole crate. The fix was to wait (`cargo check ... --all-targets` until green, about five minutes) and commit again once that lane landed; the gate was not bypassed, and the break was not mine to repair mid-flight.
