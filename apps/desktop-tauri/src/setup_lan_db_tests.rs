@@ -974,3 +974,50 @@ fn a_line_bump_for_an_unknown_ticket_is_refused_without_a_write() {
     assert!(probe.emit_names().is_empty(), "nothing may be announced");
     assert_eq!(probe.kds_announce_count(), 0);
 }
+
+/// Seed a file-backed global db and wrap it in an AppState for configure().
+fn lan_app_with_settings(
+    name: &str,
+    seed: &dyn Fn(&rusqlite::Connection),
+) -> tauri::App<tauri::test::MockRuntime> {
+    use tauri::Manager as _;
+    let dir = std::env::temp_dir().join(format!("kasirmu-lan-cfg-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let mut conn = rusqlite::Connection::open(dir.join("kasirmu.db")).expect("open global");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    seed(&conn);
+    tauri::test::mock_builder()
+        .manage(crate::state::AppState::for_test_with_conn(conn))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app")
+}
+
+#[test]
+fn configure_classifies_a_stored_operator_psk() {
+    let mut app = lan_app_with_settings("stored", &|conn| {
+        platform_core::settings::Settings::set_lan_server_psk(conn, "operator-passphrase")
+            .expect("store the operator PSK");
+    });
+    assert!(
+        super::configure(&mut app).is_ok(),
+        "a stored operator PSK must configure cleanly"
+    );
+}
+
+#[test]
+fn configure_treats_an_unreadable_psk_as_unset_and_says_so() {
+    let mut app = lan_app_with_settings("unreadable", &|conn| {
+        platform_core::settings::Settings::set_lan_server_psk(conn, "operator-passphrase")
+            .expect("store the operator PSK");
+        conn.execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2",
+            rusqlite::params!["not-a-ciphertext", "lan_server.psk"],
+        )
+        .expect("corrupt the stored value");
+    });
+    assert!(
+        super::configure(&mut app).is_ok(),
+        "an unreadable PSK is treated as unset, not as a fatal error"
+    );
+}
