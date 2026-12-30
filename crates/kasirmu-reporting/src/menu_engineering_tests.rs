@@ -1713,6 +1713,33 @@ fn menu_engineering_refuses_malformed_date_bounds_as_validation() {
     assert!(query_menu_engineering(&conn, "2028-02-29", "2028-02-29").is_ok());
 }
 
+#[test]
+fn menu_engineering_refuses_a_reversed_date_range_as_validation() {
+    let conn = fresh();
+    seed_product(&conn, "COFFEE", 100, 40);
+    seed_sale_at(
+        &conn,
+        "me-reversed",
+        "COFFEE",
+        "2026-12-09T12:00:00.000Z",
+        500,
+    );
+
+    // The same window in order serves the sale, so an empty answer for the
+    // transposed bounds would read as "nothing sold" over a day that traded.
+    let in_order = query_menu_engineering(&conn, "2026-12-09", "2026-12-09").unwrap();
+    assert_eq!(in_order.rows.len(), 1);
+
+    match query_menu_engineering(&conn, "2026-12-10", "2026-12-09") {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "end_date"),
+        Err(other) => panic!("reversed bounds must refuse as Validation, got {other:?}"),
+        Ok(result) => panic!(
+            "reversed bounds must refuse, got {} rows",
+            result.rows.len()
+        ),
+    }
+}
+
 fn line_id_of(conn: &Connection, sale_id: &str) -> String {
     conn.query_row(
         "SELECT id FROM sale_lines WHERE sale_id = ?1",

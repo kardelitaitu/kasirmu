@@ -452,6 +452,18 @@ fn store_day_bounds(
 ) -> Result<(String, String), CoreError> {
     check_calendar_day("start_date", start_date)?;
     check_calendar_day("end_date", end_date)?;
+    // A transposed window is not an empty period: both bounds are real
+    // days, so the half-open range would simply match nothing and the
+    // matrix would report zero medians over days that traded, with no
+    // signal the bounds were swapped. Refuse it like a malformed bound.
+    // Valid `YYYY-MM-DD` strings sort chronologically, so the string
+    // comparison is the date comparison.
+    if start_date > end_date {
+        return Err(CoreError::Validation {
+            field: "end_date",
+            message: format!("end_date {end_date:?} is before start_date {start_date:?}"),
+        });
+    }
     let inverse = negate_offset(&kasirmu_core::db::Store::new(conn).tz_modifier());
     let bounds = conn.query_row(
         "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1 || 'T00:00:00Z', ?3), strftime('%Y-%m-%dT%H:%M:%fZ', ?2 || 'T00:00:00Z', ?3, '+1 day')",
