@@ -1234,3 +1234,74 @@ fn poisoned_lease_tracker_still_serves_its_active_leases() {
         "an expired lease still reads as genuinely empty after recovery"
     );
 }
+
+#[test]
+fn kds_event_is_announced_only_after_a_store_applies_it() {
+    // The uplink closure emitted `kds:orders-changed` for every parsed
+    // KDS frame: a refused line-scoped recall, a ready the forward-only
+    // machine absorbed, a foreign-scope bump, a placed echo this shell
+    // deliberately does not ingest, and a frame received with no store
+    // open all announced a board change that never landed -- the
+    // desktop twin of the mobile announce gate, and of the CRDT and
+    // table-status arms beside it. Only an event a store applied may
+    // announce; in a multi-store install one Applied suffices.
+    use KdsStoreOutcome::{Applied, ApplyFailed, NotApplied};
+    assert!(!kds_event_should_announce([]));
+    assert!(!kds_event_should_announce([NotApplied, ApplyFailed]));
+    assert!(kds_event_should_announce([NotApplied, Applied]));
+
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    assert_eq!(
+        apply_uplink_kds_event(&db, &recalled_event(Some("kds-line-recall-line"))),
+        NotApplied,
+        "a refused line-scoped recall applied nothing"
+    );
+    assert_eq!(
+        apply_uplink_kds_event(&db, &ready_event("kds-line-recall")),
+        NotApplied,
+        "a ready absorbed by a served ticket applied nothing"
+    );
+    assert_eq!(
+        apply_uplink_kds_event(&db, &placed_event("kds-line-recall")),
+        NotApplied,
+        "a placed echo is not ingested on the desktop"
+    );
+    let crate::lan_server::KdsSyncEvent::Recalled(mut stale) = recalled_event(None) else {
+        unreachable!("recalled_event builds a Recalled event")
+    };
+    stale.occurred_at = "2026-12-28T09:00:00Z".to_string();
+    assert_eq!(
+        apply_uplink_kds_event(&db, &crate::lan_server::KdsSyncEvent::Recalled(stale)),
+        NotApplied,
+        "a stale recall the writer discards applied nothing"
+    );
+    assert_eq!(ticket_status(&db), "served");
+    assert_eq!(
+        apply_uplink_kds_event(&db, &recalled_event(None)),
+        Applied,
+        "a whole-ticket recall that lands announces"
+    );
+    assert_eq!(ticket_status(&db), "preparing");
+
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    assert_eq!(
+        apply_uplink_kds_event(&db, &bumped_event("kds-other", "kds-line-recall-line")),
+        NotApplied,
+        "a foreign-scope bump applied nothing"
+    );
+    assert_eq!(
+        apply_uplink_kds_event(
+            &db,
+            &bumped_event("kds-line-recall", "kds-line-recall-line")
+        ),
+        Applied,
+        "an own-ticket bump that lands announces"
+    );
+    assert_eq!(
+        apply_uplink_kds_event(&db, &ready_event("kds-ghost")),
+        ApplyFailed,
+        "a ready for an unknown ticket is a failed apply, not a change"
+    );
+}

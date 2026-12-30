@@ -194,11 +194,12 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             if trimmed.starts_with(crate::lan_server::KDS_EVENT_TAG_PREFIX) {
                 if let Ok(event) = serde_json::from_str::<crate::lan_server::KdsSyncEvent>(trimmed)
                 {
+                    let mut outcomes = Vec::new();
                     for store_id in uplink_db_manager.open_store_ids() {
                         if let Ok(conn) = uplink_db_manager.open_store(&store_id)
                             && let Ok(db) = conn.lock()
                         {
-                            apply_uplink_kds_event(&db, &event);
+                            outcomes.push(apply_uplink_kds_event(&db, &event));
                         }
                     }
 
@@ -225,7 +226,16 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         .collect();
                     apply_kds_snapshot_rebuild(&uplink_kds_cache, per_store);
 
-                    crate::ipc_specta::emit_kds_orders_changed(&uplink_app_handle);
+                    // Announce only what landed, like the CRDT, lease,
+                    // and table-status arms (and the mobile KDS gate):
+                    // the emit used to be unconditional, so a refused
+                    // recall/bump, a ready the forward-only machine
+                    // absorbed, a placed echo this shell does not
+                    // ingest, and a frame received with no store open
+                    // all announced a board change that never landed.
+                    if kds_event_should_announce(outcomes) {
+                        crate::ipc_specta::emit_kds_orders_changed(&uplink_app_handle);
+                    }
                 }
             } else if trimmed.starts_with(crate::lan_server::CRDT_EVENT_TAG_PREFIX) {
                 if let Ok(event) = serde_json::from_str::<crate::lan_server::CrdtSyncEvent>(trimmed)
@@ -503,6 +513,32 @@ fn table_status_should_announce(
         .any(|outcome| outcome == TableStatusStoreOutcome::Applied)
 }
 
+/// What one open store did with a replicated KDS event. A store that
+/// could not be opened or locked contributes no outcome, so an empty
+/// outcome list means nothing was even attempted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KdsStoreOutcome {
+    /// The transition landed in this store.
+    Applied,
+    /// Nothing landed: a refused scope/status arm, a transition the
+    /// forward-only machine absorbed, or a placed echo (the desktop
+    /// is the ticket origin and does not ingest it).
+    NotApplied,
+    /// The apply was attempted and failed.
+    ApplyFailed,
+}
+
+/// Whether a replicated KDS event may be announced to the UI
+/// (`kds:orders-changed`): only when at least one store actually
+/// applied it. In a multi-store install the ticket lives in one
+/// store and the rest report `NotApplied` for the same frame, so
+/// one `Applied` suffices.
+fn kds_event_should_announce(outcomes: impl IntoIterator<Item = KdsStoreOutcome>) -> bool {
+    outcomes
+        .into_iter()
+        .any(|outcome| outcome == KdsStoreOutcome::Applied)
+}
+
 /// A table-lease transition the tracker accepted, to announce to the UI.
 #[derive(Debug, PartialEq, Eq)]
 enum TableLeaseAnnouncement {
@@ -599,7 +635,10 @@ fn apply_uplink_table_lease(
 /// against a real store without a Tauri app. `OrderPlaced` is a no-op
 /// here: the desktop is the ticket origin and its queue snapshot is
 /// rebuilt from its own database after every event.
-fn apply_uplink_kds_event(db: &rusqlite::Connection, event: &crate::lan_server::KdsSyncEvent) {
+fn apply_uplink_kds_event(
+    db: &rusqlite::Connection,
+    event: &crate::lan_server::KdsSyncEvent,
+) -> KdsStoreOutcome {
     let store = kasirmu_core::db::Store::new(db);
     match event {
         crate::lan_server::KdsSyncEvent::LineItemBumped(bump) => {
@@ -620,29 +659,37 @@ fn apply_uplink_kds_event(db: &rusqlite::Connection, event: &crate::lan_server::
                     line = %bump.line_item_id,
                     "refusing a KDS line bump whose line does not belong to the named ticket"
                 );
-                return;
+                return KdsStoreOutcome::NotApplied;
             }
             match store.try_apply_remote_kds_line_bump(&bump.line_item_id, &bump.to_status) {
                 // A refusal is a stale replay the state machine absorbed
                 // (`Ok(false)`); only a real failure deserves a log line.
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    line = %bump.line_item_id,
-                    "failed to apply a replicated KDS line bump"
-                ),
+                Ok(true) => KdsStoreOutcome::Applied,
+                Ok(false) => KdsStoreOutcome::NotApplied,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        line = %bump.line_item_id,
+                        "failed to apply a replicated KDS line bump"
+                    );
+                    KdsStoreOutcome::ApplyFailed
+                }
             }
         }
         crate::lan_server::KdsSyncEvent::OrderReady(ready) => {
             match store.try_apply_remote_kds_status(&ready.kds_order_id, "ready") {
                 // A refusal is the forward-only machine doing its job on a late
                 // or replayed event; only a real failure is worth a log.
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    order = %ready.kds_order_id,
-                    "failed to apply a replicated KDS ready"
-                ),
+                Ok(true) => KdsStoreOutcome::Applied,
+                Ok(false) => KdsStoreOutcome::NotApplied,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        order = %ready.kds_order_id,
+                        "failed to apply a replicated KDS ready"
+                    );
+                    KdsStoreOutcome::ApplyFailed
+                }
             }
         }
         crate::lan_server::KdsSyncEvent::Recalled(recalled) => {
@@ -661,7 +708,7 @@ fn apply_uplink_kds_event(db: &rusqlite::Connection, event: &crate::lan_server::
                     line = %line_item_id,
                     "refusing a line-scoped KDS recall: no line-recall writer, not escalating it to a whole-ticket recall"
                 );
-                return;
+                return KdsStoreOutcome::NotApplied;
             }
             // Both producers publish Recalled only for a resulting
             // status of preparing or pending (ready has its own
@@ -679,24 +726,39 @@ fn apply_uplink_kds_event(db: &rusqlite::Connection, event: &crate::lan_server::
                     recall_to = %recalled.recall_to,
                     "refusing a KDS recall with an implausible target status"
                 );
-                return;
+                return KdsStoreOutcome::NotApplied;
             }
             // KDS-03: route a served ticket through the recall writer; the
             // forward-only writer silently rejected the backward move, so a
-            // recall never reached a peer board.
-            if let Err(e) = store.apply_remote_kds_recall_at(
+            // recall never reached a peer board. The writer also returns
+            // Ok with the unchanged row for a stale recall (served after
+            // the event) and a same-status no-op, so Applied means the
+            // header status actually moved.
+            let before = store
+                .get_kds_order(&recalled.kds_order_id)
+                .ok()
+                .flatten()
+                .map(|order| order.status);
+            match store.apply_remote_kds_recall_at(
                 &recalled.kds_order_id,
                 &recalled.recall_to,
                 Some(recalled.occurred_at.as_str()),
             ) {
-                tracing::warn!(
-                    error = %e,
-                    order = %recalled.kds_order_id,
-                    "failed to apply a replicated KDS recall"
-                );
+                Ok(order) if before.as_deref() != Some(order.status.as_str()) => {
+                    KdsStoreOutcome::Applied
+                }
+                Ok(_) => KdsStoreOutcome::NotApplied,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        order = %recalled.kds_order_id,
+                        "failed to apply a replicated KDS recall"
+                    );
+                    KdsStoreOutcome::ApplyFailed
+                }
             }
         }
-        crate::lan_server::KdsSyncEvent::OrderPlaced(_) => {}
+        crate::lan_server::KdsSyncEvent::OrderPlaced(_) => KdsStoreOutcome::NotApplied,
     }
 }
 
