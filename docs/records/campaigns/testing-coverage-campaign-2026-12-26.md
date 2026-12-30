@@ -18960,3 +18960,20 @@ The zero is informative rather than mysterious: all three arms of that helper ar
 **One dead end closed for good:** the `kds health: store db unavailable` arm (`setup_daemons.rs:114-116`) cannot be reached from a test. `StoreDatabaseManager::open_store_ids` lists only ids already in its cache, and the cache fast path never reopens the file — so a store whose file has been replaced by a directory is simply not in the iteration. That was banked in round 94 and is confirmed here from the implementation rather than from a failed attempt.
 
 **What this leaves:** in these two files the dark remainder is `configure(&mut tauri::App)` plus logging-argument lines. More tests there would be theatre — the number would not move and the assertions would duplicate contracts already pinned. The campaign's remaining real lever is unchanged and still needs the owner: split `configure` into value-taking stages (seam 3, changes boot order) or generalise it to `configure<R: Runtime>` (no ordering change).
+### Round 387 — the canonical probe found real reds; one pair repaired, three deferred (2026-12-30)
+
+The workspace probe learned two things from the last attempt and applied both: a **private** PostgreSQL database (`oz_cov_final` in the existing container, so no lane's schema is disturbed) and a **private** target dir (`cargo-target-canon123`). It ran **20,597 tests** in about 26 minutes and exited 100. As before, `cargo llvm-cov` wrote **no JSON** on a red run — but the failure list is the artifact, and this time it was accurate.
+
+Casualties and triage:
+
+| test | verdict |
+|---|---|
+| `kasirmu-core db::sales::tests::complete_sale_deduction_rejects_negative_line_qty` | **real** — fails in isolation |
+| `kasirmu-core db::sales::tests::complete_sale_with_resolved_shortfalls_rejects_negative_line_qty` | **real** — same cause |
+| `kasirmu-mobile commands::settings::tests::scoped_user_preferences_roundtrip_targets_session_store_and_user` | **real** — `InvalidSession` at `apps/mobile-tauri/src/commands/settings_tests.rs:971` |
+| `kasirmu-mobile commands::inventory_counts::...`, `registration_gate_tests::drift_pin_guard_marker_vocabulary_is_closed` | not yet triaged |
+| `kasirmu-core regional::location_disable_overrides_entity_enable...`, `credential_storage_form::census_covers_the_deny_list...`, `kasirmu-cloud sync_store::pg_integration_pull...` | PG-gated; the private database is empty, so these look environmental rather than code |
+
+**Repair** (`da7a58a98`): both sales tests pinned `field: "qty"`, but `validate_sale_charges` (`crates/kasirmu-core/src/db/sales_crud.rs:61`) runs at the settlement choke point **before** the per-line quantity loop and now bounds the header first — `bounded("total", sale.total.minor_units)` at `:94`. A `-2` qty at 350 puts `total` at `-700`, so the refusal names the total: `total must be non-negative, got -700`. Both assertions now pin that with a comment recording the ordering, and the intent (this hand-built sale never reaches the ledger, stock untouched) is unchanged. Three matching tests green in isolation.
+
+**Lesson:** the canonical probe is worth its 26 minutes even when it produces no report — it is the only check that exercises every shell and every crate together, and it found two genuine red tests that no filtered run had touched. What it cannot do is distinguish an empty-database environment from a code defect, so each casualty still needs one isolation run before it is called real.
