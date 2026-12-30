@@ -727,3 +727,47 @@ fn email_case_round_trips_verbatim() {
         "Casey.Sari@Example.COM"
     );
 }
+
+/// A supplied stamp is preserved as an instant, not as a spelling: an
+/// offset or non-millisecond form stored verbatim breaks the lexicographic
+/// ordering every canonical UTC-millis stamp relies on (the sync settings
+/// twin normalises for exactly this reason), so the create door stores the
+/// canonical UTC-millisecond form of the same instant. A pair whose
+/// updated instant precedes its created instant is incoherent and refuses
+/// by field name; equal instants are legitimate.
+#[test]
+fn create_canonicalises_supplied_stamps_and_refuses_inverted_pair() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let mut offset = make_customer("cust-stamp-offset", "Offset");
+    offset.created_at = "2025-01-02T10:04:05+07:00".into();
+    offset.updated_at = "2025-01-02T03:04:06.5Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &offset).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-stamp-offset").unwrap().unwrap();
+    assert_eq!(loaded.created_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(loaded.updated_at, "2025-01-02T03:04:06.500Z");
+
+    let mut equal = make_customer("cust-stamp-equal", "Equal");
+    equal.created_at = "2025-03-04T05:06:07.000Z".into();
+    equal.updated_at = "2025-03-04T12:06:07+07:00".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &equal).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-stamp-equal").unwrap().unwrap();
+    assert_eq!(loaded.created_at, loaded.updated_at);
+
+    let mut inverted = make_customer("cust-stamp-inverted", "Inverted");
+    inverted.created_at = "2025-06-07T08:09:10.000Z".into();
+    inverted.updated_at = "2025-06-07T15:09:09+07:00".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo.create_customer_tx(&tx, &inverted).unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "updated_at"),
+        "expected Validation on updated_at, got {err:?}"
+    );
+    drop(tx);
+    assert!(repo.get_customer("cust-stamp-inverted").unwrap().is_none());
+}
