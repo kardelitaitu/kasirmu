@@ -881,6 +881,52 @@ fn rejects_journal_header_currency_mismatch_before_reversal() {
 }
 
 #[test]
+fn rejects_journal_line_account_mismatch_before_reversal() {
+    let conn = connection();
+    post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
+    conn.execute(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('foreign-account', 'tenant-2', '1000', 'Foreign cash', 'asset', 'IDR')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE ledger_lines SET account_id = 'foreign-account' WHERE id = 'journal-1:0'",
+        [],
+    )
+    .unwrap();
+
+    assert!(matches!(
+        load_journal(&conn, "journal-1"),
+        Err(LedgerStoreError::JournalAccountMismatch {
+            journal_id,
+            account_id,
+            tenant_id,
+            currency
+        }) if journal_id == "journal-1"
+            && account_id == "foreign-account"
+            && tenant_id == "tenant-1"
+            && currency == "IDR"
+    ));
+    assert!(matches!(
+        post_reversal(
+            &conn,
+            "journal-1",
+            "reversal-1".into(),
+            "sale_reversal".into(),
+            "sale-1-reversal".into(),
+            "Reverse sale".into(),
+        ),
+        Err(LedgerStoreError::JournalAccountMismatch { .. })
+    ));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn trial_balance_is_tenant_and_currency_scoped_and_deterministic() {
     let conn = connection();
     post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();

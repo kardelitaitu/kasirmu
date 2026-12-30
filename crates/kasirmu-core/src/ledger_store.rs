@@ -101,6 +101,20 @@ pub enum LedgerStoreError {
         /// Currency stored on the first journal line.
         line_currency: String,
     },
+    /// A persisted journal line referenced an account outside its tenant and currency.
+    #[error(
+        "ledger journal {journal_id} line account {account_id} is mismatched for tenant {tenant_id} and currency {currency}"
+    )]
+    JournalAccountMismatch {
+        /// Journal identifier containing the inconsistent line.
+        journal_id: String,
+        /// Account identifier from the journal line.
+        account_id: String,
+        /// Tenant that owns the journal.
+        tenant_id: String,
+        /// Currency required by the journal line.
+        currency: String,
+    },
     /// A retry reused a journal identity with different immutable content.
     #[error("ledger journal {journal_id} payload differs from the committed journal")]
     JournalPayloadMismatch {
@@ -227,6 +241,21 @@ pub fn load_journal(
         lines,
     };
     journal.validate()?;
+    for line in &journal.lines {
+        let account_matches: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3)",
+            params![line.account_id, journal.tenant_id, line.currency.trim()],
+            |row| row.get(0),
+        )?;
+        if !account_matches {
+            return Err(LedgerStoreError::JournalAccountMismatch {
+                journal_id: journal.id.clone(),
+                account_id: line.account_id.clone(),
+                tenant_id: journal.tenant_id.clone(),
+                currency: line.currency.clone(),
+            });
+        }
+    }
     let line_currency = journal.lines[0].currency.trim();
     if header_currency.trim() != line_currency {
         return Err(LedgerStoreError::JournalCurrencyMismatch {
