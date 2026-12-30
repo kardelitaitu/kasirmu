@@ -19715,3 +19715,30 @@ which is exactly what a loop should contain.
 **Where this leaves the file.** Every timer body in `setup_daemons.rs` is now either a tick function
 with direct tests or a bare `interval.tick()` call. The remaining dark lines are the spawn scaffolding
 and `tracing!` argument continuations — the structural floor, not missing tests.
+
+## Round 417 — 2026-12-30 · a clean pair: identical covered, identical denominators
+
+Rounds 414-416 added 30 covered lines. This round re-measured the crate and found the first
+**exactly identical** pair since the spawned-task extractions began:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10919 / 12071 | 90.46 | 87 | 1094 passed / 1 skipped |
+| B | 10919 / 12071 | 90.46 | 87 | 1094 passed / 1 skipped |
+
+**Differing files: zero.** Both sweeps agreed on every one of the 87 files, which also means the
+spawned-task race that moved one, two, then seven lines in earlier rounds did not fire this time. That
+is not a contradiction of round 415's finding — it is the other end of the same distribution, and it
+is why the protocol asks for identical denominators rather than identical totals.
+
+**Floor: unchanged at 88.4.** Measured minus two is 88.46, and the floor convention truncates to one
+decimal, so 88.4 is still the right rung. The pair is nonetheless the evidence the next ratchet will
+need, and it is recorded here rather than held in my head.
+
+**What is left in this crate, measured rather than guessed.** A statement-level filter over the dark
+lines of the six largest files (`state.rs` 136 dark, `app_setup.rs` 120, `setup_lan.rs` 92,
+`setup_daemons.rs` 57, `setup_local_api.rs` 53, `app_builder.rs` 28) leaves 236 lines that are
+genuinely file statements: `AppState::new` (517-526 and its twenty field initialisers),
+`app_setup::configure`, `app_builder::run`, and the enabled-LAN boot path. Every one needs the
+concrete `AppHandle<Wry>` — seam 3 — while the rest of the dark count is decorators, signatures and
+`tracing!` continuations that no test can ever move.
