@@ -41,6 +41,9 @@ func saveRevenueAdjustment(app core.App, adj revenueAdjustment) (bool, error) {
 	if adj.EventID == "" {
 		return false, nil
 	}
+	if err := requireBoundedRevenueAmount(adj.NativeAmountMinor); err != nil {
+		return false, err
+	}
 
 	// Idempotency: skip if already recorded (webhook retry).
 	existing, err := app.FindFirstRecordByData("revenue_adjustments", "event_id", adj.EventID)

@@ -15,6 +15,7 @@ package main
 // retries non-2xx; Midtrans may resend) are idempotent.
 
 import (
+	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -40,11 +41,30 @@ type revenueEvent struct {
 	Notes             string // metadata (payment_type, bundle, etc.)
 }
 
+// maxRevenueAmountMinor is the house ingest ceiling for a booked
+// amount, mirroring foundation::money::MAX_MINOR_UNITS in the Rust
+// workspace: no ledger row may carry more minor units than this,
+// whatever a signed gateway webhook echoes.
+const maxRevenueAmountMinor int64 = 1_000_000_000_000
+
+// requireBoundedRevenueAmount refuses a webhook amount outside
+// 1..=maxRevenueAmountMinor before it books (and before it consumes
+// the event_id dedup key, so a corrected redelivery can still land).
+func requireBoundedRevenueAmount(amount int64) error {
+	if amount <= 0 || amount > maxRevenueAmountMinor {
+		return fmt.Errorf("revenue amount %d is outside 1..=%d minor units", amount, maxRevenueAmountMinor)
+	}
+	return nil
+}
+
 // saveRevenueEvent persists a completed payment idempotently. Returns
 // (saved bool, err) — saved=false when the event_id already exists.
 func saveRevenueEvent(app core.App, ev revenueEvent) (bool, error) {
 	if ev.EventID == "" {
 		return false, nil
+	}
+	if err := requireBoundedRevenueAmount(ev.NativeAmountMinor); err != nil {
+		return false, err
 	}
 
 	// Idempotency: skip if the event is already recorded (webhook retry).

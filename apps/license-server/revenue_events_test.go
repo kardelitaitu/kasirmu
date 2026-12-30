@@ -457,3 +457,55 @@ func TestAdminStats_RecentRevenueFeed(t *testing.T) {
 		t.Errorf("feed missing providers: paddle=%v midtrans=%v", sawPaddle, sawMidtrans)
 	}
 }
+
+func TestRevenueBooking_AmountBounds(t *testing.T) {
+	resetRateLimiters()
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, _ := seedDashboardTenant(t, app, "rev-bounds@test.com")
+
+	// Webhook amounts outside 1..=MAX_MINOR_UNITS (the shared house
+	// ceiling, foundation::money::MAX_MINOR_UNITS = 1e12) must not
+	// book: an over-ceiling or non-positive gateway figure recorded
+	// here also consumes the event_id dedup key, so a corrected
+	// redelivery could never land.
+	for _, amount := range []int64{1_000_000_000_001, 9223372036854775807, 0, -5} {
+		saved, err := saveRevenueEvent(app, revenueEvent{
+			Provider: "paddle", EventID: "evt-bounds", TenantID: tenantID,
+			NativeAmountMinor: amount, NativeCurrency: "USD",
+		})
+		if err == nil || saved {
+			t.Errorf("revenue event amount=%d: saved=%v err=%v, want refusal", amount, saved, err)
+		}
+		saved, err = saveRevenueAdjustment(app, revenueAdjustment{
+			Provider: "paddle", EventID: "adj-bounds", TenantID: tenantID,
+			Kind: "refund", NativeAmountMinor: amount, NativeCurrency: "USD",
+		})
+		if err == nil || saved {
+			t.Errorf("revenue adjustment amount=%d: saved=%v err=%v, want refusal", amount, saved, err)
+		}
+	}
+	if _, err := app.FindFirstRecordByData("revenue_events", "event_id", "evt-bounds"); err == nil {
+		t.Fatal("out-of-bounds revenue event was recorded")
+	}
+	if _, err := app.FindFirstRecordByData("revenue_adjustments", "event_id", "adj-bounds"); err == nil {
+		t.Fatal("out-of-bounds revenue adjustment was recorded")
+	}
+
+	// The ceiling itself stays legitimate, and the refusals above
+	// must not have consumed the dedup keys.
+	saved, err := saveRevenueEvent(app, revenueEvent{
+		Provider: "paddle", EventID: "evt-bounds", TenantID: tenantID,
+		NativeAmountMinor: 1_000_000_000_000, NativeCurrency: "USD",
+	})
+	if err != nil || !saved {
+		t.Fatalf("ceiling revenue event: saved=%v err=%v", saved, err)
+	}
+	saved, err = saveRevenueAdjustment(app, revenueAdjustment{
+		Provider: "paddle", EventID: "adj-bounds", TenantID: tenantID,
+		Kind: "refund", NativeAmountMinor: 1_000_000_000_000, NativeCurrency: "USD",
+	})
+	if err != nil || !saved {
+		t.Fatalf("ceiling revenue adjustment: saved=%v err=%v", saved, err)
+	}
+}
