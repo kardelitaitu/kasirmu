@@ -2505,7 +2505,7 @@
     "5. What this ADR does NOT decide",
     "6. Status of the underlying finding"
    ],
-   "keywords": "amplop any applied appliers applies both change crdt dedupes envelope flat freeze fresh hash identical inventory keep ledger merge merges mutation opname origin pin platform receipt redelivered redelivery remains schema sequence sides sinkronisasi sku src stok struk sync union"
+   "keywords": "amplop any applied appliers applies both canonical change crdt dedupes envelope flat float freeze fresh identical inventory ledger merge mutation opname origin platform receipt redelivered redelivery remains schema sequence sides sinkronisasi sku src stays stok struk sync union"
   },
   {
    "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
