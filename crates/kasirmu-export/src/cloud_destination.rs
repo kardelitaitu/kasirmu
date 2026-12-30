@@ -35,6 +35,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ExportError, SettingsStore};
 
+#[path = "cloud_destination_selection.rs"]
+mod selection;
+
+#[cfg(test)]
+use selection::CLOUD_REPORT_TYPES;
+use selection::selected_report_rows;
+
 /// Supported cloud warehouse destinations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ExportDestination {
@@ -401,12 +408,13 @@ impl CloudExporter {
         }
         validate_destination_config(&config.destination)?;
 
-        let rows = bundle_to_ndjson(bundle)?;
+        // Unselected rows (low-stock cost, gross profit) must not be sent.
+        let rows = selected_report_rows(bundle, config)?;
         if rows.is_empty() {
             return Ok(CloudExportResult {
                 success: true,
                 rows_exported: 0,
-                message: "No data to export — bundle is empty.".to_string(),
+                message: "No data to export \u{2014} no rows in the selected reports.".to_string(),
             });
         }
 
