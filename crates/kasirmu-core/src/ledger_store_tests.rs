@@ -363,6 +363,27 @@ fn income_statement_rejects_total_overflow() {
 }
 
 #[test]
+fn balance_sheet_rejects_account_balance_overflow() {
+    let conn = connection();
+    let mut first = journal("sheet-max-1", "sheet-max-1");
+    first.lines[0].amount_minor = i64::MAX;
+    first.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &first).unwrap();
+
+    let mut second = journal("sheet-max-2", "sheet-max-2");
+    second.lines[0].amount_minor = i64::MAX;
+    second.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &second).unwrap();
+
+    let error = balance_sheet(&conn, "tenant-1", "IDR", "9999-12-31T00:00:00Z").unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::ReportOverflow { report, field }
+            if report == "balance_sheet" && field == "account_balance_minor"
+    ));
+}
+
+#[test]
 fn balance_sheet_scopes_as_of_date_and_balances_equation() {
     let conn = connection();
     let payable = Account {

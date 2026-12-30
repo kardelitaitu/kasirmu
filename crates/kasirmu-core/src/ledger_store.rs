@@ -682,40 +682,78 @@ pub fn balance_sheet(
 ) -> Result<BalanceSheet, LedgerStoreError> {
     let mut statement = conn.prepare(
         "SELECT a.id, a.code, a.name, a.account_type, a.currency,
-                CASE WHEN a.account_type = 'asset'
-                     THEN COALESCE(SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
-                     ELSE COALESCE(SUM(CASE WHEN l.direction = 'credit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
-                END
+                l.direction, l.amount_minor
          FROM ledger_accounts a
-         LEFT JOIN ledger_journals j ON j.tenant_id = a.tenant_id AND j.currency = a.currency
-           AND j.posted_at < ?3
-         LEFT JOIN ledger_lines l ON l.journal_id = j.id AND l.account_id = a.id AND l.currency = a.currency
+         LEFT JOIN (
+             SELECT l.id, l.account_id, l.direction, l.amount_minor, l.currency
+             FROM ledger_lines l
+             JOIN ledger_journals j ON j.id = l.journal_id
+             WHERE j.tenant_id = ?1 AND j.currency = ?2 AND j.posted_at < ?3
+               AND l.currency = ?2
+         ) l ON l.account_id = a.id AND l.currency = a.currency
          WHERE a.tenant_id = ?1 AND a.currency = ?2
            AND a.account_type IN ('asset', 'liability', 'equity')
-         GROUP BY a.id, a.code, a.name, a.account_type, a.currency
-         ORDER BY a.code, a.id",
+         ORDER BY a.code, a.id, l.id",
     )?;
-    let rows = statement.query_map(
+    let mapped = statement.query_map(
         params![tenant_id, currency.trim(), as_of_posted_at],
         |row| {
-            let account_type: String = row.get(3)?;
-            let account_type = match account_type.as_str() {
-                "asset" => crate::ledger::AccountType::Asset,
-                "liability" => crate::ledger::AccountType::Liability,
-                "equity" => crate::ledger::AccountType::Equity,
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            };
-            Ok(BalanceSheetRow {
-                account_id: row.get(0)?,
-                account_code: row.get(1)?,
-                account_name: row.get(2)?,
-                account_type,
-                currency: row.get(4)?,
-                balance_minor: row.get(5)?,
-            })
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<i64>>(6)?,
+            ))
         },
     )?;
-    let rows = rows.collect::<Result<Vec<_>, _>>()?;
+    let mut rows: Vec<BalanceSheetRow> = Vec::new();
+    for row in mapped {
+        let (account_id, account_code, account_name, account_type, row_currency, direction, amount) =
+            row?;
+        let account_type = match account_type.as_str() {
+            "asset" => crate::ledger::AccountType::Asset,
+            "liability" => crate::ledger::AccountType::Liability,
+            "equity" => crate::ledger::AccountType::Equity,
+            _ => return Err(LedgerStoreError::Database(rusqlite::Error::InvalidQuery)),
+        };
+        let Some(direction) = direction else {
+            rows.push(BalanceSheetRow {
+                account_id,
+                account_code,
+                account_name,
+                account_type,
+                currency: row_currency,
+                balance_minor: 0,
+            });
+            continue;
+        };
+        let amount = amount.ok_or(LedgerStoreError::Database(rusqlite::Error::InvalidQuery))?;
+        let debit_normal = matches!(account_type, crate::ledger::AccountType::Asset);
+        let increases_normal = (direction == "debit") == debit_normal;
+        let change = if increases_normal { amount } else { -amount };
+        let Some(existing) = rows.iter_mut().find(|item| item.account_id == account_id) else {
+            rows.push(BalanceSheetRow {
+                account_id,
+                account_code,
+                account_name,
+                account_type,
+                currency: row_currency,
+                balance_minor: change,
+            });
+            continue;
+        };
+        existing.balance_minor =
+            existing
+                .balance_minor
+                .checked_add(change)
+                .ok_or(LedgerStoreError::ReportOverflow {
+                    report: "balance_sheet",
+                    field: "account_balance_minor",
+                })?;
+    }
     let mut total_assets_minor = 0_i64;
     let mut total_liabilities_minor = 0_i64;
     let mut total_equity_minor = 0_i64;
