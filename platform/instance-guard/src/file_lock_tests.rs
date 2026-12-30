@@ -12,6 +12,33 @@ fn scratch() -> tempfile::TempDir {
         .expect("create scratch dir")
 }
 
+/// Take the lock at `path` after its previous holder released it, waiting
+/// out a transient `Held` with a generous bound.
+///
+/// Release is eventual, not instantaneous, in a process that spawns
+/// children: `killed_holder_process_releases_the_lock` re-executes this
+/// test binary, and between fork and exec the child holds duplicates of
+/// every open descriptor in this process -- including a sibling test's
+/// lock handle, whose flock therefore outlives the sibling's drop until
+/// the child execs and the duplicates close. Measured on the development
+/// Mac under load, an immediate re-lock after drop reported Held in
+/// 5-13 of 30 full-suite runs, always at a re-lock site, never serially
+/// and never with the child-spawning test skipped. The contract these
+/// tests pin is that the lock IS released once the holder drops, so poll
+/// for it: a lock that never releases still fails, at the deadline.
+fn lock_after_release(path: &Path) -> ExclusiveFileLock {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match try_lock_exclusive(path) {
+            Ok(lock) => return lock,
+            Err(FileLockError::Held) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(error) => panic!("lock after release at {}: {error:?}", path.display()),
+        }
+    }
+}
+
 /// A held lock makes a second non-blocking attempt report Held, and dropping
 /// the guard frees it again.
 #[test]
@@ -27,7 +54,7 @@ fn second_handle_reports_held_until_the_first_drops() {
 
     drop(first); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    let second = try_lock_exclusive(&path).expect("lock after release");
+    let second = lock_after_release(&path);
     drop(second); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
@@ -59,7 +86,7 @@ fn creates_the_lock_file_and_preserves_existing_contents() {
     assert!(original.is_empty());
 
     std::fs::write(&path, b"keep me").expect("write marker");
-    let second = try_lock_exclusive(&path).expect("re-lock existing file");
+    let second = lock_after_release(&path);
     drop(second); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_eq!(std::fs::read(&path).expect("read lock file"), b"keep me");
 }
@@ -337,7 +364,7 @@ fn aliases_of_a_locked_file_report_held() {
     );
 
     drop(held); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    let via_alias = try_lock_exclusive(&sym_alias).expect("alias locks once released");
+    let via_alias = lock_after_release(&sym_alias);
     drop(via_alias); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
@@ -439,7 +466,7 @@ fn non_owner_close_and_failed_attempt_do_not_release_held_lock() {
     );
 
     drop(held); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    let after = try_lock_exclusive(&path).expect("lock once the owner releases");
+    let after = lock_after_release(&path);
     drop(after); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
@@ -601,7 +628,7 @@ fn concurrent_acquires_have_exactly_one_winner() {
     );
 
     drop(winners); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    let after = try_lock_exclusive(&path).expect("lock once the winner releases");
+    let after = lock_after_release(&path);
     drop(after); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
@@ -685,7 +712,7 @@ fn killed_holder_process_releases_the_lock() {
     child.0.kill().expect("kill holder child");
     child.0.wait().expect("reap holder child");
 
-    let after = try_lock_exclusive(&path)
-        .expect("the kernel must release a killed holder lock for the next acquire");
+    // The kernel releases a killed holder's lock for the next acquire.
+    let after = lock_after_release(&path);
     drop(after); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
