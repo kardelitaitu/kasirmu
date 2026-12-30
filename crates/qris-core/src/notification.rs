@@ -965,12 +965,25 @@ impl QrisMatchEngine {
     /// and timestamp: two distinct payments of the same amount in the
     /// same millisecond (different sender) must not dedupe into one,
     /// while the identical notification re-delivered by the OS must.
+    /// The sender is normalized the same way as the raw text (case
+    /// and Unicode whitespace, twin of the Android bus): extraction
+    /// preserves the spelling it found, so hashing it verbatim let a
+    /// re-delivery respaced with NBSP/NEL -- or merely recased --
+    /// carry a different sender identity and confirm twice even
+    /// though its normalized raw text was identical.
     pub fn compute_hash(notif: &BankNotification) -> u64 {
         let mut hasher = DefaultHasher::new();
         notif.package_name.hash(&mut hasher);
         notif.amount_minor.hash(&mut hasher);
         notif.timestamp_ms.hash(&mut hasher);
-        notif.sender_name.hash(&mut hasher);
+        let normalized_sender: Option<String> = notif.sender_name.as_ref().map(|sender| {
+            sender
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        });
+        normalized_sender.hash(&mut hasher);
         let normalized: String = notif
             .raw_text
             .split_whitespace()

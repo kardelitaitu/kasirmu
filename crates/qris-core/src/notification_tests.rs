@@ -920,3 +920,128 @@ fn test_exotic_whitespace_inside_words_never_hides_refusal() {
         assert_eq!(settled.amount_minor, 50_000);
     }
 }
+
+#[test]
+fn test_sender_name_unicode_whitespace_parity() {
+    // Twin parity with the Kotlin parser's sender extraction: the
+    // whitespace around and inside a sender name is the Unicode
+    // set, not ASCII only. "dari" + NBSP/NEL + name and
+    // NBSP/NEL-joined two-word names extract the sender, a
+    // Unicode-space terminator still ends the name, and a
+    // trailing NEL before punctuation does not stay glued on.
+    assert_eq!(
+        extract_sender_name("QRIS masuk Rp 50.000 dari\u{00a0}BUDI").as_deref(),
+        Some("BUDI")
+    );
+    assert_eq!(
+        extract_sender_name("QRIS masuk Rp 50.000 dari\u{0085}BUDI SANTOSO").as_deref(),
+        Some("BUDI SANTOSO")
+    );
+    assert_eq!(
+        extract_sender_name("Transfer masuk Rp 50.000 dari BUDI\u{00a0}SANTOSO berhasil diterima")
+            .as_deref(),
+        Some("BUDI\u{00a0}SANTOSO")
+    );
+    assert_eq!(
+        extract_sender_name("QRIS masuk Rp 50.000 dari BUDI\u{0085}SANTOSO").as_deref(),
+        Some("BUDI\u{0085}SANTOSO")
+    );
+    assert_eq!(
+        extract_sender_name("Dana masuk dari BUDI\u{00a0}telah masuk").as_deref(),
+        Some("BUDI")
+    );
+    assert_eq!(
+        extract_sender_name("Terima dana QRIS Rp25.500 dari BUDI\u{0085}.").as_deref(),
+        Some("BUDI")
+    );
+    // Widening the whitespace does not widen acceptance: amount
+    // and payment phrasing in the same spelling is still not a
+    // sender, and a format character is not whitespace.
+    assert_eq!(
+        extract_sender_name("Pembayaran diterima dari\u{00a0}Rp\u{00a0}50.000 telah masuk"),
+        None
+    );
+    assert_eq!(
+        extract_sender_name("Transfer masuk dari pembayaran\u{00a0}QRIS Rp 50.000"),
+        None
+    );
+    assert_eq!(
+        extract_sender_name("QRIS masuk Rp 50.000 dari\u{200b}BUDI"),
+        None
+    );
+}
+
+#[test]
+fn test_match_engine_dedupe_normalizes_sender_whitespace_and_case() {
+    // Twin parity with the Kotlin bus: sender identity is
+    // compared under the same normalisation as the raw text
+    // (case and Unicode whitespace). The fingerprint hashed the
+    // extracted sender verbatim, so a re-delivery respaced with
+    // NEL/NBSP -- or merely recased -- carried a different
+    // sender identity and read as a second payment that could
+    // confirm twice, even though its normalised raw text was
+    // identical. A genuinely different sender in the same
+    // spelling still delivers.
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    let base_time = 1726400000000u64;
+    let first = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI SANTOSO",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &first, 600_000, base_time + 1_000),
+        MatchResult::Exact
+    );
+    let respaced = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS\u{0085}Masuk: Rp\u{00a0}50.000 dari\u{0085}BUDI\u{00a0}SANTOSO",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &respaced, 600_000, base_time + 2_000),
+        MatchResult::Duplicate
+    );
+    let recased = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "qris masuk: rp 50.000 dari budi santoso",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &recased, 600_000, base_time + 3_000),
+        MatchResult::Duplicate
+    );
+    let other_sender = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS\u{0085}Masuk: Rp\u{00a0}50.000 dari\u{0085}SITI",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &other_sender, 600_000, base_time + 4_000),
+        MatchResult::Exact
+    );
+    // Sender identity holds on its own, not only through the raw
+    // text: the same raw text carrying a respaced/recased sender
+    // is the same payment, and carrying a different sender is a
+    // different one.
+    let mut same_raw_respaced = first.clone();
+    same_raw_respaced.sender_name = Some("budi\u{00a0}santoso".to_string());
+    assert_eq!(
+        engine.matches(50_000, &same_raw_respaced, 600_000, base_time + 5_000),
+        MatchResult::Duplicate
+    );
+    let mut same_raw_other = first.clone();
+    same_raw_other.sender_name = Some("SITI".to_string());
+    assert_eq!(
+        engine.matches(50_000, &same_raw_other, 600_000, base_time + 6_000),
+        MatchResult::Exact
+    );
+}
