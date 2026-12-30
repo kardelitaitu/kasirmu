@@ -1715,14 +1715,14 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // Five typed getters in `typed.rs` read a secret as
 // `decrypt(value).unwrap_or(value)`:
 //
-//   typed.rs:469  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:517  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:611  get_pg_sync_password      -> decrypt_pg_sync_password
-//   typed.rs:770  get_rate_sync_api_key     -> decrypt_rate_api_key
-//   typed.rs:869  get_lan_server_psk        -> decrypt_lan_psk
+//   typed.rs:501  get_sync_api_key          -> decrypt_sync_api_key
+//   typed.rs:549  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:643  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:802  get_rate_sync_api_key     -> decrypt_rate_api_key
+//   typed.rs:901  get_lan_server_psk        -> decrypt_lan_psk
 //
 // (All five moved when `LanPskState` and `Settings::lan_psk_state` landed at
-// typed.rs:67 and :893; the map is by function name so a reader can re-derive
+// typed.rs:67 and :925; the map is by function name so a reader can re-derive
 // it with a grep rather than trusting the numbers.)
 //
 // That `unwrap_or` is load-bearing, not sloppiness. An install whose row
@@ -1896,7 +1896,7 @@ fn legacy_plaintext_lan_server_psk_reads_back_unchanged() {
 }
 
 // Half two — the same tolerance, seen from the other side, as of C1 slice S1.5
-// (typed.rs:334/361/437/553/639). A value that IS ciphertext-shaped and merely
+// (getters now at typed.rs:501/549/643/802/901). A value that IS ciphertext-shaped and merely
 // FAILS authentication is no longer handed back as if it were the secret: the
 // five getters now fail closed, because that value is not the credential and
 // passing it on put base64 in an SMTP client, a sync request or a PostgreSQL

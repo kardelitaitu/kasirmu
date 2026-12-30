@@ -2599,7 +2599,7 @@
       "id": "checker-selftest-companions",
       "label": "checker self-test companions",
       "status": "required",
-      "_note": "Added 2026-09-29. Each step here is the LIVENESS PROOF for a gate named in the same row: the cases that prove the gate can still FAIL, which no bare run of the gate can see. The convention, stated at 'IPC command parity self-test' in dev-ci.yml, is that a checker's self-test lives beside the checker it proves. This row exists because gates.json had no reverse-direction check -- test-runner-labels.py grades gates.json -> check.sh and never asks whether a step that EXISTS has a row -- so wiring them was silent, and an inventory that understates the matrix is the same quiet-drift problem as a gate that cannot see half its input. These were each mutation-proven: a regex or pattern pointed at something that cannot match, which must turn the case red rather than reporting zero. Two of the seventeen (doc uniqueness self-test, release workflow self-test) pre-date this row and were ALREADY unlisted when it was written -- the drift was not introduced by the 2026-09 work, only measured by it. Premise-audit 2026-11-09 (register r159): \"release version self-test\" and \"updater signature self-test\" were first claimed here; release-version and updater-signature re-claimed them on 2026-10-24 (07c5724b4b, the scoped-reads label repoint), so both were pruned as redundant.",
+      "_note": "Added 2026-09-29. Each step here is the LIVENESS PROOF for a gate named in the same row: the cases that prove the gate can still FAIL, which no bare run of the gate can see. The convention, stated at 'IPC command parity self-test' in dev-ci.yml, is that a checker's self-test lives beside the checker it proves. This row exists because gates.json had no reverse-direction check -- test-runner-labels.py grades gates.json -> check.sh and never asks whether a step that EXISTS has a row -- so wiring them was silent, and an inventory that understates the matrix is the same quiet-drift problem as a gate that cannot see half its input. These were each mutation-proven: a regex or pattern pointed at something that cannot match, which must turn the case red rather than reporting zero. Two of the seventeen (doc uniqueness self-test, release workflow self-test) pre-date this row and were ALREADY unlisted when it was written -- the drift was not introduced by the 2026-09 work, only measured by it. Premise-audit 2026-11-09 (register r159): \"release version self-test\" and \"updater signature self-test\" were first claimed here; release-version and updater-signature re-claimed them on 2026-10-24 (07c5724b4b, the scoped-reads label repoint), so both were pruned as redundant. Re-audit 2026-12-30: \"doc uniqueness self-test\" was first claimed here; doc-uniqueness re-claimed it on 2026-12-30 (94b185a05, the strict-argv self-test runner), so it was pruned as redundant -- check-gate-runners.py requires a single owner per check.sh label.",
       "runners": {
         "check.sh": [
           "bundle parity self-test",
@@ -2617,7 +2617,6 @@
           "deployment verification self-test",
           "flaky quarantine self-test",
           "chokepoints self-test",
-          "doc uniqueness self-test",
           "release workflow self-test",
           "tz invariance self-test",
           "runner commands self-test",
