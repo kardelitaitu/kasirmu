@@ -20023,3 +20023,32 @@ inspected. Writing them together is what makes that legible — three tests that
 **Fixture note**: `PskV2Config::from_stored` validates the salt/secret lengths, and
 `fresh_static_secret_hex` is not a salt — deriving a config that way fails with `Salt`. The working
 path is `load_or_create_psk_v2_material` on a readable store first, then drop the table.
+
+## Round 429 — 2026-12-30 · a discardable sweep, a load-sensitive flake, and the floor to 89.2
+
+**Sweep A was thrown away, and that is the round's first finding.** It measured 11007/12102; sweep B
+measured 11049/12104. A foreign lane had changed `apps/desktop-tauri/src/setup_local_api.rs` *between*
+the two runs — its denominator had grown by two lines and its covered count by 42 (another lane's
+extraction, not mine). **A pair whose denominators disagree is not a pair**, so A was discarded and A2
+was re-run at the new tree. This is the protocol's own rule catching a real mid-pair change rather than
+a hypothetical one.
+
+**The usable pair**, at one tree:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| B | 11049 / 12104 | 91.284 | 87 | 1111 passed / 1 skipped |
+| C | 11049 / 12104 | 91.284 | 87 | 1111 passed / 1 skipped |
+
+Zero differing files, zero spread.
+
+**A flake repaired on the way.** Sweep B's first attempt died on
+`setup_local_api_tests::configure_does_not_report_the_autostart_launcher_as_a_dead_daemon`: the test
+waits for the launcher thread to finish and gave it **5 seconds**, which a 1111-test sweep can starve.
+The deadline is now 30 seconds with that reason written beside it — a timeout that encodes "fast" rather
+than "finished" is a flake generator, and the assertion it guards (`Completed`, not `Running`) is about
+the launcher having *finished*, not about it having finished quickly.
+
+**Ratchet**: `kasirmu-app` 88.9 → **89.2** (91.28 − 2.0 = 89.28). The crate crossed 91 % this round, part
+of it from another lane's work in `setup_local_api.rs` — attributed in the ratchet block rather than
+claimed.
