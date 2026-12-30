@@ -746,3 +746,58 @@ fn refuses_a_candidate_carrying_an_unpinned_wal_sidecar() {
         "the refused request stays in place for the operator"
     );
 }
+
+/// A request that exists but cannot be opened is refused with the read error,
+/// not parsed: the file is untrusted input and a permission failure must not be
+/// mistaken for "nothing pending".
+#[test]
+fn refuses_a_request_it_cannot_open() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("request-unopenable");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let candidate = dir.path().join("candidate.db");
+    migrated_db(&candidate, "Live Store");
+    write_request(&db, &candidate);
+
+    let path = request_path_for(&db);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+        .expect("make the request unreadable");
+    let outcome = consume_pending_restore(&db);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+        .expect("restore permissions");
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("reading the restore request"),
+            "the read failure must be named: {reason}"
+        ),
+        other => panic!("an unopenable request must be refused: {other:?}"),
+    }
+    assert!(path.is_file(), "the request is left for the operator");
+}
+
+/// A candidate the validator cannot open read-only is refused with that reason,
+/// so a locked-away file is not silently promoted or silently ignored.
+#[test]
+fn refuses_a_candidate_it_cannot_open_read_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("candidate-unopenable");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let candidate = dir.path().join("candidate.db");
+    migrated_db(&candidate, "Live Store");
+    write_request(&db, &candidate);
+
+    std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o000))
+        .expect("make the candidate unreadable");
+    let outcome = consume_pending_restore(&db);
+    std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644))
+        .expect("restore permissions");
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("cannot open candidate"),
+            "the open failure must be named: {reason}"
+        ),
+        other => panic!("an unopenable candidate must be refused: {other:?}"),
+    }
+}
