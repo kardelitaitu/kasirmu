@@ -19167,3 +19167,12 @@ Phase one of the memo daemon was extracted last round; phase two — the HTTP pu
 Measured on a same-filter pair (`-- 'setup_daemons'`): `setup_daemons.rs` **193/272 = 71.0% -> 200/277 = 72.2%** (+7 lines).
 
 `setup_daemons.rs` has now gone **59.1% -> 72.2% across three rounds**, every line of it by the same move: take the phase out of the loop, give it the values it needs, and test the rule instead of the timer.
+### Round 400 — an identical pair at last, and the floor follows it (2026-12-30)
+
+Two full `--lib` sweeps came back **identical**: **10533/11909 = 88.45%** both times, 1054 tests passed / 1 skipped, 86 files. That is the first fully identical pair this crate has produced since the foreign relocations of round 375 — and it is the shape the measurement protocol actually asks for.
+
+**Ratchet** (`3340949b5`, block `_ratchet_app_2026_12_30g`): `kasirmu-app` **86.1 -> 86.4**. The gain since the previous ratchet is real test work this time, not a denominator move: 10533 covered against 10480 then, with the denominator grown by 38 lines because the seams added code.
+
+What bought it, in order: `setup_daemons.rs` 59.1% -> 72.2% across rounds 397-399 (memo sweep phase one, memo push phase two, audit retention), plus the own-ports projection in `setup_local_api.rs` (35.8% -> 40.8% in round 395). Every one of them is the same move: **name the phase, hand it the values it needs, test the rule instead of the timer.**
+
+Where the crate stands: **88.45% measured, 86.4 floor**, 86 files. The dark that is left is the enabled-path half of `setup_lan`'s boot step (209), `AppState::new` (156, blocked by its concrete `AppHandle` field), `app_setup::configure` (113, same block) and `setup_local_api`'s remaining spawn scaffolding (94).
