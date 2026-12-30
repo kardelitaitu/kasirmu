@@ -45,6 +45,12 @@ export default function PurchaseOrdersScreen() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [receivingPo, setReceivingPo] = useState<PurchaseOrderDto | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  // Synchronous mirror of the in-flight status writes, keyed by PO id.
+  // actionLoading is state and commits on the next render, so Approve and
+  // Cancel clicked in one batch both saw their buttons enabled and both
+  // writes were sent -- the final status was whichever landed last. A set,
+  // not a single id, so acting on one order never blocks another row.
+  const statusPendingRef = useRef<Set<string>>(new Set());
   // The load error used to live only in a transient toast, so a rejected read
   // fell through to the empty state and claimed "No purchase orders yet." — or,
   // with a status chip selected, "No purchase orders with status X", which is
@@ -78,6 +84,8 @@ export default function PurchaseOrdersScreen() {
   }, [orders, statusFilter]);
 
   const handleStatusChange = useCallback(async (id: string, status: string) => {
+    if (statusPendingRef.current.has(id)) return;
+    statusPendingRef.current.add(id);
     setActionLoading(id);
     try {
       await updatePoStatusScoped(sessionToken, { id, status });
@@ -85,7 +93,10 @@ export default function PurchaseOrdersScreen() {
     } catch {
       addToast({ message: requiredLocalized(l10nRef.current, 'po-error-update'), type: 'error' });
     } finally {
-      setActionLoading(null);
+      statusPendingRef.current.delete(id);
+      // Only clear the spinner this write set: a concurrent write on another
+      // row may have replaced it while this one was in flight.
+      setActionLoading((current) => (current === id ? null : current));
     }
   }, [load, addToast, sessionToken]);
 

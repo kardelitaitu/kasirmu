@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import { ToastProvider } from '@/components/Toast';
@@ -403,5 +403,33 @@ describe('PurchaseOrdersScreen', () => {
     expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
     // A refused write must not trigger the reload that would paper over it.
     expect(mockListPOs).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends only the first status change when Approve and Cancel are clicked in one batch', async () => {
+    // Held open so both clicks land while the first status write is in flight.
+    // The buttons disable on actionLoading STATE, which commits on the next
+    // render, so a second click in the same batch still sees them enabled --
+    // without a synchronous guard both contradictory writes are sent and the
+    // final status is whichever the backend happens to apply last.
+    let release!: (value: Record<string, never>) => void;
+    mockListPOs.mockResolvedValue([sampleOrders[1]!]);
+    mockUpdateStatus.mockImplementationOnce(
+      () => new Promise<Record<string, never>>((resolve) => { release = resolve; }),
+    );
+    renderWithFluentSync(<ToastProvider><PurchaseOrdersScreen /></ToastProvider>, purchasingFtl, sharedFtl);
+
+    await waitFor(() => expect(screen.getByText('PO-002')).toBeInTheDocument());
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    await act(async () => {
+      fireEvent.click(approve);
+      fireEvent.click(cancel);
+    });
+
+    expect(mockUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(mockUpdateStatus).toHaveBeenCalledWith('tok-test', { id: 'po-2', status: 'approved' });
+
+    await act(async () => { release({}); });
+    await waitFor(() => expect(mockListPOs).toHaveBeenCalledTimes(2));
   });
 });
