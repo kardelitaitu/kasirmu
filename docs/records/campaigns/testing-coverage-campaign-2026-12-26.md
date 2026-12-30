@@ -19123,3 +19123,18 @@ The `setup_lan` receive path decides whether a replicated frame may be **announc
 Measured on a same-filter pair (`-- 'setup_lan'`): `setup_lan.rs` **744/937 = 79.4% -> 746/937 = 79.6%** — **+2 lines** for three contracts. That is the honest number, and the reason is structural rather than mysterious: each of these helpers is 3-5 lines whose only countable statements are the `any(...)` closure and the `match`, and llvm attributes the closure to the caller; the surrounding doc comments and signatures are never counted. A function can be entirely untested and still show almost no dark lines when it is this small.
 
 Which is the useful conclusion to take into the next round: the crate's remaining dark is not made of many small untested helpers — those have now been swept in both files — but of **bodies that only run after a timer or a real listener exists**. The count cannot be moved by more of this, only by fixtures that can make those bodies run, or by the split that changes boot order.
+### Round 397 — the memo sweeps come out of the spawn (2026-12-30)
+
+The memo daemon was the largest single unreachable block inside `setup_daemons.rs`: three local sweeps plus the outbound-snapshot narrowing, all inside a spawned loop that first waits 300 s. `memo_sweep_phase_one(&db, now)` is now a function of the connection and the stamp (`e36b853d4`), and the loop calls it.
+
+The split is not cosmetic and the code says so: `Store` borrows the guard and is not `Send`, so the guard must die lexically before phase 2's HTTP push — naming that phase is what keeps the borrow discipline visible instead of implied by brace placement. The second effect is the one this campaign cares about: the three sweeps and the snapshot narrowing can now be driven.
+
+**Three cases** (module 18 -> 21):
+
+* an expired memo is swept **and** archived in one tick, with no sync configured (so no push follows);
+* with sync enabled and a server URL, the snapshot comes back carrying the live memo, and its config names the server;
+* a database whose `memos` table is gone logs and answers `None` instead of panicking — the daemon keeps ticking.
+
+Measured on a same-filter pair (`-- 'setup_daemons'`): `setup_daemons.rs` **152/257 = 59.1% -> 179/260 = 68.8%** (+27 lines).
+
+**Fixture note:** `memos.duration` is CHECK-constrained to `('12h','24h','3d','7d','30d')` — a `'custom'` row is refused at INSERT with `extended_code 275`, which is the same class of trap this campaign keeps hitting: the schema knows more about valid rows than the test author does.
