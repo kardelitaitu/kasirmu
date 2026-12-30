@@ -4470,24 +4470,6 @@
    "audited": "2026-12-08"
   },
   {
-   "path": "docs/plans/_active/plan-boolean-check-migration.md",
-   "class": "in-flight",
-   "title": "Boolean B: CHECK migration slice design",
-   "lines": 141,
-   "headings": [
-    "Boolean B: CHECK migration slice design",
-    "Census facts the design rests on",
-    "Repair ruling (already approved)",
-    "SQLite slice",
-    "PostgreSQL parity",
-    "Sync ingest",
-    "Slice 4: re-bank",
-    "Risks"
-   ],
-   "keywords": "bool column constraint entries exact foreign gate generator log pending reads rebuild refusals rows sinkronisasi table tables",
-   "token": "plan"
-  },
-  {
    "path": "docs/plans/_active/plan-cli-production-readiness.md",
    "class": "in-flight",
    "title": "Plan — kasirmu-cli production readiness",
@@ -6595,6 +6577,24 @@
    "keywords": "api cashier code free harga key kuota langganan licence lisensi page password pos post premium price pro quota reset server session subscription v1 v2 v4 web",
    "audited": "2026-10-11",
    "token": "done"
+  },
+  {
+   "path": "docs/plans/_done/plan-boolean-check-migration.md",
+   "class": "in-flight",
+   "title": "Boolean B: CHECK migration slice design",
+   "lines": 141,
+   "headings": [
+    "Boolean B: CHECK migration slice design",
+    "Census facts the design rests on",
+    "Repair ruling (already approved)",
+    "SQLite slice",
+    "PostgreSQL parity",
+    "Sync ingest",
+    "Slice 4: re-bank",
+    "Risks"
+   ],
+   "keywords": "bool column constraint entries exact foreign gate generator log pending reads rebuild refusals rows sinkronisasi table tables",
+   "token": "plan"
   },
   {
    "path": "docs/records/README.md",
