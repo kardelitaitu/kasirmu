@@ -290,6 +290,43 @@ fn income_statement_scopes_period_and_computes_net_income() {
 }
 
 #[test]
+fn income_statement_rejects_total_overflow() {
+    let conn = connection();
+    let second_revenue = Account {
+        id: "sales-2".into(),
+        tenant_id: "tenant-1".into(),
+        code: "4001".into(),
+        name: "Second sales".into(),
+        account_type: crate::ledger::AccountType::Revenue,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    create_account(&conn, &second_revenue).unwrap();
+
+    let mut first = journal("max-sale-1", "max-sale-1");
+    first.lines[0].amount_minor = i64::MAX;
+    first.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &first).unwrap();
+
+    let mut second = journal("max-sale-2", "max-sale-2");
+    second.lines[0].account_id = "sales-2".into();
+    second.lines[0].direction = EntryDirection::Credit;
+    second.lines[0].amount_minor = i64::MAX;
+    second.lines[1].account_id = "cash".into();
+    second.lines[1].direction = EntryDirection::Debit;
+    second.lines[1].amount_minor = i64::MAX;
+    post_journal(&conn, &second).unwrap();
+
+    let error = income_statement(&conn, "tenant-1", "IDR", "", "9999-12-31T00:00:00Z").unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::ReportOverflow { report, field }
+            if report == "income_statement" && field == "total_revenue_minor"
+    ));
+}
+
+#[test]
 fn balance_sheet_scopes_as_of_date_and_balances_equation() {
     let conn = connection();
     let payable = Account {

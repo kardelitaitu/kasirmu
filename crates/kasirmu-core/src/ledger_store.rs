@@ -129,6 +129,14 @@ pub enum LedgerStoreError {
         /// Journal that caused the overflow.
         journal_id: String,
     },
+    /// A financial report total exceeded the representable minor-unit range.
+    #[error("ledger {report} total {field} overflow")]
+    ReportOverflow {
+        /// Report whose total overflowed.
+        report: &'static str,
+        /// Total field that overflowed.
+        field: &'static str,
+    },
 }
 
 /// Validate and atomically create one chart-of-accounts entry.
@@ -440,20 +448,16 @@ pub fn income_statement(
 ) -> Result<IncomeStatement, LedgerStoreError> {
     let mut statement = conn.prepare(
         "SELECT a.id, a.code, a.name, a.account_type, a.currency,
-                CASE WHEN a.account_type = 'revenue'
-                     THEN COALESCE(SUM(CASE WHEN l.direction = 'credit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
-                     ELSE COALESCE(SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
-                END
+                l.direction, l.amount_minor
          FROM ledger_lines l
          JOIN ledger_journals j ON j.id = l.journal_id
          JOIN ledger_accounts a ON a.id = l.account_id AND a.tenant_id = j.tenant_id AND a.currency = l.currency
          WHERE j.tenant_id = ?1 AND j.currency = ?2 AND l.currency = ?2
            AND j.posted_at >= ?3 AND j.posted_at < ?4
            AND a.account_type IN ('revenue', 'cost_of_goods_sold', 'expense')
-         GROUP BY a.id, a.code, a.name, a.account_type, a.currency
-         ORDER BY a.code, a.id",
+         ORDER BY a.code, a.id, l.id",
     )?;
-    let rows = statement.query_map(
+    let mapped = statement.query_map(
         params![tenant_id, currency.trim(), from_posted_at, to_posted_at],
         |row| {
             let account_type: String = row.get(3)?;
@@ -463,31 +467,79 @@ pub fn income_statement(
                 "expense" => crate::ledger::AccountType::Expense,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
-            Ok(IncomeStatementRow {
-                account_id: row.get(0)?,
-                account_code: row.get(1)?,
-                account_name: row.get(2)?,
+            let direction: String = row.get(5)?;
+            let amount_minor: i64 = row.get(6)?;
+            let increases_normal = match account_type {
+                crate::ledger::AccountType::Revenue => direction == "credit",
+                _ => direction == "debit",
+            };
+            let change = if increases_normal {
+                amount_minor
+            } else {
+                -amount_minor
+            };
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
                 account_type,
-                currency: row.get(4)?,
-                balance_minor: row.get(5)?,
-            })
+                row.get::<_, String>(4)?,
+                change,
+            ))
         },
     )?;
-    let rows = rows.collect::<Result<Vec<_>, _>>()?;
+    let mut rows = Vec::new();
+    for row in mapped {
+        let (account_id, account_code, account_name, account_type, row_currency, change) = row?;
+        if let Some(existing) = rows
+            .iter_mut()
+            .find(|item: &&mut IncomeStatementRow| item.account_id == account_id)
+        {
+            existing.balance_minor = existing.balance_minor.checked_add(change).ok_or(
+                LedgerStoreError::ReportOverflow {
+                    report: "income_statement",
+                    field: "account_balance_minor",
+                },
+            )?;
+        } else {
+            rows.push(IncomeStatementRow {
+                account_id,
+                account_code,
+                account_name,
+                account_type,
+                currency: row_currency,
+                balance_minor: change,
+            });
+        }
+    }
     let mut total_revenue_minor = 0_i64;
     let mut total_cost_of_goods_sold_minor = 0_i64;
     let mut total_expense_minor = 0_i64;
     for row in &rows {
         match row.account_type {
             crate::ledger::AccountType::Revenue => {
-                total_revenue_minor = total_revenue_minor.saturating_add(row.balance_minor);
+                total_revenue_minor = total_revenue_minor.checked_add(row.balance_minor).ok_or(
+                    LedgerStoreError::ReportOverflow {
+                        report: "income_statement",
+                        field: "total_revenue_minor",
+                    },
+                )?;
             }
             crate::ledger::AccountType::CostOfGoodsSold => {
-                total_cost_of_goods_sold_minor =
-                    total_cost_of_goods_sold_minor.saturating_add(row.balance_minor);
+                total_cost_of_goods_sold_minor = total_cost_of_goods_sold_minor
+                    .checked_add(row.balance_minor)
+                    .ok_or(LedgerStoreError::ReportOverflow {
+                        report: "income_statement",
+                        field: "total_cost_of_goods_sold_minor",
+                    })?;
             }
             crate::ledger::AccountType::Expense => {
-                total_expense_minor = total_expense_minor.saturating_add(row.balance_minor);
+                total_expense_minor = total_expense_minor.checked_add(row.balance_minor).ok_or(
+                    LedgerStoreError::ReportOverflow {
+                        report: "income_statement",
+                        field: "total_expense_minor",
+                    },
+                )?;
             }
             _ => unreachable!("income statement query only returns income-statement accounts"),
         }
@@ -498,8 +550,12 @@ pub fn income_statement(
         total_cost_of_goods_sold_minor,
         total_expense_minor,
         net_income_minor: total_revenue_minor
-            .saturating_sub(total_cost_of_goods_sold_minor)
-            .saturating_sub(total_expense_minor),
+            .checked_sub(total_cost_of_goods_sold_minor)
+            .and_then(|value| value.checked_sub(total_expense_minor))
+            .ok_or(LedgerStoreError::ReportOverflow {
+                report: "income_statement",
+                field: "net_income_minor",
+            })?,
     })
 }
 
