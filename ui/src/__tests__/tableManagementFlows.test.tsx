@@ -955,6 +955,37 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     });
   });
 
+  it('creates one reservation bill when the form is submitted twice in one batch', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    // Held open so both submits land while the first reservation write is
+    // in flight. The busy flag is React state, which commits on the next
+    // render, so a second submit in the same batch still reads it false --
+    // only a synchronous ref can refuse the replay, as move/merge already do.
+    let release!: (value: { id: string }) => void;
+    mockHoldCart.mockImplementationOnce(
+      () => new Promise<{ id: string }>((resolve) => { release = resolve; }),
+    );
+    await openDetail(table);
+    await userEvent.click(await screen.findByTestId('tables-open-reserve-btn'));
+    await userEvent.type(document.getElementById('reserve-modal-name')!, 'Double Submit');
+    const form = document.querySelector('.tables-modal-form');
+    if (!form) throw new Error('reserve form is not mounted');
+
+    await act(async () => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+
+    // One open bill against the table, not two identical reservations.
+    expect(mockHoldCart).toHaveBeenCalledTimes(1);
+
+    await act(async () => { release({ id: 'reservation-1' }); });
+    await waitFor(() =>
+      expect(screen.queryByTestId('tables-reserve-confirm-btn')).toBeNull(),
+    );
+    expect(mockUpdateTableStatus).toHaveBeenCalledTimes(1);
+  });
+
   it('saves a table into a section name typed by hand and adds it to the chips', async () => {
     mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
     mockListSections.mockResolvedValue(['Main']);

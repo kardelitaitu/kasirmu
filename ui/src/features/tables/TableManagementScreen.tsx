@@ -157,6 +157,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const mergingTableRef = useRef(false);
   const [reserveModal, setReserveModal] = useState<TableReservationModalState | null>(null);
   const [reservingTable, setReservingTable] = useState(false);
+  const reservingTableRef = useRef(false);
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
   const [showManageSections, setShowManageSections] = useState(false);
@@ -1083,13 +1084,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // submit ran `holdCartScoped` TWICE, leaving two open bills against one table.
       // (All three numbers this note carried had drifted onto unrelated statements:
       // a closing `</div>`, the modal backdrop, and a `parseInt` in another handler.)
-      // Same shape and same reason as `handleSaveTableModal` above.
-      if (reservingTable) return;
+      // Same shape and same reason as `handleSaveTableModal` above. The
+      // guard is the ref, not the `reservingTable` state: state commits on
+      // the next render, so a second submit in the same batch still reads
+      // it false and both runs would write a reservation bill.
+      if (reservingTableRef.current) return;
       if (!sessionToken) {
         addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
         return;
       }
       if (!reserveModal || !reserveModal.guestName.trim()) return;
+      reservingTableRef.current = true;
       setReservingTable(true);
       try {
         const table = reserveModal.table;
@@ -1158,10 +1163,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           type: 'error',
         });
       } finally {
+        reservingTableRef.current = false;
         setReservingTable(false);
       }
     },
-    [reserveModal, reservingTable, sessionToken, l10n, addToast, loadTables, storeCurrency],
+    [reserveModal, sessionToken, l10n, addToast, loadTables, storeCurrency],
   );
 
   const handleSeatReservedGuests = useCallback(
