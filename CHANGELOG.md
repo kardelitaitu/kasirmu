@@ -20,11 +20,17 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 > statement of what runs. Two entries predate even that: `docs.yml` was deleted
 > outright by `0fb946b16`, and `circleci.yml` existed for one day (created
 > `0ee9fef4`, moved to `.circleci/config.yml` by `ad1d06e9`).
-> **What runs today (and how to re-check it):** four live workflows —
+> **What runs today (and how to re-check it):** ten live workflows —
 > `.github/workflows/dev-ci.yml` (`pull_request` targeting `main` + `push` to main +
-> `workflow_dispatch` — `sed -n '3,8p' .github/workflows/dev-ci.yml`), `.github/workflows/release.yml`
-> (`v*` tags), `.github/workflows/android.yml` (`v*` tag or `workflow_dispatch`, no PR trigger)
-> and `.github/workflows/website.yml` (`push` to main, added by `60acf8141` on 2026-09-24).
+> `workflow_dispatch`), `.github/workflows/release.yml` (`v*` tags),
+> `.github/workflows/android.yml` (`v*` tag or `workflow_dispatch`, no PR trigger),
+> `.github/workflows/website.yml` (`push` to main, website paths),
+> `.github/workflows/stats.yml` (`push` to main + `workflow_dispatch`),
+> `.github/workflows/fuzz-nightly.yml` (nightly cron + `workflow_dispatch`),
+> `.github/workflows/docker-digest-drift.yml` (weekly cron + `workflow_dispatch`), and
+> `.github/workflows/cli-package-dev.yml`, `.github/workflows/desktop-package-dev.yml`,
+> `.github/workflows/website-visual-baselines.yml` (`workflow_dispatch` only).
+> Re-measure with `ls .github/workflows/*.yml`.
 > **Corrected 2026-09-23 (C30):** this said "two" and "no push trigger" — both were true when
 > written and both went false (the push trigger and the restored android.yml). Re-measure with
 > `ls .github/workflows/*.yml`, never from this file. Current gates and
@@ -59,7 +65,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Scoped tokens and API keys can write grantable routes without the install secret** (ADR-87 slice 5): on the grantable master-data routes (product create, stock adjust, tax/exchange rates) the scope key replaces the `X-Admin-Key` factor, and sale create/status and image upload are scope-gated the same way. A legacy token keeps the admin-key factor on master-data writes; terminal-scoped tokens still cannot write master data.
 - **Token mint defaults to the `dashboard` preset** (ADR-87 D9 Stage A): minting with no scope field no longer produces a legacy full-access token. Scripts that re-mint scopeless tokens and relied on legacy reach must opt in explicitly with `full_access: true` (or choose a preset / explicit `permissions`); the in-tree sync fallback already does.
 - **Local API settings UI for keys and scopes** (ADR-87 slice 6): Settings → Local API now manages named API keys (create with preset and 90/365/never expiry, shown-once plaintext, list, revoke, revoke-all) and mints tokens with a preset picker (`dashboard` default; full access is an explicit acknowledged choice). Rotating the secret warns that it revokes all API keys and reports how many were revoked.
-- **Machine-readable API auth in OpenAPI** (ADR-87 slice 7): every operation in the local and base documents carries `x-auth-class`, `x-required-permissions`, `x-admin-key`, and `x-legacy-full-access`, generated from the same maps the gate enforces and drift-checked both directions; cloud-only operations do not carry them yet. EXTENDING gains worked curl/Python recipes for the accounting, inventory-sync, catalog-sync, and ecommerce-sync presets.
+- **Machine-readable API auth in OpenAPI** (ADR-87 slice 7): every operation in the local and base documents carries `x-auth-class`, `x-required-permissions`, `x-admin-key`, and `x-legacy-full-access`, generated from the same maps the gate enforces and drift-checked both directions; cloud-only operations now carry them too (19-op census: tenant-bearer/provider-signature/admin-key/public; an unclassified cloud operation fails spec generation by name). EXTENDING gains worked curl/Python recipes for the accounting, inventory-sync, catalog-sync, and ecommerce-sync presets.
 - **Integration presets** (ADR-87 D8): `accounting` (sales/refunds/stock/daily reads, PII-bearing), `inventory-sync`, `catalog-sync`, and `ecommerce-sync` (deliberately without `sales:view`) join `terminal` / `dashboard` / `audit` on every mint door.
 - **Tax defaults stay in their tier**: a legal-entity or location tax-rate default no longer prices an unscoped sale (only the tenant-global default does), and a legacy update omitting scope/window on a scoped or windowed rate preserves its stored scope/window instead of widening it. Re-pricing a scoped default through the legacy update no longer un-defaults the tenant-global rate; a default claim clears only the stored row's own tier.
 - **Browser opener refuses non-https and non-public URLs on both shells**: desktop and tablet share the same gate — absolute https on a public host, no embedded credentials, no whitespace/control — so a server-supplied consent URL naming loopback, a LAN/link-local address, the cloud metadata address, or a `localhost` name (including numeric/IPv4-mapped spellings) is refused, and the refused URL is never echoed. Other hostnames are left to DNS.
@@ -133,6 +139,16 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **License-server admin addon mutations serialize**: addon add/remove take the per-key activation lock before fetching the key row, so a concurrent activation or second addon change cannot be overwritten by a stale save.
 - **Desktop KDS board refreshes only on applied events**: a received LAN KDS event announces `kds:orders-changed` only when at least one open store actually applied it; a refused bump/recall, a ready or recall the forward-only machine absorbed, a placed echo the desktop does not ingest, a failed apply, and a frame received with no store open no longer force a refetch of an unchanged kitchen board.
 - **Table section rename refuses an existing name**: renaming a section onto another section's name is refused before any write (Save stays disabled and the edit stays open), instead of silently moving its tables into that section and persisting a duplicated section list.
+
+- **KDS item replacement refreshes the reconnect snapshot**: a committed desktop item replacement now refreshes the LAN queue cache like every other kitchen transition, so a reconnecting peer is served the new summary, item count, and line rows instead of the pre-replacement ticket; a failed refresh keeps the previous snapshot and does not fail the command.
+- **TCP printer reconnects past a peer-closed stream**: a cached printer stream the peer already closed is detected before writing and reconnected from byte zero instead of reporting a silently discarded receipt as printed.
+- **Cloud webhook fan-out is per-endpoint independent**: one failed enqueue no longer starves later endpoints, failures aggregate into one error, and a blank stored URL, signing secret, or event is refused at delivery planning instead of signing with an empty key.
+- **Licence tenant creation adopts a race winner**: a concurrent first purchase or activation that commits the tenant row first is adopted in both webhook upsert and activation instead of failing the paid flow, with the same existing-tenant gates applied.
+- **Webhook destinations refuse non-global space**: every IPv6 address outside the `2000::/3` global-unicast allocation, the `3fff::/20` documentation and `2001:2::/48` benchmarking prefixes, and the `192.88.99.2/32` relay anycast are always blocked for webhook delivery.
+- **Staff self-role and last-owner census read the effective role**: re-saving the effective role is allowed while naming the stale `users.role_id` spelling refuses, and phantom Owners no longer inflate the last-owner count.
+- **CRM mirror refuses garbage timestamps**: supplied `created_at`/`updated_at` stamps that do not parse as RFC 3339 refuse; empty means absent and a valid stamp is preserved verbatim.
+- **Blank stock-route targets are skipped**: a blank route target no longer shadows a later real warehouse route.
+- **Credential stripping covers the disabled-interval ledger**: database copies strip `webhook_disabled_intervals` with the rest of the webhook registry.
 
 ## [0.0.43] — 2026-12-22
 

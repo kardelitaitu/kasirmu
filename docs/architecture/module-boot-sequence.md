@@ -57,7 +57,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:337
   │    per module, in order: on_start
   │
-  ├─ subscribe_gated (11 sites)             platform/kernel/src/kernel/lifecycle.rs:760
+  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:760
   │    KernelError::MissingCapability on an ungranted topic
   │
   └─ init_pending_sale_reaper               platform/startup/src/lib.rs:372
