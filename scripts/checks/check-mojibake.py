@@ -115,8 +115,8 @@ for _byte in range(256):
 HIGH = {ch: b for ch, b in CP1252_BYTE.items() if b >= 0x80}
 
 #: Files that are legitimately not UTF-8 text, so the gate is blind to them. An entry
-#: whose file starts decoding as UTF-8 fails as STALE-OPAQUE. Measured 2026-12-10: the
-#: whole working set holds exactly one such file.
+#: whose file starts decoding as UTF-8 fails as STALE-OPAQUE. The set below
+#: is the whole allowance; every entry is a deliberate binary fuzz seed.
 OPAQUE = {
     "tools/fuzz/corpus/cart_deser/invalid-utf8-sku": (
         "fuzz corpus seed: deliberate invalid-UTF-8 input for the cart deserializer"
