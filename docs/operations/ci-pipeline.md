@@ -203,7 +203,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `migration` — Migration smoke | `migration` (dev-ci.yml) | Required | `check.sh` (migration smoke test; migration idempotency) |
 | `script-tests` — Node script tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (script tests) |
 | `register-hygiene` — Register hygiene (the audit's own record) | `static-gates` (dev-ci.yml) | Required | `check.sh` (register hygiene; register hygiene self-test) |
-| `secret-debug` — Secret debug (no derived Debug on secret-named fields; fails closed with exit 2 on a missing scan root, unreadable source, zero `.rs` files read, or malformed argv — never a green no-op) | `static-gates` (dev-ci.yml) | Required | `check.sh` (secret debug; secret debug self-test) |
+| `secret-debug` — Secret debug (no derived Debug on secret-named fields) | `static-gates` (dev-ci.yml) | Required | `check.sh` (secret debug; secret debug self-test) |
 | `identity-helpers` — Identity helpers (one seam for identity trim/blank logic) | `static-gates` (dev-ci.yml) | Required | `check.sh` (identity helpers; identity helpers self-test) |
 | `redirect-policy` — Redirect policy (outbound clients refuse redirects and proxies) | `static-gates` (dev-ci.yml) | Required | `check.sh` (redirect policy; redirect policy self-test) |
 | `holder-liveness` — Holder liveness (live-holder seam census at auth doors) | `static-gates` (dev-ci.yml) | Required | `check.sh` (holder liveness; holder liveness self-test) |
