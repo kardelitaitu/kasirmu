@@ -176,7 +176,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `release-bridge-tests` — Release-profile bridge tests | `release-bridge-test` (dev-ci.yml) | Required | — |
 | `architecture-boundaries` — Architecture boundaries | `static-gates` (dev-ci.yml) | Required | `check.sh` (architecture boundaries; architecture boundaries self-test) |
 | `db-script-self-tests` — DB script self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (db backup script self-test; db restore script self-test) |
-| `root-policy` — Root policy (P8) | `static-gates` (dev-ci.yml) | Required | `check.sh` (root policy; root policy self-test). `verify-root-policy.py` accepts exactly no argument (grade) or `--self-test` alone; any other argument — including a mistyped `--self-tset` or `--self-test` with extras — refuses with exit 2 before grading, so a typo can never report a clean verdict for a self-test that never ran |
+| `root-policy` — Root policy (P8) | `static-gates` (dev-ci.yml) | Required | `check.sh` (root policy; root policy self-test) |
 | `component-docs` — Component docs (every workspace member has a README) | `static-gates` (dev-ci.yml) | Required | `check.sh` (component docs; component docs self-test; codebase map freshness) |
 | `docs-budget` — Docs budget (B1 line cap, B3 record retention) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs budget; docs budget self-test) |
 | `mojibake-scan` — Mojibake scan (double-encoded UTF-8, repo-wide) | `static-gates` (dev-ci.yml) | Required | `check.sh` (mojibake scan; mojibake scan self-test) |
@@ -203,7 +203,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `migration` — Migration smoke | `migration` (dev-ci.yml) | Required | `check.sh` (migration smoke test; migration idempotency) |
 | `script-tests` — Node script tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (script tests) |
 | `register-hygiene` — Register hygiene (the audit's own record) | `static-gates` (dev-ci.yml) | Required | `check.sh` (register hygiene; register hygiene self-test) |
-| `secret-debug` — Secret debug (no derived Debug on secret-named fields — token set incl. `authorization`/`bearer`/`sealed`, bare string-typed `key`/`url` fields, and secret-named tuple structs judged by type name + inner type, with a 15-entry reasoned allowlist (13 bare-`key`, 2 bare-`url`); fails closed with exit 2 on a missing scan root, unreadable source, zero `.rs` files read, or malformed argv — never a green no-op) | `static-gates` (dev-ci.yml) | Required | `check.sh` (secret debug; secret debug self-test) |
+| `secret-debug` — Secret debug (no derived Debug on secret-named fields) | `static-gates` (dev-ci.yml) | Required | `check.sh` (secret debug; secret debug self-test) |
 | `identity-helpers` — Identity helpers (one seam for identity trim/blank logic) | `static-gates` (dev-ci.yml) | Required | `check.sh` (identity helpers; identity helpers self-test) |
 | `redirect-policy` — Redirect policy (outbound clients refuse redirects and proxies) | `static-gates` (dev-ci.yml) | Required | `check.sh` (redirect policy; redirect policy self-test) |
 | `holder-liveness` — Holder liveness (live-holder seam census at auth doors) | `static-gates` (dev-ci.yml) | Required | `check.sh` (holder liveness; holder liveness self-test) |
@@ -256,7 +256,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `android-updater-manifest` — Android updater manifest generator | `release-readiness` (dev-ci.yml) | Required | `check.sh` (android updater manifest generator) |
 | `release-workflow` — Release workflow validation | `static-gates` (dev-ci.yml) | Required | `check.sh` (release workflow validation) |
 | `release-readiness` — Release readiness | `release-readiness` (dev-ci.yml) | Required | — |
-| `doc-uniqueness` — Doc uniqueness | `static-gates` (dev-ci.yml) | Required | `check.sh` (doc uniqueness; doc uniqueness self-test). `verify-doc-uniqueness.py` accepts exactly no argument (grade) or `--self-test` alone; any other argument — including a mistyped `--self-tset` or `--self-test` with extras — refuses with exit 2 before grading, so a typo can never report a clean verdict for a self-test that never ran |
+| `doc-uniqueness` — Doc uniqueness | `static-gates` (dev-ci.yml) | Required | `check.sh` (doc uniqueness; doc uniqueness self-test) |
 | `eol-guard` — EOL guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (eol guard) |
 | `typecheck-gate` — typecheck gate | `static-gates` (dev-ci.yml) | Required | `check.sh` (typecheck gate) |
 | `typecheck-tripwire` — typecheck tripwire | `static-gates` (dev-ci.yml) | Required | `check.sh` (typecheck tripwire) |
