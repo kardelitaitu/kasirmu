@@ -110,6 +110,26 @@ func handleAddLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// Dead keys refuse: addons never reach a signed payload, so
+		// reporting success on a revoked/expired key is silent
+		// non-delivery of a paid add-on. Allowlist fail-closed (an
+		// unrecognised status refuses too), and a revoked_at stamp
+		// refuses even if the status spelling still reads activated
+		// -- the CRL keys off revoked_at, so that row is revoked in
+		// effect. Removal stays ungated: cleaning a dead key is safe.
+		switch keyRec.GetString("status") {
+		case "unused", "activated":
+		default:
+			return e.JSON(http.StatusConflict, map[string]any{
+				"error": "cannot add addon to a revoked or expired license key",
+			})
+		}
+		if !keyRec.GetDateTime("revoked_at").Time().IsZero() {
+			return e.JSON(http.StatusConflict, map[string]any{
+				"error": "cannot add addon to a revoked or expired license key",
+			})
+		}
+
 		// ── Check if addon already present ────────────────────
 		existingAddons := parseAddonsFromRecord(keyRec)
 		for _, a := range existingAddons {
