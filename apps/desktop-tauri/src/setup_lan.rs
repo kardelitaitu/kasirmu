@@ -74,6 +74,36 @@ pub(crate) fn enrolment_callback_for(
     })
 }
 
+/// Terminal identity for the kds-sync discovery payload.
+///
+/// The payload is built once at startup and served for the whole
+/// session, so a single `try_lock()` that loses to a momentary holder
+/// baked an EMPTY `restaurant_pos_id` into every discovery response:
+/// a registered terminal became indistinguishable from an unregistered
+/// one (whose identity genuinely is empty) until restart, with
+/// nothing logged. Retry briefly -- the same bounded pattern the
+/// kernel-lock registration below uses -- and only then fall back,
+/// loudly.
+fn discovery_terminal_id(
+    terminal_id: &tokio::sync::Mutex<Option<String>>,
+    attempts: usize,
+    delay: std::time::Duration,
+) -> String {
+    for attempt in 0..attempts.max(1) {
+        if let Ok(guard) = terminal_id.try_lock() {
+            return guard.clone().unwrap_or_default();
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(delay);
+        }
+    }
+    tracing::warn!(
+        "terminal_id lock contended at LAN setup; discovery payload carries an empty \
+         POS identity for this session"
+    );
+    String::new()
+}
+
 pub(crate) fn configure<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -157,12 +187,8 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // lock and never touches the async DB mutex.
     let (kds_discovery_json, kds_queue_provider, table_provider, table_lease_provider) = {
         let state = app.state::<AppState>();
-        let restaurant_pos_id = state
-            .terminal_id
-            .try_lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .unwrap_or_default();
+        let restaurant_pos_id =
+            discovery_terminal_id(&state.terminal_id, 10, std::time::Duration::from_millis(10));
         let discover = crate::lan_server::KdsDiscoverResponse {
             restaurant_pos_id,
             devices: Vec::new(),
