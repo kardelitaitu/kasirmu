@@ -1489,3 +1489,152 @@ fn pre_1000_effective_year_stays_zero_padded_and_cannot_shadow_current_rate() {
         .expect("a rate is effective in 0999");
     assert_eq!(as_of_0999.rate_millionths, 510_000);
 }
+
+#[test]
+fn pair_lookups_do_not_leak_same_to_currency_pairs() {
+    // Mutation survivors (2026-12-31): dropping the from_currency
+    // condition from get_latest (both arms) and from
+    // list_exchange_rates_for_pair passed every test, because no
+    // fixture had another pair sharing the target currency. Without
+    // it, a GBP->EUR rate is selected as the USD->EUR checkout rate
+    // and leaks into the USD->EUR pair listing.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "GBP", "826", "Pound", 2, "\u{a3}");
+    let repo = CurrencyRepository::new(&conn);
+    let target = repo
+        .create_exchange_rate("USD", "EUR", 900_000, "ecb", "2026-06-01")
+        .unwrap();
+    // Same to_currency, different from_currency, newer date.
+    repo.create_exchange_rate("GBP", "EUR", 1_170_000, "ecb", "2026-06-20")
+        .unwrap();
+    let found = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-07-01")
+        .unwrap()
+        .expect("USD->EUR rate must be selectable");
+    assert_eq!(found.id, target.id, "on-or-before arm stays in its pair");
+    assert_eq!(found.rate_millionths, 900_000);
+    let pair = repo.list_exchange_rates_for_pair("USD", "EUR").unwrap();
+    assert_eq!(pair.len(), 1, "pair listing must not leak GBP->EUR");
+    assert_eq!(pair[0].id, target.id);
+    // Forward-looking arm: the earliest future rate must also be the
+    // requested pair's, not an earlier future rate into the same
+    // target currency from another source currency.
+    let future = repo
+        .create_exchange_rate("USD", "GBP", 790_000, "ecb", "2026-08-10")
+        .unwrap();
+    repo.create_exchange_rate("EUR", "GBP", 850_000, "ecb", "2026-08-01")
+        .unwrap();
+    let found = repo
+        .get_latest_exchange_rate("USD", "GBP", "2026-07-01")
+        .unwrap()
+        .expect("forward fallback must exist");
+    assert_eq!(found.id, future.id, "forward arm stays in its pair");
+    assert_eq!(found.effective_date, "2026-08-10");
+}
+
+#[test]
+fn whitespace_only_source_is_refused_by_create_and_upsert() {
+    // Mutation survivors (2026-12-31): checking source.is_empty()
+    // instead of source.trim().is_empty() in either write twin passed
+    // every test, because only the empty string was pinned. A
+    // whitespace-only source trims to "" on storage, persisting a
+    // rate with no provenance.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    let original = repo
+        .create_exchange_rate("USD", "EUR", 900_000, "ecb", "2026-06-01")
+        .unwrap();
+    for err in [
+        repo.create_exchange_rate("USD", "EUR", 920_000, "   ", "2026-06-28")
+            .unwrap_err(),
+        repo.upsert_exchange_rate("USD", "EUR", 920_000, " \t ", "2026-06-01")
+            .unwrap_err(),
+    ] {
+        assert!(matches!(
+            err,
+            CurrencyError::Validation {
+                field: "source",
+                ..
+            }
+        ));
+    }
+    let rates = repo.list_exchange_rates().unwrap();
+    assert_eq!(rates.len(), 1, "refused writes store nothing");
+    assert_eq!(rates[0].id, original.id, "upsert refusal keeps the row");
+    assert_eq!(rates[0].source, "ecb");
+    assert_eq!(rates[0].rate_millionths, 900_000);
+}
+
+#[test]
+fn get_default_currency_returns_malformed_stored_value_verbatim() {
+    // Mutation survivors (2026-12-31): weakening the canonical-form
+    // guard to `||`, or returning the canonical form unconditionally,
+    // passed every test, because only a well-formed legacy value was
+    // pinned. A stored value that is not a three-letter code must
+    // come back verbatim so the caller's validation sees the real
+    // stored bytes instead of a silently re-denominated store.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    for stored in [" id1 ", "idrx", "  "] {
+        // Plant the legacy row directly: every current write door
+        // refuses malformed codes, so only a pre-canonicalisation or
+        // foreign writer can leave one behind.
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('currency.default', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![stored],
+        )
+        .unwrap();
+        assert_eq!(
+            repo.get_default_currency().unwrap(),
+            Some(stored.to_owned()),
+            "malformed stored default {stored:?} must be returned verbatim"
+        );
+    }
+}
+
+#[test]
+fn sign_prefixed_effective_date_parts_are_refused() {
+    // Mutation survivor (2026-12-31): dropping the ascii-digit check
+    // in canonical_effective_date passed every test, because Rust's
+    // u32 parser accepts a leading '+': "+202-01-01" stored as year
+    // 0202 and "2026-+1-01" as January, drifting the accepted
+    // grammar away from a real YYYY-MM-DD date.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    for bad in ["+202-01-01", "2026-+1-01", "2026-01-+1"] {
+        let err = repo
+            .create_exchange_rate("USD", "EUR", 920_000, "ecb", bad)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "effective_date",
+                    ..
+                }
+            ),
+            "create must refuse {bad:?} naming effective_date, got {err:?}"
+        );
+    }
+    let err = repo
+        .upsert_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-+1-01")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CurrencyError::Validation {
+            field: "effective_date",
+            ..
+        }
+    ));
+    assert!(
+        repo.list_exchange_rates().unwrap().is_empty(),
+        "refused dates store nothing"
+    );
+}
