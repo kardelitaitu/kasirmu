@@ -4831,7 +4831,7 @@
    "path": "docs/plans/_active/todo-coverage-seams-kasirmu-app.md",
    "class": "in-flight",
    "title": "todo-coverage-seams-kasirmu-app",
-   "lines": 50,
+   "lines": 51,
    "headings": [
     "todo-coverage-seams-kasirmu-app",
     "Why this file exists",
@@ -4839,7 +4839,7 @@
     "Acceptance",
     "What I will NOT do without the owner saying so"
    ],
-   "keywords": "api apphandle appstate configure daemon dir fields landed local log logo picker setup still tauri test",
+   "keywords": "api apphandle appstate configure daemon dir fields landed local log logo opener picker setup tauri test",
    "token": "todo"
   },
   {

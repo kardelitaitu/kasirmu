@@ -19441,8 +19441,8 @@ Recorded here rather than attempted unasked.
 ## Round 408 — 2026-12-30 · a pair whose denominators agree, and the floor follows to 88.0
 
 **Why a pair again.** Rounds 405-407 moved three files (local-API boot seams, cloud boot phases, the
-uplink failure arms) without re-measuring the crate, so the floor still rested on the round-400
-pair at 88.45 %.
+uplink failure arms) without re-measuring the crate, so the floor still rested on the round-404
+pair at 89.31 % (floor 87.3).
 
 **The pair.**
 

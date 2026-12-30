@@ -5,13 +5,14 @@ door driven); seam 2 landed 2026-12-29 in altered shape (`log_dir` and
 `logo_picker` fields on `AppState` drive `export_diagnostics`,
 `record_crash_report`, and `pick_logo_file_scoped`; `open_in_browser` still
 awaits an opener seam); seam 3 partially landed 2026-12-30 (`setup_cloud::configure` is runtime-generic and mock-driven; `setup_local_api` gained the `boot_local_api_intents`/`autostart_local_api_surfaces`/`log_webhook_tick_outcome` seams, its `configure`/`spawn_webhook_daemon` wrappers still take `&tauri::App`) and the remainder still awaits owner decision (`todo-` token retained
-deliberately - the acceptance command below has not run, and coverage must be
-re-measured before the >= 88% claim is read as current). Opened 2026-12-29 by
+deliberately for the seam-2 opener remainder and the seam-3 remainder; the
+>= 88% acceptance threshold was met 2026-12-30 — round 408 pair
+10808/12008 = 90.01% and 10807/12008 = 90.00%, floor ratcheted to 88.0). Opened 2026-12-29 by
 the testing department.
 
 ## Why this file exists
 
-`kasirmu-app` lib coverage stands at **8349/10072 = 82.89%** (HEAD `410801ae7`, 857 tests,
+At opening (2026-12-29 snapshot), `kasirmu-app` lib coverage stood at **8349/10072 = 82.89%** (HEAD `410801ae7`, 857 tests,
 one full-sweep snapshot run). Every remaining uncovered line is behind one of three walls,
 and three consecutive rounds of new tests moved the percentage by zero:
 
