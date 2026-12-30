@@ -981,15 +981,21 @@ where `qty` is the absolute quantity for that product at that
 location — apply `qty`, do not sum deltas. `stock.low` is its
 threshold-crossing twin for the same entity, with data
 `{"sku","product_id","location_id","qty","threshold"}`: it fires
-only when a stock threshold is configured for the product
-(location-specific, else global; no threshold row, no event —
-there is no invented default), once when quantity crosses down
+only when an enabled stock threshold is configured for the
+product (an enabled location-specific row wins, else an enabled
+global row; a disabled location row does not suppress the
+global one, and with no enabled row there is no event — no
+invented default), once when quantity crosses down
 to at or below the threshold, and re-arms only after rising
-above it. `product.updated` data is `{"id","sku","version",
-"changed_fields"}` — field **names** only, never values, and
-local-only fields (cost, default supplier, notes) are excluded
-entirely; read the product back through the scoped API for
-current values. One save can emit two `product.updated` events
+above it. `product.updated` has `entity_id` = the product
+`sku` and data `{"id","sku","version","changed_fields"}` —
+field **names** only, never values, from `name`, `price_minor`,
+`currency`, `category_id`, `barcode`, `product_type`, `brand`,
+`rack_location`, `unit`, `is_active`, `image_hash`; local-only
+fields (cost, default supplier, notes) are excluded entirely,
+and category-unlink bulk and variant changes emit no event in
+v1.1. Read the product back through the scoped API for current
+values. One save can emit two `product.updated` events
 with disjoint `changed_fields` (the save spans more than one
 transaction), so do not dedupe by `version`; a tax-rate-only
 change emits no event in v1.1 — that gap is a known residual, so
@@ -1004,8 +1010,12 @@ any endpoint yet, a newer capture for the same type and entity
 rewrites it in place (same event id, latest body and
 `occurred_at`) — a multi-line checkout collapses to one
 `stock.changed` per product, and delivery is at most one event
-per entity per poll window. Once fanned out, a body is never
-rewritten. `store_id` is the capture-time store
+per type and entity per poll window. The rewrite is
+latest-capture-wins, not a merge: a coalesced
+`product.updated` names only the most recent transaction's
+`changed_fields`, so treat the event as "this product changed,
+read it back", never as a complete field list. Once fanned
+out, a body is never rewritten. `store_id` is the capture-time store
 stamp and can read `default` (the store database's local primary
 row) rather than the global store id the endpoint binds — do not
 route on it. The **`X-OZ-Store-Id` header is the authoritative
