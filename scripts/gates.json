@@ -2486,7 +2486,7 @@
           "README parity self-test"
         ]
       },
-      "_note": "Added 2026-12-25. Exact test counts in both READMEs were stale the day they landed (12,762 claimed vs 13,498 actual), so the claims are rounded floors (13,000+ / 900+) and scripts/verify/verify-readme-parity.py recomputes actuals via git grep/git ls-files, failing when a floor exceeds reality, when the current-release version differs between the READMEs or Cargo.toml, or when pricing-table amounts differ between the READMEs. A missing floor claim fails rather than passing silently."
+      "_note": "Added 2026-12-25. Exact test counts in both READMEs were stale the day they landed (12,762 claimed vs 13,498 actual), so the claims are rounded floors (13,000+ / 900+) and scripts/verify/verify-readme-parity.py recomputes actuals via git grep/git ls-files, failing when a floor exceeds reality, when the current-release version differs between the READMEs or Cargo.toml, or when pricing-table amounts differ between the READMEs. A missing floor claim fails rather than passing silently. The gate accepts exactly no argument (grade) or `--self-test` alone; any other argument — including `--self-test` with extras or repeated — refuses with exit 2 naming it, before grading."
     },
     {
       "id": "shell-syntax",
@@ -3660,10 +3660,10 @@
     },
     {
       "id": "qris-parser-parity",
-      "label": "QRIS parser parity (rust/kotlin notification lists)",
+      "label": "QRIS parser parity (rust/kotlin notification lists and pattern alternatives)",
       "status": "required",
       "budget_note": "net-new: no existing gate grades the Rust and Kotlin QRIS notification parsers against each other; measured 2026-12-28 the Rust reject list held 16 phrases against the Kotlin 81, so outgoing/non-settled/promo texts parsed as incoming payments on the Rust side only and could auto-confirm a pending sale.",
-      "_note": "Added 2026-12-28. verify-qris-parser-parity.py reads crates/qris-core/src/notification.rs and apps/mobile-tauri/gen/android/app/src/main/java/mu/kasir/mobile/QrisNotificationParser.kt and grades the literal lists both carry (REJECT_KEYWORDS 81, PAYMENT_KEYWORDS 11, NON_PAYMENT_LABELS 8, 22 packages across 10 allowlists at landing) phrase for phrase, refusing duplicates, empty/padded/uppercase dead entries, near-empty lists and non-literal list bodies. The parsers are not behaviourally identical by design (the Kotlin listener is stricter on package case and abbreviated amounts); this gate grades only the shared literal lists, which both files document as keep-in-step.",
+      "_note": "Added 2026-12-28. verify-qris-parser-parity.py reads crates/qris-core/src/notification.rs and apps/mobile-tauri/gen/android/app/src/main/java/mu/kasir/mobile/QrisNotificationParser.kt and grades the literal lists both carry (REJECT_KEYWORDS 81, PAYMENT_KEYWORDS 11, NON_PAYMENT_LABELS 8, 22 packages across 10 allowlists at landing) phrase for phrase, refusing duplicates, empty/padded/uppercase dead entries, near-empty lists and non-literal list bodies. The parsers are not behaviourally identical by design (the Kotlin listener is stricter on package case and abbreviated amounts); this gate grades the shared literal lists, which both files document as keep-in-step, and since 788f1db7e also the pattern refusals' literal word alternatives group by group (TOP_UP/DIRECTION/SPEND/SUBJECT, with floors), pinning exactly one known divergence — Rust-only owner-destination wallet brands ovo/gopay/shopeepay, which the Kotlin lookahead does not exempt (fail-safe refusal, manual-confirmation fallback); fixing either side fails the gate until the pin is removed. Quantifiers and pattern structure are not graded.",
       "runners": {
         "check.sh": [
           "qris parser parity",

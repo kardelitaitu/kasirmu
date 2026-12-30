@@ -284,7 +284,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `site-links` — Website route links | `static-gates` (dev-ci.yml) | Required | `check.sh` (site links) |
 | `dead-refs` — Docs dead references | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (docs dead refs; rust doc paths; rust doc paths self-test) |
 | `plan-citations` — Plan citations | `static-gates` (dev-ci.yml) | Required | `check.sh` (plan citations; plan citations self-test) |
-| `readme-parity` — README numbers and Bahasa parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (readme parity; readme parity self-test) |
+| `readme-parity` — README numbers and Bahasa parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (readme parity; readme parity self-test). `verify-readme-parity.py` accepts exactly no argument (grade) or `--self-test` alone; any other argument — including `--self-test` with extras or repeated — refuses with exit 2 naming it, before grading |
 | `shell-syntax` — shell syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell syntax; shell syntax self-test) |
 | `ps-syntax` — powershell syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (powershell syntax; powershell syntax self-test) |
 | `workflow-syntax` — workflow syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (workflow syntax; workflow syntax self-test) |
@@ -343,7 +343,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `rust-compile` — Rust compile (cargo check) | `cargo-check` (dev-ci.yml) | Required | — |
 | `website-astro-check` — Website astro check | `website` (dev-ci.yml) | Required | — |
 | `hook-gates` — hook gate lists parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (hook gates; hook gates self-test) |
-| `qris-parser-parity` — QRIS parser parity (rust/kotlin notification lists) | `static-gates` (dev-ci.yml) | Required | `check.sh` (qris parser parity; qris parser parity self-test) |
+| `qris-parser-parity` — QRIS parser parity (rust/kotlin notification lists and pattern alternatives) | `static-gates` (dev-ci.yml) | Required | `check.sh` (qris parser parity; qris parser parity self-test) |
 
 <!-- END GENERATED gate matrix -->
 
