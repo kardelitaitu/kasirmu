@@ -1314,6 +1314,11 @@ RLS_EXEMPT = {
         "posting is terminal-local until the transactional sync path is "
         "implemented; cover when journal writes and sync stamp tenant_id"
     ),
+    "ledger_account_mappings": (
+        "Phase 8 ledger configuration is terminal-local until account mapping "
+        "CRUD and transactional sync are implemented; every local write stamps "
+        "tenant_id and resolver queries exact tenant and currency"
+    ),
 }
 
 

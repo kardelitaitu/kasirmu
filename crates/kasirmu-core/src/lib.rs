@@ -292,6 +292,8 @@ pub mod loyalty;
 pub use foundation::memo;
 /// General ledger posting contracts and double-entry invariants.
 pub mod ledger;
+/// Tenant and currency scoped account mappings for ledger posting.
+pub mod ledger_mapping;
 /// Atomic persistence for validated general-ledger journals.
 pub mod ledger_store;
 /// SQL migration definitions embedded at compile time.

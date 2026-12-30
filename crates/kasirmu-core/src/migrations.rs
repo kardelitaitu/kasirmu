@@ -747,6 +747,11 @@ pub const ALL: &[Migration] = &[
         id: "20261230_general_ledger.sql",
         sql: include_str!("../migrations/20261230_general_ledger.sql"),
     },
+    // Tenant and currency scoped account mappings for automatic ledger posting.
+    Migration {
+        id: "20261230_ledger_account_mappings.sql",
+        sql: include_str!("../migrations/20261230_ledger_account_mappings.sql"),
+    },
     // ADR-89 section 9 (2026-12-30): the v1.1 stock/product event
     // vocabulary. Rebuilds `webhook_events` widening the type CHECK
     // to stock.changed / stock.low / product.updated /
