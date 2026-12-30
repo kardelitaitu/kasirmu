@@ -1604,3 +1604,65 @@ fn the_live_queue_and_lease_projections_answer_from_an_unpoisoned_guard() {
         "no lease held means an empty list, readable as genuinely empty"
     );
 }
+
+/// Recording `EventSink`: the seam the uplink announcements now
+/// ride instead of a raw `AppHandle` (R10 #3).
+#[derive(Default)]
+struct RecordingSink {
+    events: std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>,
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &'static str, payload: serde_json::Value) {
+        self.events
+            .lock()
+            .expect("recording sink lock")
+            .push((event, payload));
+    }
+}
+
+#[test]
+fn uplink_announcements_ride_the_event_sink_seam() {
+    let sink = Arc::new(RecordingSink::default());
+    let emitter: Option<Arc<dyn EventSink>> = Some(sink.clone());
+
+    emit_via(emitter.as_ref(), "tabs:changed", serde_json::Value::Null);
+    emit_serialized_via(
+        emitter.as_ref(),
+        "tables:lock-acquired",
+        &serde_json::json!({ "table_id": "tbl-7" }),
+    );
+
+    let events = sink.events.lock().expect("recording sink lock");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], ("tabs:changed", serde_json::Value::Null));
+    assert_eq!(events[1].0, "tables:lock-acquired");
+    assert_eq!(events[1].1["table_id"], "tbl-7");
+}
+
+#[test]
+fn uplink_announcements_without_a_sink_are_a_silent_no_op() {
+    // The headless/mock shape: `AppState` holds no handle, so the
+    // `BridgeCtx` emitter is `None`. Dispatch must not fail or
+    // panic for want of a UI to announce to.
+    emit_via(None, "tabs:changed", serde_json::Value::Null);
+    emit_serialized_via(None, "tables:lock-acquired", &"tbl-7");
+}
+
+#[test]
+fn an_unserializable_uplink_payload_announces_nothing() {
+    // A payload that cannot serialise must not reach the UI as a
+    // placeholder: a `null` lock/claim names no table and no
+    // holder, so announcing it would force a reload on a lie.
+    let sink = Arc::new(RecordingSink::default());
+    let emitter: Option<Arc<dyn EventSink>> = Some(sink.clone());
+    let unserializable: std::collections::HashMap<(i32, i32), i32> =
+        [((1, 2), 3)].into_iter().collect();
+
+    emit_serialized_via(emitter.as_ref(), "tables:lock-acquired", &unserializable);
+
+    assert!(
+        sink.events.lock().expect("recording sink lock").is_empty(),
+        "nothing may be announced for an unserializable payload"
+    );
+}

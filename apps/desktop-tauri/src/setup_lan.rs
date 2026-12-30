@@ -7,7 +7,9 @@
 
 use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
-use tauri::{Emitter, Manager};
+use kasirmu_bridge::ctx::EventSink;
+use std::sync::Arc;
+use tauri::Manager;
 
 /// LAN boot step: read the persisted config, build the discovery
 /// providers and forwarder, spawn it, and subscribe the event-bus
@@ -212,23 +214,58 @@ fn build_forwarder<R: tauri::Runtime>(
 
 /// Everything one uplink frame's dispatch touches, cloned out of
 /// app state once at boot so the handler closure owns it.
-struct UplinkContext<R: tauri::Runtime> {
+///
+/// UI announcements leave through `emitter`, the bridge's
+/// `EventSink` seam (R10 #3), cloned out of the running
+/// `AppState`'s `BridgeCtx` at boot -- the same door every
+/// delegated command and the sync daemons' settings sink use
+/// (`setup_cloud`). Holding a raw `AppHandle` here forked that
+/// path: a second shell would have had to find and copy these
+/// broadcasts. `None` is the headless/mock shape (`AppState`
+/// holds no handle), where an announcement is a silent no-op,
+/// never a dispatch failure.
+#[derive(Clone)]
+struct UplinkContext {
     db_manager: platform_core::StoreDatabaseManager,
-    app_handle: tauri::AppHandle<R>,
-    kds_cache: std::sync::Arc<std::sync::RwLock<kasirmu_lan::KdsQueueSnapshot>>,
-    table_leases: std::sync::Arc<std::sync::RwLock<kasirmu_lan::TableLeaseTracker>>,
+    emitter: Option<Arc<dyn EventSink>>,
+    kds_cache: Arc<std::sync::RwLock<kasirmu_lan::KdsQueueSnapshot>>,
+    table_leases: Arc<std::sync::RwLock<kasirmu_lan::TableLeaseTracker>>,
     forwarder_handle: crate::lan_server::LanForwarderHandle,
 }
 
-impl<R: tauri::Runtime> Clone for UplinkContext<R> {
-    fn clone(&self) -> Self {
-        Self {
-            db_manager: self.db_manager.clone(),
-            app_handle: self.app_handle.clone(),
-            kds_cache: self.kds_cache.clone(),
-            table_leases: self.table_leases.clone(),
-            forwarder_handle: self.forwarder_handle.clone(),
-        }
+impl UplinkContext {
+    /// Announce one UI event through the seam, if this shell has one.
+    fn emit(&self, event: &'static str, payload: serde_json::Value) {
+        emit_via(self.emitter.as_ref(), event, payload);
+    }
+
+    /// Announce a typed payload: serialised first, and a payload
+    /// that cannot serialise announces nothing -- emitting a
+    /// placeholder `null` would tell the UI a lock/claim landed
+    /// with none of its fields, which no listener can act on.
+    /// (The raw-handle form had the same net effect: Tauri's
+    /// serialisation error was discarded by `let _ =`.)
+    fn emit_serialized<T: serde::Serialize>(&self, event: &'static str, payload: &T) {
+        emit_serialized_via(self.emitter.as_ref(), event, payload);
+    }
+}
+
+/// The seam call itself, split from `UplinkContext` so the
+/// routing (and the `None` no-op) is testable without building
+/// a whole dispatch context.
+fn emit_via(emitter: Option<&Arc<dyn EventSink>>, event: &'static str, payload: serde_json::Value) {
+    if let Some(emitter) = emitter {
+        emitter.emit(event, payload);
+    }
+}
+
+fn emit_serialized_via<T: serde::Serialize>(
+    emitter: Option<&Arc<dyn EventSink>>,
+    event: &'static str,
+    payload: &T,
+) {
+    if let Ok(payload) = serde_json::to_value(payload) {
+        emit_via(emitter, event, payload);
     }
 }
 
@@ -239,7 +276,7 @@ fn make_uplink_handler<R: tauri::Runtime>(
 ) -> crate::lan_server::UplinkHandler {
     let ctx = UplinkContext {
         db_manager: app.state::<AppState>().db_manager.clone(),
-        app_handle: app.handle().clone(),
+        emitter: app.state::<AppState>().bridge_ctx().emitter.clone(),
         kds_cache: app.state::<AppState>().kds_queue_cache.clone(),
         table_leases: app.state::<AppState>().table_lease_tracker.clone(),
         forwarder_handle,
@@ -250,7 +287,7 @@ fn make_uplink_handler<R: tauri::Runtime>(
 /// Route one uplink frame by its tag prefix. Re-broadcast
 /// happens here, before the verdict arms, except for the
 /// deferred lease/claim frames (see below).
-fn dispatch_uplink_frame<R: tauri::Runtime>(ctx: &UplinkContext<R>, raw_msg: &str) {
+fn dispatch_uplink_frame(ctx: &UplinkContext, raw_msg: &str) {
     // Re-broadcast uplink event to all other connected peers --
     // except table-lease and table-claim frames, which wait
     // for their verdict below: re-broadcasting first announced
@@ -275,7 +312,7 @@ fn dispatch_uplink_frame<R: tauri::Runtime>(ctx: &UplinkContext<R>, raw_msg: &st
 
 /// One replicated KDS frame: apply to every open store,
 /// rebuild the queue snapshot, announce only what landed.
-fn handle_uplink_kds_frame<R: tauri::Runtime>(ctx: &UplinkContext<R>, trimmed: &str) {
+fn handle_uplink_kds_frame(ctx: &UplinkContext, trimmed: &str) {
     let Ok(event) = serde_json::from_str::<crate::lan_server::KdsSyncEvent>(trimmed) else {
         return;
     };
@@ -321,13 +358,13 @@ fn handle_uplink_kds_frame<R: tauri::Runtime>(ctx: &UplinkContext<R>, trimmed: &
     // ingest, and a frame received with no store open
     // all announced a board change that never landed.
     if kds_event_should_announce(outcomes) {
-        crate::ipc_specta::emit_kds_orders_changed(&ctx.app_handle);
+        crate::ipc_specta::emit_kds_orders_changed(ctx.emitter.as_ref());
     }
 }
 
 /// One replicated CRDT frame: apply the delta batch to the
 /// store it belongs to, announce only what landed.
-fn handle_uplink_crdt_frame<R: tauri::Runtime>(ctx: &UplinkContext<R>, trimmed: &str) {
+fn handle_uplink_crdt_frame(ctx: &UplinkContext, trimmed: &str) {
     let Ok(event) = serde_json::from_str::<crate::lan_server::CrdtSyncEvent>(trimmed) else {
         return;
     };
@@ -383,7 +420,7 @@ fn handle_uplink_crdt_frame<R: tauri::Runtime>(ctx: &UplinkContext<R>, trimmed: 
     // with no store open were all announced to the UI as
     // replicated though nothing was written.
     if crdt_delta_should_announce(outcomes) {
-        let _ = ctx.app_handle.emit(
+        ctx.emit(
             "sync:crdt-delta-received",
             serde_json::to_value(&delta).unwrap_or_default(),
         );
@@ -392,11 +429,7 @@ fn handle_uplink_crdt_frame<R: tauri::Runtime>(ctx: &UplinkContext<R>, trimmed: 
 
 /// One replicated table frame: lease verdicts, claims, and
 /// status transitions, each announced only when accepted.
-fn handle_uplink_table_frame<R: tauri::Runtime>(
-    ctx: &UplinkContext<R>,
-    raw_msg: &str,
-    trimmed: &str,
-) {
+fn handle_uplink_table_frame(ctx: &UplinkContext, raw_msg: &str, trimmed: &str) {
     let Ok(event) = serde_json::from_str::<crate::lan_server::TableSyncEvent>(trimmed) else {
         // A table frame this build cannot parse applied
         // nothing, so it announces nothing: the old null
@@ -415,7 +448,7 @@ fn handle_uplink_table_frame<R: tauri::Runtime>(
                 apply_uplink_table_lease(&ctx.table_leases, &event, now_ms)
             {
                 ctx.forwarder_handle.broadcast(raw_msg.to_string());
-                let _ = ctx.app_handle.emit("tables:lock-acquired", &lock);
+                ctx.emit_serialized("tables:lock-acquired", &lock);
             }
         }
         crate::lan_server::TableSyncEvent::LockReleased(_) => {
@@ -423,7 +456,7 @@ fn handle_uplink_table_frame<R: tauri::Runtime>(
                 apply_uplink_table_lease(&ctx.table_leases, &event, now_ms)
             {
                 ctx.forwarder_handle.broadcast(raw_msg.to_string());
-                let _ = ctx.app_handle.emit("tables:lock-released", &rel);
+                ctx.emit_serialized("tables:lock-released", &rel);
             }
         }
         crate::lan_server::TableSyncEvent::ClaimRequested(claim) => {
@@ -437,7 +470,7 @@ fn handle_uplink_table_frame<R: tauri::Runtime>(
             // request nobody could act on.
             if table_claim_should_announce(claim) {
                 ctx.forwarder_handle.broadcast(raw_msg.to_string());
-                let _ = ctx.app_handle.emit("tables:claim-requested", claim);
+                ctx.emit_serialized("tables:claim-requested", claim);
             } else {
                 tracing::warn!(
                     table_id = %claim.table_id,
@@ -454,10 +487,7 @@ fn handle_uplink_table_frame<R: tauri::Runtime>(
 
 /// One replicated table-status transition: apply to every
 /// open store that has the table, announce only what landed.
-fn apply_uplink_table_status<R: tauri::Runtime>(
-    ctx: &UplinkContext<R>,
-    change: &crate::lan_server::TableStatusChanged,
-) {
+fn apply_uplink_table_status(ctx: &UplinkContext, change: &crate::lan_server::TableStatusChanged) {
     // The floor plan is replicated over the LAN, so a status
     // line from another terminal is the only way this terminal
     // learns about it: tables never travel through the cloud.
@@ -509,8 +539,8 @@ fn apply_uplink_table_status<R: tauri::Runtime>(
         && let Some(table) = applied
     {
         let payload = serde_json::to_value(&table).unwrap_or(serde_json::Value::Null);
-        let _ = ctx.app_handle.emit("tables:status-changed", payload);
-        let _ = ctx.app_handle.emit("tabs:changed", serde_json::Value::Null);
+        ctx.emit("tables:status-changed", payload);
+        ctx.emit("tabs:changed", serde_json::Value::Null);
     }
 }
 

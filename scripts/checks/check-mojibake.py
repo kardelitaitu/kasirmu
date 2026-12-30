@@ -447,6 +447,21 @@ def main(argv=None, root=None, min_files=None):
               + str(floor) + "; a scan this small cannot be a verdict (GI-7)")
         return 2
 
+    outcome = scan_files(base, files)
+    if outcome is None:
+        return 2
+    findings, suppressed, scanned, opaque_count, binary_count = outcome
+    return report(findings, suppressed, scanned, opaque_count, binary_count, args.strict)
+
+
+def scan_files(base, files):
+    """Scan every file, aggregating findings and the census counts.
+
+    Returns (findings, suppressed, scanned, opaque, binary), or None
+    when a file cannot be read: an unreadable file is a refusal
+    (printed here, exit 2 in main), never a silent skip that would
+    let the scan claim a verdict over a tree it did not read.
+    """
     findings, suppressed = [], []
     scanned = opaque_count = binary_count = 0
     for path in files:
@@ -455,7 +470,7 @@ def main(argv=None, root=None, min_files=None):
             file_findings, file_suppressed, status = scan_file(path, rel, OPAQUE)
         except OSError as exc:
             print("REFUSED: " + rel + ": " + str(exc))
-            return 2
+            return None
         if status == "binary":
             binary_count += 1
             continue
@@ -467,8 +482,7 @@ def main(argv=None, root=None, min_files=None):
             findings.append((kind + " " + rel, lineno, col, detail))
         for lineno, col, segment, decoded in file_suppressed:
             suppressed.append((rel, lineno, col, segment, decoded))
-
-    return report(findings, suppressed, scanned, opaque_count, binary_count, args.strict)
+    return findings, suppressed, scanned, opaque_count, binary_count
 
 
 if __name__ == "__main__":

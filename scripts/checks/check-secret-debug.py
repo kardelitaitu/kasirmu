@@ -189,33 +189,46 @@ def variant_fields(body: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
+    """(item, brace_offset, judged fields) for one derive match, or None.
+
+    None covers every bail: not a Debug derive, no struct/enum after
+    the derive, another item kind in between, or a tuple/unit item
+    with no field names to judge.
+    """
+    if "Debug" not in [t.strip() for t in derive.group(1).split(",")]:
+        return None
+    # The item the derive decorates: next struct/enum after any
+    # intervening attributes. Bail if something else comes first.
+    rest = clean[derive.end():derive.end() + 4000]
+    sm = ITEM_RE.search(rest)
+    if not sm:
+        return None
+    between = rest[:sm.start()]
+    if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b", between):
+        return None
+    if sm.group(3) != "{":
+        return None  # tuple/unit items: no field names to judge
+    kind, item = sm.group(1), sm.group(2)
+    brace = derive.end() + sm.end() - 1
+    body = clean[brace + 1:matching_brace(clean, brace)]
+    if kind == "enum":
+        judged = [(f"enum {item} variant {variant}", name, type_text)
+                  for variant, name, type_text in variant_fields(body)]
+    else:
+        judged = [(f"struct {item}", name, type_text)
+                  for name, type_text in named_fields(body)]
+    return item, brace, judged
+
+
 def scan_source(src: str, rel: str) -> list[str]:
     clean = strip_comments_and_strings(src)
     findings = []
     for m in DERIVE_RE.finditer(clean):
-        if "Debug" not in [t.strip() for t in m.group(1).split(",")]:
+        resolved = _judged_fields(clean, m)
+        if resolved is None:
             continue
-        # The item the derive decorates: next struct/enum after any
-        # intervening attributes. Bail if something else comes first.
-        rest = clean[m.end():m.end() + 4000]
-        sm = ITEM_RE.search(rest)
-        if not sm:
-            continue
-        between = rest[:sm.start()]
-        if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b",
-                     between):
-            continue
-        if sm.group(3) != "{":
-            continue  # tuple/unit items: no field names to judge
-        kind, item = sm.group(1), sm.group(2)
-        brace = m.end() + sm.end() - 1
-        body = clean[brace + 1:matching_brace(clean, brace)]
-        if kind == "enum":
-            judged = [(f"enum {item} variant {variant}", name, type_text)
-                      for variant, name, type_text in variant_fields(body)]
-        else:
-            judged = [(f"struct {item}", name, type_text)
-                      for name, type_text in named_fields(body)]
+        item, brace, judged = resolved
         for owner, name, type_text in judged:
             if not secret_field(name, type_text):
                 continue
