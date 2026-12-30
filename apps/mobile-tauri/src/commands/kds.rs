@@ -112,33 +112,14 @@ pub async fn update_kds_status_scoped(
         .await
         .map_err(AppError::from)?;
 
-    if matches!(order.status.as_str(), "ready" | "preparing" | "pending") {
-        let terminal_id = ctx.terminal_id().await;
-        let occurred_at = chrono::Utc::now().to_rfc3339();
-        let event = if order.status == "ready" {
-            kasirmu_lan::KdsSyncEvent::OrderReady(kasirmu_lan::KdsOrderReady {
-                kds_order_id: order.id.clone(),
-                sale_id: order.sale_id.clone(),
-                stations: vec![],
-                display_number: order.display_number,
-                ready_at: order.ready_at.clone(),
-                bumped_by: terminal_id,
-                occurred_at,
-            })
-        } else {
-            kasirmu_lan::KdsSyncEvent::Recalled(kasirmu_lan::KdsOrderRecalled {
-                kds_order_id: order.id.clone(),
-                sale_id: order.sale_id.clone(),
-                line_item_id: None,
-                stations: vec![],
-                recall_to: order.status.clone(),
-                reason: None,
-                occurred_at,
-            })
-        };
-        if let Ok(json) = serde_json::to_string(&event) {
-            crate::send_lan_uplink(json);
-        }
+    // Publish the transition on the LAN uplink; which statuses publish
+    // and the exact frame live in lan_uplink, where they are pinned.
+    if let Some(json) = crate::lan_uplink::kds_status_uplink(
+        &order,
+        ctx.terminal_id().await,
+        chrono::Utc::now().to_rfc3339(),
+    ) {
+        crate::send_lan_uplink(json);
     }
 
     Ok(order)

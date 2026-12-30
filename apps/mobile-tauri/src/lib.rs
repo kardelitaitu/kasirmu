@@ -96,6 +96,11 @@ mod lan_table_lease;
 /// reason as `lan_crdt`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_table_status;
+/// LAN uplink event construction for tablet-originated KDS transitions,
+/// kept out of commands::kds so the wire frame is testable (the send
+/// itself rides the global handle below, which has no test seam).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_uplink;
 /// Sync-URL derivation from the attested origin, kept out of
 /// `app_setup` so it is testable (same reason as `lan_identity`:
 /// `app_setup` is `cfg(not(test))`).
