@@ -552,8 +552,7 @@ async fn requeue_webhook_delivery_door(
         let db = state.db.lock().await;
         webhook_doors::registered_store_ids(&db).map_err(door_err)?
     };
-    let mut stores = Vec::new();
-    let mut unavailable = 0usize;
+    let (mut stores, mut unavailable) = (Vec::new(), 0usize);
     for store_id in &store_ids {
         match authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT, false)
             .await
@@ -572,6 +571,23 @@ async fn requeue_webhook_delivery_door(
             }
         }
     }
+    // Authorize by the endpoint's BOUND store, not just the store DB
+    // holding the row: a row naming another store's (or a deleted)
+    // endpoint refuses pre-mutation in the not-found shape.
+    let (mut endpoint, mut found) = (None, None);
+    for (store_id, conn) in &stores {
+        if let Some(d) = webhook_doors::get_webhook_delivery(conn, delivery_id).map_err(door_err)? {
+            found = Some((store_id.clone(), d.endpoint_id));
+            break;
+        }
+    }
+    if let Some((store_id, endpoint_id)) = found {
+        let db = state.db.lock().await;
+        endpoint = webhook_doors::get_webhook(&db, &endpoint_id).map_err(door_err)?;
+        if endpoint.as_ref().is_none_or(|e| e.store_id != store_id) {
+            return Err(AppError::Invalid(webhook_doors::DELIVERY_NOT_FOUND.into()));
+        }
+    }
     let (_store_id, requeued, store_conn) = match webhook_doors::requeue_delivery_across_stores(
         stores,
         delivery_id,
@@ -588,10 +604,6 @@ async fn requeue_webhook_delivery_door(
             )));
         }
         other => other?,
-    };
-    let endpoint = {
-        let db = state.db.lock().await;
-        webhook_doors::get_webhook(&db, &requeued.endpoint_id).map_err(door_err)?
     };
     if let Some(endpoint) = endpoint
         && let Err(e) = webhook_doors::write_webhook_requeue_audit(

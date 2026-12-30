@@ -966,6 +966,58 @@ async fn requeue_door_dead_letter_only_audited_and_branch_scoped() {
 }
 
 #[tokio::test]
+async fn requeue_refuses_a_delivery_whose_endpoint_is_bound_elsewhere_or_gone() {
+    // The scan set is authorized by the store DB a delivery row sits
+    // in, but the endpoint it names lives in the global registry and
+    // is bound to ONE store. A dead letter in store-1 naming a
+    // store-b endpoint (store migration, restored backup, writer
+    // drift) must not let a store-1-only caller requeue another
+    // branch's delivery or pull its audit row into store-1; a dead
+    // letter whose endpoint was deleted can never deliver either.
+    // Both answer the not-found shape and stay dead-lettered.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = seed(&state, "store-b").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-mismatched",
+        &foreign.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-orphaned",
+        "endpoint-gone",
+        "dead_letter",
+        "2026-12-20T12:01:00.000Z",
+    )
+    .await;
+    for delivery_id in ["del-mismatched", "del-orphaned"] {
+        assert!(
+            matches!(
+                requeue_webhook_delivery_door(&state, "branch-token", delivery_id).await,
+                Err(AppError::Invalid(ref m)) if m == "webhook delivery not found"
+            ),
+            "{delivery_id} must refuse as not found"
+        );
+        assert_eq!(
+            delivery_status(&state, "store-1", delivery_id).await,
+            "dead_letter",
+            "{delivery_id} must not be requeued"
+        );
+    }
+    let rows = audit_rows(&state, "store-1").await;
+    assert!(
+        rows.iter().all(|r| r.1 != "local_api.webhook.requeue"),
+        "no requeue audit may land in store-1: {rows:?}"
+    );
+}
+
+#[tokio::test]
 async fn enable_rolls_a_parked_endpoint_back_when_the_audit_write_fails() {
     // Enable is fail-closed on audit: the transition already happened, so a
     // failed audit row must restore the PRIOR parked state (including its
