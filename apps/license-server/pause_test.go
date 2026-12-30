@@ -565,3 +565,78 @@ func TestPauseSubscription_StaleSnapshotPreservesRenewalWhenStillActive(t *testi
 		t.Errorf("renewed signed payload must be preserved: got %q", got)
 	}
 }
+
+// An active-status subscription whose paid period already ended (the
+// expired_active state: nothing flips status at expires_at) must not be
+// pausable. Pause freezes the paid period and resume credits the elapsed
+// pause to expires_at, so pausing after expiry and resuming months later
+// would resurrect an unpaid term — repeatably, once per cycle.
+func TestPauseSubscription_RefusesExpiredActiveSubscription(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	tenantID := "pauseexpired001" // 15 chars
+	apiKey := "pause-expired-key-01"
+	seedTenant(t, app, tenantID, apiKey, "active")
+	seedSubscriptionForPause(t, app, tenantID, "plus", "active")
+
+	sub := webResumeSub(t, app, tenantID)
+	expiredAt := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Millisecond)
+	sub.Set("expires_at", expiredAt)
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("expire subscription: %v", err)
+	}
+
+	body := servePost(t, se, "/api/v1/license/pause", "Bearer "+apiKey, nil,
+		`{"pause_months":3}`)
+	if body.Code != http.StatusConflict {
+		t.Fatalf("pause of expired subscription: got %d, want 409: %s", body.Code, body.Body.String())
+	}
+
+	after := webResumeSub(t, app, tenantID)
+	if got := after.GetString("status"); got != "active" {
+		t.Errorf("refused pause must not change status: got %q, want active", got)
+	}
+	if !after.GetDateTime("paused_at").IsZero() {
+		t.Error("refused pause must not stamp paused_at")
+	}
+	if got := after.GetDateTime("expires_at").Time(); !got.Equal(expiredAt) {
+		t.Errorf("refused pause must not move expires_at: got %v, want %v", got, expiredAt)
+	}
+}
+
+// Defence in depth for rows paused after expiry before the pause-side
+// refusal existed: resume must not credit that pause to expires_at,
+// because none of the elapsed pause was paid time.
+func TestResumeSubscription_NoCreditWhenPauseStartedAfterExpiry(t *testing.T) {
+	resetRateLimiters()
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+
+	tenantID := "resumeexpired01" // 15 chars
+	seedTenant(t, app, tenantID, "resume-expired-key-1", "active")
+	seedSubscriptionForPause(t, app, tenantID, "plus", "paused")
+
+	now := time.Now().UTC()
+	expiredAt := now.AddDate(0, 0, -40).Truncate(time.Millisecond)
+	sub := webResumeSub(t, app, tenantID)
+	sub.Set("expires_at", expiredAt)
+	sub.Set("paused_at", now.AddDate(0, 0, -30)) // pause began 10d after expiry
+	sub.Set("paused_until", now.AddDate(0, 2, 0))
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("seed paused-after-expiry subscription: %v", err)
+	}
+	sub = webResumeSub(t, app, tenantID)
+
+	_, _, newExpiry, ext, err := resumeSubscription(app, sub, now)
+	if err != nil {
+		t.Fatalf("resumeSubscription: %v", err)
+	}
+	if ext != 0 {
+		t.Errorf("extension = %v, want 0 for a pause that started after expiry", ext)
+	}
+	if !newExpiry.Equal(expiredAt) {
+		t.Errorf("expires_at = %v, want unchanged %v", newExpiry, expiredAt)
+	}
+}
