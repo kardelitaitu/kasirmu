@@ -148,6 +148,53 @@ fn gift_card_nullable_fields() {
     assert!(back.created_by.is_none());
 }
 
+#[test]
+fn gift_card_debug_redacts_card_number() {
+    // The card number is the sole bearer credential since the PIN was
+    // removed: whoever holds it can redeem the balance. A stray `{:?}`
+    // in a log line must not hand it out, while non-secret fields stay
+    // visible for diagnosis. The issuance input carries the same number
+    // and must redact it too.
+    let card = GiftCard {
+        id: "gc-debug".into(),
+        card_number: "GC-SECRET-9876".into(),
+        initial_balance_minor: 50000,
+        current_balance_minor: 35000,
+        currency: "IDR".into(),
+        status: "active".into(),
+        issued_to: "John".into(),
+        issue_date: "2025-01-01".into(),
+        expiry_date: None,
+        created_by: None,
+        updated_at: "2025-06-01".into(),
+    };
+    let dbg = format!("{card:?}");
+    assert!(
+        !dbg.contains("GC-SECRET-9876"),
+        "GiftCard Debug leaked card_number: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+    assert!(dbg.contains("gc-debug"), "{dbg}");
+    assert!(dbg.contains("35000"), "{dbg}");
+    assert!(dbg.contains("active"), "{dbg}");
+
+    let input = IssueGiftCardInput {
+        card_number: "GC-SECRET-9876".into(),
+        initial_amount_minor: 50000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "user-1".into(),
+        expiry_date: None,
+    };
+    let dbg = format!("{input:?}");
+    assert!(
+        !dbg.contains("GC-SECRET-9876"),
+        "IssueGiftCardInput Debug leaked card_number: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+    assert!(dbg.contains("50000"), "{dbg}");
+}
+
 // ── GiftCardTransaction ─────────────────────────────────────────
 
 #[test]

@@ -49,7 +49,11 @@ SECRET_TOKENS = {
     "bearer", "sealed",
 }
 SECRET_PAIRS = {("api", "key"), ("private", "key"), ("session", "key"),
-                ("access", "key"), ("signing", "key"), ("master", "key")}
+                ("access", "key"), ("signing", "key"), ("master", "key"),
+                # card_number is a bearer credential (gift-card balance
+                # redeems by number alone); the audit redactor already
+                # treats the pair as sensitive.
+                ("card", "number")}
 EXEMPT_PREFIXES = ("has_", "is_", "needs_", "requires_")
 EXEMPT_SUFFIXES = ("_count", "_present", "_verified", "_valid",
                    "_expired", "_len", "_length", "_set", "_configured",
@@ -417,6 +421,8 @@ SELF_TEST_CASES = [
     ("#[derive(Debug)]\npub(crate) struct Pair { private_key: Vec<u8>,"
      " public_key: Vec<u8> }", 1),
     ("#[derive(Debug)]\nstruct NumPin { pin: u32 }", 1),
+    ("#[derive(Debug)]\nstruct Card { card_number: String }", 1),
+    ("#[derive(Debug)]\nstruct CardRef { card_number_id: String }", 0),
     ("#[derive(Debug)]\nenum E { A, B }", 0),
     ("#[derive(Debug)]\nstruct Desc { token_label: String, token_id: String,"
      " master_key_posture: String, signature_type: String }", 0),

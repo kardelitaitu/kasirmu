@@ -203,9 +203,13 @@ pub struct GiftCard {
 
 impl std::fmt::Debug for GiftCard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Manual: `card_number` is the sole bearer credential since the
+        // PIN was removed — whoever holds it can redeem the balance —
+        // so it must never reach a log line through a stray `{:?}`.
+        // `id` stays as the log-safe handle.
         f.debug_struct("GiftCard")
             .field("id", &self.id)
-            .field("card_number", &self.card_number)
+            .field("card_number", &"<redacted>")
             .field("initial_balance_minor", &self.initial_balance_minor)
             .field("current_balance_minor", &self.current_balance_minor)
             .field("currency", &self.currency)
@@ -250,7 +254,7 @@ pub struct GiftCardWithTransactions {
 }
 
 /// Input payload for issuing a new gift card.
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Serialize, Deserialize, specta::Type)]
 pub struct IssueGiftCardInput {
     /// Card number.
     pub card_number: String,
@@ -264,6 +268,21 @@ pub struct IssueGiftCardInput {
     pub created_by: String,
     /// Optional expiry date.
     pub expiry_date: Option<String>,
+}
+
+impl std::fmt::Debug for IssueGiftCardInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Manual, as `GiftCard`: the issuance payload carries the same
+        // bearer `card_number` and must not print it.
+        f.debug_struct("IssueGiftCardInput")
+            .field("card_number", &"<redacted>")
+            .field("initial_amount_minor", &self.initial_amount_minor)
+            .field("currency", &self.currency)
+            .field("issued_to", &self.issued_to)
+            .field("created_by", &self.created_by)
+            .field("expiry_date", &self.expiry_date)
+            .finish()
+    }
 }
 
 /// Filter options for listing gift cards.
