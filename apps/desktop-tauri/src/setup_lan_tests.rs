@@ -275,6 +275,44 @@ fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
 }
 
 #[test]
+fn unreadable_store_tenant_refuses_crdt_batch() {
+    // Flattening a failed license.tenant_id read to None read a
+    // database error as "unstamped", and the legacy rule then applied
+    // any single-tenant batch: a foreign tenant's deltas landed in
+    // this store (and its outbox) whenever the stamp read errored.
+    // The error must refuse, not default -- even for a batch that
+    // would belong to the unknown store.
+    let unreadable = || Err::<Option<String>, _>("settings unreadable".to_string());
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(unreadable(), ["tenant-foreign"]),
+        Err("settings unreadable".to_string())
+    );
+    assert!(crdt_batch_belongs_or_refuse(unreadable(), ["tenant-local"]).is_err());
+    // A genuinely unstamped store keeps the legacy apply, and a
+    // stamped store still judges every item. Only the error arm changed.
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(Ok::<_, String>(None), ["tenant-foreign"]),
+        Ok(true),
+        "never-stamped installs keep replicating"
+    );
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(
+            Ok::<_, String>(Some(" tenant-local ".to_string())),
+            ["tenant-local"]
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(
+            Ok::<_, String>(Some("tenant-local".to_string())),
+            ["tenant-local", "tenant-foreign"]
+        ),
+        Ok(false),
+        "a foreign item smuggled behind a local one still refuses"
+    );
+}
+
+#[test]
 fn malformed_pin_list_refuses_loopback_identity() {
     // The pin list is the operator's closed-enrolment control. The
     // operator-PSK identity refuses on a malformed list; the loopback

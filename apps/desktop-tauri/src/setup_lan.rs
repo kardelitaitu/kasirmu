@@ -6,7 +6,7 @@
 //! starts the forwarders once state exists.
 
 use crate::state::AppState;
-use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
+use foundation::identity::crdt_batch_belongs_to_store;
 use tauri::{Emitter, Manager};
 
 /// The lease provider handed to the LAN forwarder: current time, then the
@@ -372,15 +372,26 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                         if let Ok(conn) = ctx.db_manager.open_store(&store_id)
                             && let Ok(db) = conn.lock()
                         {
-                            let store_tenant = trimmed_identity(
-                                kasirmu_core::Settings::get(&db, "license.tenant_id")
-                                    .ok()
-                                    .flatten(),
-                            );
-                            if !crdt_batch_belongs_to_store(
-                                store_tenant.as_deref(),
+                            // An unreadable stamp refuses the batch:
+                            // flattening the read error to "unstamped"
+                            // applied a foreign tenant's batch under
+                            // the legacy rule (see the helper below).
+                            let belongs = match crdt_batch_belongs_or_refuse(
+                                kasirmu_core::Settings::get(&db, "license.tenant_id"),
                                 delta.batch.iter().map(|item| item.tenant_id.as_str()),
                             ) {
+                                Ok(belongs) => belongs,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %e,
+                                        store = %store_id,
+                                        "refusing a replicated CRDT delta batch: this store's tenant stamp could not be read"
+                                    );
+                                    outcomes.push(CrdtStoreOutcome::ApplyFailed);
+                                    continue;
+                                }
+                            };
+                            if !belongs {
                                 tracing::debug!(
                                     store = %store_id,
                                     "skipping a replicated CRDT delta for another tenant"
@@ -599,6 +610,26 @@ fn uplink_rebroadcast_deferred(raw_msg: &str) -> bool {
                 | crate::lan_server::TableSyncEvent::LockReleased(_)
                 | crate::lan_server::TableSyncEvent::ClaimRequested(_))
         )
+}
+
+/// Judge a batch against the store tenant as READ, not as defaulted.
+///
+/// `crdt_batch_belongs_to_store` treats an unstamped store as legacy
+/// and applies any single-tenant batch. Flattening a failed
+/// `license.tenant_id` read to `None` therefore read a database
+/// error as "never stamped" and applied another tenant's batch to
+/// this store (and into its outbox). An unreadable tenant is not an
+/// absent one: the error propagates and the caller refuses the
+/// batch. Mirrors the mobile shell's gate of the same name.
+fn crdt_batch_belongs_or_refuse<'a, E>(
+    store_tenant_read: Result<Option<String>, E>,
+    item_tenants: impl IntoIterator<Item = &'a str>,
+) -> Result<bool, E> {
+    let store_tenant = store_tenant_read?;
+    Ok(crdt_batch_belongs_to_store(
+        store_tenant.as_deref(),
+        item_tenants,
+    ))
 }
 
 /// What one open store did with a replicated CRDT delta batch. A store
