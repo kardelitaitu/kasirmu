@@ -1303,3 +1303,61 @@ fn the_pin_list_refuses_when_the_settings_table_cannot_be_read() {
         "an unreadable pin list must refuse the identity"
     );
 }
+
+#[test]
+fn a_kds_bump_is_absorbed_when_the_transition_is_illegal_or_the_line_is_foreign() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status)
+         VALUES ('s-1', 1000, 'USD', 1, 'completed');
+         INSERT INTO kds_orders (id, sale_id, status, received_at)
+         VALUES ('o-1', 's-1', 'pending', '2026-12-30T00:00:00Z'),
+                ('o-2', 's-1', 'pending', '2026-12-30T00:00:00Z');
+         INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, item_status)
+         VALUES ('l-1', 'o-1', 'SKU-1', 'Nasi Goreng', 1, 'served');",
+    )
+    .expect("seed a served line on ticket o-1");
+
+    // served -> preparing is not a legal move: the state machine answers
+    // Validation, which the door maps to a silent absorption.
+    let bump = kasirmu_lan::KdsLineItemBumped {
+        kds_order_id: "o-1".to_string(),
+        sale_id: "s-1".to_string(),
+        line_item_id: "l-1".to_string(),
+        stations: Vec::new(),
+        to_status: "preparing".to_string(),
+        bumped_by: Some("peer".to_string()),
+        occurred_at: "2026-12-30T00:00:01Z".to_string(),
+    };
+    assert_eq!(
+        super::apply_uplink_kds_event(&conn, &kasirmu_lan::KdsSyncEvent::LineItemBumped(bump)),
+        super::KdsStoreOutcome::NotApplied,
+        "an illegal transition is absorbed, not logged as a failure"
+    );
+
+    // A line that belongs to ANOTHER ticket is refused before any write.
+    let foreign = kasirmu_lan::KdsLineItemBumped {
+        kds_order_id: "o-2".to_string(),
+        sale_id: "s-1".to_string(),
+        line_item_id: "l-1".to_string(),
+        stations: Vec::new(),
+        to_status: "ready".to_string(),
+        bumped_by: Some("peer".to_string()),
+        occurred_at: "2026-12-30T00:00:02Z".to_string(),
+    };
+    assert_eq!(
+        super::apply_uplink_kds_event(&conn, &kasirmu_lan::KdsSyncEvent::LineItemBumped(foreign)),
+        super::KdsStoreOutcome::NotApplied,
+        "a bump scoped to the wrong ticket moves nothing"
+    );
+
+    // The line is untouched by either refusal.
+    let status: String = conn
+        .query_row(
+            "SELECT item_status FROM kds_line_items WHERE id = 'l-1'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read the line");
+    assert_eq!(status, "served", "both refusals left the line alone");
+}
