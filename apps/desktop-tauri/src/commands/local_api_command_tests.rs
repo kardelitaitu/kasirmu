@@ -3107,3 +3107,46 @@ async fn revoke_key_blank_bound_store_is_not_the_primary_store() {
         "unrestricted editor must still revoke a blank-bound key"
     );
 }
+
+#[tokio::test]
+async fn revoke_key_padded_bound_store_names_no_branch() {
+    // Twin of the webhook padded-bound rule: producers store a
+    // key's bound store trimmed, so a padded value is corrupt.
+    // Authorizing the trimmed form let the branch editor revoke
+    // it while the best-effort audit opened the padded store id
+    // verbatim, refused it, and silently lost the audit row.
+    // A padded bound store names no branch; an unrestricted
+    // editor still revokes it, so the key stays killable.
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = create_key_door(
+        &state,
+        "local-api-token",
+        "foreign",
+        "store-b",
+        Some("audit".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "UPDATE api_keys SET store_id = ' store-1 ' WHERE id = ?1",
+            rusqlite::params![foreign.key.id],
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        revoke_key_door(&state, "branch-token", &foreign.key.id).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(
+        revoke_key_door(&state, "local-api-token", &foreign.key.id)
+            .await
+            .unwrap(),
+        "unrestricted editor must still revoke a padded-bound key"
+    );
+}

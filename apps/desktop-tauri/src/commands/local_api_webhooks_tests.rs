@@ -1484,3 +1484,41 @@ async fn authorize_endpoint_blank_bound_store_is_not_the_primary_store() {
         "unrestricted editor must still reach a blank-bound endpoint to clean it up"
     );
 }
+
+#[tokio::test]
+async fn authorize_endpoint_padded_bound_store_names_no_branch() {
+    // A bound store is read off a stored row, never caller input:
+    // producers store it trimmed, so a padded value is a corrupt/
+    // restored row. Authorizing the trimmed form let a branch
+    // editor reach doors whose downstream keys are verbatim --
+    // the store-DB open refuses a padded id and the service doors
+    // normalize-then-match, so delete reported false, rotate and
+    // disable answered not-found, and ping failed internal, all
+    // after authorization had said yes. Like a blank bound store,
+    // a padded one names no branch: not-found to the branch
+    // editor assigned to the trimmed store, still reachable by
+    // an unrestricted editor for cleanup.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-b").await;
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "UPDATE webhook_endpoints_local SET store_id = ' store-1 ' WHERE id = ?1",
+            rusqlite::params![seeded.endpoint.id],
+        )
+        .unwrap();
+    }
+    let branch_session = state.resolve_session("branch-token").unwrap();
+    assert!(matches!(
+        authorize_endpoint(&state, &branch_session, &seeded.endpoint.id).await,
+        Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"
+    ));
+    let editor_session = state.resolve_session("editor-token").unwrap();
+    assert!(
+        authorize_endpoint(&state, &editor_session, &seeded.endpoint.id)
+            .await
+            .is_ok(),
+        "unrestricted editor must still reach a padded-bound endpoint to clean it up"
+    );
+}

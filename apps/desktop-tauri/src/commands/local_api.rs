@@ -559,12 +559,13 @@ async fn set_port_door(
     run_set_port(state, image_dir()?, port).await
 }
 
-/// Branch-scope gate for a store target under `permission`;
-/// returns the resolved target. `empty_is_primary` is true only
-/// for a caller-supplied target, where empty names the primary
-/// store; a bound store read off a stored row (an API key's)
-/// passes false, so a blank bound store names no branch instead
-/// of authorizing as the primary.
+/// Branch-scope gate for a store target under `permission`; returns
+/// the resolved target. `empty_is_primary` is true only for a caller-
+/// supplied target (empty = primary, padding trimmed). A bound store
+/// off a stored row passes false, authorized verbatim: blank/padded
+/// names no branch, since downstream keys it verbatim or normalize-
+/// then-matches (trimmed authorization promised unreachable doors and
+/// lost a key-revoke audit row). Unrestricted editors still clean up.
 /// Shared by the served-store switch, the API-key doors, the
 /// webhook doors, and (via the served-store helper below) the
 /// lifecycle and mint doors.
@@ -586,9 +587,10 @@ pub(crate) async fn authorize_store_target(
     empty_is_primary: bool,
 ) -> Result<String, AppError> {
     let db = state.db.lock().await;
-    let target = match store_id.trim() {
-        "" if empty_is_primary => local_api::primary_store_id(&db),
-        trimmed => trimmed.to_string(),
+    let target = match (empty_is_primary, store_id.trim()) {
+        (true, "") => local_api::primary_store_id(&db),
+        (true, trimmed) => trimmed.to_string(),
+        (false, _) => store_id.to_string(),
     };
     let store = kasirmu_core::db::Store::new(&db);
     require_permission_for_user_scoped(
