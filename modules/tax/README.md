@@ -26,6 +26,17 @@ The Tax module owns the tax configuration vertical. It handles tax rate CRUD, pr
 Rounding: `RoundingMode::HalfUp` rounds to nearest, ties toward positive
 infinity, including negative bases; near-`i64::MAX` bases refuse.
 
+Sale-tax computation (`Store::compute_sale_tax` in `kasirmu-core`) is
+refusal-atomic at the header: exclusive tax and tip/service charges fold
+into a local total, and `subtotal`, `tax_total`, and `total` are assigned
+only after every fold succeeds. A refused computation (total overflow from
+exclusive tax or from charges, or a mixed-currency line) therefore leaves
+the sale header unchanged, so correcting the cause and retrying the same
+sale folds exclusive tax and charges exactly once. Line tax stamps may
+already be written by a mid-loop refusal; they are recomputed on retry. A
+successful computation is not idempotent — re-running it on an already-taxed
+sale adds the folds again.
+
 `TaxRate::display_rate` is sign-aware: a corrupt stored/wire row carrying a
 negative `rate_bps` displays truthfully (e.g. `-1.50%`) rather than garbling
 through signed division. `TaxRateScope::classify` refuses a present-but-blank
