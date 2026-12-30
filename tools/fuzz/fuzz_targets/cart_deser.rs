@@ -129,6 +129,38 @@
 //! `beverage`, status trim/lowercase, blank clears);
 //! deserialization itself remains verbatim, as noted below.
 //!
+//! Metamorphic refusal oracle (added 2026-12-31): the corpus seeds
+//! for refused spellings are toothless on their own — a refused
+//! input passes the target vacuously, so a parser that started
+//! coercing a string/bool/integral-float/null money field
+//! (`"qty":"10"`, `"minor_units":10.0`), reading a case-variant
+//! key (`Qty`, `Discount_percent`) as the declared field, wrapping
+//! a non-array `lines`, or accepting a prefix of the serialised
+//! cart (trailing data, BOM, one-byte truncation — the last had no
+//! seed at all) would pass every seed whose stored cart stayed
+//! self-consistent. Every accepted cart's own serialisation is
+//! therefore mutated deterministically and each mutation must
+//! refuse at BOTH serde doors (text and `Value`, which need not
+//! coerce alike): money numerics replaced by string/float/bool/
+//! null, required keys renamed to a case variant, currency
+//! replaced by a number/bool/null, and `lines` replaced by an
+//! object/string/null or a bare line object. A case-variant of a
+//! defaulted money key added beside the real key must refuse or
+//! leave the cart identical (never override the declared value;
+//! plain unknown-field refusal is not asserted, see below). The
+//! converse respelling must stay accepted and identical: keys in
+//! reverse order with the first letter `\uXXXX`-escaped and
+//! whitespace between tokens, at every level. The mutation-door
+//! oracle also covers the doors it previously skipped:
+//! `lines_mut` corruption (qty zeroed or unit currency made
+//! foreign through the mutable slice must fail closed, reversing
+//! the lines must preserve the exact totals), `remove_sku` with a
+//! case-flipped SKU (must refuse, never remove the stored line),
+//! `add_line` carrying a foreign-currency override on an
+//! in-currency unit price (appends, but totals fail closed — the
+//! override is not laundered), and `set_fixed_discount(0, label)`
+//! clearing the label.
+//!
 //! Deliberately NOT asserted, because production does not claim
 //! them (flagged for the coordinator, not invented here): unknown
 //! fields are accepted and dropped at every level — there is no
@@ -944,6 +976,36 @@ fn check_mutation_doors(cart: &Cart) {
         );
         assert_eq!(&mutated, cart, "padded remove_sku must not mutate");
 
+        // Case-flipped SKU must not remove the stored line: SKU
+        // identity is exact, never case-folded.
+        let flipped: String = first
+            .sku
+            .as_str()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        if flipped != first.sku.as_str()
+            && !cart.lines().iter().any(|line| line.sku.as_str() == flipped)
+        {
+            let mut mutated = cart.clone();
+            assert!(
+                matches!(
+                    mutated.remove_sku(&flipped),
+                    Err(CartError::SkuNotInCart(_))
+                ),
+                "remove_sku must not case-fold {flipped:?} onto the stored sku",
+            );
+            assert_eq!(&mutated, cart, "case-flipped remove_sku must not mutate");
+        }
+
         // Present SKU removes every duplicate, in order, exactly.
         let sku = first.sku.as_str().to_owned();
         let occurrences = cart
@@ -1024,6 +1086,73 @@ fn check_mutation_doors(cart: &Cart) {
     assert_eq!(mutated.discount_percent(), cart.discount_percent());
     assert_totals_exact(&mutated);
 
+    // `lines_mut` is a production door too: corrupting a line
+    // through the mutable slice (zeroed qty, foreign unit
+    // currency) must fail the totals closed, and merely reversing
+    // the lines must preserve them exactly.
+    if cart.line_count() > 0 {
+        let mut mutated = cart.clone();
+        mutated.lines_mut()[0].qty = 0;
+        assert_eq!(
+            (mutated.total(), mutated.discount_amount()),
+            (None, None),
+            "qty zeroed through lines_mut must fail closed"
+        );
+        let mut mutated = cart.clone();
+        mutated.lines_mut()[0].unit_price.currency = foreign;
+        assert_eq!(
+            (mutated.total(), mutated.discount_amount()),
+            (None, None),
+            "foreign unit currency through lines_mut must fail closed"
+        );
+        let mut mutated = cart.clone();
+        mutated.lines_mut().reverse();
+        assert_eq!(
+            (mutated.total(), mutated.discount_amount()),
+            (cart.total(), cart.discount_amount()),
+            "reversing lines through lines_mut must preserve totals"
+        );
+        assert_totals_exact(&mutated);
+    }
+
+    // A line whose unit price is in-currency but whose override is
+    // foreign appends through `add_line` (which checks the unit
+    // currency); the totals must then fail closed, never launder
+    // the foreign override into a payable.
+    let mut mutated = cart.clone();
+    let mut laundered = CartLine::new(
+        Sku::new("FUZZ-ORACLE-OVERRIDE"),
+        1,
+        Money {
+            minor_units: 100,
+            currency: cart.currency(),
+        },
+    );
+    laundered.overridden_price = Some(Money {
+        minor_units: 1,
+        currency: foreign,
+    });
+    mutated
+        .add_line(laundered)
+        .expect("in-currency unit price appends");
+    assert_eq!(
+        (mutated.total(), mutated.discount_amount()),
+        (None, None),
+        "foreign override must fail closed after add_line"
+    );
+
+    // Zero fixed discount clears the label exactly as a clamped
+    // negative does, leaving the percentage alone.
+    let mut mutated = cart.clone();
+    mutated.set_fixed_discount(0, Some("oracle".to_owned()));
+    assert_eq!(
+        (mutated.fixed_discount_minor(), mutated.discount_label()),
+        (0, None),
+        "zero fixed discount must clear the label"
+    );
+    assert_eq!(mutated.discount_percent(), cart.discount_percent());
+    assert_totals_exact(&mutated);
+
     // Fallible line constructor refuses non-positive quantities
     // instead of minting a corrupt line.
     for qty in [0, -1, i64::MIN] {
@@ -1036,6 +1165,241 @@ fn check_mutation_doors(cart: &Cart) {
             other => panic!("try_new qty {qty} must refuse NonPositiveQty, got {other:?}"),
         }
     }
+}
+
+/// A mutated serialised cart must refuse at both serde doors: the
+/// text and `Value` deserializers need not coerce alike, so a
+/// widening at either door is a crash here.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn assert_refused_both_doors(value: &serde_json::Value, cell: &str) {
+    assert!(
+        serde_json::from_value::<Cart>(value.clone()).is_err(),
+        "mutated {cell} must refuse via the Value door: {value}"
+    );
+    assert!(
+        serde_json::from_str::<Cart>(&value.to_string()).is_err(),
+        "mutated {cell} must refuse via the text door: {value}"
+    );
+}
+
+/// A case-variant key added beside the declared key must refuse or
+/// leave the cart identical — never override the declared value.
+/// (Refusal outright is not asserted: unknown fields are accepted
+/// today, see module docs.)
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn assert_err_or_identical(value: &serde_json::Value, cart: &Cart, cell: &str) {
+    if let Ok(parsed) = serde_json::from_value::<Cart>(value.clone()) {
+        assert_eq!(
+            &parsed, cart,
+            "case-variant {cell} overrode the declared value"
+        );
+    }
+    if let Ok(parsed) = serde_json::from_str::<Cart>(&value.to_string()) {
+        assert_eq!(
+            &parsed, cart,
+            "case-variant {cell} overrode the declared value"
+        );
+    }
+}
+
+/// Clone `base` and apply one mutation to the clone.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn mutated(
+    base: &serde_json::Value,
+    mutate: impl FnOnce(&mut serde_json::Value),
+) -> serde_json::Value {
+    let mut value = base.clone();
+    mutate(&mut value);
+    value
+}
+
+/// `qty` -> `Qty`, `discount_percent` -> `Discount_percent`.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn capitalised(key: &str) -> String {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Rename a required key to its case variant in place.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn rename_key(object: &mut serde_json::Value, key: &str) {
+    let map = object
+        .as_object_mut()
+        .expect("serialised level is an object");
+    let value = map.remove(key).expect("serialised key present");
+    map.insert(capitalised(key), value);
+}
+
+/// Respell a serialised cart with object keys in reverse order,
+/// the first letter of every key `\uXXXX`-escaped, and whitespace
+/// between tokens. Schema keys are ASCII, so byte indexing the
+/// remainder is exact.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn respell_reversed(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .rev()
+                .map(|(key, value)| {
+                    let first = key.chars().next().expect("schema key non-empty");
+                    format!(
+                        "\"\\u{:04x}{}\": {}",
+                        first as u32,
+                        &key[first.len_utf8()..],
+                        respell_reversed(value)
+                    )
+                })
+                .collect();
+            format!("{{ {} }}", parts.join(", "))
+        }
+        serde_json::Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(respell_reversed).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Metamorphic refusal/respelling oracle on the accepted cart's own
+/// serialisation (see module docs).
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_metamorphic_refusals(cart: &Cart) {
+    let base = serde_json::to_value(cart).expect("cart serialises to a value");
+    // Spellings a coercing parser would read as a money number.
+    let bad_numbers = [
+        serde_json::json!("10"),
+        serde_json::json!(10.0),
+        serde_json::json!(true),
+        serde_json::Value::Null,
+    ];
+
+    // Cart-level money numerics refuse every coercion spelling; a
+    // case-variant added beside the declared key never overrides.
+    for key in ["discount_percent", "fixed_discount_minor"] {
+        for bad in &bad_numbers {
+            let value = mutated(&base, |v| v[key] = bad.clone());
+            assert_refused_both_doors(&value, key);
+        }
+        let variant = capitalised(key);
+        let value = mutated(&base, |v| {
+            v.as_object_mut()
+                .expect("serialised cart is an object")
+                .insert(variant.clone(), serde_json::json!(99));
+        });
+        assert_err_or_identical(&value, cart, &variant);
+    }
+
+    // Required cart keys renamed to a case variant refuse (the
+    // declared field is then missing); currency refuses non-string
+    // spellings; `lines` refuses every non-array container,
+    // including a bare line object a lenient parser might wrap.
+    for key in ["id", "currency", "lines"] {
+        let value = mutated(&base, |v| rename_key(v, key));
+        assert_refused_both_doors(&value, key);
+    }
+    for bad in [
+        serde_json::json!(123),
+        serde_json::json!(true),
+        serde_json::Value::Null,
+    ] {
+        let value = mutated(&base, |v| v["currency"] = bad.clone());
+        assert_refused_both_doors(&value, "currency");
+    }
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!("x"),
+        serde_json::Value::Null,
+    ] {
+        let value = mutated(&base, |v| v["lines"] = bad.clone());
+        assert_refused_both_doors(&value, "lines");
+    }
+    if let Some(first) = base["lines"].as_array().and_then(|lines| lines.first()) {
+        let first = first.clone();
+        let value = mutated(&base, |v| v["lines"] = first.clone());
+        assert_refused_both_doors(&value, "lines");
+    }
+
+    // Line/money level, on the first line when one exists.
+    if cart.line_count() > 0 {
+        for key in ["id", "sku", "qty", "unit_price"] {
+            let value = mutated(&base, |v| rename_key(&mut v["lines"][0], key));
+            assert_refused_both_doors(&value, key);
+        }
+        for key in ["minor_units", "currency"] {
+            let value = mutated(&base, |v| rename_key(&mut v["lines"][0]["unit_price"], key));
+            assert_refused_both_doors(&value, key);
+        }
+        for bad in &bad_numbers {
+            let value = mutated(&base, |v| v["lines"][0]["qty"] = bad.clone());
+            assert_refused_both_doors(&value, "qty");
+            let value = mutated(&base, |v| {
+                v["lines"][0]["unit_price"]["minor_units"] = bad.clone()
+            });
+            assert_refused_both_doors(&value, "minor_units");
+            if !base["lines"][0]["overridden_price"].is_null() {
+                let value = mutated(&base, |v| {
+                    v["lines"][0]["overridden_price"]["minor_units"] = bad.clone()
+                });
+                assert_refused_both_doors(&value, "overridden minor_units");
+            }
+        }
+        for bad in [
+            serde_json::json!(123),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            let value = mutated(&base, |v| {
+                v["lines"][0]["unit_price"]["currency"] = bad.clone()
+            });
+            assert_refused_both_doors(&value, "money currency");
+        }
+        // Case-variants added beside the declared money fields
+        // never override them.
+        let value = mutated(&base, |v| {
+            v["lines"][0]
+                .as_object_mut()
+                .expect("serialised line is an object")
+                .insert("Qty".to_owned(), serde_json::json!(99));
+        });
+        assert_err_or_identical(&value, cart, "Qty");
+        let value = mutated(&base, |v| {
+            v["lines"][0]["unit_price"]
+                .as_object_mut()
+                .expect("serialised money is an object")
+                .insert("Minor_units".to_owned(), serde_json::json!(99));
+        });
+        assert_err_or_identical(&value, cart, "Minor_units");
+    }
+
+    // Prefix acceptance: trailing data, a second cart, a BOM, and
+    // one-byte truncation of the serialised cart all refuse. This
+    // also adjudicates carts whose raw input was non-UTF-8, where
+    // the raw-fidelity oracle cannot run.
+    let json = serde_json::to_string(cart).expect("cart serialises");
+    for mutated_text in [
+        format!("{json} {{}}"),
+        format!("{json}x"),
+        format!("\u{feff}{json}"),
+        json[..json.len() - 1].to_owned(),
+    ] {
+        assert!(
+            serde_json::from_str::<Cart>(&mutated_text).is_err(),
+            "prefix-mutated serialised cart must refuse: {mutated_text:?}"
+        );
+    }
+
+    // The converse respelling stays accepted and identical.
+    let respelled = respell_reversed(&base);
+    let parsed: Cart =
+        serde_json::from_str(&respelled).expect("reordered escaped-key cart must parse");
+    assert_eq!(
+        &parsed, cart,
+        "reordered escaped-key respelling must restore the same cart"
+    );
 }
 
 #[cfg(feature = "kasirmu-core-fuzz")]
@@ -1054,6 +1418,7 @@ fn check_cart(cart: &Cart) {
 
     assert_totals_exact(cart);
     check_mutation_doors(cart);
+    check_metamorphic_refusals(cart);
 
     // Serde must not silently drop or rewrite any stored field: a
     // persisted cart that reloads as a different cart has lost money
