@@ -459,7 +459,15 @@ pub fn enforce_role_assignment_policy(
             let caller = store
                 .get_user(caller_user_id)?
                 .ok_or_else(|| StaffPolicyError::PermissionDenied("user not found".into()))?;
-            if caller.role_id != target_role_id {
+            // Judged against the EFFECTIVE role (assignment row
+            // first, as authorization resolves it), not
+            // users.role_id alone: naming the users.role_id
+            // spelling of a divergent account changed its
+            // effective role — self-demotion, or self-promotion
+            // back to a stale Owner spelling — while reading as
+            // "unchanged" here. Re-saving the effective role is
+            // the idempotent replay and stays allowed.
+            if effective_role_id(store, &caller)? != target_role_id {
                 return Err(StaffPolicyError::PermissionDenied(
                     "you cannot change your own role".into(),
                 ));
@@ -483,7 +491,7 @@ pub fn enforce_role_assignment_policy(
                 .assignment_for_user(target_id)?
                 .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
             if target.role_id == kasirmu_core::builtin_roles::OWNER || assignment_owner {
-                let active_owners = store.count_active_owners()?;
+                let active_owners = count_effective_active_owners(store)?;
                 if active_owners <= 1 {
                     return Err(StaffPolicyError::PermissionDenied(
                         "cannot deactivate or demote the last active Owner".into(),
@@ -494,6 +502,34 @@ pub fn enforce_role_assignment_policy(
     }
 
     Ok(())
+}
+
+/// Active Owners under the role resolution authorization uses:
+/// the assignment row when one exists, `users.role_id` for a
+/// legacy row without one (see [`effective_role_id`]).
+///
+/// `Store::count_active_owners` reads `users.role_id` alone, so
+/// phantom Owners — users.role_id still Owner, assignment demoted
+/// — inflated the last-owner guard's count past the sole
+/// effective Owner, who could then be demoted leaving zero
+/// Owners. An unreadable assignment proves no Owner and counts
+/// for nobody; trashed accounts are excluded by `list_users`,
+/// inactive ones by the `is_active` read.
+fn count_effective_active_owners(store: &Store<'_>) -> Result<usize, StaffPolicyError> {
+    let (assignments, unreadable) = store.list_assignments_map_with_corrupt()?;
+    let mut count = 0;
+    for user in store.list_users()? {
+        if !user.is_active || unreadable.iter().any(|id| id == &user.id) {
+            continue;
+        }
+        let role_id = assignments
+            .get(&user.id)
+            .map_or(user.role_id.as_str(), |a| a.role_id.as_str());
+        if role_id == kasirmu_core::builtin_roles::OWNER {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// The single refusal for "that account is outside your reach, or the reach

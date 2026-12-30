@@ -1370,3 +1370,98 @@ fn last_owner_guard_reads_the_assignment_spelling() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn self_role_change_reads_the_assignment_spelling() {
+    // The self-role guard read users.role_id alone, while
+    // authorization resolves the assignment row first. A divergent
+    // account could therefore change its EFFECTIVE role by naming
+    // the users.role_id spelling: self-demote Admin -> Lite, or
+    // self-promote Admin -> Owner when users.role_id still said
+    // Owner (the manage-roles arm passes for an Admin caller, so
+    // nothing else stopped it). Re-saving the effective role is
+    // the idempotent replay and stays allowed.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-self', 'self', 'hash', 'Self', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-self-owner', 'selfowner', 'hash', 'Self Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-self', 'role-admin', 'global', 'all', 'all', 'organization', NULL),
+            ('user-self-owner', 'role-admin', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    for (user, role) in [
+        ("user-self", "role-lite"),
+        ("user-self-owner", "role-owner"),
+    ] {
+        let err = enforce_role_assignment_policy(&store, user, Some(user), role, true)
+            .expect_err("naming the users.role_id spelling is still a self role change");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg)
+                if msg == "you cannot change your own role"),
+            "{user} -> {role}: got {err:?}"
+        );
+    }
+
+    // Idempotent replay: re-saving the effective (assignment) role
+    // changes nothing and must not refuse.
+    enforce_role_assignment_policy(&store, "user-self", Some("user-self"), "role-admin", true)
+        .expect("re-saving the effective role is a replay, not a change");
+}
+
+#[test]
+fn last_owner_count_reads_the_effective_spelling() {
+    // The guard trigger reads both spellings (05:23 fix), but the
+    // count behind it read users.role_id alone: two phantom Owners
+    // (users.role_id = Owner, assignment demoted to Lite) inflated
+    // the count past the sole EFFECTIVE Owner, who could then be
+    // demoted leaving zero Owners authorization resolves.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-phantom', 'phantom', 'hash', 'Phantom', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-shadow-owner', 'shadow', 'hash', 'Shadow', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-owner', 'role-lite', 'global', 'all', 'all', 'organization', NULL),
+            ('user-phantom', 'role-lite', 'global', 'all', 'all', 'organization', NULL),
+            ('user-shadow-owner', 'role-owner', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    let err = enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-shadow-owner"),
+        "role-lite",
+        true,
+    )
+    .expect_err("sole effective Owner is protected despite phantom spellings");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+
+    // A second effective Owner makes the same demotion legitimate:
+    // the count is of effective Owners, not a blanket freeze.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-shadow-owner2', 'shadow2', 'hash', 'Shadow Two', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-shadow-owner2', 'role-owner', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-shadow-owner"),
+        "role-lite",
+        true,
+    )
+    .expect("demoting one of two effective Owners is allowed");
+}
