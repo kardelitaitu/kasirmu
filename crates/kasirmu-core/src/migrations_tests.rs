@@ -5676,6 +5676,51 @@ fn boolean_check_migration_repairs_planted_corrupt_rows_fail_closed() {
 /// CHECKs that refuse a bogus destination class, a non-boolean
 /// `active`, and an empty store binding at the schema layer.
 #[test]
+fn general_ledger_schema_pins() {
+    let mut conn = fresh();
+    run(&mut conn).unwrap();
+    for table in ["ledger_accounts", "ledger_journals", "ledger_lines"] {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1, "expected {table} table after migration");
+    }
+    conn.execute(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+         VALUES ('cash', 'tenant-1', '1000', 'Cash', 'asset', 'IDR')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+             VALUES ('cash-duplicate', 'tenant-1', '1000', 'Cash duplicate', 'asset', 'IDR')",
+            [],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, currency)
+             VALUES ('journal-1', 'tenant-1', 'sale', 'sale-1', 'IDR')",
+            [],
+        )
+        .is_ok()
+    );
+    assert!(conn
+        .execute(
+            "INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency)
+             VALUES ('line-1', 'journal-1', 'cash', 'debit', 0, 'IDR')",
+            [],
+        )
+        .is_err());
+}
+
+#[test]
 fn webhook_endpoints_local_schema_pins() {
     let mut conn = fresh();
     run(&mut conn).unwrap();

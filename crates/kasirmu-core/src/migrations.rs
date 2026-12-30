@@ -741,6 +741,12 @@ pub const ALL: &[Migration] = &[
         id: "20261230_webhook_disabled_intervals.sql",
         sql: include_str!("../migrations/20261230_webhook_disabled_intervals.sql"),
     },
+    // General ledger foundation: chart-of-accounts rows and immutable journal
+    // storage. Posting APIs validate balance before inserting journal lines.
+    Migration {
+        id: "20261230_general_ledger.sql",
+        sql: include_str!("../migrations/20261230_general_ledger.sql"),
+    },
     // ADR-89 section 9 (2026-12-30): the v1.1 stock/product event
     // vocabulary. Rebuilds `webhook_events` widening the type CHECK
     // to stock.changed / stock.low / product.updated /
