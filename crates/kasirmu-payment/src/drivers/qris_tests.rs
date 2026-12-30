@@ -1505,3 +1505,30 @@ async fn qris_over_ceiling_or_non_positive_settlement_is_not_success() {
         foundation::money::MAX_MINOR_UNITS
     );
 }
+
+#[test]
+fn qris_action_debug_never_prints_the_url() {
+    let action = QrisAction {
+        name: "deeplink_redirect".into(),
+        url: "https://pay.example/redirect?token=do-not-print".into(),
+    };
+    let printed = format!("{action:?}");
+    assert!(!printed.contains("do-not-print"), "{printed}");
+    assert!(!printed.contains("pay.example"), "{printed}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(printed.contains("deeplink_redirect"), "{printed}");
+}
+
+#[test]
+fn qris_charge_response_debug_never_prints_qr_payload() {
+    let resp: QrisChargeResponse = serde_json::from_value(serde_json::json!({
+        "transaction_id": "tx-1",
+        "qr_string": "000201-do-not-print-qr-payload",
+        "actions": [{"name": "deeplink_redirect", "url": "https://pay.example/?t=do-not-print"}]
+    }))
+    .expect("charge response parses");
+    let printed = format!("{resp:?}");
+    assert!(!printed.contains("do-not-print"), "{printed}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(printed.contains("tx-1"), "{printed}");
+}

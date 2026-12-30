@@ -135,7 +135,7 @@ impl Clone for QrisPaymentProcessor {
 }
 
 /// QRIS charge response from Midtrans.
-#[derive(serde::Deserialize, Debug, Clone)]
+#[derive(serde::Deserialize, Clone)]
 #[allow(dead_code)]
 struct QrisChargeResponse {
     #[serde(default)]
@@ -163,13 +163,46 @@ struct QrisChargeResponse {
     actions: Option<Vec<QrisAction>>,
 }
 
-#[derive(serde::Deserialize, Debug, Clone)]
+/// Manual: `qr_code_url` holds the QR payload itself (the payable
+/// instrument content) -- presence only, never the payload, in Debug.
+/// Nested actions redact their own URLs.
+impl std::fmt::Debug for QrisChargeResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrisChargeResponse")
+            .field("transaction_id", &self.transaction_id)
+            .field("order_id", &self.order_id)
+            .field("gross_amount", &self.gross_amount)
+            .field("transaction_status", &self.transaction_status)
+            .field("status_code", &self.status_code)
+            .field("status_message", &self.status_message)
+            .field(
+                "qr_code_url",
+                &self.qr_code_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("actions", &self.actions)
+            .finish()
+    }
+}
+
+#[derive(serde::Deserialize, Clone)]
 #[allow(dead_code)]
 struct QrisAction {
     #[serde(default)]
     name: String,
     #[serde(default)]
     url: String,
+}
+
+/// Manual: a gateway action URL (deeplink redirect) may carry a
+/// tokenised query -- it must not reach a log line through a stray
+/// `{:?}`. The action name stays for diagnostics.
+impl std::fmt::Debug for QrisAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrisAction")
+            .field("name", &self.name)
+            .field("url", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Transaction status response from Midtrans.
