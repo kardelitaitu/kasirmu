@@ -19412,3 +19412,28 @@ managed rather than pretending the async work finished).
 The denominator grew by two lines from the generic signature. The twelve lines still dark are the
 log-argument continuations of the two attestation branches and the auto-provision block's own spawn
 line — `tracing!` payload formatting, which llvm attributes to the macro's opening line.
+
+## Round 407 — 2026-12-30 · the uplink failure arms, and why app_builder cannot follow them
+
+**Two tests** in `apps/desktop-tauri/src/setup_lan_db_tests.rs` (25 → 27), both about frames that must
+produce no announcement:
+
+- `a_crdt_batch_the_store_cannot_write_is_not_announced` — the tenant gate passes and the write
+  still fails (the store's `offline_queue` dropped underneath it). The arm must report the failure
+  and announce nothing; a replication that did not happen must never be shown as one.
+- `a_line_bump_for_an_unknown_ticket_is_refused_without_a_write` — the wire scopes a bump by
+  (ticket, line); with the store's line table unreadable the membership check fails closed, nothing
+  moves, nothing is announced.
+
+**Measured** (same-filter `setup_lan::`): `setup_lan.rs` 869/964 = 90.1 % → **872/964 = 90.5 %**.
+Three lines is the honest size of this slice — `apply_uplink_message` is now at the point where the
+remaining dark is decorators, closing braces and `tracing!` continuations.
+
+**The next target and why it is blocked.** `app_builder.rs` is 0/28, and it is not the same
+generic-runtime story as `setup_cloud`: the module's only body ends in
+`.run(tauri::generate_context!())`, so the chain cannot be built and dropped the way a
+`configure<R>` phase can. The setup closure also pins `R = Wry` because it calls
+`app_setup::configure`, which is the concrete-`AppHandle` wall. Making the plugins or the handler
+list testable therefore means splitting `run()` out of the chain — that is the seam-3 boot-order
+change the plan file has carried since round 83, and it still needs the owner's explicit approval.
+Recorded here rather than attempted unasked.
