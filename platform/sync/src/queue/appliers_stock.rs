@@ -15,7 +15,9 @@ use super::appliers_validation::refuse_empty_identity;
 /// Apply one stock.adjusted delta inside the caller's transaction.
 ///
 /// A delta that names a location_id routes through the canonical
-/// per-location writer adjust_stock_at_location_with_reason, which upserts
+/// per-location writer adjust_stock_at_location_with_reason_suppressed
+/// (ADR-89 section 9 origin gating: sync-applied stock never captures a
+/// webhook event), which upserts
 /// stock_summary at the composite (item_id, location_id) key and recomputes
 /// the legacy inventory aggregate as the SUM over per-location rows - never
 /// an aggregate stamp (ADR-19 s3.1, the writer the store-level contract
@@ -25,7 +27,7 @@ use super::appliers_validation::refuse_empty_identity;
 /// default location) and picks the writer by install shape:
 ///
 /// - no stock_summary rows for the product (legacy single-location
-///   install): adjust_stock_in_tx - its aggregate stamp is consistent
+///   install): adjust_stock_in_tx_suppressed - its aggregate stamp is consistent
 ///   there because the default row is the only row;
 /// - rows exist (multi-location install): the canonical writer AT the
 ///   canonical default location - the legacy stamp would overwrite the
@@ -95,7 +97,9 @@ fn apply_stock_delta_in_tx(
 ) -> Result<(), CoreError> {
     let has_location_rows = product_has_location_rows(tx, sku)?;
     let canonical_at = |location: &str| -> Result<(), CoreError> {
-        Store::new(tx).adjust_stock_at_location_with_reason(
+        // Suppressed (ADR-89 section 9): a replicated delta must
+        // never re-announce the originator's stock change.
+        Store::new(tx).adjust_stock_at_location_with_reason_suppressed(
             tx,
             sku,
             delta,
@@ -113,7 +117,7 @@ fn apply_stock_delta_in_tx(
             canonical_at(kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID)
         }
         None => Store::new(tx)
-            .adjust_stock_in_tx(tx, sku, delta)
+            .adjust_stock_in_tx_suppressed(tx, sku, delta)
             .map(|_| ()),
     };
     // Out-of-order delivery: a delta whose `product.created` has not

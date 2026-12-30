@@ -112,9 +112,6 @@ pub fn capture_refund_created_in_tx(
 /// re-arms. The store stamp is the primary location, else the
 /// single-store `'default'` the money fallback chain ends at.
 #[allow(clippy::too_many_arguments)]
-// Capture seats land in the next ADR-89 v1.1 slice; until then
-// only the tests below call this.
-#[allow(dead_code)]
 pub(crate) fn capture_stock_in_tx(
     tx: &rusqlite::Transaction<'_>,
     product_id: &str,

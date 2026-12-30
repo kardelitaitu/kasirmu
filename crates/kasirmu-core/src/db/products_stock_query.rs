@@ -451,6 +451,31 @@ impl Store<'_> {
         sku: &str,
         delta: i64,
     ) -> Result<i64, CoreError> {
+        self.adjust_stock_in_tx_origin(tx, sku, delta, true)
+    }
+
+    /// Suppressed variant of [`adjust_stock_in_tx`](Self::adjust_stock_in_tx)
+    /// for sync appliers (ADR-89 section 9): identical stock writes,
+    /// but no `stock.changed`/`stock.low` webhook capture on either
+    /// arm — a replicated delta must never re-announce the
+    /// originator's stock change.
+    #[deprecated(note = "use adjust_stock_at_location_with_reason_suppressed instead")]
+    pub fn adjust_stock_in_tx_suppressed(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sku: &str,
+        delta: i64,
+    ) -> Result<i64, CoreError> {
+        self.adjust_stock_in_tx_origin(tx, sku, delta, false)
+    }
+
+    fn adjust_stock_in_tx_origin(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sku: &str,
+        delta: i64,
+        capture_webhook: bool,
+    ) -> Result<i64, CoreError> {
         let product_id: String = tx
             .query_row(
                 "SELECT id FROM products WHERE sku = ?1",
@@ -471,18 +496,34 @@ impl Store<'_> {
         // location keeps summary, aggregate and ledger in conservation;
         // the return stays the cross-location total.
         if Self::product_has_location_rows(tx, &product_id)? {
-            self.adjust_stock_at_location_with_reason(
-                tx,
-                sku,
-                delta,
-                &crate::inventory::LocationId::from(
-                    crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
-                ),
-                Some("remote-sync"),
-                None,
-                None,
-                None,
-            )?;
+            // Origin gating (ADR-89 section 9) follows this door's
+            // variant through the dispatch: suppressed stays suppressed.
+            let location = crate::inventory::LocationId::from(
+                crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+            );
+            if capture_webhook {
+                self.adjust_stock_at_location_with_reason(
+                    tx,
+                    sku,
+                    delta,
+                    &location,
+                    Some("remote-sync"),
+                    None,
+                    None,
+                    None,
+                )?;
+            } else {
+                self.adjust_stock_at_location_with_reason_suppressed(
+                    tx,
+                    sku,
+                    delta,
+                    &location,
+                    Some("remote-sync"),
+                    None,
+                    None,
+                    None,
+                )?;
+            }
             let total_qty: i64 = tx.query_row(
                 "SELECT COALESCE(SUM(qty), 0) FROM stock_summary WHERE item_id = ?1",
                 params![product_id],
@@ -528,6 +569,23 @@ impl Store<'_> {
             new_qty,
             &now,
         )?;
+
+        // ADR-89 section 9 stock capture for this legacy arm (the
+        // multi-location dispatch above captures through the canonical
+        // writer instead), gated on this door's variant: the
+        // suppressed sync-applier variant captures nothing.
+        if capture_webhook && delta != 0 {
+            crate::db::webhook_capture::capture_stock_in_tx(
+                tx,
+                &product_id,
+                sku,
+                crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                previous_qty,
+                new_qty,
+                delta,
+                "remote-sync",
+            )?;
+        }
 
         // Invalidate the read cache, exactly as the non-tx sibling
         // `adjust_stock_with_reason` does. Without this the sync-replay path

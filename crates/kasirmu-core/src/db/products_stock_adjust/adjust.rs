@@ -197,6 +197,64 @@ impl Store<'_> {
         terminal_id: Option<&crate::terminal::TerminalId>,
         source_user_id: Option<&crate::user::UserId>,
     ) -> Result<i64, CoreError> {
+        self.adjust_stock_at_location_with_reason_origin(
+            tx,
+            sku,
+            delta,
+            location_id,
+            reason,
+            inventory_transaction_id,
+            terminal_id,
+            source_user_id,
+            true,
+        )
+    }
+
+    /// Suppressed variant of
+    /// [`adjust_stock_at_location_with_reason`](Self::adjust_stock_at_location_with_reason)
+    /// for sync appliers (ADR-89 section 9): identical stock writes,
+    /// but no `stock.changed`/`stock.low` webhook capture — the
+    /// originator terminal already announced (or deliberately did
+    /// not), and applying a replicated delta must never re-announce
+    /// it. Originator doors use the capturing signature above.
+    #[allow(clippy::too_many_arguments)]
+    pub fn adjust_stock_at_location_with_reason_suppressed(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sku: &str,
+        delta: i64,
+        location_id: &crate::inventory::LocationId,
+        reason: Option<&str>,
+        inventory_transaction_id: Option<&crate::inventory_transaction::InventoryTransactionId>,
+        terminal_id: Option<&crate::terminal::TerminalId>,
+        source_user_id: Option<&crate::user::UserId>,
+    ) -> Result<i64, CoreError> {
+        self.adjust_stock_at_location_with_reason_origin(
+            tx,
+            sku,
+            delta,
+            location_id,
+            reason,
+            inventory_transaction_id,
+            terminal_id,
+            source_user_id,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn adjust_stock_at_location_with_reason_origin(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sku: &str,
+        delta: i64,
+        location_id: &crate::inventory::LocationId,
+        reason: Option<&str>,
+        inventory_transaction_id: Option<&crate::inventory_transaction::InventoryTransactionId>,
+        terminal_id: Option<&crate::terminal::TerminalId>,
+        source_user_id: Option<&crate::user::UserId>,
+        capture_webhook: bool,
+    ) -> Result<i64, CoreError> {
         let product_id = self
             .product_id_by_sku(sku)?
             .ok_or_else(|| CoreError::NotFound {
@@ -320,6 +378,28 @@ impl Store<'_> {
             });
         }
         summary_res?;
+
+        // 2b. ADR-89 section 9 stock capture, originator seats only:
+        // absolute qty per product+location inside this transaction,
+        // coalesced pre-fan-out by the capture core. Sync appliers
+        // take the suppressed variant, so a replicated delta never
+        // re-announces. A zero delta moves nothing and announces
+        // nothing; a capture failure propagates, because a stock
+        // change that cannot be recorded must not silently never
+        // announce. The sku is the caller's, already resolved to
+        // `product_id` above by exact match, so it is the stored sku.
+        if capture_webhook && delta != 0 {
+            crate::db::webhook_capture::capture_stock_in_tx(
+                tx,
+                &product_id,
+                sku,
+                location_id.as_str(),
+                current_qty,
+                new_qty,
+                delta,
+                reason.unwrap_or("adjustment"),
+            )?;
+        }
 
         // 3. Legacy inventory table — ADR-18 §2a composite-PK rebuild deferred.
         // When `allow_negative` is true, the CHECK (qty >= 0) constraint on the

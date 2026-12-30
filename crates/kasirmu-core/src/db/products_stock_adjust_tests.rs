@@ -1213,3 +1213,225 @@ fn legacy_location_less_adjust_refuses_beyond_canonical_row_atomically() {
         "refusal writes no movement"
     );
 }
+
+// ── ADR-89 section 9 slice B: stock capture seats ──────────────────
+
+/// `(type, entity_id, body)` for every captured webhook event.
+fn webhook_stock_events(conn: &Connection) -> Vec<(String, String, String)> {
+    let mut stmt = conn
+        .prepare("SELECT type, entity_id, body FROM webhook_events ORDER BY type, entity_id")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+fn webhook_event_data(body: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(body).unwrap()["data"].clone()
+}
+
+/// The canonical writer is the originator seat: an adjustment captures
+/// `stock.changed` with the ABSOLUTE post-adjustment qty in the same
+/// transaction (ADR-89 section 9).
+#[test]
+fn webhook_stock_canonical_adjustment_captures_absolute_qty() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-WH1");
+    seed_location(&conn, "loc-a", "Store A");
+    seed_legacy_inventory(&conn, &pid, 10);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let new_qty = s
+        .adjust_stock_at_location_with_reason(
+            &tx,
+            "SKU-WH1",
+            -3,
+            &crate::inventory::LocationId::from("loc-a"),
+            Some("sale"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(new_qty, 7);
+    let events = webhook_stock_events(&conn);
+    assert_eq!(
+        events.len(),
+        1,
+        "one stock.changed, no threshold so no stock.low"
+    );
+    assert_eq!(events[0].0, "stock.changed");
+    assert_eq!(events[0].1, format!("{pid}:loc-a"));
+    let data = webhook_event_data(&events[0].2);
+    assert_eq!(data["sku"], "SKU-WH1");
+    assert_eq!(data["product_id"], pid.as_str());
+    assert_eq!(data["location_id"], "loc-a");
+    assert_eq!(data["qty"], 7, "absolute qty, not the delta");
+    assert_eq!(data["delta"], -3);
+    assert_eq!(data["reason"], "sale");
+}
+
+/// Duplicate (sku, location) lines in one batch coalesce into ONE
+/// undelivered event carrying the latest absolute qty.
+#[test]
+fn webhook_stock_batch_duplicate_lines_coalesce_to_one_event() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-WH2");
+    seed_location(&conn, "loc-a", "Store A");
+    seed_legacy_inventory(&conn, &pid, 20);
+
+    let deduction = |delta: i64| crate::sale_deduction::StockDeduction {
+        sku: "SKU-WH2".into(),
+        location_id: crate::inventory::LocationId::from("loc-a"),
+        delta,
+    };
+    let tx = conn.unchecked_transaction().unwrap();
+    s.adjust_stock_batch(
+        &tx,
+        &[deduction(-5), deduction(-3)],
+        Some("sale"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    let events = webhook_stock_events(&conn);
+    assert_eq!(events.len(), 1, "duplicate lines coalesce pre-fan-out");
+    let data = webhook_event_data(&events[0].2);
+    assert_eq!(data["qty"], 12, "latest absolute qty wins");
+    assert_eq!(data["delta"], -3, "latest capture body wins");
+}
+
+/// The legacy single-location arm (no per-location rows yet) captures
+/// at the canonical default location.
+#[test]
+#[allow(deprecated)]
+fn webhook_stock_legacy_with_reason_arm_captures() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-WH3");
+    seed_legacy_inventory(&conn, &pid, 10);
+
+    let new_qty = s
+        .adjust_stock_with_reason("SKU-WH3", -4, Some("damaged"), None, None)
+        .unwrap();
+
+    assert_eq!(new_qty, 6);
+    let events = webhook_stock_events(&conn);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].1,
+        format!(
+            "{pid}:{}",
+            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID
+        )
+    );
+    let data = webhook_event_data(&events[0].2);
+    assert_eq!(data["qty"], 6);
+    assert_eq!(data["delta"], -4);
+    assert_eq!(data["reason"], "damaged");
+}
+
+/// A zero delta moves nothing and announces nothing.
+#[test]
+fn webhook_stock_zero_delta_captures_nothing() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-WH4");
+    seed_location(&conn, "loc-a", "Store A");
+    seed_legacy_inventory(&conn, &pid, 10);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    s.adjust_stock_at_location_with_reason(
+        &tx,
+        "SKU-WH4",
+        0,
+        &crate::inventory::LocationId::from("loc-a"),
+        Some("sale"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    assert!(
+        webhook_stock_events(&conn).is_empty(),
+        "delta 0 captures no event"
+    );
+}
+
+/// Capture joins the caller's transaction: rollback takes the event
+/// with the stock write.
+#[test]
+fn webhook_stock_rollback_captures_nothing() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-WH5");
+    seed_location(&conn, "loc-a", "Store A");
+    seed_legacy_inventory(&conn, &pid, 10);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    s.adjust_stock_at_location_with_reason(
+        &tx,
+        "SKU-WH5",
+        -3,
+        &crate::inventory::LocationId::from("loc-a"),
+        Some("sale"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    tx.rollback().unwrap();
+
+    assert!(
+        webhook_stock_events(&conn).is_empty(),
+        "rolled-back capture leaves no event"
+    );
+    assert_eq!(
+        inventory_qty(&conn, &pid).0,
+        10,
+        "stock write rolled back too"
+    );
+}
+
+/// The suppressed canonical variant (the sync-applier door) moves
+/// stock identically and captures nothing.
+#[test]
+fn webhook_stock_suppressed_canonical_variant_captures_nothing() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-WH6");
+    seed_location(&conn, "loc-a", "Store A");
+    seed_legacy_inventory(&conn, &pid, 10);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let new_qty = s
+        .adjust_stock_at_location_with_reason_suppressed(
+            &tx,
+            "SKU-WH6",
+            -3,
+            &crate::inventory::LocationId::from("loc-a"),
+            Some("remote-sync"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(new_qty, 7, "stock still moves");
+    assert_eq!(summary_rows(&conn, &pid), vec![("loc-a".to_string(), 7)]);
+    assert!(
+        webhook_stock_events(&conn).is_empty(),
+        "sync-applied stock captures no webhook event"
+    );
+}
