@@ -2559,3 +2559,81 @@ fn hazard_windowed_global_default_is_window_blind_unscoped() {
     assert_eq!(default.id, rate.id);
     assert_eq!(default.rate_bps, 1200);
 }
+
+// ── ADR-89 v1.1 residual: tax-rate-only product changes capture ─────
+
+fn adr89_product_events(conn: &Connection) -> Vec<(String, String, serde_json::Value)> {
+    let mut stmt = conn
+        .prepare("SELECT type, entity_id, body FROM webhook_events ORDER BY type, entity_id")
+        .unwrap();
+    stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })
+    .unwrap()
+    .map(|row| {
+        let (kind, entity, body) = row.unwrap();
+        (kind, entity, serde_json::from_str(&body).unwrap())
+    })
+    .collect()
+}
+
+#[test]
+fn adr89_set_product_tax_rates_captures_tax_rate_ids_on_real_change_only() {
+    let conn = fresh();
+    let s = store(&conn);
+    let money = crate::Money {
+        minor_units: 1000,
+        currency: Currency::from_str("USD").unwrap(),
+    };
+    let created = s
+        .create_product("SKU-TAXWH", "Taxed", money, None, None, 0, None)
+        .unwrap();
+    let r1 = s.create_tax_rate("R1", 500, false, false).unwrap();
+    let r2 = s.create_tax_rate("R2", 1000, false, false).unwrap();
+
+    // Empty -> empty is no change: nothing captures.
+    s.set_product_tax_rates("SKU-TAXWH", &[]).unwrap();
+    assert!(adr89_product_events(&conn).is_empty());
+
+    // Assigning rates is a product change: names only, no rate ids
+    // or values in the payload.
+    s.set_product_tax_rates("SKU-TAXWH", &[r1.id.clone(), r2.id.clone()])
+        .unwrap();
+    let events = adr89_product_events(&conn);
+    assert_eq!(events.len(), 1, "got {events:?}");
+    assert_eq!(events[0].0, "product.updated");
+    assert_eq!(events[0].1, "SKU-TAXWH");
+    assert_eq!(events[0].2["data"]["id"], created.id);
+    assert_eq!(
+        events[0].2["data"]["changed_fields"],
+        serde_json::json!(["tax_rate_ids"])
+    );
+    let body = events[0].2.to_string();
+    assert!(
+        !body.contains(&r1.id) && !body.contains(&r2.id),
+        "field names only, never rate ids: {body}"
+    );
+
+    // Same set in another order (with a duplicate) is no change:
+    // the coalesced event must not be rewritten.
+    let first_id = events[0].2["id"].clone();
+    s.set_product_tax_rates("SKU-TAXWH", &[r2.id.clone(), r1.id.clone(), r2.id.clone()])
+        .unwrap();
+    let events = adr89_product_events(&conn);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].2["id"], first_id);
+
+    // Clearing the assignment is a real change and captures again
+    // (coalescing pre-fan-out into the same event).
+    s.set_product_tax_rates("SKU-TAXWH", &[]).unwrap();
+    let events = adr89_product_events(&conn);
+    assert_eq!(events.len(), 1, "pre-fan-out coalesce, got {events:?}");
+    assert_eq!(
+        events[0].2["data"]["changed_fields"],
+        serde_json::json!(["tax_rate_ids"])
+    );
+}

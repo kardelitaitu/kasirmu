@@ -1409,6 +1409,48 @@ fn adr89_update_attributes_captures_patched_fields_excluding_local_only() {
 }
 
 #[test]
+fn adr89_one_ui_save_coalesces_to_one_event_with_union_of_fields() {
+    let conn = fresh();
+    seed(&conn);
+    let s = Store::new(&conn);
+    let rate = s.create_tax_rate("VAT", 1000, false, false).unwrap();
+    // The bridge update_scoped save, in its three transactions:
+    // update_product, set_product_tax_rates, update_product_attributes.
+    s.update_product(
+        "DRINK-001",
+        "Espresso Doppio",
+        price(350),
+        None,
+        None,
+        None,
+        Some(1),
+    )
+    .unwrap();
+    s.set_product_tax_rates("DRINK-001", std::slice::from_ref(&rate.id))
+        .unwrap();
+    s.update_product_attributes(
+        "DRINK-001",
+        &UpdateProductAttributes {
+            brand: Some(Some("Acme".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let events = adr89_events(&conn);
+    assert_eq!(
+        events.len(),
+        1,
+        "one save, one pre-fan-out event, got {events:?}"
+    );
+    assert_eq!(events[0].0, "product.updated");
+    assert_eq!(
+        events[0].2["data"]["changed_fields"],
+        serde_json::json!(["name", "tax_rate_ids", "brand"]),
+        "union across the save transactions, first-seen order"
+    );
+}
+
+#[test]
 fn adr89_delete_product_versioned_captures_the_tombstone() {
     let conn = fresh();
     let s = Store::new(&conn);

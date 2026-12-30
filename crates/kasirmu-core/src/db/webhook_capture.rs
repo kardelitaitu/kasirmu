@@ -201,7 +201,7 @@ fn stock_threshold_in_tx(
 /// read-back returns 404 after delete, so the payload stands
 /// alone and updated-subscribers never see a terminal event.
 pub(crate) fn capture_product_in_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     sku: &str,
     product_id: &str,
     version: i64,
@@ -231,6 +231,35 @@ pub(crate) fn capture_product_in_tx(
     )
 }
 
+/// Capture `product.updated` naming one `field` for a change to a
+/// product sub-entity (tax-rate assignment, category unlink,
+/// variants) inside the caller's transaction. The product row
+/// itself may not bump `version` for these writes, so identity and
+/// version are read as state, exactly as the attributes seat does.
+/// A missing product captures nothing: the caller's own write
+/// refuses or no-ops on its own terms, and inventing an event for
+/// a product that does not exist would announce a phantom.
+/// Connection-typed (not `Transaction`) so join-or-own writers
+/// whose caller already holds the transaction can capture inside
+/// it; a `&Transaction` coerces at every other seat.
+pub(crate) fn capture_product_field_in_tx(
+    conn: &rusqlite::Connection,
+    sku: &str,
+    field: &str,
+) -> Result<(), CoreError> {
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT id, version FROM products WHERE sku = ?1",
+            params![sku],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((product_id, version)) = row {
+        capture_product_in_tx(conn, sku, &product_id, version, &[field], false)?;
+    }
+    Ok(())
+}
+
 /// The store an event belongs to, derived in-transaction with the
 /// enqueue precedent (`db/offline/enqueue.rs`): the sale row's own
 /// `store_id`, else this database's primary location, else the
@@ -254,7 +283,7 @@ fn store_id_for_sale(tx: &rusqlite::Transaction<'_>, sale_id: &str) -> Result<St
 /// `'default'` — the tail of the money fallback chain, and the
 /// whole chain for stock/product capture, whose seats name no
 /// sale row to derive a store from.
-fn primary_store_id(tx: &rusqlite::Transaction<'_>) -> Result<String, CoreError> {
+fn primary_store_id(tx: &rusqlite::Connection) -> Result<String, CoreError> {
     let primary: Option<String> = tx
         .query_row(
             "SELECT id FROM locations WHERE is_primary = 1 LIMIT 1",
@@ -316,7 +345,7 @@ fn capture_in_tx(
 /// every field the save touched. Scalar state (version, qty)
 /// still latest-wins.
 fn capture_repeatable_in_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     event_type: &str,
     entity_id: &str,
     store_id: &str,
