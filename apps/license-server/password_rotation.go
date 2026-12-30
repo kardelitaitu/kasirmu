@@ -108,7 +108,7 @@ func bindPasswordRotationHook(app core.App) {
 		if err != nil || state == nil {
 			// No state yet — seed the snapshot without stamping a change.
 			if err := seedPasswordState(e.App, email, newHash); err != nil {
-				log.Printf("password-rotation: failed to seed state for superuser %q: %v", email, err)
+				log.Printf("password-rotation: failed to seed state for superuser %q: %v", maskEmail(email), err)
 			}
 			return e.Next()
 		}
@@ -120,9 +120,9 @@ func bindPasswordRotationHook(app core.App) {
 			state.Set("password_hash_snap", newHash)
 			state.Set("last_reminder_at", nil) // reset the reminder counter
 			if err := e.App.Save(state); err != nil {
-				log.Printf("password-rotation: failed to stamp password_changed_at for superuser %q: %v", email, err)
+				log.Printf("password-rotation: failed to stamp password_changed_at for superuser %q: %v", maskEmail(email), err)
 			} else {
-				log.Printf("password-rotation: stamped password_changed_at for superuser %q", email)
+				log.Printf("password-rotation: stamped password_changed_at for superuser %q", maskEmail(email))
 			}
 		}
 		return e.Next()
@@ -192,7 +192,7 @@ func runPasswordRotationScanner(app core.App) {
 		adminEmail = defaultAdminEmail
 	}
 
-	log.Printf("password-rotation-scanner: checking password age for %q", adminEmail)
+	log.Printf("password-rotation-scanner: checking password age for %q", maskEmail(adminEmail))
 
 	// Get or create the password rotation state record.
 	state, err := findOrCreatePasswordState(app, adminEmail)
@@ -203,7 +203,7 @@ func runPasswordRotationScanner(app core.App) {
 
 	passwordChangedAt := state.GetDateTime("password_changed_at").Time()
 	if passwordChangedAt.IsZero() {
-		log.Printf("password-rotation-scanner: password_changed_at is zero for %q — skipping", adminEmail)
+		log.Printf("password-rotation-scanner: password_changed_at is zero for %q — skipping", maskEmail(adminEmail))
 		return
 	}
 
@@ -238,17 +238,17 @@ If you do not change it, you will receive another reminder in 30 days.
 — The kasir.mu Team`, daysSinceChange)
 
 	if err := sendPasswordRotationEmail(adminEmail, subject, body); err != nil {
-		log.Printf("password-rotation-scanner: failed to send reminder to %q: %v", adminEmail, err)
+		log.Printf("password-rotation-scanner: failed to send reminder to %q: %v", maskEmail(adminEmail), err)
 		return
 	}
 
 	// Update the last_reminder_at timestamp.
 	state.Set("last_reminder_at", time.Now().UTC().Format(time.RFC3339))
 	if err := app.Save(state); err != nil {
-		log.Printf("password-rotation-scanner: warning — email sent but state update failed for %q: %v", adminEmail, err)
+		log.Printf("password-rotation-scanner: warning — email sent but state update failed for %q: %v", maskEmail(adminEmail), err)
 	}
 
-	log.Printf("password-rotation-scanner: sent password rotation reminder to %q (password is %d days old)", adminEmail, daysSinceChange)
+	log.Printf("password-rotation-scanner: sent password rotation reminder to %q (password is %d days old)", maskEmail(adminEmail), daysSinceChange)
 }
 
 // findOrCreatePasswordState returns the password_rotation_state record for
@@ -280,7 +280,7 @@ func findOrCreatePasswordState(app core.App, email string) (*core.Record, error)
 	if err := app.Save(record); err != nil {
 		return nil, fmt.Errorf("failed to create password_rotation_state: %w", err)
 	}
-	log.Printf("password-rotation-scanner: created initial password_rotation_state for %q", email)
+	log.Printf("password-rotation-scanner: created initial password_rotation_state for %q", maskEmail(email))
 	return record, nil
 }
 
