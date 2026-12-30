@@ -401,6 +401,45 @@ describe('ShiftManagementScreen', () => {
     expect(mockCreateCashPayout).not.toHaveBeenCalled();
   });
 
+  // Escape must not dismiss a write that is still in flight.
+  //
+  // The X, Cancel and both inputs are disabled while `saving`, which is the
+  // screen saying the dialog cannot be left mid-write -- but Escape reaches
+  // the focus trap's onEscape directly and bypassed all of it. That callback
+  // also CLEARS the amount and reason, so an Escape during a held payout
+  // discarded the typed safe drop; when the write then failed, the handler
+  // set the error into a dialog that was already closed, so the failure was
+  // never shown. Cash had left the drawer, no payout row existed, and nothing
+  // on screen said so -- the drawer is short with no explanation to reconcile
+  // against. The same bypass existed on the open and close dialogs.
+  it('does not let Escape discard a payout whose write is still in flight', async () => {
+    let rejectPayout: ((e: unknown) => void) | undefined;
+    const heldPayout = new Promise((_, reject) => { rejectPayout = reject; });
+    mockCreateCashPayout.mockImplementation(() => heldPayout as never);
+    const user = await renderWithActiveShiftAndOpenPayout();
+
+    await user.type(screen.getByLabelText('Payout amount'), '20000');
+    await user.type(screen.getByLabelText('Payout reason'), 'bank deposit');
+    await user.click(screen.getByRole('button', { name: 'Record Payout' }));
+    await waitFor(() => {
+      expect(mockCreateCashPayout).toHaveBeenCalledTimes(1);
+    });
+
+    await user.keyboard('{Escape}');
+
+    // The write now fails. The dialog must still be there to receive the
+    // error, with the amount the cashier typed still in it.
+    rejectPayout?.(new Error('db busy'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Payout amount')).toHaveValue(20000);
+    expect(screen.getByLabelText('Payout reason')).toHaveValue('bank deposit');
+    // This file does not reset mocks between tests, and a later test relies on
+    // the payout mock resolving; hand it back in that state.
+    mockCreateCashPayout.mockResolvedValue(undefined);
+  });
+
   // ── Unanswered active-shift read ────────────────────────────
   //
   // The defect: `getActiveShiftScoped(token).catch(() => null)` reported a

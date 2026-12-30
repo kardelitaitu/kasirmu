@@ -412,9 +412,17 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
   const closePanelRef = useRef<HTMLDivElement>(null);
   const closedSumPanelRef = useRef<HTMLDivElement>(null);
   const detailPanelRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(openPanelRef, mOpen && !eOpen, () => { setShowOpenModal(false); setError(null); });
-  useFocusTrap(payoutPanelRef, mPayout && !ePayout, () => { setShowPayoutModal(false); setPayoutAmount(''); setPayoutReason(''); setError(null); });
-  useFocusTrap(closePanelRef, mClose && !eClose, () => { setShowCloseModal(false); setClosingBalance(''); setShiftNotes(''); setError(null); });
+  // Escape is a dismissal path like the X and Cancel, and those are disabled
+  // while `saving` -- but it reaches these callbacks directly, so it bypassed
+  // that rule. The payout/close callbacks also clear the typed figures, so an
+  // Escape during an in-flight write discarded the amount/count and closed
+  // the dialog the failure error would have been shown in: cash removed from
+  // the drawer, no payout row, and no message saying the write failed. Guard
+  // all three write dialogs the same way their buttons are guarded. The hook
+  // keeps the callback in a ref refreshed every render, so `saving` is current.
+  useFocusTrap(openPanelRef, mOpen && !eOpen, () => { if (saving) return; setShowOpenModal(false); setError(null); });
+  useFocusTrap(payoutPanelRef, mPayout && !ePayout, () => { if (saving) return; setShowPayoutModal(false); setPayoutAmount(''); setPayoutReason(''); setError(null); });
+  useFocusTrap(closePanelRef, mClose && !eClose, () => { if (saving) return; setShowCloseModal(false); setClosingBalance(''); setShiftNotes(''); setError(null); });
   useFocusTrap(closedSumPanelRef, mClosedSum && !eClosedSum, dismissCloseSummary);
   useFocusTrap(detailPanelRef, mDetail && !eDetail, () => setShowDetailModal(null));
 
