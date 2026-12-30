@@ -61,6 +61,11 @@ See `modules/README.md` for the full promotion path.
 
 ## Re-verified 2026-12-09
 
+> Superseded in part 2026-12-30: the KDS service layer (runtime-plan routing, chit
+> printing, orders, devices, routing rules) now lives in this module, moved from
+> `kasirmu-bridge`; "frontend-only / no Rust module owns ticket state" below no
+> longer holds. The disable-guard and feature-flag observations still stand.
+
 Nothing on this page had drifted. Re-derived:
 
 - `modules/kitchen/manifest.json` still declares `["sales", "terminal"]` and the four

@@ -23,6 +23,7 @@ reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tier
 
 | Module | Contents |
 |---|---|
+| `assignments` | Role-assignment scope types and fail-closed scope evaluation (`ScopeMode`, `ScopeType`, `AssignmentSpec`, `Assignment`); persistence stays in `kasirmu-core`, which re-exports these names. Moved from core 2026-12-30. |
 | `money` | `Money` (i64 minor units) and `Currency`. Never `f32`/`f64`. |
 | `sku` | `Sku`, `LineId`. |
 | `cart` | `Cart`, `CartLine`, `CartId`, `CartError`. |
