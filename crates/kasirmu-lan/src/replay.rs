@@ -87,13 +87,27 @@ impl ReplayKey {
 
 /// Outcome of draining one key: its buffered lines in arrival order,
 /// plus the peer address they were last buffered from (the handoff the
-/// caller logs when the reconnecting address differs).
+/// caller logs when the reconnecting address differs). Test-only:
+/// production claims both queues through `drain_merged`.
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct ReplayDrain {
     /// Buffered JSON lines, oldest first.
     pub(crate) events: Vec<String>,
     /// The `peer_addr` recorded at the newest push into this queue.
     pub(crate) source_addr: Option<String>,
+}
+
+/// Outcome of draining several keys at once: every buffered line
+/// tagged with the key it came from (so a failed replay re-buffers
+/// under its own queue), merged in global insertion order, plus each
+/// drained key's last source address in the order the keys were given.
+#[derive(Debug, Default)]
+pub(crate) struct MergedReplayDrain {
+    /// `(key, line)` pairs, oldest insertion first across all keys.
+    pub(crate) events: Vec<(ReplayKey, String)>,
+    /// `(key, source_addr)` per drained key, in input order.
+    pub(crate) sources: Vec<(ReplayKey, Option<String>)>,
 }
 
 /// One buffered event. `seq` is the global insertion counter that lets
@@ -274,6 +288,8 @@ impl OfflineReplayBuffer {
 
     /// Remove and return everything buffered under `key`, resetting that
     /// identity's history. A missed key drains nothing (empty, no log).
+    /// Test-only single-key form; production uses `drain_merged`.
+    #[cfg(test)]
     pub(crate) async fn drain(&self, key: &ReplayKey) -> ReplayDrain {
         let mut inner = self.inner.lock().await;
         let inner = &mut *inner;
@@ -283,6 +299,48 @@ impl OfflineReplayBuffer {
                 source_addr: queue.last_addr,
             },
             None => ReplayDrain::default(),
+        }
+    }
+
+    /// Remove and return everything buffered under `keys`, merged in
+    /// global insertion (`seq`) order under one lock hold.
+    ///
+    /// One reconnecting peer claims two queues -- its exact address
+    /// and its device -- which can hold interleaved slices of one
+    /// event stream (a session that bound no `device_id` buffers
+    /// under the address, a bound one under the device). Draining
+    /// key-by-key and concatenating replayed that stream out of
+    /// order: a table lock released in the address queue could land
+    /// before the acquire in the device queue and resurrect a
+    /// phantom lock. `seq` already records the true order, so the
+    /// merged drain sorts by it; each line keeps its origin key for
+    /// re-buffering if the replay write fails.
+    pub(crate) async fn drain_merged(&self, keys: &[ReplayKey]) -> MergedReplayDrain {
+        let mut inner = self.inner.lock().await;
+        let inner = &mut *inner;
+        let mut sequenced: Vec<(u64, ReplayKey, String)> = Vec::new();
+        let mut sources = Vec::with_capacity(keys.len());
+        for key in keys {
+            match inner.take_queue(key) {
+                Some(queue) => {
+                    sources.push((key.clone(), queue.last_addr));
+                    sequenced.extend(
+                        queue
+                            .events
+                            .into_iter()
+                            .map(|event| (event.seq, key.clone(), event.line)),
+                    );
+                }
+                None => sources.push((key.clone(), None)),
+            }
+        }
+        sequenced.sort_by_key(|(seq, _, _)| *seq);
+        MergedReplayDrain {
+            events: sequenced
+                .into_iter()
+                .map(|(_, key, line)| (key, line))
+                .collect(),
+            sources,
         }
     }
 

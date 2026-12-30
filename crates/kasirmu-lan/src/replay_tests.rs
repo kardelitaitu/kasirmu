@@ -664,3 +664,52 @@ async fn addr_key_eviction_label_names_the_addr_namespace() {
         vec![(0, "addr:10.0.0.9:5000".to_string())]
     );
 }
+
+/// Merged drain: interleaved queues come back in global insertion
+/// order with each line's origin key and each key's source address,
+/// and a key with no queue drains empty rather than failing the
+/// merge. The peer-level ordering regression lives in peer_tests.
+#[tokio::test]
+async fn drain_merged_interleaves_queues_in_insertion_order() {
+    let buffer = OfflineReplayBuffer::new();
+    buffer
+        .push(&dev("term-1"), "10.0.0.5:41000", "one".into())
+        .await;
+    buffer
+        .push(&addr("10.0.0.5:42000"), "10.0.0.5:42000", "two".into())
+        .await;
+    buffer
+        .push(&dev("term-1"), "10.0.0.5:43000", "three".into())
+        .await;
+    buffer
+        .push(&dev("other"), "10.0.0.6:41000", "kept".into())
+        .await;
+
+    let merged = buffer
+        .drain_merged(&[addr("10.0.0.5:42000"), dev("term-1"), dev("missing")])
+        .await;
+    assert_eq!(
+        merged.events,
+        vec![
+            (dev("term-1"), "one".to_string()),
+            (addr("10.0.0.5:42000"), "two".to_string()),
+            (dev("term-1"), "three".to_string()),
+        ],
+        "merged drain must follow global insertion order, origin keys kept"
+    );
+    assert_eq!(
+        merged.sources,
+        vec![
+            (addr("10.0.0.5:42000"), Some("10.0.0.5:42000".to_string())),
+            (dev("term-1"), Some("10.0.0.5:43000".to_string())),
+            (dev("missing"), None),
+        ],
+        "sources follow input key order; a missing queue reports none"
+    );
+    assert_eq!(
+        buffer.event_count().await,
+        1,
+        "an unclaimed queue keeps its events"
+    );
+    buffer.assert_invariants().await;
+}

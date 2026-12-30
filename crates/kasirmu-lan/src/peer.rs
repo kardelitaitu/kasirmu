@@ -785,43 +785,46 @@ pub(crate) async fn handle_peer_with_auth(
     // port, which is the production case (a tablet's source port
     // changes every dial, so an address-keyed buffer was never found
     // again). The queue parked at this exact address is also always
-    // claimed first: that is the legacy contract for device-less
-    // peers, and it keeps the pre-device behavior byte-for-byte when
-    // an address genuinely recurs (the old accept-loop drain keyed
-    // solely on `peer_addr` and ran before any handshake).
+    // claimed: that is the legacy contract for device-less peers, and
+    // it keeps the pre-device behavior when an address genuinely
+    // recurs (the old accept-loop drain keyed solely on `peer_addr`
+    // and ran before any handshake). The two queues merge in global
+    // insertion order (`drain_merged`), not address-first.
     let replay_key = ReplayKey::from_subscription(subscription.as_ref(), &peer_addr);
     let addr_key = ReplayKey::Addr(peer_addr.clone());
-    let mut pending: VecDeque<(ReplayKey, String)> = VecDeque::new();
-    pending.extend(
-        offline_buffer
-            .drain(&addr_key)
-            .await
-            .events
-            .into_iter()
-            .map(|event| (addr_key.clone(), event)),
-    );
+    // Both queues are claimed in one merged drain: they can hold
+    // interleaved slices of one stream, so the replay order is the
+    // buffer's global insertion order, never address-queue-first.
+    let mut claim_keys = vec![addr_key];
+    if matches!(replay_key, ReplayKey::Device(_)) {
+        claim_keys.push(replay_key.clone());
+    }
+    let merged = offline_buffer.drain_merged(&claim_keys).await;
     if let ReplayKey::Device(device_id) = &replay_key {
-        let device_drain = offline_buffer.drain(&replay_key).await;
-        if !device_drain.events.is_empty() {
-            if let Some(source) = device_drain.source_addr.as_deref()
-                && source != peer_addr
-            {
-                tracing::info!(
-                    device = %device_id,
-                    buffered_at = %source,
-                    reconnected_at = %peer_addr,
-                    count = device_drain.events.len(),
-                    "offline replay buffer handed off to a new peer address"
-                );
-            }
-            pending.extend(
-                device_drain
-                    .events
-                    .into_iter()
-                    .map(|event| (replay_key.clone(), event)),
+        let device_count = merged
+            .events
+            .iter()
+            .filter(|(key, _)| key == &replay_key)
+            .count();
+        let source = merged
+            .sources
+            .iter()
+            .find(|(key, _)| key == &replay_key)
+            .and_then(|(_, source)| source.as_deref());
+        if device_count > 0
+            && let Some(source) = source
+            && source != peer_addr
+        {
+            tracing::info!(
+                device = %device_id,
+                buffered_at = %source,
+                reconnected_at = %peer_addr,
+                count = device_count,
+                "offline replay buffer handed off to a new peer address"
             );
         }
     }
+    let mut pending: VecDeque<(ReplayKey, String)> = merged.events.into();
     if !pending.is_empty() {
         tracing::info!(
             peer = %peer_addr,

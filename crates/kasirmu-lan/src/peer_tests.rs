@@ -1272,6 +1272,77 @@ async fn peer_phase1_plain_discovery_eof_still_streams_broadcast() {
         .unwrap();
 }
 
+/// Phase 2 replay order across both queues: one reconnecting peer
+/// claims its address queue AND its device queue, and the two can
+/// hold interleaved slices of one event stream (a session that bound
+/// no device_id buffers under the address; the next, bound, buffers
+/// under the device). Draining address-then-device delivered that
+/// stream out of order -- a table lock released in the address queue
+/// could replay before the acquire in the device queue, resurrecting
+/// a phantom lock. The merged replay must follow global insertion
+/// order, which the buffer's `seq` already records.
+#[tokio::test]
+async fn peer_phase2_replay_merges_addr_and_device_queues_in_insertion_order() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let buffer = OfflineReplayBuffer::new();
+    let device = ReplayKey::Device("term-1".to_string());
+    let address = ReplayKey::Addr("order-peer".to_string());
+    buffer.push(&device, "order-peer", "event-1".into()).await;
+    buffer.push(&address, "order-peer", "event-2".into()).await;
+    buffer.push(&device, "order-peer", "event-3".into()).await;
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "order-peer".into(),
+            rx,
+            buffer,
+            None,
+            Some(Arc::new(
+                "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+            )),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        b"{\"op\":\"discover\",\"device_id\":\"term-1\"}\n",
+    )
+    .await
+    .unwrap();
+
+    let mut reader = tokio::io::BufReader::new(&mut client);
+    let mut lines = Vec::new();
+    for _ in 0..4 {
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("discovery response plus three replayed events must arrive")
+        .unwrap();
+        lines.push(line.trim().to_string());
+    }
+    assert_eq!(
+        lines[1..],
+        ["event-1", "event-2", "event-3"],
+        "replay must merge both queues in insertion order, got {lines:?}"
+    );
+    drop(tx);
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end on broadcast close")
+        .unwrap();
+}
+
 /// Phase 1 plain deadline: a peer that connects, sends no discovery
 /// request and stays silent is not dropped at the discovery deadline
 /// — it proceeds to the event stream, and a broadcast queued during
