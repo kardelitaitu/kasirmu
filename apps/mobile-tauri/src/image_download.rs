@@ -860,7 +860,12 @@ impl ImageDownloadManager {
                 Some(n) if is_valid_hash16(n) => n.to_owned(),
                 _ => continue,
             };
-            let meta = match std::fs::metadata(&path) {
+            // `symlink_metadata`, not `metadata`: the latter follows
+            // links, so a hash-named symlink entered the LRU at its
+            // target's size/mtime and eviction deleted real images
+            // for bytes outside the cache. The present scan already
+            // refuses links via `file_type`; judge the entry itself.
+            let meta = match std::fs::symlink_metadata(&path) {
                 Ok(m) if m.is_file() => m,
                 _ => continue,
             };

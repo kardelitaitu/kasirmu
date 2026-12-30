@@ -212,6 +212,67 @@ fn seed_lru_retires_crash_leftover_download_temps_and_nothing_else() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A `{hash}.webp` symlink is not a cached image: the present scan
+/// already refuses it (`file_type` does not follow links), but
+/// `seed_lru` measured it with `fs::metadata`, which DOES follow --
+/// so the link entered the LRU at its target's size and mtime. A
+/// link to a large file outside the cache therefore inflated the
+/// tracked total by bytes the cache does not hold, and seed-time
+/// eviction deleted real cached images to compensate, while the
+/// link itself (newest, by its target's mtime) survived. Seeding
+/// must judge the entry itself, not what it points at.
+#[cfg(unix)]
+#[test]
+fn seed_lru_does_not_count_a_symlinked_image_at_its_targets_size() {
+    let tmp = crate::state::test_scratch_root().join(format!("oz-imgsym-{}", uuid::Uuid::new_v4()));
+    let img_dir = tmp.join("images");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    // A real cached image, older, and a symlink under a hash name
+    // pointing at a large file outside the cache, newer.
+    let cached = img_dir.join("bbbbbbbbbbbbbbbb.webp");
+    std::fs::write(&cached, vec![0u8; 80]).unwrap();
+    let outside = tmp.join("outside.bin");
+    std::fs::write(&outside, vec![0u8; 1000]).unwrap();
+    let link = img_dir.join("aaaaaaaaaaaaaaaa.webp");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    set_mtime(&cached, base);
+    set_mtime(&outside, base + std::time::Duration::from_secs(60));
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "fixture: the hash-named entry must be a symlink"
+    );
+
+    // Budget holds the real image many times over, but not the
+    // symlink target's 1000 bytes plus the image.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(1000);
+    assert!(mgr.seed_lru(&tmp, &std::collections::HashSet::new()));
+
+    assert!(
+        cached.exists(),
+        "a real cached image must not be evicted for bytes held only by a symlink target"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        1,
+        "only the real cached image enters the LRU"
+    );
+    assert_eq!(
+        mgr.lru.total_bytes(),
+        80,
+        "the symlink target's size must not count against the cache budget"
+    );
+    assert!(link.exists(), "seeding leaves the foreign entry alone");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 // ── Missing-set / run_cycle ──────────────────────────────────────────
 
 /// Insert a minimal product row so `set_product_image` finds it.
