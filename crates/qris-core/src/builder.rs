@@ -28,7 +28,11 @@ use crate::{
 /// ```
 #[derive(Debug, Default)]
 pub struct QrisBuilder {
-    // Merchant account slot 0
+    // Merchant account slot 0. Its tag is part of the slot's identity
+    // (51 = QRIS aggregator, 26-45 = dedicated acquirers), so
+    // from_payload carries it through instead of renumbering the
+    // primary slot to 26; a fresh builder defaults to 26.
+    primary_slot_tag: Option<u8>,
     nmid: Option<String>,
     guid: Option<String>,
     merchant_pan: Option<String>,
@@ -64,10 +68,11 @@ impl QrisBuilder {
 
     /// Pre-fill the builder from an existing [`QrisPayload`] for mutation.
     pub fn from_payload(mut p: QrisPayload) -> Self {
-        let (nmid, guid, merchant_pan, criteria, extra_sub_tags, extra_accounts) =
+        let (primary_slot_tag, nmid, guid, merchant_pan, criteria, extra_sub_tags, extra_accounts) =
             if !p.merchant_accounts.is_empty() {
                 let first = p.merchant_accounts.remove(0);
                 (
+                    Some(first.tag),
                     Some(first.nmid),
                     Some(first.guid),
                     first.merchant_pan,
@@ -76,10 +81,11 @@ impl QrisBuilder {
                     p.merchant_accounts,
                 )
             } else {
-                (None, None, None, None, Vec::new(), Vec::new())
+                (None, None, None, None, None, Vec::new(), Vec::new())
             };
 
         Self {
+            primary_slot_tag,
             nmid,
             guid,
             merchant_pan,
@@ -147,7 +153,8 @@ impl QrisBuilder {
         self
     }
 
-    /// Add an additional Merchant Account Information slot (tags 27–51) for multi-acquirer setups.
+    /// Add an additional Merchant Account Information slot (a tag in 26–51 distinct
+    /// from the primary slot, which is 26 unless carried from a payload) for multi-acquirer setups.
     pub fn extra_merchant_account(mut self, account: MerchantAccountInfo) -> Self {
         self.extra_accounts.push(account);
         self
@@ -290,6 +297,14 @@ impl QrisBuilder {
             .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MCC))?;
         crate::nmid::NmidInfo::parse(&nmid)?;
+        let primary_slot_tag = self.primary_slot_tag.unwrap_or(TAG_MERCHANT_INFO_START);
+        if !(TAG_MERCHANT_INFO_START..=TAG_MERCHANT_INFO_END).contains(&primary_slot_tag) {
+            return Err(QrisError::InvalidTagValue {
+                tag: primary_slot_tag,
+                value: nmid.clone(),
+                reason: "merchant account slot tag must be within 26-51",
+            });
+        }
         if !crate::validate::is_valid_merchant_name(&merchant_name) {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_MERCHANT_NAME,
@@ -333,7 +348,7 @@ impl QrisBuilder {
             && g.is_empty()
         {
             return Err(QrisError::InvalidTagValue {
-                tag: TAG_MERCHANT_INFO_START,
+                tag: primary_slot_tag,
                 value: g.clone(),
                 reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
             });
@@ -376,8 +391,8 @@ impl QrisBuilder {
                 None => Ok(()),
             }
         }
-        refuse_empty(&self.merchant_pan, TAG_MERCHANT_INFO_START)?;
-        refuse_empty(&self.criteria, TAG_MERCHANT_INFO_START)?;
+        refuse_empty(&self.merchant_pan, primary_slot_tag)?;
+        refuse_empty(&self.criteria, primary_slot_tag)?;
         if let Some(pc) = &self.postal_code
             && !crate::validate::is_valid_postal_code(pc)
         {
@@ -445,13 +460,14 @@ impl QrisBuilder {
         // strict parse refuses — or that settles to the wrong merchant.
         let mut extra_tags: Vec<u8> = Vec::new();
         for account in &self.extra_accounts {
-            if !(27..=TAG_MERCHANT_INFO_END).contains(&account.tag)
+            if !(TAG_MERCHANT_INFO_START..=TAG_MERCHANT_INFO_END).contains(&account.tag)
+                || account.tag == primary_slot_tag
                 || extra_tags.contains(&account.tag)
             {
                 return Err(QrisError::InvalidTagValue {
                     tag: account.tag,
                     value: account.nmid.clone(),
-                    reason: "extra merchant account tag must be unique and within 27-51",
+                    reason: "extra merchant account tag must be unique, distinct from the primary slot, and within 26-51",
                 });
             }
             extra_tags.push(account.tag);
@@ -546,7 +562,7 @@ impl QrisBuilder {
                     .iter()
                     .map(|(t, value)| (*t, value.as_str())),
             );
-            refuse_nested_overflow(TAG_MERCHANT_INFO_START, &slot_fields)?;
+            refuse_nested_overflow(primary_slot_tag, &slot_fields)?;
         }
         {
             let mut ad_fields: Vec<(u8, &str)> = Vec::new();
@@ -630,7 +646,7 @@ impl QrisBuilder {
         let country_code = self.country_code.unwrap_or_else(|| "ID".to_string());
 
         let mut merchant_accounts = vec![MerchantAccountInfo {
-            tag: TAG_MERCHANT_INFO_START,
+            tag: primary_slot_tag,
             guid,
             merchant_pan: self.merchant_pan,
             nmid,
