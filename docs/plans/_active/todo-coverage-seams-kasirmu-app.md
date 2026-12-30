@@ -4,7 +4,7 @@ Status: seam 1 landed 2026-12-29 (`media_cache_dir` on `AppState`, product-image
 door driven); seam 2 landed 2026-12-29 in altered shape (`log_dir` and
 `logo_picker` fields on `AppState` drive `export_diagnostics`,
 `record_crash_report`, and `pick_logo_file_scoped`; `open_in_browser` still
-awaits an opener seam); seam 3 partially landed 2026-12-30 (`setup_cloud::configure` is runtime-generic and mock-driven; `setup_local_api` gained the `boot_local_api_intents`/`autostart_local_api_surfaces`/`log_webhook_tick_outcome` seams, its `configure`/`spawn_webhook_daemon` wrappers still take `&tauri::App`) and the remainder still awaits owner decision (`todo-` token retained
+awaits an opener seam); seam 3 partially landed 2026-12-30 (`setup_cloud::configure` is runtime-generic and mock-driven; `setup_local_api` gained the `boot_local_api_intents`/`autostart_local_api_surfaces`/`log_webhook_tick_outcome` seams, its `configure`/`spawn_webhook_daemon` wrappers are runtime-generic and mock-driven since 2026-12-30) and the remainder still awaits owner decision (`todo-` token retained
 deliberately for the seam-2 opener remainder and the seam-3 remainder; the
 >= 88% acceptance threshold was met 2026-12-30 — round 408 pair
 10808/12008 = 90.01% and 10807/12008 = 90.00%, floor ratcheted to 88.0; since ratcheted to 88.7 in round 424 (via 88.5 in round 422)). Opened 2026-12-29 by
@@ -18,7 +18,7 @@ and three consecutive rounds of new tests moved the percentage by zero:
 
 | Wall | Representative lines | Why no test can reach it |
 |---|---|---|
-| Wry runtime | `setup_lan.rs` 291, `setup_daemons.rs` 209, `app_setup.rs` 130, `state.rs` internals, `setup_local_api.rs` (`configure`/`spawn_webhook_daemon` wrappers only), `app_builder.rs` | `configure(&mut tauri::App)`, `AppState::new` and `build_app` need a real `tauri::App`; `tauri::test::MockRuntime` cannot produce one |
+| Wry runtime | `setup_lan.rs` 291, `setup_daemons.rs` 209, `app_setup.rs` 130, `state.rs` internals, `app_builder.rs` | `configure(&mut tauri::App)`, `AppState::new` and `build_app` need a real `tauri::App`; `tauri::test::MockRuntime` cannot produce one |
 | Concrete `AppHandle` | `open_in_browser` (the diagnostics and logo-picker doors left this wall 2026-12-29 via `log_dir`/`logo_picker` fields) | `AppHandle<MockRuntime>` does not satisfy `AppHandle` (Wry) in a signature (E0308) |
 | Decorators | every `#[tauri::command]` line | produced by the macro; no test body enters it |
 

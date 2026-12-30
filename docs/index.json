@@ -4185,7 +4185,7 @@
    "path": "docs/operations/lan-noise-pinning.md",
    "class": "claims",
    "title": "LAN peer pinning (noise-psk-v2)",
-   "lines": 81,
+   "lines": 87,
    "headings": [
     "LAN peer pinning (noise-psk-v2)",
     "The setting",
@@ -4195,7 +4195,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted any apply array byte closed crates desktop device empty enrolment ephemeral every exists handshake hex identity json list loopback open passphrase pending pinned refused row salt server src static still v1 value",
+   "keywords": "accepted any apply array blank cannot closed desktop device empty enrolment handshake hex identity json list loopback open passphrase pending pinned read refused row salt sealed server src static still store toko v1 value",
    "audited": "2026-12-26"
   },
   {
@@ -4839,7 +4839,7 @@
     "Acceptance",
     "What I will NOT do without the owner saying so"
    ],
-   "keywords": "api apphandle appstate configure daemon dir fields landed local log logo opener round setup tauri test",
+   "keywords": "apphandle appstate configure dir driven fields landed log logo opener picker round setup tauri test wall",
    "token": "todo"
   },
   {

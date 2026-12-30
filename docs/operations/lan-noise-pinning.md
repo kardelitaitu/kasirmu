@@ -49,6 +49,12 @@ entirely (`apply_pinned_peers`) and records no pending peer for it
 open enrolment an empty list means, and it must not mint an approvable pending entry or a
 `lan.peer.first_seen` success event. Fix the JSON (array of 32-byte hex keys) and restart.
 
+The same fail-closed rule covers a `settings` table that cannot be read at all: the
+loopback passphrase loader, the sealed-material loader, and the pin-list read each refuse
+the LAN identity rather than provisioning a fresh credential or ignoring the pin list over
+a store that cannot be inspected. Unlike a blank row, an unreadable table never
+regenerates an identity.
+
 ## Tablet dial refusal on an unreadable key
 
 If the tablet's stored LAN pre-shared key exists but cannot be decrypted, the tablet refuses to dial a configured server rather than connecting without a key in cleartext (`decide_lan_dial`, MOBILE-LAN-PSK-CLEARTEXT-01); an absent key is the only unauthenticated state. The refusal is error-logged once per unreadable streak — and only once a server is actually configured, so configuring a server after the key went unreadable still produces the loud refusal. Re-enter or clear `lan_server.psk` to recover.
