@@ -96,3 +96,45 @@ fn prune_expired_sessions_with_nothing_expired_removes_nothing() {
     assert_eq!(prune_expired_sessions(&mut store), 0);
     assert_eq!(store.len(), 1);
 }
+
+/// The tablet must run the ledger prune loop like the desktop
+/// shell: `start_prune_task` archives stock movements past the
+/// 90-day retention window (ADR #6 Q4 / P-1), and nothing else on
+/// the tablet calls `archive_stock_movements`, so a tablet-only
+/// deployment without it grows its stock-movement ledger without
+/// bound on the most storage-constrained device in the fleet.
+/// The launcher is a one-shot (`start_prune_task` spawns its own
+/// loop and returns), so it must register as `Completed`, never
+/// as a dead daemon. The registry is process-global; nextest
+/// process isolation keeps this test the only `configure` caller
+/// in its process.
+#[test]
+fn configure_starts_the_ledger_prune_loop_as_a_completed_one_shot() {
+    let state = AppState::for_test();
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+
+    configure(&mut app).expect("configure spawns every daemon");
+
+    let registry = platform_startup::daemon_registry();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while registry.state("tablet prune daemon") == platform_startup::DaemonState::Running
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        registry.state("tablet prune daemon"),
+        platform_startup::DaemonState::Completed,
+        "the prune launcher must be registered and finish as a one-shot,          not be absent (Unknown) or read as a dead daemon"
+    );
+    assert!(
+        !registry
+            .dead()
+            .iter()
+            .any(|name| name == "tablet prune daemon"),
+        "a healthy prune loop must not sit in the dead set"
+    );
+}
