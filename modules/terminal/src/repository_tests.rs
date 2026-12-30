@@ -571,3 +571,44 @@ fn embedded_manifest_declares_only_the_terminal_namespace() {
     assert_eq!(repo.ns.owner(), OWNER);
     assert!(repo.ns.grants().modules().is_empty());
 }
+
+/// The secret projection is exact for every stored row the door
+/// answers, active or not: a deactivated terminal still projects its
+/// stored secret alongside `is_active = false` (the core twin
+/// projects the full row the same way), so a caller checking a
+/// presented credential can tell "deactivated terminal, correct
+/// secret" from "unknown or uncredentialed terminal" instead of
+/// treating a switched-off register as safe to reprovision. And a
+/// symbol-only secret is credential material, not absence: the core
+/// create/update doors land any non-blank secret verbatim, so
+/// reading one back as `None` would present a credentialed terminal
+/// as uncredentialed, where a blank presentation could match.
+#[test]
+fn get_terminal_projects_secret_exactly_inactive_and_symbol_only() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-inactive', 'POS-off', 'dev-off', 'off-secret', 0),
+                ('t-symbols', 'POS-sym', 'dev-sym', '!!-??', 1)",
+        [],
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    let inactive = repo.get_terminal("t-inactive").unwrap().unwrap();
+    assert!(!inactive.is_active);
+    assert_eq!(
+        inactive.terminal_secret.as_deref(),
+        Some("off-secret"),
+        "a deactivated terminal still projects its stored secret"
+    );
+    assert_eq!(
+        repo.get_terminal("t-symbols")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some("!!-??"),
+        "a symbol-only secret is credential material, kept verbatim"
+    );
+}
