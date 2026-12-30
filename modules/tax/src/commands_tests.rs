@@ -2009,3 +2009,370 @@ fn scoped_scope_names_the_blank_target_when_both_are_set() {
         "both well-formed keeps the mutual-exclusion refusal: {message}"
     );
 }
+
+// ── Property invariants over seeded authoring sequences ─────────────
+//
+// The tax arithmetic itself lives in foundation/core; what this crate
+// owns is the authoring boundary. The money-relevant invariants at
+// this boundary, checked after EVERY operation of a deterministic
+// seeded sequence (valid and refused ops interleaved):
+//
+// 1. At most one default per scope tier among active rates — two
+//    defaults in one tier would make the effective-rate answer
+//    depend on row order, i.e. price sales from a rate nobody chose.
+// 2. A refused op changes nothing: the full listed snapshot
+//    (name/rate/flags/scope/window per row) is identical before and
+//    after. A partial write on refusal (e.g. clearing a tier default
+//    before a later validation fails) silently reprices the tier.
+// 3. Every listed row carries a scope and window join, the scope
+//    names at most one target, and the scope word matches the
+//    target present.
+// 4. Every listed rate is inside the authoring bound
+//    0..=1_000_000 bps and its display_rate parses back to exactly
+//    its rate_bps (the operator reads the display; the till charges
+//    the bps — they must be the same number).
+// 5. A successful default claim makes that row the sole default of
+//    its tier; create/delete move the active count by exactly one.
+
+type PropSnapshotRow = (
+    String,
+    String,
+    i64,
+    bool,
+    bool,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn prop_snapshot(conn: &rusqlite::Connection) -> Vec<PropSnapshotRow> {
+    let mut rows: Vec<PropSnapshotRow> = run_list_tax_rates(conn)
+        .unwrap()
+        .into_iter()
+        .map(|dto| {
+            let scope = dto.scope.expect("listed row carries its scope join");
+            let window = dto.window.expect("listed row carries its window join");
+            (
+                dto.id,
+                dto.name,
+                dto.rate_bps,
+                dto.is_default,
+                dto.is_inclusive,
+                scope.scope,
+                scope.legal_entity_id,
+                scope.location_id,
+                window.effective_from,
+                window.effective_to,
+            )
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn prop_parse_display_bps(display: &str) -> i64 {
+    let body = display.strip_suffix('%').expect("display_rate ends in %");
+    match body.split_once('.') {
+        Some((major, frac)) => {
+            assert_eq!(frac.len(), 2, "fraction is exactly two digits: {display}");
+            major.parse::<i64>().unwrap() * 100 + frac.parse::<i64>().unwrap()
+        }
+        None => body.parse::<i64>().unwrap() * 100,
+    }
+}
+
+fn prop_assert_invariants(conn: &rusqlite::Connection, ctx: &str) {
+    let rows = run_list_tax_rates(conn).unwrap();
+    let mut defaults_per_tier: HashMap<(String, Option<String>, Option<String>), usize> =
+        HashMap::new();
+    for dto in &rows {
+        assert!(
+            (0..=1_000_000).contains(&dto.rate_bps),
+            "{ctx}: listed rate {} bps outside authoring bound",
+            dto.rate_bps
+        );
+        assert_eq!(
+            prop_parse_display_bps(&dto.display_rate),
+            dto.rate_bps,
+            "{ctx}: display_rate {} does not parse back to {} bps",
+            dto.display_rate,
+            dto.rate_bps
+        );
+        let scope = dto.scope.as_ref().expect("scope join present");
+        assert!(dto.window.is_some(), "{ctx}: window join present");
+        match scope.scope.as_str() {
+            "global" => assert!(
+                scope.legal_entity_id.is_none() && scope.location_id.is_none(),
+                "{ctx}: global scope names no target"
+            ),
+            "legal_entity" => assert!(
+                scope.legal_entity_id.is_some() && scope.location_id.is_none(),
+                "{ctx}: entity scope names exactly the entity"
+            ),
+            "location" => assert!(
+                scope.location_id.is_some() && scope.legal_entity_id.is_none(),
+                "{ctx}: location scope names exactly the location"
+            ),
+            other => panic!("{ctx}: unknown scope word {other}"),
+        }
+        if let (Some(from), Some(to)) = (
+            dto.window.as_ref().unwrap().effective_from.as_deref(),
+            dto.window.as_ref().unwrap().effective_to.as_deref(),
+        ) {
+            assert!(from < to, "{ctx}: window {from}..{to} is non-empty");
+        }
+        if dto.is_default {
+            *defaults_per_tier
+                .entry((
+                    scope.scope.clone(),
+                    scope.legal_entity_id.clone(),
+                    scope.location_id.clone(),
+                ))
+                .or_default() += 1;
+        }
+    }
+    for (tier, count) in &defaults_per_tier {
+        assert_eq!(*count, 1, "{ctx}: tier {tier:?} holds {count} defaults");
+    }
+}
+
+#[test]
+fn seeded_authoring_sequence_preserves_tier_default_and_refusal_invariants() {
+    let conn = temp_conn();
+    // Deterministic LCG; no proptest dev-dependency in this crate.
+    let mut state: u64 = 0x5eed_0608_2026_1231;
+    let mut next = move |bound: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % bound
+    };
+    let bps_choices: [i64; 10] = [
+        0,
+        1,
+        550,
+        1100,
+        10000,
+        12345,
+        1_000_000,
+        -1,
+        1_000_001,
+        i64::MAX,
+    ];
+    let windows: [(Option<&str>, Option<&str>); 6] = [
+        (None, None),
+        (Some("2026-01-01"), None),
+        (None, Some("2027-01-01")),
+        (Some("2026-06-01"), Some("2026-12-01")),
+        (Some("2026-12-01"), Some("2026-06-01")), // inverted: refuse
+        (Some("2026-13-01"), None),               // not a date: refuse
+    ];
+
+    for step in 0..240u64 {
+        let before = prop_snapshot(&conn);
+        let live_ids: Vec<String> = before.iter().map(|r| r.0.clone()).collect();
+        let op = next(10);
+        let ctx = format!("step {step} op {op}");
+        // (result-is-ok, claimed-default row id, expected count delta)
+        let outcome: (bool, Option<String>, i64) = match op {
+            // Create in a random tier (0 global, 1 location, 2 entity,
+            // 3 window-only global), sometimes invalid.
+            0..=3 => {
+                let mut args = create_args(&format!("Prop{step}"), bps_choices[next(10) as usize]);
+                args.is_default = next(2) == 0;
+                args.is_inclusive = next(2) == 0;
+                match next(6) {
+                    1 => args.location_id = Some("default".into()),
+                    2 => args.legal_entity_id = Some("default:default-legal-entity".into()),
+                    3 => {
+                        // Both targets: mutual-exclusion refusal.
+                        args.location_id = Some("default".into());
+                        args.legal_entity_id = Some("default:default-legal-entity".into());
+                    }
+                    4 => args.location_id = Some("no-such-location".into()),
+                    5 => args.location_id = Some("  ".into()),
+                    _ => {}
+                }
+                let (from, to) = windows[next(6) as usize];
+                args.effective_from = from.map(str::to_owned);
+                args.effective_to = to.map(str::to_owned);
+                let claimed = args.is_default;
+                match run_create_tax_rate(&conn, &args) {
+                    Ok(dto) => {
+                        assert_eq!(dto.rate_bps, args.rate_bps, "{ctx}: create forwards bps");
+                        assert_eq!(
+                            dto.window.as_ref().unwrap().effective_from,
+                            args.effective_from,
+                            "{ctx}: create DTO window from"
+                        );
+                        assert_eq!(
+                            dto.window.as_ref().unwrap().effective_to,
+                            args.effective_to,
+                            "{ctx}: create DTO window to"
+                        );
+                        (true, claimed.then_some(dto.id), 1)
+                    }
+                    Err(_) => (false, None, 0),
+                }
+            }
+            // Update a live or unknown row; tier move, preserve-arm
+            // (all-absent), or invalid shapes.
+            4..=7 => {
+                let id = if live_ids.is_empty() || next(5) == 0 {
+                    format!("missing-{step}")
+                } else {
+                    live_ids[next(live_ids.len() as u64) as usize].clone()
+                };
+                let prior = before.iter().find(|r| r.0 == id).cloned();
+                let mut args = update_args(
+                    &id,
+                    &format!("PropUp{step}"),
+                    bps_choices[next(10) as usize],
+                );
+                args.is_default = next(2) == 0;
+                args.is_inclusive = next(2) == 0;
+                let preserve = next(3) == 0;
+                if !preserve {
+                    match next(4) {
+                        1 => args.location_id = Some("default".into()),
+                        2 => args.legal_entity_id = Some("default:default-legal-entity".into()),
+                        3 => {
+                            let (from, to) = windows[next(6) as usize];
+                            args.effective_from = from.map(str::to_owned);
+                            args.effective_to = to.map(str::to_owned);
+                        }
+                        _ => {}
+                    }
+                }
+                let claimed = args.is_default;
+                match run_update_tax_rate(&conn, &args) {
+                    Ok(dto) => {
+                        assert_eq!(dto.rate_bps, args.rate_bps, "{ctx}: update forwards bps");
+                        if preserve {
+                            let prior = prior.expect("successful update had a prior row");
+                            let scope = dto.scope.as_ref().unwrap();
+                            assert_eq!(scope.scope, prior.5, "{ctx}: preserve-arm scope word");
+                            assert_eq!(
+                                scope.legal_entity_id, prior.6,
+                                "{ctx}: preserve-arm entity"
+                            );
+                            assert_eq!(scope.location_id, prior.7, "{ctx}: preserve-arm location");
+                            let window = dto.window.as_ref().unwrap();
+                            assert_eq!(
+                                window.effective_from, prior.8,
+                                "{ctx}: preserve-arm window from"
+                            );
+                            assert_eq!(
+                                window.effective_to, prior.9,
+                                "{ctx}: preserve-arm window to"
+                            );
+                        }
+                        (true, claimed.then_some(dto.id), 0)
+                    }
+                    Err(_) => (false, None, 0),
+                }
+            }
+            // Delete a live, unknown, or garbled id.
+            _ => {
+                let id = match next(4) {
+                    0 => format!("missing-{step}"),
+                    1 => " padded ".to_owned(),
+                    _ if !live_ids.is_empty() => {
+                        live_ids[next(live_ids.len() as u64) as usize].clone()
+                    }
+                    _ => format!("missing-{step}"),
+                };
+                match run_delete_tax_rate(&conn, &id) {
+                    Ok(()) => (true, None, -1),
+                    Err(err) => {
+                        if id == " padded " {
+                            assert!(
+                                matches!(err, CoreError::Validation { field: "id", .. }),
+                                "{ctx}: garbled delete id is Validation, got {err:?}"
+                            );
+                        }
+                        (false, None, 0)
+                    }
+                }
+            }
+        };
+
+        let after = prop_snapshot(&conn);
+        if outcome.0 {
+            assert_eq!(
+                after.len() as i64,
+                before.len() as i64 + outcome.2,
+                "{ctx}: active count moves by exactly the op delta"
+            );
+        } else {
+            assert_eq!(
+                after, before,
+                "{ctx}: refused op must leave every listed row unchanged"
+            );
+        }
+        if let Some(claimed_id) = &outcome.1 {
+            let claimed = after
+                .iter()
+                .find(|r| &r.0 == claimed_id)
+                .expect("claimed row is listed");
+            assert!(claimed.3, "{ctx}: claimed row holds the default flag");
+            let tier_defaults = after
+                .iter()
+                .filter(|r| r.3 && r.5 == claimed.5 && r.6 == claimed.6 && r.7 == claimed.7)
+                .count();
+            assert_eq!(
+                tier_defaults, 1,
+                "{ctx}: successful claim is the sole default of its tier"
+            );
+        }
+        prop_assert_invariants(&conn, &ctx);
+    }
+}
+
+#[test]
+fn rate_bound_boundary_sweep_refuses_outside_and_displays_exactly_inside() {
+    let conn = temp_conn();
+    let inside: [i64; 14] = [
+        0, 1, 9, 10, 99, 100, 101, 1100, 9999, 10000, 10001, 123456, 999_999, 1_000_000,
+    ];
+    let mut previous_display_bps = -1;
+    for bps in inside {
+        let dto = run_create_tax_rate(&conn, &create_args(&format!("Bound{bps}"), bps)).unwrap();
+        assert_eq!(dto.rate_bps, bps);
+        let displayed = prop_parse_display_bps(&dto.display_rate);
+        assert_eq!(displayed, bps, "display parses back at {bps} bps");
+        assert!(
+            displayed > previous_display_bps,
+            "displayed rate is strictly monotone in bps"
+        );
+        previous_display_bps = displayed;
+    }
+    let count_before = run_list_tax_rates(&conn).unwrap().len();
+    for bps in [-1, 1_000_001, i64::MIN, i64::MAX] {
+        // Both arms: legacy (all-absent) and scoped (window present).
+        let mut legacy = create_args("BoundRefused", bps);
+        assert!(
+            matches!(
+                run_create_tax_rate(&conn, &legacy),
+                Err(CoreError::Validation { .. })
+            ),
+            "legacy create refuses {bps} bps as Validation"
+        );
+        legacy.effective_from = Some("2026-01-01".into());
+        assert!(
+            matches!(
+                run_create_tax_rate(&conn, &legacy),
+                Err(CoreError::Validation { .. })
+            ),
+            "scoped create refuses {bps} bps as Validation"
+        );
+    }
+    assert_eq!(
+        run_list_tax_rates(&conn).unwrap().len(),
+        count_before,
+        "refused boundary creates write nothing"
+    );
+    prop_assert_invariants(&conn, "boundary sweep");
+}
