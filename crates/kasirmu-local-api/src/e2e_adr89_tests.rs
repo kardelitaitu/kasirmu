@@ -861,22 +861,14 @@ fn only_delivery<'a>(f: &Fixture, got: &'a [Received], event_type: &str) -> &'a 
     req
 }
 
-/// v1.1 main flow: opening stock announces `stock.changed` (no
-/// `product.created`), an adjustment crossing a configured threshold
-/// delivers `stock.changed` + `stock.low` with absolute qty, a
-/// product update delivers field names only, and delete delivers its
-/// own self-contained type — every delivery signed, no cost anywhere.
-#[tokio::test]
-async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
-    let f = fixture_v11().await;
-    let sku = "E2E-V11-1";
-    let created = f.create_stocked_product(sku, 20);
-    let stock_entity = format!(
-        "{}:{}",
-        created.id,
-        kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID
-    );
-
+/// Phase 1 of the v1.1 flow: opening stock delivers one
+/// signed `stock.changed` with the absolute qty.
+async fn assert_v11_opening_stock(
+    f: &Fixture,
+    sku: &str,
+    created: &kasirmu_core::Product,
+    stock_entity: &str,
+) {
     // Opening stock: one stock.changed, absolute qty, exact keys.
     let report = f.tick(Utc::now()).await;
     assert_eq!(
@@ -886,8 +878,8 @@ async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
     );
     let got = f.receiver.received();
     assert_eq!(got.len(), 1);
-    let body = only_delivery(&f, &got, "stock.changed").json();
-    assert_eq!(body["entity_id"], stock_entity.as_str());
+    let body = only_delivery(f, &got, "stock.changed").json();
+    assert_eq!(body["entity_id"], stock_entity);
     assert_eq!(
         data_keys(&body),
         ["delta", "location_id", "product_id", "qty", "reason", "sku"]
@@ -901,7 +893,16 @@ async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
     assert_eq!(body["data"]["qty"], 20, "absolute opening qty");
     assert_eq!(body["data"]["delta"], 20);
     assert_eq!(body["data"]["reason"], "initial-stock");
+}
 
+/// Phase 2: crossing the configured threshold downward
+/// delivers `stock.changed` + `stock.low`, absolute qty.
+async fn assert_v11_threshold_crossing(
+    f: &Fixture,
+    sku: &str,
+    created: &kasirmu_core::Product,
+    stock_entity: &str,
+) {
     // Configure a global threshold, then cross it downward: 20 -> 4.
     f.store
         .execute(
@@ -927,13 +928,13 @@ async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
     );
     let got = f.receiver.received();
     assert_eq!(got.len(), 3);
-    let changed = only_delivery(&f, &got[1..], "stock.changed").json();
-    assert_eq!(changed["entity_id"], stock_entity.as_str());
+    let changed = only_delivery(f, &got[1..], "stock.changed").json();
+    assert_eq!(changed["entity_id"], stock_entity);
     assert_eq!(changed["data"]["qty"], 4, "absolute qty, not the delta");
     assert_eq!(changed["data"]["delta"], -16);
     assert_eq!(changed["data"]["reason"], "damaged");
-    let low = only_delivery(&f, &got[1..], "stock.low").json();
-    assert_eq!(low["entity_id"], stock_entity.as_str());
+    let low = only_delivery(f, &got[1..], "stock.low").json();
+    assert_eq!(low["entity_id"], stock_entity);
     assert_eq!(
         data_keys(&low),
         ["location_id", "product_id", "qty", "sku", "threshold"]
@@ -942,7 +943,11 @@ async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
     assert_eq!(low["data"]["product_id"], created.id.as_str());
     assert_eq!(low["data"]["qty"], 4);
     assert_eq!(low["data"]["threshold"], 5);
+}
 
+/// Phase 3: a product update delivers changed field names
+/// only, at the bumped version (returned for phase 4).
+async fn assert_v11_product_update(f: &Fixture, sku: &str, created: &kasirmu_core::Product) -> i64 {
     // Product update: changed field names only, at the bumped version.
     let updated = kasirmu_core::Store::new(&f.store)
         .update_product(
@@ -964,7 +969,7 @@ async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
     );
     let got = f.receiver.received();
     assert_eq!(got.len(), 4);
-    let body = only_delivery(&f, &got[3..], "product.updated").json();
+    let body = only_delivery(f, &got[3..], "product.updated").json();
     assert_eq!(body["entity_id"], sku);
     assert_eq!(data_keys(&body), ["changed_fields", "id", "sku", "version"]);
     assert_eq!(body["data"]["id"], created.id.as_str());
@@ -975,12 +980,22 @@ async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
         serde_json::json!(["name", "price_minor"]),
         "field names only, never values"
     );
+    updated.version
+}
 
+/// Phase 4: delete delivers its own self-contained type at
+/// the tombstone version.
+async fn assert_v11_product_delete(
+    f: &Fixture,
+    sku: &str,
+    created: &kasirmu_core::Product,
+    updated_version: i64,
+) {
     // Delete: its own type, self-contained, tombstone version.
     let tombstone = kasirmu_core::Store::new(&f.store)
         .delete_product_versioned(sku)
         .unwrap();
-    assert_eq!(tombstone, updated.version + 1);
+    assert_eq!(tombstone, updated_version + 1);
     let report = f.tick(Utc::now()).await;
     assert_eq!(
         (report.materialised, report.delivered),
@@ -989,14 +1004,19 @@ async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
     );
     let got = f.receiver.received();
     assert_eq!(got.len(), 5);
-    let body = only_delivery(&f, &got[4..], "product.deleted").json();
+    let body = only_delivery(f, &got[4..], "product.deleted").json();
     assert_eq!(body["entity_id"], sku);
     assert_eq!(data_keys(&body), ["changed_fields", "id", "sku", "version"]);
     assert_eq!(body["data"]["id"], created.id.as_str());
     assert_eq!(body["data"]["sku"], sku);
     assert_eq!(body["data"]["version"], tombstone);
     assert_eq!(body["data"]["changed_fields"], serde_json::json!([]));
+}
 
+/// Phase 5: the local-only cost rode in no body, and a
+/// further tick redelivers nothing.
+async fn assert_v11_no_cost_leak_or_redelivery(f: &Fixture) {
+    let got = f.receiver.received();
     // The local-only cost never rode in any body, and a further tick
     // redelivers nothing.
     for req in &got {
@@ -1010,6 +1030,29 @@ async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
         (0, 0, 0)
     );
     assert_eq!(f.receiver.received().len(), 5);
+}
+
+/// v1.1 main flow: opening stock announces `stock.changed` (no
+/// `product.created`), an adjustment crossing a configured threshold
+/// delivers `stock.changed` + `stock.low` with absolute qty, a
+/// product update delivers field names only, and delete delivers its
+/// own self-contained type — every delivery signed, no cost anywhere.
+#[tokio::test]
+async fn v11_stock_and_product_flow_delivers_signed_absolute_payloads() {
+    let f = fixture_v11().await;
+    let sku = "E2E-V11-1";
+    let created = f.create_stocked_product(sku, 20);
+    let stock_entity = format!(
+        "{}:{}",
+        created.id,
+        kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID
+    );
+
+    assert_v11_opening_stock(&f, sku, &created, &stock_entity).await;
+    assert_v11_threshold_crossing(&f, sku, &created, &stock_entity).await;
+    let updated_version = assert_v11_product_update(&f, sku, &created).await;
+    assert_v11_product_delete(&f, sku, &created, updated_version).await;
+    assert_v11_no_cost_leak_or_redelivery(&f).await;
 }
 
 /// A burst of adjustments before one tick coalesces to a single

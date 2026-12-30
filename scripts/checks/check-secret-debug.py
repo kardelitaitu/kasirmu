@@ -157,7 +157,7 @@ def named_fields(body: str) -> list[tuple[str, str]]:
         part = re.sub(r"#\[[^\]]*\]", " ", part).strip()
         m = re.match(
             r"(?:pub(?:\([^)]*\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(.+)$",
-            part, re.S)
+            part, re.DOTALL)
         if m:
             fields.append((m.group(1), m.group(2).strip()))
     return fields
@@ -265,38 +265,38 @@ def scan_tree(root: Path) -> tuple[list[str], int, list[str]]:
 SELF_TEST_CASES = [
     # (source, expect_findings)
     ("#[derive(Debug)]\nstruct Login { username: String, pin: String }", 1),
-    ("#[derive(Clone, Debug, Serialize)]\npub struct Cfg {\n"
-     "    pub api_key: String,\n    pub has_api_key: bool,\n}", 1),
-    ("#[derive(Debug)]\nstruct Ok { has_password: bool, token_count: u32,"
-     " signature_verified: bool }", 0),
-    ("struct Manual { password: String }\n"
+    (("#[derive(Clone, Debug, Serialize)]\npub struct Cfg {\n"
+     "    pub api_key: String,\n    pub has_api_key: bool,\n}"), 1),
+    (("#[derive(Debug)]\nstruct Ok { has_password: bool, token_count: u32,"
+     " signature_verified: bool }"), 0),
+    (("struct Manual { password: String }\n"
      "impl std::fmt::Debug for Manual { fn fmt(&self, f: &mut "
-     "std::fmt::Formatter) -> std::fmt::Result { write!(f, \"Manual\") } }",
+     "std::fmt::Formatter) -> std::fmt::Result { write!(f, \"Manual\") } }"),
      0),
     ("#[derive(Clone)]\nstruct NoDebug { secret: String }", 0),
     ("#[cfg_attr(test, derive(Debug))]\nstruct T { session_token: String }",
      1),
-    ("#[derive(Debug)]\nstruct Nested { inner: Inner, name: String }\n"
-     "struct Inner { password: String }", 0),
-    ("// #[derive(Debug)] struct Fake { pin: String }\n"
-     "#[derive(Debug)]\nstruct Real { name: String }", 0),
-    ("#[derive(Debug)]\npub(crate) struct Pair { private_key: Vec<u8>,"
-     " public_key: Vec<u8> }", 1),
+    (("#[derive(Debug)]\nstruct Nested { inner: Inner, name: String }\n"
+     "struct Inner { password: String }"), 0),
+    (("// #[derive(Debug)] struct Fake { pin: String }\n"
+     "#[derive(Debug)]\nstruct Real { name: String }"), 0),
+    (("#[derive(Debug)]\npub(crate) struct Pair { private_key: Vec<u8>,"
+     " public_key: Vec<u8> }"), 1),
     ("#[derive(Debug)]\nstruct NumPin { pin: u32 }", 1),
     ("#[derive(Debug)]\nenum E { A, B }", 0),
-    ("#[derive(Debug)]\nstruct Desc { token_label: String, token_id: String,"
-     " master_key_posture: String, signature_type: String }", 0),
+    (("#[derive(Debug)]\nstruct Desc { token_label: String, token_id: String,"
+     " master_key_posture: String, signature_type: String }"), 0),
     # Enum named variants carry field names exactly like structs: a derived
     # Debug prints them, so each secret-named variant field is a finding.
-    ("#[derive(Debug)]\nenum Login { Password { password: String },"
-     " Pin { pin: u32 } }", 2),
-    ("#[derive(Debug)]\nenum Ok { Has { has_password: bool,"
-     " token_label: String }, Tuple(String), Unit }", 0),
+    (("#[derive(Debug)]\nenum Login { Password { password: String },"
+     " Pin { pin: u32 } }"), 2),
+    (("#[derive(Debug)]\nenum Ok { Has { has_password: bool,"
+     " token_label: String }, Tuple(String), Unit }"), 0),
     ("#[cfg_attr(test, derive(Debug))]\nenum T { K { api_key: String } }", 1),
     ("#[derive(Clone)]\nenum NoDebug { K { secret: String } }", 0),
     # The enum scan must not swallow a following struct's own derive.
-    ("#[derive(Debug)]\nenum E { A { name: String } }\n"
-     "#[derive(Debug)]\nstruct S { password: String }", 1),
+    (("#[derive(Debug)]\nenum E { A { name: String } }\n"
+     "#[derive(Debug)]\nstruct S { password: String }"), 1),
 ]
 
 

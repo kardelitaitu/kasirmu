@@ -204,7 +204,10 @@ fn lan_boot_error_to_surface(
     }
 }
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// Infallible by construction: a bind failure is logged and
+/// surfaced in Settings status, never failing the boot -- so
+/// this returns `()` instead of a `Result` that is always `Ok`.
+pub(crate) fn configure(app: &mut tauri::App) {
     // ── Outbound webhook delivery daemon (ADR-89 D7) ──
     // Unconditional: independent of both listener toggles.
     spawn_webhook_daemon(app);
@@ -314,8 +317,6 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             });
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]

@@ -239,15 +239,34 @@ fn memo_snapshot(
     }
 }
 
-pub(crate) fn configure<R: tauri::Runtime>(
-    app: &mut tauri::App<R>,
-) -> Result<(), Box<dyn std::error::Error>> {
+/// Spawn every background daemon in boot order. Each daemon
+/// is its own `spawn_*` helper below; this fn only fixes the
+/// order. Infallible by construction -- a daemon that cannot
+/// run degrades inside its own task (log + retry next tick),
+/// never failing the boot -- so it returns `()` instead of a
+/// `Result` that is always `Ok`.
+pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
+    spawn_prune_daemon(app);
+    spawn_image_push_daemon(app);
+    spawn_email_report_scheduler(app);
+    spawn_session_cleanup_daemon(app);
+    spawn_kds_health_daemon(app);
+    spawn_memo_expiry_daemon(app);
+    spawn_topology_retention_daemon(app);
+    spawn_audit_retention_daemon(app);
+    spawn_trash_purge_daemon(app);
+    spawn_audit_chain_verification_daemon(app);
+}
+
+fn spawn_prune_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
     let prune_db = app.state::<AppState>().db.clone();
     platform_startup::spawn_daemon("prune daemon", async move {
         platform_sync::daemon::SyncDaemon::start_prune_task(prune_db);
     });
+}
 
+fn spawn_image_push_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background image push daemon (spec 0046b §3.6) ───────
     // Drains the local `image_push_queue` to the cloud batch
     // endpoint on a jittered cadence (60–300 s). No-ops until sync
@@ -266,13 +285,17 @@ pub(crate) fn configure<R: tauri::Runtime>(
             }
         });
     }
+}
 
+fn spawn_email_report_scheduler<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background email report scheduler ──────────────────
     let email_db = app.state::<AppState>().db.clone();
     platform_startup::spawn_daemon("email report scheduler", async move {
         crate::email_scheduler::run_scheduler_loop(email_db).await;
     });
+}
 
+fn spawn_session_cleanup_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background session cleanup daemon (TTL expiry) ──────
     // Runs every 5 minutes to sweep expired sessions from the
     // in-memory store. Expired sessions are also caught during
@@ -288,7 +311,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
             }
         });
     }
+}
 
+fn spawn_kds_health_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── KDS device health monitoring daemon ──────────────────
     // Runs every 60 seconds, per store database, to:
     // 1. Mark connected devices as stale if they haven't pinged recently
@@ -313,7 +338,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
             }
         });
     }
+}
 
+fn spawn_memo_expiry_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Memo expiry sweep daemon ───────────────────────────────
     // Runs every 5 minutes to transition published Memos past their
     // `expires_at` to `expired` — the domain's Published → Expired
@@ -362,7 +389,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
             }
         });
     }
+}
 
+fn spawn_topology_retention_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Topology revision retention (ADR #46 §4) ───────────────
     // Deflates restorable snapshots beyond the newest
     // TOPOLOGY_REVISION_RESTORABLE_KEEP per branch while keeping every
@@ -400,7 +429,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
             }
         });
     }
+}
 
+fn spawn_audit_retention_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Audit retention sweep daemon (todo-global-saas-2.md P1) ─
     // Enforces the adopted tier schedule (Free purge-all, Plus 90d,
     // Pro 180d, Premium 1y, Enterprise 3y default) on every DB that
@@ -483,7 +514,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
             }
         });
     }
+}
 
+fn spawn_trash_purge_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Staff/role trash purge daemon (90-day erasure) ─────────
     // Closes the trash retention window on schedule: expired staff are
     // anonymised and expired custom roles deleted whether or not anyone
@@ -519,7 +552,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
             }
         });
     }
+}
 
+fn spawn_audit_chain_verification_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Audit log hash chain integrity verification daemon (P1) ──
     // Periodically walks every open DB's audit log hash chain and logs
     // a warning if tampering is detected. The `verify_audit_chain()`
@@ -608,8 +643,6 @@ pub(crate) fn configure<R: tauri::Runtime>(
             }
         });
     }
-
-    Ok(())
 }
 
 /// Resolve the tier the audit retention sweep may purge under, or

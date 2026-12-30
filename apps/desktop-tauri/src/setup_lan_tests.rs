@@ -1494,10 +1494,10 @@ fn table_discovery_drops_a_table_id_two_stores_claim_and_skips_an_unreadable_sto
 /// touches `App::state`/`App::handle`, which every Tauri runtime
 /// provides, so it is generic now and a mock run can drive the real code.
 ///
-/// With no LAN configured the step must still answer Ok and leave the
+/// With no LAN configured the step must still complete and leave the
 /// app usable — that early return is the path every install takes.
 #[test]
-fn configure_over_a_mock_runtime_answers_ok_with_no_lan_configured() {
+fn configure_over_a_mock_runtime_completes_with_no_lan_configured() {
     let mut app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(
             kasirmu_core::migrations::fresh_db(),
@@ -1505,7 +1505,7 @@ fn configure_over_a_mock_runtime_answers_ok_with_no_lan_configured() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build the mock app");
 
-    configure(&mut app).expect("an unconfigured LAN must not fail the boot");
+    configure(&mut app);
     assert!(
         app.state::<AppState>()
             .db

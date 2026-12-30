@@ -575,7 +575,7 @@ fn configure_spawns_every_daemon_over_a_mock_runtime() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("configure spawns every daemon");
+    configure(&mut app);
 
     assert!(
         app.try_state::<AppState>().is_some(),

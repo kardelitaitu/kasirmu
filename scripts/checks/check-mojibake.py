@@ -259,7 +259,7 @@ def collect_files(root):
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "--cached", "--others",
              "--exclude-standard", "-z"],
-            capture_output=True)
+            capture_output=True, check=False)
         if proc.returncode != 0:
             return None
         names = [n for n in proc.stdout.decode("utf-8", "surrogateescape").split(chr(0)) if n]
