@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 20427,
+   "lines": 20456,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16868,7 +16868,8 @@
     "Round 440 — 2026-12-30 · the round that was blocked last time landed, with one boundary found",
     "Round 441 — 2026-12-30 · the self-refusal set: a listener that moved",
     "Round 442 — 2026-12-30 · a load-sensitive probe repaired, and a pair that says the floor holds",
-    "Round 443 — 2026-12-30 · the restore path refuses what it cannot open"
+    "Round 443 — 2026-12-30 · the restore path refuses what it cannot open",
+    "Round 444 — 2026-12-30 · desktoplink's success path is a boundary, and here is the evidence"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },

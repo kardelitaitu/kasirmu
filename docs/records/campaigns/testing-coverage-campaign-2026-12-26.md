@@ -20424,3 +20424,32 @@ leave a 000 file behind.
 **The one line left** (`:131`, `Outcome::NothingPending`) is racy by design: it fires only if the request
 file disappears between the `is_file()` check and the boot-lock acquisition. A test could only reach it
 by racing itself, so it stays dark deliberately rather than being forced.
+
+## Round 444 — 2026-12-30 · desktop_link's success path is a boundary, and here is the evidence
+
+The largest remaining thin arm in `kasirmu-app` is `commands/desktop_link.rs` (9 statement-dark lines):
+the browser-handoff closure (`:55-62`) and the credential-store tail (`:73-80`). This round established
+that **neither is reachable from a unit test**, and why — so no future round has to rediscover it.
+
+**The handoff closure.** The door builds `link_device(..., |url| async { open_in_browser(&url) ... })`,
+where `open_in_browser` (`commands/browser.rs:46-49`) is `validated_browser_url` followed by
+`tauri_plugin_opener::open_url`. That call needs the **opener plugin's state**, which a
+`tauri::test::MockRuntime` app does not register: the closure returns `Err`, the link flow aborts, and the
+success tail is never entered.
+
+**The tail.** `store_earned_credential` and `redact_terminal_secret` (`:73-79`) run only after a link
+completes and returns an account — which needs the closure above to have succeeded. The flow itself is
+thoroughly tested one layer down: `crates/kasirmu-bridge/src/desktop_link_tests.rs:388`
+(`link_device_walks_bind_start_redirect_consume`) walks bind → start → redirect → consume against a stub
+server with a `fake_browser`. The **door** cannot inject that `fake_browser`, by construction: its open
+callback is production code, not a parameter.
+
+So the honest reading is: the behaviour is tested, the *app door's* nine lines are not reachable from this
+crate's tests, and closing that gap would mean making the browser handoff injectable on `AppState` —
+the same shape of change as seam 3, and subject to the same approval.
+
+**Also examined, not claimed**: `local_api_webhooks.rs:283` (`Ok(false)` after a failed audit) needs
+`delete_webhook` to answer `false` for a row that was just created — a store/target mismatch between the
+create and delete paths. Whether that mismatch is reachable (and therefore whether `:283` is a normal
+audit-failure path rather than an exotic one) needs its own measurement; this round did not have the
+time to prove it either way, so it is recorded as a question rather than an answer.
