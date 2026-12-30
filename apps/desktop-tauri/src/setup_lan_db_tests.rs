@@ -1021,3 +1021,26 @@ fn configure_treats_an_unreadable_psk_as_unset_and_says_so() {
         "an unreadable PSK is treated as unset, not as a fatal error"
     );
 }
+
+#[test]
+fn configure_treats_a_foreign_ciphertext_psk_as_unreadable() {
+    // A value that IS ciphertext but belongs to another at-rest family:
+    // decrypt_lan_psk refuses it, so the classifier must answer Unreadable
+    // (loud) rather than Unset (silent) — the difference the fail-closed
+    // getter exists to preserve.
+    let foreign = kasirmu_core::crypto::encrypt_smtp_at_rest("operator-passphrase")
+        .expect("encrypt under another family");
+    let mut app = lan_app_with_settings("foreign", &|conn| {
+        platform_core::settings::Settings::set_lan_server_psk(conn, "operator-passphrase")
+            .expect("store the operator PSK");
+        conn.execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2",
+            rusqlite::params![foreign, "lan_server.psk"],
+        )
+        .expect("replace it with foreign ciphertext");
+    });
+    assert!(
+        super::configure(&mut app).is_ok(),
+        "an unreadable PSK is loud but not fatal"
+    );
+}
