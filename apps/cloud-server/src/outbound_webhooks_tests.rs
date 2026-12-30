@@ -1594,6 +1594,12 @@ fn plan_delivery_refuses_payloads_missing_producer_fields() {
         ("event_id", serde_json::json!(42)),
         ("tenant_id", serde_json::json!(42)),
         ("occurred_at", serde_json::json!(null)),
+        // A blank secret signs with an empty HMAC key anyone can
+        // forge; blank url/event are the same producer corruption.
+        ("secret", serde_json::json!("")),
+        ("secret", serde_json::json!("   ")),
+        ("url", serde_json::json!("")),
+        ("event", serde_json::json!("")),
     ] {
         let mut payload = full.clone();
         payload[field] = value;
@@ -1788,4 +1794,79 @@ fn webhook_client_builder_is_hardened() {
         !src.contains("reqwest::Client::new()"),
         "no plain Client::new() fallback may return to webhook delivery"
     );
+}
+
+/// One failed enqueue must not starve the remaining endpoints.
+///
+/// Fan-out enqueues sequentially and used to abort on the first error
+/// (`enqueue(payload).await?`). The push that produced the items is
+/// already committed and a re-push of the same item ids is rejected as
+/// duplicate, so nothing ever re-runs fan-out for the batch: every
+/// endpoint after the failure silently lost the event forever, while
+/// the push still answered success (fan-out errors are only logged).
+/// Each (item, endpoint) pair is independent — attempt them all, then
+/// report the failure loudly.
+#[tokio::test]
+async fn fanout_one_failed_enqueue_does_not_starve_later_endpoints() {
+    let conn = Arc::new(Mutex::new(fresh_db()));
+    {
+        let db = conn.lock().await;
+        create_endpoint_sqlite(&db, "default", "https://e.com/first", &["*".into()]).unwrap();
+        create_endpoint_sqlite(&db, "default", "https://e.com/second", &["*".into()]).unwrap();
+        // Deterministic per-row failure: the first endpoint's enqueue
+        // aborts inside the store, the second's must still land.
+        db.execute_batch(
+            "CREATE TRIGGER fail_first_webhook_enqueue \
+             BEFORE INSERT ON outbox \
+             WHEN NEW.payload LIKE '%e.com/first%' \
+             BEGIN SELECT RAISE(ABORT, 'injected enqueue failure'); END;",
+        )
+        .unwrap();
+    }
+    // Two items: endpoint iteration order is unspecified, so the
+    // starvation must be visible whichever endpoint is visited first.
+    let items = [
+        AcceptedItem {
+            item_id: "i1",
+            action: "complete_sale",
+            payload: r#"{"id":"s1"}"#,
+            created_at: "2026-09-03T00:00:00Z",
+        },
+        AcceptedItem {
+            item_id: "i2",
+            action: "void_sale",
+            payload: r#"{"id":"s2"}"#,
+            created_at: "2026-09-03T00:00:01Z",
+        },
+    ];
+    let result = fanout(&conn, &None, "default", &items).await;
+    assert!(
+        result.is_err(),
+        "a failed enqueue must stay loud, not report a clean fan-out: {result:?}"
+    );
+    let db = conn.lock().await;
+    let payloads: Vec<String> = {
+        let mut stmt = db
+            .prepare("SELECT payload FROM outbox WHERE topic = 'webhook'")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        payloads.len(),
+        2,
+        "both items must reach the surviving endpoint: {payloads:?}"
+    );
+    let mut events: Vec<String> = payloads
+        .iter()
+        .map(|payload| {
+            let v: serde_json::Value = serde_json::from_str(payload).unwrap();
+            assert_eq!(v["url"], "https://e.com/second");
+            v["event"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    events.sort();
+    assert_eq!(events, ["complete_sale", "void_sale"]);
 }
