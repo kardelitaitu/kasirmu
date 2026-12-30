@@ -290,6 +290,74 @@ fn income_statement_scopes_period_and_computes_net_income() {
 }
 
 #[test]
+fn balance_sheet_scopes_as_of_date_and_balances_equation() {
+    let conn = connection();
+    let payable = Account {
+        id: "payable".into(),
+        tenant_id: "tenant-1".into(),
+        code: "2000".into(),
+        name: "Payables".into(),
+        account_type: crate::ledger::AccountType::Liability,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    let equity = Account {
+        id: "equity".into(),
+        tenant_id: "tenant-1".into(),
+        code: "3000".into(),
+        name: "Owner equity".into(),
+        account_type: crate::ledger::AccountType::Equity,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    create_account(&conn, &payable).unwrap();
+    create_account(&conn, &equity).unwrap();
+
+    let sale = journal("sale-journal", "sale-1");
+    post_journal(&conn, &sale).unwrap();
+    let mut funding = journal("funding-journal", "funding-1");
+    funding.lines[0].account_id = "cash".into();
+    funding.lines[0].amount_minor = 2_000;
+    funding.lines[1].account_id = "equity".into();
+    funding.lines[1].amount_minor = 2_000;
+    post_journal(&conn, &funding).unwrap();
+    let mut purchase = journal("purchase-journal", "purchase-1");
+    purchase.lines[0].account_id = "cash".into();
+    purchase.lines[0].amount_minor = 500;
+    purchase.lines[1].account_id = "payable".into();
+    purchase.lines[1].amount_minor = 500;
+    post_journal(&conn, &purchase).unwrap();
+    conn.execute(
+        "UPDATE ledger_journals SET posted_at = CASE id WHEN 'sale-journal' THEN '2026-01-15T00:00:00Z' WHEN 'funding-journal' THEN '2026-01-20T00:00:00Z' ELSE '2026-02-01T00:00:00Z' END",
+        [],
+    ).unwrap();
+
+    let before_purchase = balance_sheet(&conn, "tenant-1", "IDR", "2026-02-01T00:00:00Z").unwrap();
+    assert_eq!(before_purchase.total_assets_minor, 12_000);
+    assert_eq!(before_purchase.total_liabilities_minor, 0);
+    assert_eq!(before_purchase.total_equity_minor, 2_000);
+    assert_eq!(before_purchase.current_net_income_minor, 10_000);
+    assert_eq!(before_purchase.total_liabilities_and_equity_minor, 12_000);
+    assert_eq!(
+        before_purchase
+            .rows
+            .iter()
+            .map(|row| row.account_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["cash", "payable", "equity"]
+    );
+
+    let after_purchase = balance_sheet(&conn, "tenant-1", "IDR", "2026-03-01T00:00:00Z").unwrap();
+    assert_eq!(after_purchase.total_assets_minor, 12_500);
+    assert_eq!(after_purchase.total_liabilities_minor, 500);
+    assert_eq!(after_purchase.total_equity_minor, 2_000);
+    assert_eq!(after_purchase.current_net_income_minor, 10_000);
+    assert_eq!(after_purchase.total_liabilities_and_equity_minor, 12_500);
+}
+
+#[test]
 fn posts_header_and_lines_atomically() {
     let conn = connection();
     assert_eq!(

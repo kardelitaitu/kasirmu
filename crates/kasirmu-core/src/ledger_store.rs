@@ -364,6 +364,116 @@ pub fn income_statement(
     })
 }
 
+/// One balance-sheet account total at a reporting date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BalanceSheetRow {
+    /// Account identifier.
+    pub account_id: String,
+    /// Human-facing account code.
+    pub account_code: String,
+    /// Account display name.
+    pub account_name: String,
+    /// Asset, liability, or equity class.
+    pub account_type: crate::ledger::AccountType,
+    /// Currency of the total.
+    pub currency: String,
+    /// Balance in the account's normal direction, in minor units.
+    pub balance_minor: i64,
+}
+
+/// Balance-sheet totals at one posting timestamp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BalanceSheet {
+    /// Per-account asset, liability, and equity balances.
+    pub rows: Vec<BalanceSheetRow>,
+    /// Total assets in minor units.
+    pub total_assets_minor: i64,
+    /// Total liabilities in minor units.
+    pub total_liabilities_minor: i64,
+    /// Total posted equity accounts in minor units.
+    pub total_equity_minor: i64,
+    /// Current net income from revenue, COGS, and expenses in minor units.
+    pub current_net_income_minor: i64,
+    /// Liabilities plus equity plus current net income in minor units.
+    pub total_liabilities_and_equity_minor: i64,
+}
+
+/// Query a balance sheet before the supplied posting timestamp.
+/// Current net income is included so the accounting equation is directly testable.
+pub fn balance_sheet(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+    as_of_posted_at: &str,
+) -> Result<BalanceSheet, LedgerStoreError> {
+    let mut statement = conn.prepare(
+        "SELECT a.id, a.code, a.name, a.account_type, a.currency,
+                CASE WHEN a.account_type = 'asset'
+                     THEN COALESCE(SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
+                     ELSE COALESCE(SUM(CASE WHEN l.direction = 'credit' THEN l.amount_minor ELSE -l.amount_minor END), 0)
+                END
+         FROM ledger_accounts a
+         LEFT JOIN ledger_journals j ON j.tenant_id = a.tenant_id AND j.currency = a.currency
+           AND j.posted_at < ?3
+         LEFT JOIN ledger_lines l ON l.journal_id = j.id AND l.account_id = a.id AND l.currency = a.currency
+         WHERE a.tenant_id = ?1 AND a.currency = ?2
+           AND a.account_type IN ('asset', 'liability', 'equity')
+         GROUP BY a.id, a.code, a.name, a.account_type, a.currency
+         ORDER BY a.code, a.id",
+    )?;
+    let rows = statement.query_map(
+        params![tenant_id, currency.trim(), as_of_posted_at],
+        |row| {
+            let account_type: String = row.get(3)?;
+            let account_type = match account_type.as_str() {
+                "asset" => crate::ledger::AccountType::Asset,
+                "liability" => crate::ledger::AccountType::Liability,
+                "equity" => crate::ledger::AccountType::Equity,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
+            Ok(BalanceSheetRow {
+                account_id: row.get(0)?,
+                account_code: row.get(1)?,
+                account_name: row.get(2)?,
+                account_type,
+                currency: row.get(4)?,
+                balance_minor: row.get(5)?,
+            })
+        },
+    )?;
+    let rows = rows.collect::<Result<Vec<_>, _>>()?;
+    let mut total_assets_minor = 0_i64;
+    let mut total_liabilities_minor = 0_i64;
+    let mut total_equity_minor = 0_i64;
+    for row in &rows {
+        match row.account_type {
+            crate::ledger::AccountType::Asset => {
+                total_assets_minor = total_assets_minor.saturating_add(row.balance_minor);
+            }
+            crate::ledger::AccountType::Liability => {
+                total_liabilities_minor = total_liabilities_minor.saturating_add(row.balance_minor);
+            }
+            crate::ledger::AccountType::Equity => {
+                total_equity_minor = total_equity_minor.saturating_add(row.balance_minor);
+            }
+            _ => unreachable!("balance sheet query only returns balance-sheet accounts"),
+        }
+    }
+    let current_net_income_minor =
+        income_statement(conn, tenant_id, currency, "", as_of_posted_at)?.net_income_minor;
+    let total_liabilities_and_equity_minor = total_liabilities_minor
+        .saturating_add(total_equity_minor)
+        .saturating_add(current_net_income_minor);
+    Ok(BalanceSheet {
+        rows,
+        total_assets_minor,
+        total_liabilities_minor,
+        total_equity_minor,
+        current_net_income_minor,
+        total_liabilities_and_equity_minor,
+    })
+}
+
 /// List a tenant's chart of accounts for one currency.
 /// Inactive accounts remain included so historical reports can resolve their names.
 pub fn list_accounts(
