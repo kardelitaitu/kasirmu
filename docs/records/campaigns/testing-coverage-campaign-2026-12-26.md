@@ -18992,3 +18992,20 @@ Round 387's canonical probe left four untriaged failures. Three were real and ar
 **Not repaired, classified:** the `kasirmu-core regional`, `credential_storage_form` and `kasirmu-cloud pg_integration` failures all run against PostgreSQL and all failed on the **empty** private database. They are environment-shaped; a re-run needs the schema seeded, not a code change. That check belongs to the next canonical attempt.
 
 **Lesson:** a boot or session fixture that mints a token without minting its account is passing on borrowed time — the account revalidation window hides it on the first resolve and revokes on the next. Seed the account.
+### Round 389 — the local API serve projection, driven through both branches (2026-12-30)
+
+The probe on `state.rs` (per the pre-check rule) ranked the next dark block, and it was two accessors rather than another constructor: `local_api_serves` (`:441-446`) and `local_api_served_store_id` (`:455-466`). Every existing test drove the *doors* that gate on them; nothing called the projections.
+
+They matter because the rule they encode is a security one — a minted token is a credential for the **served** store, which is the running handle's store when one exists and the persisted selection otherwise, and the two can diverge.
+
+**Three cases** (`8bb551877`, state module 75 -> 78):
+
+* no handle — `local_api_serves` is false for any store, and the projection answers the persisted selection;
+* a handle installed — a real loopback server (`kasirmu_local_api::start`, ephemeral port) with `store_id = Some("store-b")`: `serves("store-b")` is true, `serves("store-a")` false, and the projection prefers the handle's store over the persisted one;
+* the transition back — after `stop_async` and removal, the projection returns to the persisted selection.
+
+Measured on a same-filter pair (`-- 'state::tests::'`): `state.rs` **416/596 = 69.8% -> 439/596 = 73.7%** (+23 lines).
+
+**Facts worth keeping:** `LocalApiHandle` has private `shutdown`/`task` fields, so a test cannot build one literally — it must be started (`kasirmu_local_api::start(..., port 0)`), and `store_id` is set afterwards by the lifecycle (`apps/desktop-tauri/src/commands/local_api.rs:123`). `AppState::for_test` opens an **in-memory connection with no migrations**, so any test that writes settings must use `for_test_with_conn(migrations::fresh_db())` — the first draft failed with `no such table: settings`. And `resolve_store_id` does **not** read the `local_api.store_id` setting (it answers the primary store), so the fallback branch cannot be steered by writing that key; it is steered by which store the database actually selects.
+
+**Process note:** a foreground test run hit the 120 s tool cap after its shell had already appended the test block; the retry appended it a second time and the duplicate had to be trimmed. After a timed-out call, look at the file before re-running the same append.
