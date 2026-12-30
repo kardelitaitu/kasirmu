@@ -23,6 +23,18 @@
 //!   encrypts it into a valid envelope (payload JSON + row caps).
 //! * mode 2: the rest is already the compressed form; the harness
 //!   encrypts it as-is (arbitrary zstd frames, expansion bombs).
+//! * mode 3 (first byte exactly 3, so existing 0/1/2 seeds keep
+//!   their meaning): the harness synthesises an otherwise-valid
+//!   envelope of an exact total length at the seam's compressed
+//!   cap, or just past it. The 128 KiB input cap below can never
+//!   cross the seam's 256 KiB compressed cap, so without this mode
+//!   the size bound that refuses an oversized package before the
+//!   header or ciphertext is touched was the one import bound no
+//!   fuzz input could reach. Byte 1 bit 0 picks at-cap (must
+//!   import: the cap is inclusive) vs over-cap (must refuse with
+//!   the typed limit error naming the compressed bound, exact cap
+//!   and actual size); bit 1 picks format version 1 vs 2; byte 2
+//!   (mod 64) is how far past the cap the over-cap package sits.
 //!
 //! Byte 1 picks the format version written into the header (1 = no
 //! AAD, 2 = header bound as AAD, anything else = unsupported-version
@@ -80,6 +92,12 @@
 //! * Mode 2: a zstd stream the harness cannot decode within the cap
 //!   must refuse; one that decodes past the cap must refuse with
 //!   `PackageLimitExceeded` at cap 262144.
+//! * Mode 3: a valid envelope of exactly 262144 bytes must import
+//!   with header/payload fidelity; the same envelope one or more
+//!   bytes longer must refuse with `PackageLimitExceeded` naming
+//!   the compressed bound at cap 262144 and the exact package
+//!   length — size is judged before decryption, so a package that
+//!   would otherwise import still refuses whole.
 //!
 //! Number boundaries are exact too: a payload number that
 //! overflows `f64` (`1e999`, a 400-digit integer) must refuse —
@@ -117,6 +135,10 @@ const ROW_CAP: usize = 4096;
 /// The seam's decompressed-size cap.
 #[cfg(feature = "kasirmu-core-fuzz")]
 const DECOMPRESSED_CAP: usize = 256 * 1024;
+/// The seam's compressed-size cap: the whole package length
+/// (header block + ciphertext), judged before the header parse.
+#[cfg(feature = "kasirmu-core-fuzz")]
+const COMPRESSED_CAP: usize = 256 * 1024;
 /// The seam node budget: decompressed cap / 16 bytes per node.
 #[cfg(feature = "kasirmu-core-fuzz")]
 const NODE_CAP: u64 = 16_384;
@@ -186,6 +208,28 @@ fn envelope(version: u32, compressed: &[u8]) -> Vec<u8> {
     let mut out = padded;
     out.extend_from_slice(&ciphertext);
     out
+}
+
+/// A valid envelope of exactly `total_len` bytes: the minimal
+/// payload's zstd frame padded to size with a zstd skippable frame
+/// (magic 0x184D2A50, which decoders step over), so the package
+/// would import cleanly at any length the size bound admits and
+/// length alone decides the verdict.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn envelope_of_exact_len(version: u32, total_len: usize) -> Vec<u8> {
+    let plain = br#"{"products":[],"categories":[]}"#;
+    let frame = zstd::encode_all(std::io::Cursor::new(&plain[..]), 3).expect("compress fixture");
+    // Total = header block + compressed + 16-byte GCM tag.
+    let compressed_len = total_len - HEADER_LEN - 16;
+    assert!(compressed_len >= frame.len() + 8, "fixture must fit");
+    let mut compressed = frame;
+    let pad_len = compressed_len - compressed.len() - 8;
+    compressed.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+    compressed.extend_from_slice(&u32::try_from(pad_len).expect("pad fits u32").to_le_bytes());
+    compressed.resize(compressed_len, 0);
+    let package = envelope(version, &compressed);
+    assert_eq!(package.len(), total_len, "exact-length fixture");
+    package
 }
 
 /// Top-level object keys in order, values skipped unmaterialised.
@@ -937,10 +981,59 @@ fn assert_raw_header_fidelity(header: &KasirpkgHeader, raw: &serde_json::Value) 
 
 #[cfg(feature = "kasirmu-core-fuzz")]
 fuzz_target!(|data: &[u8]| {
+    if data.len() < 2 {
+        return;
+    }
+    // Mode 3: compressed-cap boundary. The package is synthesised
+    // at an exact length around the seam's 256 KiB cap, which no
+    // admissible mode 0/1/2 input can reach (see the input cap
+    // below), so the size bound itself is what is judged here.
+    if data[0] == 3 {
+        let over_cap = data[1] & 1 == 1;
+        let version = if data[1] & 2 == 2 { 1 } else { 2 };
+        let extra = usize::from(data.get(2).copied().unwrap_or(0) % 64);
+        let total_len = if over_cap {
+            COMPRESSED_CAP + 1 + extra
+        } else {
+            COMPRESSED_CAP
+        };
+        let package = envelope_of_exact_len(version, total_len);
+        let result = fuzz_import_kasirpkg(&package);
+        if over_cap {
+            match &result {
+                Err(CoreError::PackageLimitExceeded { limit, actual, cap }) => {
+                    assert!(
+                        limit.contains("compressed"),
+                        "over-cap refusal must name the compressed bound, got {limit:?}"
+                    );
+                    assert_eq!(*cap, COMPRESSED_CAP as u64, "compressed cap value");
+                    assert_eq!(
+                        *actual, total_len as u64,
+                        "compressed refusal must report the exact package length"
+                    );
+                }
+                other => panic!(
+                    "valid envelope of {total_len} bytes past the compressed cap must                      refuse with PackageLimitExceeded, got {:?}",
+                    other.as_ref().map(|_| "Ok").map_err(|e| e.to_string())
+                ),
+            }
+        } else {
+            let (header, payload) = result.unwrap_or_else(|e| {
+                panic!("valid envelope of exactly the compressed cap must import: {e}")
+            });
+            assert_harness_header(&header, version);
+            assert_caps(&payload);
+            assert!(
+                payload.products.is_empty() && payload.categories.is_empty(),
+                "at-cap fixture payload must import exactly"
+            );
+        }
+        return;
+    }
     // The seam's compressed cap is 256 KiB; cap the harness input
     // below it so mode 1/2 envelopes stay admissible and the inner
     // bounds (decompressed size, row count) are what refuse.
-    if data.len() < 2 || data.len() > 128 * 1024 {
+    if data.len() > 128 * 1024 {
         return;
     }
     let (mode, version_byte, rest) = (data[0] % 3, data[1], &data[2..]);
