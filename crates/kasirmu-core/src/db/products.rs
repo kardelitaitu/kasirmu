@@ -19,8 +19,9 @@ findings: money/stock paths sound (update_product has REAL version CAS -> Confli
 next: none for COR-14. | perf: batch SKU lookups; upsert_stock_summary_in_tx canonical per ADR-19 §3
 */
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
+use crate::db::webhook_capture::capture_product_field_in_tx;
 use crate::error::CoreError;
 use crate::money::Currency;
 use crate::{Money, Product, ProductVariant, Sku};
@@ -347,6 +348,11 @@ impl Store<'_> {
     }
 
     /// Create a new product variant.
+    ///
+    /// ADR-89 section 9: captures `product.updated` on the parent
+    /// with `changed_fields: ["variants"]` inside the same
+    /// transaction (the caller's, when joined) — variant writes are
+    /// originator-only doors, so there is no sync echo to suppress.
     pub fn create_product_variant(&self, variant: &ProductVariant) -> Result<(), CoreError> {
         let (price_minor, currency_str) = Self::variant_price_columns(variant)?;
 
@@ -375,6 +381,7 @@ impl Store<'_> {
                 "success",
             );
             Self::log_audit_in_tx(&tx, &audit)?;
+            capture_product_field_in_tx(&tx, &variant.parent_sku, "variants")?;
             tx.commit()?;
             Ok(())
         } else {
@@ -401,6 +408,7 @@ impl Store<'_> {
                 "success",
             );
             self.log_audit(&audit)?;
+            capture_product_field_in_tx(self.conn, &variant.parent_sku, "variants")?;
             Ok(())
         }
     }
@@ -442,8 +450,52 @@ impl Store<'_> {
     }
 
     /// Update an existing product variant (matched by SKU).
+    ///
+    /// ADR-89 section 9: a real change captures `product.updated`
+    /// on the stored parent with `changed_fields: ["variants"]`
+    /// inside the same transaction; a same-value rewrite is an
+    /// empty diff and captures nothing, as at every product seat.
     pub fn update_product_variant(&self, variant: &ProductVariant) -> Result<(), CoreError> {
         let (price_minor, currency_str) = Self::variant_price_columns(variant)?;
+        // Pre-image for the empty-diff check and the stored parent
+        // (the UPDATE never moves a variant between parents, so the
+        // caller's parent_sku is not evidence of where it lives).
+        let stored: Option<(
+            String,
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+        )> = self
+            .conn
+            .query_row(
+                "SELECT parent_sku, name, price_minor, currency, barcode, sort_order, is_active \
+                 FROM product_variants WHERE sku = ?1",
+                params![variant.sku],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let variant_changed = stored.as_ref().is_some_and(|stored| {
+            stored.1 != variant.name
+                || stored.2 != price_minor
+                || stored.3.as_deref() != currency_str.as_deref()
+                || stored.4.as_deref() != variant.barcode.as_ref().map(foundation::Barcode::as_str)
+                || stored.5 != variant.sort_order
+                || stored.6 != i64::from(variant.is_active)
+        });
+        let parent_sku = stored.map(|stored| stored.0);
 
         // C18 P1.13: join-or-own, same shape and same tenant caution as
         // `create_product_variant` above.
@@ -475,6 +527,13 @@ impl Store<'_> {
                     "success",
                 );
                 Self::log_audit_in_tx(&tx, &audit)?;
+                if variant_changed {
+                    capture_product_field_in_tx(
+                        &tx,
+                        parent_sku.as_deref().unwrap_or(&variant.parent_sku),
+                        "variants",
+                    )?;
+                }
                 tx.commit()?;
             }
             affected
@@ -503,6 +562,13 @@ impl Store<'_> {
                     "success",
                 );
                 self.log_audit(&audit)?;
+                if variant_changed {
+                    capture_product_field_in_tx(
+                        self.conn,
+                        parent_sku.as_deref().unwrap_or(&variant.parent_sku),
+                        "variants",
+                    )?;
+                }
             }
             affected
         };
@@ -540,8 +606,19 @@ impl Store<'_> {
     }
 
     /// Delete a product variant by its own SKU.
+    ///
+    /// ADR-89 section 9: captures `product.updated` on the parent
+    /// with `changed_fields: ["variants"]` inside the delete
+    /// transaction; the parent is read before the row goes.
     pub fn delete_product_variant(&self, sku: &str) -> Result<(), CoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        let parent_sku: Option<String> = tx
+            .query_row(
+                "SELECT parent_sku FROM product_variants WHERE sku = ?1",
+                params![sku],
+                |row| row.get(0),
+            )
+            .optional()?;
         let affected = tx.execute("DELETE FROM product_variants WHERE sku = ?1", params![sku])?;
         if affected == 0 {
             tx.rollback()?;
@@ -565,6 +642,9 @@ impl Store<'_> {
             "success",
         );
         Self::log_audit_in_tx(&tx, &audit)?;
+        if let Some(parent_sku) = parent_sku {
+            capture_product_field_in_tx(&tx, &parent_sku, "variants")?;
+        }
         tx.commit()?;
         Ok(())
     }

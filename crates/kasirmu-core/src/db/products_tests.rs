@@ -4152,3 +4152,123 @@ fn non_boolean_variant_is_active_refuses_on_projection_doors() {
         );
     }
 }
+
+// ── ADR-89 v1.1 residual: category-unlink and variant capture ───────
+
+fn adr89_events_for(conn: &Connection) -> Vec<(String, String, serde_json::Value)> {
+    let mut stmt = conn
+        .prepare("SELECT type, entity_id, body FROM webhook_events ORDER BY entity_id")
+        .unwrap();
+    stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })
+    .unwrap()
+    .map(|row| {
+        let (kind, entity, body) = row.unwrap();
+        (kind, entity, serde_json::from_str(&body).unwrap())
+    })
+    .collect()
+}
+
+#[test]
+fn adr89_delete_category_with_unlink_captures_each_unlinked_product() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_category("cat-1", "Drinks", "#06b6d4", "hot-drink")
+        .unwrap();
+    s.create_category("cat-2", "Food", "#f97316", "food")
+        .unwrap();
+    for (sku, cat) in [("SKU-1", "cat-1"), ("SKU-2", "cat-1"), ("SKU-3", "cat-2")] {
+        s.create_product(sku, sku, price(100), Some(cat), None, 0, None)
+            .unwrap();
+    }
+    assert!(
+        adr89_events_for(&conn).is_empty(),
+        "creates capture nothing"
+    );
+
+    let unlinked = s.delete_category_with_unlink("cat-1").unwrap();
+    assert_eq!(unlinked, 2);
+    let events = adr89_events_for(&conn);
+    assert_eq!(
+        events.len(),
+        2,
+        "one event per unlinked product: {events:?}"
+    );
+    for (event, sku) in events.iter().zip(["SKU-1", "SKU-2"]) {
+        assert_eq!(event.0, "product.updated");
+        assert_eq!(event.1, sku);
+        assert_eq!(
+            event.2["data"]["changed_fields"],
+            serde_json::json!(["category_id"])
+        );
+    }
+
+    // A missing category refuses and captures nothing new.
+    assert!(s.delete_category_with_unlink("nope").is_err());
+    assert_eq!(adr89_events_for(&conn).len(), 2);
+}
+
+#[test]
+fn adr89_variant_create_update_delete_capture_parent_product() {
+    let conn = fresh();
+    seed_product_variant_parent(&conn);
+    let s = store(&conn);
+    let variant = ProductVariant {
+        id: uuid::Uuid::now_v7().to_string(),
+        parent_sku: "PARENT-001".into(),
+        name: "Small".into(),
+        sku: "PARENT-001-SMALL".into(),
+        price: Some(price(800)),
+        barcode: None,
+        sort_order: 1,
+        is_active: true,
+        created_at: "2025-01-01T00:00:00.000Z".into(),
+        updated_at: "2025-01-01T00:00:00.000Z".into(),
+    };
+    s.create_product_variant(&variant).unwrap();
+    let events = adr89_events_for(&conn);
+    assert_eq!(events.len(), 1, "got {events:?}");
+    assert_eq!(events[0].0, "product.updated");
+    assert_eq!(events[0].1, "PARENT-001", "entity is the parent sku");
+    assert_eq!(events[0].2["data"]["id"], "pv-parent");
+    assert_eq!(
+        events[0].2["data"]["changed_fields"],
+        serde_json::json!(["variants"])
+    );
+
+    // A same-value update is an empty diff: no rewrite of the event.
+    let first_body = events[0].2.clone();
+    s.update_product_variant(&variant).unwrap();
+    let events = adr89_events_for(&conn);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].2, first_body,
+        "noop variant update captures nothing"
+    );
+
+    // A real change captures (coalescing pre-fan-out).
+    let mut changed = variant.clone();
+    changed.price = Some(price(900));
+    s.update_product_variant(&changed).unwrap();
+    let events = adr89_events_for(&conn);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].2["data"]["changed_fields"],
+        serde_json::json!(["variants"])
+    );
+
+    // Delete captures on the parent too.
+    s.delete_product_variant("PARENT-001-SMALL").unwrap();
+    let events = adr89_events_for(&conn);
+    assert_eq!(events.len(), 1, "coalesced pre-fan-out: {events:?}");
+    assert_eq!(events[0].1, "PARENT-001");
+
+    // Deleting a missing variant refuses and captures nothing new.
+    assert!(s.delete_product_variant("PARENT-001-SMALL").is_err());
+    assert_eq!(adr89_events_for(&conn).len(), 1);
+}
