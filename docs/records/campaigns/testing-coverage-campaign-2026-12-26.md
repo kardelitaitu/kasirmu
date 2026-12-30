@@ -19835,3 +19835,24 @@ not ciphertext is handed back verbatim and classifies as `Set` — exactly the b
 comment warns about, now pinned by a test instead of a comment. Reaching the `Unreadable` arm needs a
 value that *looks* like ciphertext and then fails to decrypt, which is a different fixture and the
 next thing to try in this block.
+
+## Round 421 — 2026-12-30 · foreign ciphertext reaches the arm that says "unreadable"
+
+Round 420 ended with a promise: the `LanPskState::Unreadable` arm needs a value that **looks** like
+ciphertext and then fails to decrypt, because the tolerant getter hands non-ciphertext back verbatim.
+
+**The fixture that works.** Encrypt the passphrase under a *different* at-rest family —
+`kasirmu_core::crypto::encrypt_smtp_at_rest` (the shell has no direct `kasirmu-crypto` dependency) — and
+write that string into `lan_server.psk`. `decrypt_lan_psk` then refuses a well-formed ciphertext from
+another family, so `lan_psk_state` answers `Unreadable`, and `configure` takes the loud branch: error
+logged, PSK treated as unset, external bind refused, boot continues.
+
+**One test** (`setup_lan_db_tests.rs`, 103 → 104 under the `setup_lan::` filter):
+`configure_treats_a_foreign_ciphertext_psk_as_unreadable`.
+
+**Measured with the witnessed pair** (test count and covered both move): 103 tests / 876 of 966 →
+**104 tests / 878 of 966**. Two more lines — the error log and the `None` the arm returns.
+
+Three arms of that four-arm classifier are now covered by tests that each state what the arm *means*:
+stored (Set), corrupt-looking-like-plaintext (Set, deliberately — the tolerance), and foreign ciphertext
+(Unreadable, loudly). The fourth, `Unset`, was already covered by every fresh install.
