@@ -52,6 +52,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **API identity claims judged exact at validation**: a present `tenant_id`/`terminal_id` or `jti` that is empty, whitespace/control-carrying, or (for `jti`) over 128 bytes, and a blank `sub`, refuse as `invalid_token`; mint refuses a blank `label` (400 `invalid_label`) and terminal mint against an inexact stored registration answers `invalid_credentials`.
+- **Stripe/Square refunds refuse uncaptured originals; non-success ops are `Issued`**: refunds proceed only from a captured original (Stripe `succeeded`, Square `COMPLETED`) and refuse locally otherwise, and non-success authorize/capture/void report phase `Issued`, never `Confirmed`.
+- **QRIS parse refuses empty known optional sub-tags**: a zero-length merchant PAN/criteria or known additional-data label refuses as `InvalidTagValue` at parse, matching validate/builder; unknown sub-tags are unaffected.
 - **Receipts print no balance-due marker when settled**: `BALANCE DUE:` prints only for a strictly positive balance due; zero/negative balances print no marker, and a zero-cell truncation budget yields empty text instead of an ellipsis.
 - **Plugin archives refuse uncreatable entry components**: `.kasirpkg` entry components over 255 UTF-8 bytes and superscript reserved device names (`COM¹`–`COM³`, `LPT¹`–`LPT³`) are refused at open instead of failing part-way through extraction.
 - **Corrupt stored API-key identity fails closed**: local-API key verification re-judges the stored id/name/store binding mint-equivalently; a blank, padded, control-carrying, or over-long stored identity refuses as `invalid_token` instead of authenticating with a blank `jti`/`sub`.

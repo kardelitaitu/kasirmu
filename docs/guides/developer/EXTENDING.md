@@ -377,6 +377,17 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
   (`invalid_token`); only small mint-clock skew is allowed, so a pre-minted
   future token cannot outlive its class ceiling or sit past every revocation
   cutoff.
+- Identity claims are judged exact at validation, cache included: a present
+  `tenant_id`/`terminal_id` and the `jti` must be non-empty and free of
+  whitespace and control characters (`jti` at most 128 bytes, the revoke
+  door's `invalid_jti` limit), and `sub` must be non-blank (interior spaces
+  are a legitimate label) — otherwise `invalid_token`, not an expiry: such a
+  token is legacy or foreign-minted, and re-minting through the same broken
+  registration reproduces it, so fix the identity. Mint refuses a blank
+  `label` up front (400 `invalid_label`, both paths), and terminal mint
+  against a stored registration carrying an inexact tenant/terminal id
+  answers 401 `invalid_credentials`, the same as a secret mismatch;
+  re-register.
 - Revocation denials are monotonic — re-denying never shortens the horizon,
   and a supplied past horizon is treated as unknown. If the revocation store
   is unreadable at cold start (no snapshot yet), validation fails closed
