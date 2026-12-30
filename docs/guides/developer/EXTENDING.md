@@ -511,7 +511,10 @@ handler's terminal-identity check is its gate).
   in 6-decimal fixed point (`rate_millionths`, 16000000 = 16.0). Exchange-rate
   `effective_date` values are canonicalized to zero-padded `YYYY-MM-DD` on
   write: a non-padded spelling (`2026-8-1`) is accepted, stored as
-  `2026-08-01`, and collides with its padded twin as a 409 duplicate.
+  `2026-08-01`, and collides with its padded twin as a 409 duplicate. A
+  create whose pair is the same currency after case normalization
+  (`usd`→`USD`) is refused 400 (`from_currency and to_currency must
+  differ`) and stores nothing, on both the Postgres and SQLite paths.
 - **Timestamps** ISO-8601 / RFC-3339. **IDs** UUID v7 strings.
 - **Errors are currently flat:** `{"error": "machine_readable_or_message"}`,
   with `required` on scope refusals and `rejected` on mint refusals (§4.1/§5).

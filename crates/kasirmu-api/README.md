@@ -43,7 +43,7 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | GET | `/api/v1/categories` | JWT | List categories |
 | POST | `/api/v1/tax-rates` | scoped⁵ | Create tax rate (`reference:write`) |
 | GET | `/api/v1/exchange-rates` | JWT | Full rate history |
-| POST | `/api/v1/exchange-rates` | scoped⁵ | Create rate (6-decimal fixed point, `reference:write`; `effective_date` canonicalized to zero-padded `YYYY-MM-DD`) |
+| POST | `/api/v1/exchange-rates` | scoped⁵ | Create rate (6-decimal fixed point, `reference:write`; `effective_date` canonicalized to zero-padded `YYYY-MM-DD`; a same-currency pair is refused 400 even in mixed case, e.g. `usd`→`USD`, and stores nothing) |
 | GET | `/api/v1/exchange-rates/latest` | JWT | Newest rate per pair |
 | GET | `/api/v1/exchange-rates/latest/{from}/{to}` | JWT | Newest rate for one pair |
 | DELETE | `/api/v1/exchange-rates/{id}` | scoped⁵ | Delete rate (`reference:write`) |
