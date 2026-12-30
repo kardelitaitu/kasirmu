@@ -82,6 +82,11 @@ cargo test -p kasirmu-lua
 
 **Re-anchored 2026-12-28, corrected 2026-12-29:** the sandbox now nils **sixteen** globals (the Sandboxing list above is current) and the module doc lists them all, resolving the FLAGGED item below. The dated findings stand as written.
 
+**Re-anchored 2026-12-30:** the `mlua` dependency is now 0.12 with
+`lua54` + `vendored` + `send` (`Cargo.toml:187`, consumed at
+`crates/kasirmu-lua/Cargo.toml:20`); the 0.9 / `Cargo.toml:180` reading
+below is the 2026-12-09 one.
+
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
 **thirteen** (fifteen since `print`/`warn` were added). The two missing ones are `rawequal` and `rawlen`, both in the removal array at
 `crates/kasirmu-lua/src/lib.rs:880` and `:881`, between `rawset` and `collectgarbage`. A reader

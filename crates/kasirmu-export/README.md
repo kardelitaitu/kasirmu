@@ -46,6 +46,17 @@ custom-report SQL builder, and the `Store` inherent methods.
 - SMTP and cloud-export secrets are sealed at rest via `kasirmu-crypto`;
   a supplied secret is never stored in the clear and an encrypt failure
   fails closed (F-029).
+- `SmtpConfig::validate` refuses, naming the field, what could never
+  send: a host (judged trimmed, so padding is fine) containing interior
+  whitespace, control characters, `@`, or `/` (`smtp_host`); control
+  characters in the from-address (`smtp_from` — display-name spaces stay
+  allowed); and both credential halves supplied over plaintext
+  (`smtp_credentials`, COR-34: set `use_tls=true` or use the implicit-TLS
+  port 465). A half credential pair deliberately passes `validate` — it
+  also runs on the pre-merge save blob where a masked password is
+  legitimately absent (keep-on-blank) — and `build_smtp_transport`, the
+  shared choke point every sender reaches, refuses it on the merged
+  config.
 - Warehouse identifiers are allow-listed before interpolation; values
   travel as bind variables / JSON, never SQL text (COR-35).
 - Every warehouse HTTP client is timeout-bounded, proxy-refusing, and redirect-refusing through the one

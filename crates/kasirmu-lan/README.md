@@ -107,13 +107,27 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   ephemeral port, so the queue is keyed by `device_id` when the peer presents
   one. Retention is capped twice: 1,024 events per queue and 8,192 total,
   drop-oldest, with a `tracing::warn!`.
+- **Oversized events are dropped, never buffered.** An event past the
+  transport cap can never be delivered to that peer — Noise plaintext
+  over 65,519 bytes (the 65,535-byte frame cap minus the 16-byte tag),
+  or a plain line of 65,535 bytes or more (the newline counts, so
+  65,534 bytes is the largest carryable plain payload). Such an event is
+  dropped with a `tracing::warn!` naming the peer and byte count, at
+  replay flush and in the live broadcast loops alike; the queue behind
+  it still flushes and the connection stays up. Buffering it instead
+  would park an undeliverable line at the head of the replay queue and
+  wedge every reconnect behind it. Carryable lines that fail
+  transiently still buffer for replay as before.
 - **The handshake runs inside the spawned task**, so the accept loop cannot be
   blocked by a slow peer.
-- **Table leases refuse stale replays.** A same-terminal claim or release
-  stamped strictly before the live lease's `acquired_at` (a queued frame from
-  a prior epoch landing after re-claim) is refused/ignored, leaving holder,
-  cart, and expiry untouched; an equal stamp renews/releases, a newer stamp
-  replaces, and an unparseable stamp keeps the prior behaviour.
+- **Table leases refuse stale replays.** A same-terminal claim stamped
+  strictly before the live lease's `acquired_at` (a queued frame from a
+  prior epoch landing after re-claim) is refused, leaving holder, cart,
+  and expiry untouched; an equal stamp renews and a newer stamp
+  replaces. A release is refused only when its `released_at` predates
+  `acquired_at` by more than 2 seconds — within that tolerance the
+  release clears the lease, absorbing stamp truncation and modest clock
+  jitter. An unparseable stamp proves no ordering and blocks neither.
 - `#![deny(unsafe_code)]` at the crate root.
 
 ## How to test
