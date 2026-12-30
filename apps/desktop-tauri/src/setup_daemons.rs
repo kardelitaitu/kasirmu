@@ -169,7 +169,7 @@ pub(crate) async fn memo_push_phase_two(
 /// What one memo-expiry tick did, for the daemon log and for tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MemoTickOutcome {
-    /// No cloud sync configured (or nothing to push): the sweep ran alone.
+    /// No cloud sync configured: the sweep ran alone. (An empty snapshot still pushes.)
     Idle,
     /// Phase one swept and phase two pushed this many rows.
     Pushed { upserted: usize, deleted: usize },

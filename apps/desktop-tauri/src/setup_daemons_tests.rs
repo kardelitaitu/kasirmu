@@ -977,6 +977,37 @@ async fn memo_expiry_tick_is_idle_without_a_configured_server() {
 }
 
 #[tokio::test]
+async fn memo_expiry_tick_pushes_an_empty_snapshot_so_deletions_propagate() {
+    // The snapshot is the truth and the server deletes by omission:
+    // when the last memo is gone locally, only an empty push tells the
+    // cloud to drop its copy. Skipping an empty snapshot as "nothing
+    // to push" would leave the deleted memo live on the server (and
+    // on every terminal that fetches it) forever.
+    let db = memo_db_with("");
+    let (url, server) = one_shot_http("200 OK", r#"{"upserted":0,"deleted":1}"#).await;
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+    }
+
+    let outcome = memo_expiry_tick(&db, NOW).await;
+    assert_eq!(
+        outcome,
+        MemoTickOutcome::Pushed {
+            upserted: 0,
+            deleted: 1
+        },
+        "an empty snapshot must still push, not idle"
+    );
+    let request = server.await.expect("server task");
+    assert!(
+        request.contains(r#""memos":[]"#),
+        "the push must carry the empty snapshot: {request}"
+    );
+}
+
+#[tokio::test]
 async fn memo_expiry_tick_reports_what_the_push_acknowledged() {
     let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
     let (url, server) = one_shot_http("200 OK", r#"{"upserted":2,"deleted":1}"#).await;
