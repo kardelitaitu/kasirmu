@@ -851,14 +851,15 @@
       "id": "topology-parity",
       "label": "Topology contract parity",
       "status": "required",
-      "_note": "Added 0.0.37. scripts/verify/verify-topology-parity.py keeps the vendored foundation copy (`foundation/src/topologySemantics.json`) and the UI copy of topologySemantics.json byte-identical, since both sides of the IPC boundary read it. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh. (Corrected 2026-09-20, closing the note half of GI-1.)",
+      "_note": "Added 0.0.37. scripts/verify/verify-topology-parity.py keeps the vendored foundation copy (`foundation/src/topologySemantics.json`) and the UI copy of topologySemantics.json byte-identical, since both sides of the IPC boundary read it. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh. (Corrected 2026-09-20, closing the note half of GI-1.) Strict argv since dd44a178d: exactly no argument or --self-test alone; anything else refuses rc 2 before grading (self-test rung 8).",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates"
       },
       "runners": {
         "check.sh": [
-          "topology contract parity"
+          "topology contract parity",
+          "topology contract parity self-test"
         ]
       },
       "hooks": [

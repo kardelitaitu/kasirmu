@@ -7,7 +7,7 @@ door driven); seam 2 landed 2026-12-29 in altered shape (`log_dir` and
 awaits an opener seam); seam 3 partially landed 2026-12-30 (`setup_cloud::configure` is runtime-generic and mock-driven; `setup_local_api` gained the `boot_local_api_intents`/`autostart_local_api_surfaces`/`log_webhook_tick_outcome` seams, its `configure`/`spawn_webhook_daemon` wrappers are runtime-generic and mock-driven since 2026-12-30) and the remainder still awaits owner decision (`todo-` token retained
 deliberately for the seam-2 opener remainder and the seam-3 remainder; the
 >= 88% acceptance threshold was met 2026-12-30 — round 408 pair
-10808/12008 = 90.01% and 10807/12008 = 90.00%, floor ratcheted to 88.0; since ratcheted to 88.7 in round 424 (via 88.5 in round 422)). Opened 2026-12-29 by
+10808/12008 = 90.01% and 10807/12008 = 90.00%, floor ratcheted to 88.0; since ratcheted to 89.2 in round 429 (via 88.5 in round 422, 88.7 in round 424, 88.9 in round 427)). Opened 2026-12-29 by
 the testing department.
 
 ## Why this file exists

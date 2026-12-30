@@ -193,7 +193,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `scoped-authorization` — Scoped authorization (H-1b) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped authorization (H-1b); scoped authorization self-test) |
 | `ipc-parity` — IPC parity | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (ipc parity) |
 | `shell-registration` — Shell registration divergence | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (shell registration; shell registration self-test) |
-| `topology-parity` — Topology contract parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (topology contract parity) |
+| `topology-parity` — Topology contract parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (topology contract parity; topology contract parity self-test). `verify-topology-parity.py` accepts exactly no argument (grade) or `--self-test` alone; any other argument — including a mistyped `--self-tset` or `--self-test` with extras — refuses with exit 2 before grading, so a typo can never report a clean verdict for a self-test that never ran |
 | `invoke-payload-parity` — IPC invoke payload parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (invoke payload parity) |
 | `scoped-ambient-reads-self-test` — Scoped ambient reads self-test | `static-gates` (dev-ci.yml) | Required | `check.sh` (unguarded ambient ipc calls self-test) |
 | `unguarded-ambient-ipc-calls` — Unguarded ambient IPC call sites | `static-gates` (dev-ci.yml) | Required | `check.sh` (unguarded ambient ipc calls) |
