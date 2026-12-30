@@ -95,7 +95,11 @@ pub struct LoyaltyAccountWithDetails {
 /// base — so an over-refund (duplicate refunds applied from two
 /// terminals) never reverses more points than were earned, and a
 /// prior reversal beyond the target reverses nothing rather than
-/// crediting points back. `None` when the target does not fit `i64`.
+/// crediting points back, and a negative prior reversal (corrupt
+/// rows) reads as none already reversed — as the lifetime-spend
+/// twin clamps its negative prior — never as headroom that inflates
+/// a partial refund's delta past its cumulative target. `None` when
+/// the target does not fit `i64`.
 /// A non-positive sale total or cumulative refund reverses nothing.
 #[must_use]
 pub fn loyalty_reversal_delta(
@@ -114,7 +118,7 @@ pub fn loyalty_reversal_delta(
         .ok()
         .map(|target| {
             target
-                .saturating_sub(already_reversed)
+                .saturating_sub(already_reversed.max(0))
                 .clamp(0, earned_points.max(0))
         })
 }

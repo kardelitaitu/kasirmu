@@ -473,6 +473,19 @@ fn loyalty_reversal_never_exceeds_the_award() {
     assert_eq!(loyalty_reversal_delta(10, 100, 100, -5), Some(10));
 }
 
+#[test]
+fn loyalty_reversal_negative_prior_cannot_inflate_partial_delta() {
+    // The lifetime-spend twin clamps a negative prior cumulative to
+    // zero (corrupt rows); the points twin must too. Otherwise a
+    // positive-points `refund_reversal` row (SUM(-points) < 0) makes
+    // a 10% refund reverse 60% of the award, and a 1% refund whose
+    // cumulative target is still zero reverse half of it -- the
+    // parts would sum past the cumulative share they partition.
+    assert_eq!(loyalty_reversal_delta(10, 10, 100, -5), Some(1));
+    assert_eq!(loyalty_reversal_delta(10, 1, 100, -5), Some(0));
+    assert_eq!(loyalty_reversal_delta(10, 50, 100, i64::MIN), Some(5));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
