@@ -2039,7 +2039,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1449,
+   "lines": 1451,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",
@@ -2086,7 +2086,7 @@
     "5. Non-Goals",
     "Amendment 2026-10-04 — a clock that cannot be read must not authorise anyone"
    ],
-   "keywords": "admin amplop any arm auth because below bindings call canceled change client code command core crates create data earlier envelope every exactly expires false features field free gate gated grace inside kasirmu keeps kuota langganan ledger license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row runs section set ships sinkronisasi src still subscription sync terminal test tier tsx v1 verification window without written wrong",
+   "keywords": "admin amplop any arm auth because below bindings cached call canceled change client code command core crates create data earlier envelope every exactly expires false features field free gate gated grace kasirmu keeps kuota langganan ledger license lisensi list lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded ride row runs section set ships side sinkronisasi src still subscription sync terminal test tier tsx v1 verification window without written wrong",
    "audited": "2026-10-11"
   },
   {
