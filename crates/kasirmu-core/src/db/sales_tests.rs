@@ -3075,10 +3075,15 @@ fn complete_sale_deduction_rejects_negative_line_qty() {
 
     match result {
         Err(CoreError::Validation { field, message }) => {
-            assert_eq!(field, "qty", "expected field 'qty', got '{field}'");
+            // Every settlement door funnels through validate_sale_charges
+            // BEFORE the per-line quantity loop, and a negative qty makes the
+            // sale (and its line) totals negative too — so the refusal names
+            // the total. The intent is unchanged: this hand-built sale must
+            // never reach the ledger.
+            assert_eq!(field, "total", "expected field 'total', got '{field}'");
             assert!(
-                message.contains("positive"),
-                "expected a positive-qty message, got: {message}"
+                message.contains("must be non-negative"),
+                "expected a non-negative-total message, got: {message}"
             );
         }
         other => panic!("negative qty must not complete the sale, got: {other:?}"),
@@ -3156,7 +3161,9 @@ fn complete_sale_with_resolved_shortfalls_rejects_negative_line_qty() {
 
     match result {
         Err(CoreError::Validation { field, .. }) => {
-            assert_eq!(field, "qty", "expected field 'qty', got '{field}'");
+            // Same ordering as complete_sale_deduction: the negative total is
+            // refused before the per-line quantity guard runs.
+            assert_eq!(field, "total", "expected field 'total', got '{field}'");
         }
         other => panic!("negative qty must not complete the sale, got: {other:?}"),
     }
