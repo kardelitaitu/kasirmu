@@ -4335,7 +4335,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dir directory dispatch docker drops edit either email empty envelope exactly false full function gate github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform production push rather read records recovery refuses release reports resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume web window without workflow written yml",
+   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dir directory dispatch docker drops edit either email empty envelope event exactly false full function github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform production push rather read records recovery refuses release reports resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume web window without workflow written yml",
    "audited": "2026-12-17"
   },
   {
@@ -20750,7 +20750,7 @@
    "path": "docs/specs/_active/0046b-product-menu-images.md",
    "class": "in-flight",
    "title": "Spec 0046-bis — Product & Menu-Item Images (Optimized for Low-End Android)",
-   "lines": 415,
+   "lines": 420,
    "headings": [
     "Spec 0046-bis — Product & Menu-Item Images (Optimized for Low-End Android)",
     "1. Goal",
