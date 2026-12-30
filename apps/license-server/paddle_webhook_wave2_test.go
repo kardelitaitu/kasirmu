@@ -645,6 +645,35 @@ func TestWebhookLockHelpers_RepointedAndDeletedRows(t *testing.T) {
 	tenantB := seedPaddleTenant(t, app, "lock-b@example.com")
 	expires := time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
 
+	lockRepointedKeyPhase(t, app, expires)
+	lockRepointedSubscriptionPhase(t, app, expires, tenantA, tenantB)
+	lockDeletedKeyPhase(t, app, expires)
+	lockDeletedSubscriptionPhase(t, app, expires, tenantB)
+}
+
+// seedLockSubscription seeds one subscriptions record for the lock
+// helper phases below.
+func seedLockSubscription(t *testing.T, app *tests.TestApp, subColl *core.Collection, expires, paddleSubID, tenantID string) *core.Record {
+	t.Helper()
+	rec := core.NewRecord(subColl)
+	rec.Set("tenant_id", []string{tenantID})
+	rec.Set("tier_key", "pro")
+	rec.Set("status", "active")
+	rec.Set("starts_at", time.Now().UTC().Format(time.RFC3339))
+	rec.Set("expires_at", expires)
+	rec.Set("signed_payload", "{}")
+	rec.Set("signature", "dummy-sig")
+	rec.Set("paddle_sub_id", paddleSubID)
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("seed subscription %s: %v", paddleSubID, err)
+	}
+	return rec
+}
+
+// lockRepointedKeyPhase: a license key re-pointed after the identity
+// fetch locks under its new key and returns the fresh row.
+func lockRepointedKeyPhase(t *testing.T, app *tests.TestApp, expires string) {
+	t.Helper()
 	// License key re-pointed after the identity fetch: the stale
 	// snapshot carries the old key, the stored row the new one.
 	seedLicenseKeyPaddle(t, app, "OZ-PRO-LOCK-OLD1", "pro", "unused", expires, "sub_lock_001")
@@ -669,29 +698,19 @@ func TestWebhookLockHelpers_RepointedAndDeletedRows(t *testing.T) {
 	}
 	unlockKey()
 
+}
+
+// lockRepointedSubscriptionPhase: a subscription re-pointed at another
+// tenant after the identity fetch locks under the new tenant.
+func lockRepointedSubscriptionPhase(t *testing.T, app *tests.TestApp, expires, tenantA, tenantB string) {
+	t.Helper()
 	// Subscription re-pointed at another tenant after the identity
 	// fetch: same retry, on the tenant lock.
 	subColl, err := app.FindCollectionByNameOrId("subscriptions")
 	if err != nil {
 		t.Fatalf("subscriptions collection: %v", err)
 	}
-	seedSub := func(paddleSubID, tenantID string) *core.Record {
-		t.Helper()
-		rec := core.NewRecord(subColl)
-		rec.Set("tenant_id", []string{tenantID})
-		rec.Set("tier_key", "pro")
-		rec.Set("status", "active")
-		rec.Set("starts_at", time.Now().UTC().Format(time.RFC3339))
-		rec.Set("expires_at", expires)
-		rec.Set("signed_payload", "{}")
-		rec.Set("signature", "dummy-sig")
-		rec.Set("paddle_sub_id", paddleSubID)
-		if err := app.Save(rec); err != nil {
-			t.Fatalf("seed subscription %s: %v", paddleSubID, err)
-		}
-		return rec
-	}
-	staleSub := seedSub("sub_lock_002", tenantA)
+	staleSub := seedLockSubscription(t, app, subColl, expires, "sub_lock_002", tenantA)
 	repointedSub, err := app.FindRecordById("subscriptions", staleSub.Id)
 	if err != nil {
 		t.Fatalf("re-fetch subscription: %v", err)
@@ -709,6 +728,12 @@ func TestWebhookLockHelpers_RepointedAndDeletedRows(t *testing.T) {
 	}
 	unlockSub()
 
+}
+
+// lockDeletedKeyPhase: locking a deleted key errors, returns no unlock,
+// and releases the shard (a fresh row with the same identity locks).
+func lockDeletedKeyPhase(t *testing.T, app *tests.TestApp, expires string) {
+	t.Helper()
 	// Deleted rows: the re-fetch under the lock fails, the helper
 	// returns no record and no unlock, and the shard is released —
 	// proven by locking a fresh row with the same identity.
@@ -747,14 +772,24 @@ func TestWebhookLockHelpers_RepointedAndDeletedRows(t *testing.T) {
 		t.Fatal("key lock shard leaked by deleted-row error path")
 	}
 
-	deletedSub := seedSub("sub_lock_005", tenantB)
+}
+
+// lockDeletedSubscriptionPhase: the subscription twin of
+// lockDeletedKeyPhase, on the tenant lock.
+func lockDeletedSubscriptionPhase(t *testing.T, app *tests.TestApp, expires, tenantB string) {
+	t.Helper()
+	subColl, err := app.FindCollectionByNameOrId("subscriptions")
+	if err != nil {
+		t.Fatalf("subscriptions collection: %v", err)
+	}
+	deletedSub := seedLockSubscription(t, app, subColl, expires, "sub_lock_005", tenantB)
 	if err := app.Delete(deletedSub); err != nil {
 		t.Fatalf("delete subscription: %v", err)
 	}
 	if rec, unlock, err := lockWebhookSubscription(app, deletedSub); err == nil || rec != nil || unlock != nil {
 		t.Errorf("lock deleted subscription = (%v, unlock!=nil:%v, %v), want (nil, nil, error)", rec, unlock != nil, err)
 	}
-	relockSub := seedSub("sub_lock_006", tenantB)
+	relockSub := seedLockSubscription(t, app, subColl, expires, "sub_lock_006", tenantB)
 	subLocked := make(chan func(), 1)
 	go func() {
 		_, unlock, err := lockWebhookSubscription(app, relockSub)

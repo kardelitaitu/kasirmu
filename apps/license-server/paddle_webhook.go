@@ -1079,20 +1079,74 @@ func paddleCaptureAdjustment(app core.App, ev paddleEvent, kind string) {
 	}
 }
 
+// paddleSubscriptionRefundItem is one item of the subscription entity
+// a subscription.payment_refunded payload carries.
+type paddleSubscriptionRefundItem struct {
+	Price struct {
+		ID string `json:"id"`
+	} `json:"price"`
+	Quantity int `json:"quantity"`
+}
+
+// paddleRefundTierFromItems resolves the tier named by the first item
+// whose price id is in the price map (value is "tier:period:bundle" —
+// no amount), or "" when no item maps.
+func paddleRefundTierFromItems(items []paddleSubscriptionRefundItem) string {
+	tiers, terr := paddlePriceTiers()
+	if terr != nil {
+		return ""
+	}
+	for _, it := range items {
+		if val, ok := tiers[it.Price.ID]; ok {
+			parts := strings.SplitN(val, ":", 2)
+			if len(parts) >= 1 && parts[0] != "" {
+				return parts[0]
+			}
+		}
+	}
+	return ""
+}
+
+// paddleTierPriceCents is the tier's list price in cents, or 0 when
+// the tier has no known price.
+func paddleTierPriceCents(tier string) int64 {
+	if price, ok := TierPriceUSD[tier]; ok {
+		return int64(price * 100)
+	}
+	return 0
+}
+
+// paddleRefundLocalTierCents falls back to the local subscription
+// record's tier_key → TierPriceUSD. found reports whether a local
+// record exists at all (its tier replaces the payload tier either
+// way, exactly as the inline fallback did).
+func paddleRefundLocalTierCents(app core.App, paddleSubID string) (tier string, cents int64, found bool) {
+	subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", paddleSubID)
+	if err != nil {
+		return "", 0, false
+	}
+	tier = subRec.GetString("tier_key")
+	return tier, paddleTierPriceCents(tier), true
+}
+
+// paddleSubscriptionTenantID is the tenant owning the local
+// subscription record, or "" when there is none.
+func paddleSubscriptionTenantID(app core.App, paddleSubID string) string {
+	if subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", paddleSubID); err == nil && subRec != nil {
+		return subRec.GetString("tenant_id")
+	}
+	return ""
+}
+
 // paddleSubscriptionRefundAdjustment handles subscription.payment_refunded:
 // the payload is a subscription entity with items, not a transaction, so it
 // is parsed separately and the refund amount approximated from the item
 // price totals. Best-effort.
 func paddleSubscriptionRefundAdjustment(app core.App, ev paddleEvent) {
 	var sub struct {
-		ID         string `json:"id"`
-		CustomerID string `json:"customer_id"`
-		Items      []struct {
-			Price struct {
-				ID string `json:"id"`
-			} `json:"price"`
-			Quantity int `json:"quantity"`
-		} `json:"items"`
+		ID         string                         `json:"id"`
+		CustomerID string                         `json:"customer_id"`
+		Items      []paddleSubscriptionRefundItem `json:"items"`
 	}
 	if err := json.Unmarshal(ev.Data, &sub); err != nil || sub.ID == "" {
 		log.Printf("paddle adjustment: failed to decode subscription refund payload: %v", err)
@@ -1102,42 +1156,19 @@ func paddleSubscriptionRefundAdjustment(app core.App, ev paddleEvent) {
 	// "tier:period:bundle" — no amount), so fall back to a search of the
 	// subscriptions record for the tier price. Simplest robust source: the
 	// local subscription record's tier_key → TierPriceUSD.
-	var cents int64
-	var tier string
-	tiers, terr := paddlePriceTiers()
-	if terr == nil {
-		for _, it := range sub.Items {
-			if val, ok := tiers[it.Price.ID]; ok {
-				parts := strings.SplitN(val, ":", 2)
-				if len(parts) >= 1 && parts[0] != "" {
-					tier = parts[0]
-					break
-				}
-			}
-		}
-	}
-	if tier != "" {
-		if price, ok := TierPriceUSD[tier]; ok {
-			cents = int64(price * 100)
-		}
-	}
+	tier := paddleRefundTierFromItems(sub.Items)
+	cents := paddleTierPriceCents(tier)
 	if cents <= 0 {
 		// Fall back to the local subscription record.
-		if subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", sub.ID); err == nil {
-			tier = subRec.GetString("tier_key")
-			if price, ok := TierPriceUSD[tier]; ok {
-				cents = int64(price * 100)
-			}
+		if localTier, localCents, found := paddleRefundLocalTierCents(app, sub.ID); found {
+			tier, cents = localTier, localCents
 		}
 	}
 	if cents <= 0 {
 		log.Printf("paddle adjustment: cannot determine refund amount for subscription=%s", sub.ID)
 		return
 	}
-	tenantID := ""
-	if subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", sub.ID); err == nil && subRec != nil {
-		tenantID = subRec.GetString("tenant_id")
-	}
+	tenantID := paddleSubscriptionTenantID(app, sub.ID)
 	notes := "subscription_id=" + sub.ID
 	if tier != "" {
 		notes += " tier=" + tier
@@ -1256,6 +1287,43 @@ func lockWebhookSubscription(app core.App, subRecord *core.Record) (*core.Record
 	}
 }
 
+// paddleProvisionPricePlan resolves tier (+ bundle) from the first
+// item's price id and cross-checks the payload against the price map:
+// custom_data.bundle only labels what the price paid for, and the
+// billing_cycle.interval must match the price-map period so a tampered
+// interval can't drift the expiry cadence.
+func paddleProvisionPricePlan(sub *paddleSubscription) (tier, bundle string, err error) {
+	// Resolve tier (+ period + bundle) from the first item's price id.
+	// The price is authoritative: custom_data.bundle (C3.2) only labels
+	// what the price paid for — a buyer claiming a bundle on a plain price
+	// is rejected. The billing_cycle.interval is cross-checked against the
+	// price-map period so a tampered interval can't drift the expiry
+	// cadence (mirroring the Midtrans custom_field3 cross-check).
+	if len(sub.Items) == 0 || sub.Items[0].Price.ID == "" {
+		return "", "", fmt.Errorf("subscription %s has no priced items", sub.ID)
+	}
+	priceID := sub.Items[0].Price.ID
+	tier, period, bundle, ok := paddleTierForPrice(priceID)
+	if !ok {
+		return "", "", fmt.Errorf("price %q is not mapped in PADDLE_PRICE_TIERS", priceID)
+	}
+	if cf := strings.TrimSpace(sub.CustomData["bundle"]); cf != "" && cf != bundle {
+		return "", "", fmt.Errorf("custom_data.bundle %q disagrees with price-mapped bundle %q for price %q — rejecting", cf, bundle, priceID)
+	}
+	// Cross-check the billing cycle interval against the price-map period.
+	// A tampered interval (e.g. "year" on a monthly price) would let the
+	// subscriptionTimes fallback extend the wrong cadence.
+	if sub.BillingCycle != nil && sub.BillingCycle.Interval != "" {
+		interval := strings.ToLower(strings.TrimSpace(sub.BillingCycle.Interval))
+		// Normalize: Paddle uses "month"/"year" which matches the price map.
+		if interval != period {
+			return "", "", fmt.Errorf("billing_cycle.interval %q disagrees with price-mapped period %q for price %q — rejecting", interval, period, priceID)
+		}
+	}
+
+	return tier, bundle, nil
+}
+
 // paddleProvision handles subscription.created / activated / trialing:
 // upsert tenant by email, mint (or refresh) the license key, and create
 // (or update) the RSA-signed subscription. sendReceipt is true only for
@@ -1275,32 +1343,9 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 		return fmt.Errorf("subscription %s has unknown status %q — refusing to provision", sub.ID, sub.Status)
 	}
 
-	// Resolve tier (+ period + bundle) from the first item's price id.
-	// The price is authoritative: custom_data.bundle (C3.2) only labels
-	// what the price paid for — a buyer claiming a bundle on a plain price
-	// is rejected. The billing_cycle.interval is cross-checked against the
-	// price-map period so a tampered interval can't drift the expiry
-	// cadence (mirroring the Midtrans custom_field3 cross-check).
-	if len(sub.Items) == 0 || sub.Items[0].Price.ID == "" {
-		return fmt.Errorf("subscription %s has no priced items", sub.ID)
-	}
-	priceID := sub.Items[0].Price.ID
-	tier, period, bundle, ok := paddleTierForPrice(priceID)
-	if !ok {
-		return fmt.Errorf("price %q is not mapped in PADDLE_PRICE_TIERS", priceID)
-	}
-	if cf := strings.TrimSpace(sub.CustomData["bundle"]); cf != "" && cf != bundle {
-		return fmt.Errorf("custom_data.bundle %q disagrees with price-mapped bundle %q for price %q — rejecting", cf, bundle, priceID)
-	}
-	// Cross-check the billing cycle interval against the price-map period.
-	// A tampered interval (e.g. "year" on a monthly price) would let the
-	// subscriptionTimes fallback extend the wrong cadence.
-	if sub.BillingCycle != nil && sub.BillingCycle.Interval != "" {
-		interval := strings.ToLower(strings.TrimSpace(sub.BillingCycle.Interval))
-		// Normalize: Paddle uses "month"/"year" which matches the price map.
-		if interval != period {
-			return fmt.Errorf("billing_cycle.interval %q disagrees with price-mapped period %q for price %q — rejecting", interval, period, priceID)
-		}
+	tier, bundle, err := paddleProvisionPricePlan(sub)
+	if err != nil {
+		return err
 	}
 
 	// Resolve the customer email (custom_data → embedded customer → API).

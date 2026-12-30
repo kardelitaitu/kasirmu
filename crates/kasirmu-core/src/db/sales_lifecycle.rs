@@ -65,6 +65,27 @@ use std::collections::BTreeMap;
 /// snapshot`, and `base_total_minor_is_believed_without_re_derivation` --
 /// delete that last one when the value is bounded.
 fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &str) {
+    let Some((customer_id, base_total_minor, total_minor, sale_currency)) =
+        completion_sale_customer(tx, sale_id)
+    else {
+        return;
+    };
+    let Some(earn_total) =
+        completion_earn_total(tx, sale_id, base_total_minor, total_minor, &sale_currency)
+    else {
+        return;
+    };
+    award_completion_stats(tx, &customer_id, sale_id, earn_total);
+}
+
+/// Phase 1 of [`apply_customer_stats_on_completion`]: the sale row's
+/// customer and totals, or `None` when there is nobody to award (no
+/// customer attached, row vanished, or the lookup failed -- logged,
+/// non-fatal).
+fn completion_sale_customer(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+) -> Option<(String, Option<i64>, i64, String)> {
     let sale_row = tx.query_row(
         "SELECT customer_id, base_total_minor, total_minor, currency FROM sales WHERE id = ?1",
         rusqlite::params![sale_id],
@@ -77,15 +98,28 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
             ))
         },
     );
-    let (customer_id, base_total_minor, total_minor, sale_currency) = match sale_row {
-        Ok((Some(cid), base, total, currency)) => (cid, base, total, currency),
+    match sale_row {
+        Ok((Some(cid), base, total, currency)) => Some((cid, base, total, currency)),
         // No customer attached (or row vanished): nothing to award.
-        Ok((None, ..)) => return,
+        Ok((None, ..)) => None,
         Err(e) => {
             tracing::warn!(error = %e, sale_id, "loyalty award: sale lookup failed (non-fatal)");
-            return;
+            None
         }
-    };
+    }
+}
+
+/// Phase 2 of [`apply_customer_stats_on_completion`]: the earn basis
+/// (base total when believable, else the sale total) minus refunds
+/// already taken against the pending sale, or `None` when the refunds
+/// read failed and the award must be skipped rather than grossed.
+fn completion_earn_total(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+    base_total_minor: Option<i64>,
+    total_minor: i64,
+    sale_currency: &str,
+) -> Option<i64> {
     // The earn basis must never REDUCE a customer's recorded spend. `base_total_minor`
     // is client-supplied and unvalidated (see the doc block above), so a negative
     // value from a buggy or hostile client used to accrue `total_spent_minor + -X`
@@ -127,7 +161,7 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
                 sale_id,
                 "loyalty award: refunds lookup failed, skipping the award (non-fatal)"
             );
-            return;
+            return None;
         }
     };
     let refunded_basis: i64 = if refunded_charged <= 0 {
@@ -139,7 +173,17 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
         let den = i128::from(total_minor);
         i64::try_from((num * 2 + den) / (den * 2)).unwrap_or(gross_basis)
     };
-    let earn_total = gross_basis.saturating_sub(refunded_basis).max(0);
+    Some(gross_basis.saturating_sub(refunded_basis).max(0))
+}
+
+/// Phase 3 of [`apply_customer_stats_on_completion`]: accrue lifetime
+/// spend and award points for `earn_total`, both non-fatal.
+fn award_completion_stats(
+    tx: &rusqlite::Transaction<'_>,
+    customer_id: &str,
+    sale_id: &str,
+    earn_total: i64,
+) {
     // CRM-06: accrue lifetime spend in the SAME base-currency amount the
     // award uses, through the core-owned crm surface (Phase 5 P5.3):
     // `Store::accrue_lifetime_spend_in_tx` in `db/customers.rs` is the single
@@ -149,10 +193,10 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
     // non-fatal below. The old owner — the event-bus CrmHistoryHandler — had no
     // idempotency guard and no currency validation; its subscription
     // was removed in platform/startup so this is the single writer.
-    if let Err(e) = Store::accrue_lifetime_spend_in_tx(tx, &customer_id, earn_total) {
+    if let Err(e) = Store::accrue_lifetime_spend_in_tx(tx, customer_id, earn_total) {
         tracing::warn!(error = %e, sale_id, "customer spend accrual failed (non-fatal)");
     }
-    match crate::db::loyalty::earn_points_with_conn(tx, &customer_id, sale_id, earn_total) {
+    match crate::db::loyalty::earn_points_with_conn(tx, customer_id, sale_id, earn_total) {
         Ok(Some(t)) => {
             tracing::debug!(
                 sale_id,
