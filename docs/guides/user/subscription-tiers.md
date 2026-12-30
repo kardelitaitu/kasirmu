@@ -156,14 +156,18 @@ that merely implies something about it, so the check runs **before** the inferre
    natural re-sign grafts them back in through `featureGrantsForTenant`, which is consulted
    at all eleven build sites (`renew.go`, `resume.go`, `activate.go`, both payment webhooks,
    the admin dashboard and the tenant-lifecycle path) so a grant survives a renewal instead
-   of being silently dropped. What is NOT authorable is the quota half: the wire field is
+   of being silently dropped. The graft source is the most recent live row
+   (`active`, `grace_period`, or `paused`); expired/revoked rows never graft.
+   Tenant renew also persists the grants onto the replacement subscription row
+   (the old row is expired by the renew), so they survive the renewal after
+   that too, and a grace-period renew or resume-from-paused keeps its withholds. What is NOT authorable is the quota half: the wire field is
    `map[string]bool`, so `sales_history_days`, `locations`, `staff_users`, `pos_instances`
    and `warehouses` are rejected by name as a separate unspecced surface
    (`FeatureGrantKeys` in `apps/license-server/feature_grants.go`). The field stays
    `omitempty`, so a tenant with no grants still marshals byte-identically to a pre-D2
    payload.
-   **Until then the matrix above is the effective truth**, and this section describes the
-   mechanism, not a lever you can pull today.
+   For the five boolean keys the lever is live today; the matrix above remains
+   the effective truth only where no grant overrides it.
 
 Server-side, stored grants are allowlist-filtered again at signing time
 (`filterFeatureGrants`), so rows written via PocketBase admin or manual edit
