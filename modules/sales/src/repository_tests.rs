@@ -996,6 +996,11 @@ fn get_sale_corrupt_legacy_money_columns_fall_back() {
         params![sale.id],
     )
     .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET tax_minor = 'corrupt' WHERE sale_id = ?1",
+        params![sale.id],
+    )
+    .unwrap();
 
     let fetched = SalesRepository::new(&conn)
         .get_sale(&sale.id)
@@ -1011,6 +1016,55 @@ fn get_sale_corrupt_legacy_money_columns_fall_back() {
     assert_eq!(fetched.tip_minor, 0);
     assert_eq!(fetched.service_charge_minor, 0);
     assert_eq!(fetched.version, 1);
+    assert_eq!(fetched.lines.len(), 2);
+    for line in &fetched.lines {
+        assert_eq!(
+            line.tax_amount.minor_units, 0,
+            "a corrupt line tax reads as 0, never as the unit price"
+        );
+    }
+}
+
+#[test]
+fn update_sale_status_zero_row_write_is_a_conflict_not_success() {
+    // Mutation pin: the CAS zero-row branch (rows == 0 -> Conflict)
+    // survived every single-threaded test, because the row cannot
+    // move between the observed-status read and the UPDATE without
+    // a second writer. A BEFORE UPDATE trigger raising IGNORE makes
+    // the UPDATE match the predicate yet write zero rows — the same
+    // rows-affected answer a lost race gives — deterministically.
+    // Answering Ok here would report a void that never landed.
+    let mut conn = fresh();
+    let sale = sample_sale();
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER sales_status_write_swallowed \
+         BEFORE UPDATE ON sales \
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+
+    let repo = SalesRepository::new(&conn);
+    let err = repo
+        .update_sale_status(&sale.id, SaleStatus::Voided)
+        .expect_err("a zero-row status write must not answer success");
+    assert!(
+        matches!(
+            err,
+            SalesError::Conflict {
+                entity: "sale",
+                field: "status"
+            }
+        ),
+        "expected Conflict on sale.status, got {err:?}"
+    );
+    let fetched = repo.get_sale(&sale.id).unwrap().unwrap();
+    assert_eq!(fetched.status, sale.status, "status must be unchanged");
+    assert_eq!(fetched.version, sale.version, "version must be unchanged");
 }
 
 #[test]
