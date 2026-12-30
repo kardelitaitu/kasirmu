@@ -207,3 +207,115 @@ fn lease_release_publishes_lock_released_frame() {
     assert_eq!(v["terminal_id"], "tablet-7");
     assert_eq!(v["released_at"], "2026-12-30T05:10:01.000Z");
 }
+
+fn line_item() -> kasirmu_core::KdsLineItem {
+    kasirmu_core::KdsLineItem {
+        id: "line-9".to_string(),
+        kds_order_id: "kds-1".to_string(),
+        sku: "SOUP".to_string(),
+        display_name: "Soup".to_string(),
+        qty: 2,
+        course: None,
+        modifiers: vec![],
+        line_position: 0,
+        item_status: "ready".to_string(),
+        started_at: None,
+        ready_at: Some("2026-12-30T05:05:00Z".to_string()),
+        served_at: None,
+        created_at: "2026-12-30T05:00:00Z".to_string(),
+    }
+}
+
+/// A committed line bump publishes `kds.line_item_bumped` naming the
+/// parent ticket, its sale, and the line itself (three distinct ids, so
+/// a swap is caught), with empty stations (broadcast: tablet tickets
+/// are untargeted), the new per-item status, and the bumping terminal.
+#[test]
+fn line_bump_publishes_line_item_bumped_frame() {
+    let json = kds_line_bumped_uplink(
+        &line_item(),
+        Some("sale-1".to_string()),
+        Some("tablet-7".to_string()),
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .expect("attributable line bump publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["type"], "kds.line_item_bumped");
+    assert_eq!(v["kds_order_id"], "kds-1");
+    assert_eq!(v["sale_id"], "sale-1");
+    assert_eq!(v["line_item_id"], "line-9");
+    assert_eq!(v["stations"], serde_json::json!([]));
+    assert_eq!(v["to_status"], "ready");
+    assert_eq!(v["bumped_by"], "tablet-7");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+}
+
+/// A bump whose parent ticket cannot be resolved (lookup missed or
+/// failed, so no sale id) publishes nothing: peers must never receive
+/// a bump they cannot attribute to a sale. The desktop producer skips
+/// the publish in exactly this case; the tablet used to emit the frame
+/// with an empty `sale_id`.
+#[test]
+fn line_bump_without_parent_sale_publishes_nothing() {
+    assert!(
+        kds_line_bumped_uplink(
+            &line_item(),
+            None,
+            Some("tablet-7".to_string()),
+            "2026-12-30T05:05:01Z".to_string(),
+        )
+        .is_none(),
+        "unresolved parent must publish no uplink frame"
+    );
+}
+
+/// A parent row carrying a blank sale id is the same unattributable
+/// bump (core refuses blank sale ids at ticket creation, so a blank
+/// here is corrupt), not a frame with a blank identity field.
+#[test]
+fn line_bump_with_blank_sale_id_publishes_nothing() {
+    for sale_id in ["", "   ", "\t"] {
+        assert!(
+            kds_line_bumped_uplink(
+                &line_item(),
+                Some(sale_id.to_string()),
+                Some("tablet-7".to_string()),
+                "2026-12-30T05:05:01Z".to_string(),
+            )
+            .is_none(),
+            "sale_id {sale_id:?} must publish no uplink frame"
+        );
+    }
+}
+
+/// A padded parent sale id is normalised before it travels, so the
+/// frame names the sale peers hold rather than a padded spelling no
+/// row exact-matches.
+#[test]
+fn line_bump_padded_sale_id_is_normalised() {
+    let json = kds_line_bumped_uplink(
+        &line_item(),
+        Some("  sale-1  ".to_string()),
+        Some("tablet-7".to_string()),
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .expect("padded sale id still attributes the bump");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["sale_id"], "sale-1");
+}
+
+/// An unprovisioned bumper does not block the bump: `bumped_by` is
+/// audit display only, so the frame publishes with it null.
+#[test]
+fn line_bump_without_terminal_publishes_null_bumper() {
+    let json = kds_line_bumped_uplink(
+        &line_item(),
+        Some("sale-1".to_string()),
+        None,
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .expect("line bump publishes without a bumper");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["bumped_by"], serde_json::Value::Null);
+    assert_eq!(v["sale_id"], "sale-1");
+}

@@ -15,9 +15,11 @@
 //! unrecognised) publishes nothing — those tickets leave peers' boards
 //! through the discovery snapshot, not an uplink frame. Stations stay
 //! empty (broadcast to every peer): tablet tickets are untargeted, the
-//! same legacy path `create_kds_order_from_sale_scoped` documents.
+//! same legacy path `create_kds_order_from_sale_scoped` documents. A
+//! line-item bump publishes only when its parent ticket resolved, so
+//! the frame always names the sale it belongs to (desktop parity).
 
-use kasirmu_core::{KdsOrder, Table};
+use kasirmu_core::{KdsLineItem, KdsOrder, Table};
 
 /// The uplink frame for one committed KDS status transition, serialised
 /// ready for `send_lan_uplink`, or `None` when the resulting status
@@ -53,6 +55,37 @@ pub(crate) fn kds_status_uplink(
         }
         _ => return None,
     };
+    serde_json::to_string(&event).ok()
+}
+
+/// The uplink frame for one committed KDS line-item bump, serialised
+/// ready for `send_lan_uplink`, or `None` when the bump cannot be
+/// attributed to a sale. `sale_id` is the parent ticket's sale as
+/// resolved by the caller: `None` when the parent lookup missed or
+/// failed, and a blank value is the same unattributable bump (core
+/// refuses blank sale ids at ticket creation); a padded value is
+/// normalised through `foundation::identity`, as every other shell
+/// identity is. Either way nothing
+/// publishes — peers must never receive a bump they cannot attribute,
+/// which is the desktop producer's rule; this shell used to emit the
+/// frame with an empty `sale_id` instead. Stations stay empty
+/// (broadcast), as in `kds_status_uplink`.
+pub(crate) fn kds_line_bumped_uplink(
+    item: &KdsLineItem,
+    sale_id: Option<String>,
+    terminal_id: Option<String>,
+    occurred_at: String,
+) -> Option<String> {
+    let sale_id = foundation::identity::trimmed_identity(sale_id)?;
+    let event = kasirmu_lan::KdsSyncEvent::LineItemBumped(kasirmu_lan::KdsLineItemBumped {
+        kds_order_id: item.kds_order_id.clone(),
+        sale_id,
+        line_item_id: item.id.clone(),
+        stations: vec![],
+        to_status: item.item_status.clone(),
+        bumped_by: terminal_id,
+        occurred_at,
+    });
     serde_json::to_string(&event).ok()
 }
 

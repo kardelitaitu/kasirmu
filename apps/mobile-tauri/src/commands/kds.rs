@@ -253,25 +253,22 @@ pub async fn update_kds_line_item_status_scoped(
     .await
     .map_err(AppError::from)?;
 
-    let terminal_id = ctx.terminal_id().await;
-    let occurred_at = chrono::Utc::now().to_rfc3339();
+    // Publish the bump on the LAN uplink only when the parent ticket
+    // resolves: the frame must name its sale, and an unresolved parent
+    // publishes nothing (see lan_uplink, where the frame is pinned).
     let sale_id =
         match kasirmu_bridge::kds::get_kds_order_scoped(&ctx, &session_token, &item.kds_order_id)
             .await
         {
-            Ok(Some(parent)) => parent.sale_id,
-            _ => String::default(),
+            Ok(Some(parent)) => Some(parent.sale_id),
+            _ => None,
         };
-    let event = kasirmu_lan::KdsSyncEvent::LineItemBumped(kasirmu_lan::KdsLineItemBumped {
-        kds_order_id: item.kds_order_id.clone(),
+    if let Some(json) = crate::lan_uplink::kds_line_bumped_uplink(
+        &item,
         sale_id,
-        line_item_id: item.id.clone(),
-        stations: vec![],
-        to_status: item.item_status.clone(),
-        bumped_by: terminal_id,
-        occurred_at,
-    });
-    if let Ok(json) = serde_json::to_string(&event) {
+        ctx.terminal_id().await,
+        chrono::Utc::now().to_rfc3339(),
+    ) {
         crate::send_lan_uplink(json);
     }
 
