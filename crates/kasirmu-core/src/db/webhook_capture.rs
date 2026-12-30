@@ -200,9 +200,6 @@ fn stock_threshold_in_tx(
 /// nothing. A delete is its own type with `changed_fields` empty:
 /// read-back returns 404 after delete, so the payload stands
 /// alone and updated-subscribers never see a terminal event.
-// Capture seats land in the next ADR-89 v1.1 slice; until then
-// only the tests below call this.
-#[allow(dead_code)]
 pub(crate) fn capture_product_in_tx(
     tx: &rusqlite::Transaction<'_>,
     sku: &str,
