@@ -17,6 +17,12 @@ struct FlakyMockProcessor {
     /// Counts for the keyless-parameter methods, which have no key to key on.
     capture_count: AtomicU32,
     void_count: AtomicU32,
+    refund_count: AtomicU32,
+    receipt_count: AtomicU32,
+    /// (transaction_id, amount minor units, key) of every refund attempt.
+    refund_calls: std::sync::Mutex<Vec<(String, Option<i64>, Option<String>)>>,
+    /// Receipts refuse Unsupported unless a test opts into a working read.
+    receipt_succeeds: bool,
     fail_until_attempt: u32,
     fail_with: PaymentError,
     /// The gateway key each `authorize` call was handed, in order.
@@ -35,6 +41,10 @@ impl FlakyMockProcessor {
             call_count: AtomicU32::new(0),
             capture_count: AtomicU32::new(0),
             void_count: AtomicU32::new(0),
+            refund_count: AtomicU32::new(0),
+            receipt_count: AtomicU32::new(0),
+            refund_calls: std::sync::Mutex::new(Vec::new()),
+            receipt_succeeds: false,
             fail_until_attempt,
             fail_with,
             keys_seen: std::sync::Mutex::new(Vec::new()),
@@ -46,6 +56,23 @@ impl FlakyMockProcessor {
     fn with_keyed_sale(mut self) -> Self {
         self.sale_is_keyed = true;
         self
+    }
+
+    fn with_receipt_success(mut self) -> Self {
+        self.receipt_succeeds = true;
+        self
+    }
+
+    fn refunds(&self) -> u32 {
+        self.refund_count.load(Ordering::SeqCst)
+    }
+
+    fn receipts(&self) -> u32 {
+        self.receipt_count.load(Ordering::SeqCst)
+    }
+
+    fn refund_calls(&self) -> Vec<(String, Option<i64>, Option<String>)> {
+        self.refund_calls.lock().expect("mock poisoned").clone()
     }
 
     fn calls(&self) -> u32 {
@@ -137,10 +164,17 @@ impl PaymentProcessor for FlakyMockProcessor {
 
     async fn refund(
         &self,
-        _transaction_id: &str,
-        _amount: Option<Money>,
-        _idempotency_key: Option<&str>,
+        transaction_id: &str,
+        amount: Option<Money>,
+        idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
+        self.refund_count.fetch_add(1, Ordering::SeqCst);
+        self.refund_calls.lock().expect("mock poisoned").push((
+            transaction_id.to_string(),
+            amount.map(|m| m.minor_units),
+            idempotency_key.map(str::to_string),
+        ));
+        self.maybe_fail()?;
         Ok(PaymentResult {
             success: true,
             phase: PaymentPhase::Confirmed,
@@ -164,8 +198,19 @@ impl PaymentProcessor for FlakyMockProcessor {
         })
     }
 
-    async fn receipt(&self, _transaction_id: &str) -> Result<PaymentReceipt, PaymentError> {
-        Err(PaymentError::Unsupported("receipt not implemented".into()))
+    async fn receipt(&self, transaction_id: &str) -> Result<PaymentReceipt, PaymentError> {
+        self.receipt_count.fetch_add(1, Ordering::SeqCst);
+        if !self.receipt_succeeds {
+            return Err(PaymentError::Unsupported("receipt not implemented".into()));
+        }
+        self.maybe_fail()?;
+        Ok(PaymentReceipt {
+            transaction_id: transaction_id.to_string(),
+            method: crate::types::PaymentMethod::Card,
+            amount: Money::from_major(10, Self::usd()).unwrap(),
+            timestamp: "2026-12-30T00:00:00Z".into(),
+            raw_data: None,
+        })
     }
 
     fn device_info(&self) -> DeviceInfo {
@@ -1629,4 +1674,92 @@ async fn a_success_resets_the_consecutive_failure_count() {
     settle_failure(&breaker, true).await;
     assert_eq!(breaker.state().await, CircuitState::Open);
     assert!(breaker.allow_request().await.is_err());
+}
+
+// ── Refund/receipt door wiring (mutation survivors) ─────────────
+// Manual mutation 2026-12-30: refund -> SingleShot, refund -> always
+// Keyed, and receipt -> SingleShot each survived all 30 resilience
+// tests, because the mock refund always succeeded uncounted and the
+// mock receipt only ever refused Unsupported (non-transient). The
+// policy function was pinned; which policy each DOOR selects was not.
+// A keyless refund retry is a second refund; a keyed refund that is
+// never retried strands money the gateway may already have returned.
+
+fn retry_config() -> ResilientProcessorConfig {
+    ResilientProcessorConfig {
+        max_retries: 3,
+        initial_backoff_ms: 1,
+        max_backoff_ms: 5,
+        failure_threshold: 100,
+        cooldown_duration: Duration::from_secs(10),
+    }
+}
+
+#[tokio::test]
+async fn keyed_refund_is_retried_with_the_same_key_amount_and_transaction() {
+    let flaky = Arc::new(FlakyMockProcessor::new(
+        2,
+        PaymentError::Network("connection dropped mid-refund".into()),
+    ));
+    let resilient = ResilientProcessor::with_config(flaky.clone(), retry_config());
+    let amount = Money::from_major(10, FlakyMockProcessor::usd()).unwrap();
+    let res = resilient
+        .refund("tx_123", Some(amount), Some("refund-key-1"))
+        .await
+        .expect("a keyed transient refund failure is safe to retry");
+    assert!(res.success);
+    assert_eq!(
+        flaky.refunds(),
+        3,
+        "two transient failures, one retry success"
+    );
+    assert_eq!(
+        flaky.refund_calls(),
+        vec![
+            (
+                "tx_123".to_string(),
+                Some(1000),
+                Some("refund-key-1".to_string())
+            );
+            3
+        ],
+        "every attempt must carry the same transaction, amount and gateway key"
+    );
+}
+
+#[tokio::test]
+async fn keyless_or_blank_refund_is_forwarded_exactly_once() {
+    for key in [None, Some(""), Some("   ")] {
+        let flaky = Arc::new(FlakyMockProcessor::new(
+            5,
+            PaymentError::Network("connection dropped mid-refund".into()),
+        ));
+        let resilient = ResilientProcessor::with_config(flaky.clone(), retry_config());
+        let res = resilient.refund("tx_123", None, key).await;
+        assert!(matches!(res, Err(PaymentError::Network(_))), "key={key:?}");
+        assert_eq!(
+            flaky.refunds(),
+            1,
+            "key={key:?}: a refund with no usable key must not be retried into a second refund"
+        );
+    }
+}
+
+#[tokio::test]
+async fn receipt_read_is_retried_on_transient_failure() {
+    let flaky = Arc::new(
+        FlakyMockProcessor::new(2, PaymentError::Network("gateway blip".into()))
+            .with_receipt_success(),
+    );
+    let resilient = ResilientProcessor::with_config(flaky.clone(), retry_config());
+    let receipt = resilient
+        .receipt("tx_123")
+        .await
+        .expect("a receipt is a read: retrying it cannot move money");
+    assert_eq!(receipt.transaction_id, "tx_123");
+    assert_eq!(
+        flaky.receipts(),
+        3,
+        "two transient failures, one retry success"
+    );
 }
