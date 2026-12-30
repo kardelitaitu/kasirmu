@@ -1171,11 +1171,21 @@ where
 /// `Plain` preserves the original wire format (newline-delimited JSON).
 /// `Noise` wraps each event in one encrypted frame — the frame boundary
 /// replaces the newline, so the JSON payload inside a frame carries no
-/// trailing `\n`. Events larger than [`NOISE_MAX_FRAME`] cannot be
-/// encrypted as a single Noise message; the resulting write error is
-/// treated like any delivery failure (the event goes to the offline
-/// replay buffer, itself capped at
-/// `replay::MAX_OFFLINE_BUFFER_PER_PEER`).
+/// trailing `\n`. Events past the transport cap cannot be carried
+/// at all; [`PeerTx::can_carry`] is the gate callers check before
+/// sending or buffering one.
+///
+/// A line past the transport cap can never be delivered to this
+/// peer — not now, not on replay: a Noise frame caps plaintext at
+/// [`NOISE_MAX_FRAME`] minus the 16-byte tag, and a plain line
+/// (newline included) at [`PLAIN_MAX_LINE`], which the bounded
+/// client reader enforces by dropping the connection. Callers
+/// must drop such a line loudly instead of treating it as a
+/// transient write failure: buffering it parks an undeliverable
+/// line at the head of the replay queue, where every reconnect
+/// fails on it before live streaming and the terminal wedges
+/// permanently behind one oversized event (a large CRDT batch is
+/// the realistic shape).
 ///
 /// Both variants own the connection-level `BufReader` rather than the
 /// raw socket: the reader is created once in `handle_peer` before the
@@ -1194,6 +1204,17 @@ impl PeerTx {
     /// Create a new `Noise` peer transmitter with a pre-allocated reusable buffer (O-L19).
     pub(crate) fn new_noise(stream: BufReader<TcpStream>, state: snow::TransportState) -> Self {
         PeerTx::Noise(stream, state, Vec::with_capacity(1024))
+    }
+
+    /// Whether `line` fits this transport at all (see the type
+    /// docs): `false` means undeliverable forever, not retryable.
+    pub(crate) fn can_carry(&self, line: &str) -> bool {
+        match self {
+            // The newline send_line appends counts against the cap
+            // the bounded reader enforces.
+            PeerTx::Plain(_) => line.len() < PLAIN_MAX_LINE,
+            PeerTx::Noise(..) => line.len() <= NOISE_MAX_FRAME - 16,
+        }
     }
 
     /// Write one event or heartbeat: a JSON line for plain peers, one

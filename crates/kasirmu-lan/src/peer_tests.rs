@@ -719,7 +719,12 @@ async fn spawn_plain_phase_peer(
     OfflineReplayBuffer,
     tokio::sync::broadcast::Sender<String>,
 ) {
-    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    // Wide ring: the send-timeout test paces hundreds of lines
+    // into a non-reading peer, and a narrow ring would lag-close
+    // the peer before its send deadline — the behaviour under
+    // test — could fire. Lag closure has its own test with its
+    // own narrow channel.
+    let (tx, rx) = tokio::sync::broadcast::channel(1024);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let buffer = OfflineReplayBuffer::new();
@@ -762,10 +767,11 @@ async fn spawn_plain_phase_peer(
 /// stops reading mid-replay hits in production.
 #[tokio::test]
 async fn peer_phase_replay_flush_failure_rebuffers_failed_and_remaining_in_order() {
-    // ~10 MiB of replay: far past loopback socket buffers, so the
-    // flush cannot complete into a peer that never reads.
-    let events: Vec<String> = (0..160)
-        .map(|i| format!("event-{i:04}-{}", "x".repeat(64 * 1024)))
+    // ~11 MiB of replay in deliverable lines (each under the plain
+    // cap): far past loopback socket buffers, so the flush cannot
+    // complete into a peer that never reads.
+    let events: Vec<String> = (0..180)
+        .map(|i| format!("event-{i:04}-{}", "x".repeat(65_000)))
         .collect();
     let (server, mut client, buffer, _tx) = spawn_plain_phase_peer(None, events.clone()).await;
 
@@ -1615,42 +1621,55 @@ async fn peer_phase3_broadcast_send_timeout_buffers_event_and_disconnects_in_bot
     for handler in [None, Some(handler)] {
         peers.push(spawn_plain_phase_peer(handler, Vec::new()).await);
     }
-    // ~10 MiB in one line: far past loopback socket buffers, so the
-    // write cannot complete into a peer that never reads.
-    let event = format!("{{\"event\":\"{}\"}}", "x".repeat(10 * 1024 * 1024));
+    // Deliverable lines (each under the plain cap) paced into a
+    // peer that never reads: once the loopback socket buffer fills,
+    // one write blocks past the send deadline. That line — and
+    // only it — must be buffered for replay, exactly as a plain
+    // write error buffers, and the peer disconnected.
+    let mut senders = Vec::new();
     for (_server, _client, _buffer, tx) in &peers {
-        tx.send(event.clone()).unwrap();
+        let tx = tx.clone();
+        senders.push(tokio::spawn(async move {
+            let mut sent = Vec::new();
+            for i in 0..300 {
+                let event = format!("{{\"event\":{i},\"pad\":\"{}\"}}", "x".repeat(60_000));
+                if tx.send(event.clone()).is_err() {
+                    break;
+                }
+                sent.push(event);
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            sent
+        }));
     }
 
-    for (server, mut client, buffer, _tx) in peers {
+    for ((server, mut client, buffer, _tx), sender) in peers.into_iter().zip(senders) {
         tokio::time::timeout(std::time::Duration::from_secs(60), server)
             .await
             .expect("peer task must end at the broadcast send deadline")
             .unwrap();
+        let sent = sender.await.unwrap();
 
-        // Only a partial line reached the kernel: no newline, and
-        // strictly less than the whole event.
         let mut received = Vec::new();
         tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
             .await
             .unwrap();
+        let sent_bytes: usize = sent.iter().map(|e| e.len() + 1).sum();
         assert!(
-            received.len() < event.len() && !received.contains(&b'\n'),
-            "stopped-reading peer must not receive the whole event ({} of {} bytes)",
+            received.len() < sent_bytes,
+            "stopped-reading peer must not receive everything ({} of {} bytes)",
             received.len(),
-            event.len()
+            sent_bytes
         );
 
-        // The undelivered event — and only it — is buffered for the
-        // peer's reconnect, exactly as a plain write error buffers.
         let buffered = buffer
             .drain(&ReplayKey::Addr("phase-peer".to_string()))
             .await
             .events;
-        // Compare without assert_eq!: the event is 10 MiB and a
-        // failure must not dump it into the test log.
+        // Compare without assert_eq!: lines are 60 KiB and a failure
+        // must not dump them into the test log.
         assert!(
-            buffered.len() == 1 && buffered[0] == event,
+            buffered.len() == 1 && sent.contains(&buffered[0]),
             "timed-out broadcast must be buffered for replay, not lost ({} lines buffered)",
             buffered.len()
         );
