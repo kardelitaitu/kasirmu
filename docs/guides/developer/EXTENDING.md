@@ -1011,10 +1011,13 @@ above it. `product.updated` has `entity_id` = the product
 `sku` and data `{"id","sku","version","changed_fields"}` —
 field **names** only, never values, from `name`, `price_minor`,
 `currency`, `category_id`, `barcode`, `product_type`, `brand`,
-`rack_location`, `unit`, `is_active`, `image_hash`, `tax_rate_ids`; local-only
+`rack_location`, `unit`, `is_active`, `image_hash`, `tax_rate_ids`, `variants`; local-only
 fields (cost, default supplier, notes) are excluded entirely,
-and category-unlink bulk and variant changes emit no event in
-v1.1. Read the product back through the scoped API for current
+Deleting a category with unlink captures `product.updated`
+with `changed_fields:["category_id"]` per unlinked product, and variant
+create/update/delete capture `changed_fields:["variants"]` on the parent
+product (a same-value variant update captures nothing). Neither bumps the
+product `version`. Read the product back through the scoped API for current
 values. A tax-rate assignment change captures `product.updated`
 with `changed_fields:["tax_rate_ids"]` (names only, never rate ids)
 when the assigned set really changes; reordering or duplicating the

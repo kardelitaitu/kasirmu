@@ -939,23 +939,11 @@ than scanning plain-text lines. When diagnosing a specific endpoint, add
 the request path to the filter (e.g. `/api/v1/tokens`).
 
 **Unmapped `product_type` — from one log line to the affected rows:**
-filter the Logs viewer for the prefix `unmapped product_type`, not for a
-whole message, because **two** different warnings carry that prefix —
-`unmapped product_type; falling back to default (retail)`
-(`modules/inventory/src/models.rs`, the `ProductType::parse_stored_or_default`
-helper, whose doc comment in that file is the only place this fallback is
-specified) and `unmapped product_type on sale line; stock was deducted
-anyway because the type could not be mapped`
-(`modules/inventory/src/handlers.rs`, `operation` =
-`InventoryStockHandler::handle_line`). Search the prefix, so that finding
-nothing for one never reads as health for the other — and know which half the
-lane you are reading can even produce: `kasirmu-cloud` links `kasirmu-api` and
-`kasirmu-core` only (`apps/cloud-server/Cargo.toml:19-20`), so container logs can
-carry the fallback line (its `operation` there is
-`pg_row_to_product_with_details`, `crates/kasirmu-api/src/pg/products.rs:134-137`) but **never**
-the sale-line one, which lives in `modules/inventory` — its absence from a
-hosted log is architecture, not health. On a device both can fire and neither
-is recorded anywhere (see the scope note above). Each line carries
+filter the Logs viewer for the prefix `unmapped product_type`. One warning
+carries it — `unmapped product_type; falling back to default (retail)`
+(`foundation/src/inventory.rs`, `parse_stored_or_default`). The former
+sale-line warning from the removed inventory stock handler no longer exists;
+its absence is not a health signal either way. Each line carries
 `sku`, `stored` in `Debug` form — so a NULL (`None`), an empty string
 (`Some("")`) and an uppercase miss (`Some("RETAIL")`) stay three
 distinguishable causes — and `operation`, which names the reader that hit
