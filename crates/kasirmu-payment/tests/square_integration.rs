@@ -293,7 +293,8 @@ async fn refund_declined() {
     let mock_server = MockServer::start().await;
 
     // PAY-3: a full refund fetches the payment first to resolve the original
-    // amount — mock the GET so the test reaches the refund POST below.
+    // amount. The payment is only APPROVED (a hold, never captured), so
+    // the state guard refuses locally before the refund POST below.
     Mock::given(method("GET"))
         .and(path("/payments/sq_not_completed"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -328,10 +329,7 @@ async fn refund_declined() {
         .await
         .unwrap_err();
     let msg = err.to_string();
-    assert!(
-        msg.contains("not been completed"),
-        "unexpected error: {msg}"
-    );
+    assert!(msg.contains("not yet captured"), "unexpected error: {msg}");
 }
 
 // ── Void ─────────────────────────────────────────────────────────────

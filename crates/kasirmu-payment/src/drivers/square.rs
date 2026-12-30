@@ -589,6 +589,31 @@ impl PaymentProcessor for SquarePaymentProcessor {
                 payment.id
             )));
         }
+        // State guard (QRIS twin): only a COMPLETED payment holds
+        // captured money a refund can return. An APPROVED hold (or
+        // a CANCELED / FAILED payment) submitted for refund relies
+        // on the gateway to reject money that was never captured.
+        // Refuse locally, before submitting.
+        match payment.status.as_str() {
+            "COMPLETED" => {}
+            "CANCELED" | "FAILED" => {
+                return Err(PaymentError::Declined(format!(
+                    "Square payment {transaction_id} is {}; refund refused",
+                    payment.status
+                )));
+            }
+            "APPROVED" | "PENDING" => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "Square payment {transaction_id} is not yet captured ({}); refund refused",
+                    payment.status
+                )));
+            }
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "Square payment {transaction_id} is in unexpected state {other:?}; refund refused"
+                )));
+            }
+        }
         let original = Self::to_money(payment.amount_money.amount, &payment.amount_money.currency)?;
         let charged_amount = match amount {
             Some(a) => {

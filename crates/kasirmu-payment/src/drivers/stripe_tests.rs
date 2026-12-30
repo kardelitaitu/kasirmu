@@ -1271,3 +1271,64 @@ async fn stripe_full_refund_echo_above_original_is_invalid_response() {
         );
     }
 }
+
+// ── Refund state guard (PAYMENT-REFUND-STATE-GUARD-PARITY-01) ──
+// QRIS refuses a refund against a transaction that never settled
+// locally, before submitting. Stripe fetched the original intent
+// but never read its status: a hold (`requires_capture`,
+// amount_received 0) fell back to the authorized amount as the
+// refundable ceiling and the refund was submitted against money
+// that was never captured, relying on the gateway to reject it.
+
+#[tokio::test]
+async fn stripe_refund_against_an_uncaptured_intent_is_refused_before_submitting() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for (status, declined) in [
+        ("requires_capture", false),
+        ("requires_payment_method", false),
+        ("requires_confirmation", false),
+        ("requires_action", false),
+        ("processing", false),
+        ("canceled", true),
+        ("mystery", false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/payment_intents/pi_uncaptured"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"id":"pi_uncaptured","amount":5000,"amount_received":0,"currency":"usd","status":"{status}"}}"#
+            )))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/refunds"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"id":"re_1","amount":1000,"currency":"usd","status":"succeeded","payment_intent":"pi_uncaptured"}"#,
+            ))
+            .mount(&server)
+            .await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let amount = Money {
+            minor_units: 1000,
+            currency: "USD".parse().unwrap(),
+        };
+        let err = proc
+            .refund("pi_uncaptured", Some(amount), None)
+            .await
+            .expect_err(&format!("{status}: refund must refuse locally"));
+        if declined {
+            assert!(
+                matches!(err, PaymentError::Declined(_)),
+                "{status}: got {err:?}"
+            );
+        } else {
+            assert!(
+                matches!(err, PaymentError::InvalidResponse(_)),
+                "{status}: got {err:?}"
+            );
+        }
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 1, "{status}: only the lookup may run");
+    }
+}

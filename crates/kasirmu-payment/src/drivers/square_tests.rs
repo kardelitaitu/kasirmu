@@ -918,3 +918,65 @@ async fn square_receipt_for_an_approved_hold_is_refused() {
     let err = proc.receipt("pay_hold").await.unwrap_err();
     assert!(matches!(err, PaymentError::InvalidResponse(_)), "{err:?}");
 }
+
+// ── Refund state guard (PAYMENT-REFUND-STATE-GUARD-PARITY-01) ──
+// QRIS refuses a refund against a transaction that never settled
+// locally, before submitting. Square fetched the original payment
+// but never read its status: an APPROVED hold (or a CANCELED /
+// FAILED payment) was submitted for refund against money that was
+// never captured, relying on the gateway to reject it.
+
+#[tokio::test]
+async fn square_refund_against_an_uncaptured_payment_is_refused_before_submitting() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for (status, declined) in [
+        ("APPROVED", false),
+        ("PENDING", false),
+        ("CANCELED", true),
+        ("FAILED", true),
+        ("MYSTERY", false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/payments/sq_uncaptured"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"payment":{{"id":"sq_uncaptured","status":"{status}","amount_money":{{"amount":5000,"currency":"USD"}}}}}}"#
+            )))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/refunds"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"refund":{"id":"sq_re_1","status":"COMPLETED","amount_money":{"amount":1000,"currency":"USD"},"payment_id":"sq_uncaptured"}}"#,
+            ))
+            .mount(&server)
+            .await;
+        let proc = SquarePaymentProcessor::new_with_endpoint(
+            &test_api_key(),
+            &test_location_id(),
+            &server.uri(),
+        );
+        let amount = Money {
+            minor_units: 1000,
+            currency: "USD".parse().unwrap(),
+        };
+        let err = proc
+            .refund("sq_uncaptured", Some(amount), None)
+            .await
+            .expect_err(&format!("{status}: refund must refuse locally"));
+        if declined {
+            assert!(
+                matches!(err, PaymentError::Declined(_)),
+                "{status}: got {err:?}"
+            );
+        } else {
+            assert!(
+                matches!(err, PaymentError::InvalidResponse(_)),
+                "{status}: got {err:?}"
+            );
+        }
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 1, "{status}: only the lookup may run");
+    }
+}
