@@ -73,15 +73,15 @@ fn sale_journal_uses_explicit_tender_accounts() {
         ("card".into(), "card-account".into()),
     ]);
 
-    let journal = sale_journal(
-        "tenant-1",
-        "sale-1",
-        "IDR",
-        1_000,
-        &tenders,
-        "sales-account",
-        &accounts,
-    )
+    let journal = sale_journal(SaleJournalParams {
+        tenant_id: "tenant-1",
+        sale_id: "sale-1",
+        currency: "IDR",
+        sale_total_minor: 1_000,
+        tenders: &tenders,
+        revenue_account_id: "sales-account",
+        tender_accounts: &accounts,
+    })
     .unwrap();
 
     assert_eq!(journal.id, "sale:sale-1");
@@ -107,15 +107,15 @@ fn sale_journal_rejects_missing_mapping_and_total_mismatch() {
     }];
     let empty = std::collections::BTreeMap::new();
     assert_eq!(
-        sale_journal(
-            "tenant-1",
-            "sale-1",
-            "IDR",
-            1_000,
-            &tenders,
-            "sales-account",
-            &empty,
-        )
+        sale_journal(SaleJournalParams {
+            tenant_id: "tenant-1",
+            sale_id: "sale-1",
+            currency: "IDR",
+            sale_total_minor: 1_000,
+            tenders: &tenders,
+            revenue_account_id: "sales-account",
+            tender_accounts: &empty,
+        })
         .unwrap_err(),
         LedgerError::MissingTenderAccount {
             method: "cash".into()
@@ -124,15 +124,15 @@ fn sale_journal_rejects_missing_mapping_and_total_mismatch() {
 
     let accounts = std::collections::BTreeMap::from([("cash".into(), "cash-account".into())]);
     assert_eq!(
-        sale_journal(
-            "tenant-1",
-            "sale-1",
-            "IDR",
-            999,
-            &tenders,
-            "sales-account",
-            &accounts,
-        )
+        sale_journal(SaleJournalParams {
+            tenant_id: "tenant-1",
+            sale_id: "sale-1",
+            currency: "IDR",
+            sale_total_minor: 999,
+            tenders: &tenders,
+            revenue_account_id: "sales-account",
+            tender_accounts: &accounts,
+        })
         .unwrap_err(),
         LedgerError::SaleTotalMismatch {
             expected: 999,
@@ -255,16 +255,16 @@ fn refund_journal_credits_explicit_tenders_and_debits_returns() {
         ("cash".into(), "cash-account".into()),
         ("card".into(), "card-account".into()),
     ]);
-    let journal = refund_journal(
-        "tenant-1",
-        "refund-1",
-        "sale-1",
-        "IDR",
-        1_000,
-        &tenders,
-        "sales-returns",
-        &accounts,
-    )
+    let journal = refund_journal(RefundJournalParams {
+        tenant_id: "tenant-1",
+        refund_id: "refund-1",
+        sale_id: "sale-1",
+        currency: "IDR",
+        refund_total_minor: 1_000,
+        tenders: &tenders,
+        returns_account_id: "sales-returns",
+        tender_accounts: &accounts,
+    })
     .unwrap();
     assert_eq!(journal.id, "refund:refund-1");
     assert_eq!(journal.source_type, "refund");
@@ -289,9 +289,16 @@ fn refund_journal_rejects_missing_mapping_and_total_mismatch() {
     }];
     let empty = std::collections::BTreeMap::new();
     assert_eq!(
-        refund_journal(
-            "tenant-1", "refund-1", "sale-1", "IDR", 1_000, &tenders, "returns", &empty
-        )
+        refund_journal(RefundJournalParams {
+            tenant_id: "tenant-1",
+            refund_id: "refund-1",
+            sale_id: "sale-1",
+            currency: "IDR",
+            refund_total_minor: 1_000,
+            tenders: &tenders,
+            returns_account_id: "returns",
+            tender_accounts: &empty,
+        })
         .unwrap_err(),
         LedgerError::MissingTenderAccount {
             method: "cash".into()
@@ -299,9 +306,16 @@ fn refund_journal_rejects_missing_mapping_and_total_mismatch() {
     );
     let accounts = std::collections::BTreeMap::from([("cash".into(), "cash-account".into())]);
     assert_eq!(
-        refund_journal(
-            "tenant-1", "refund-1", "sale-1", "IDR", 999, &tenders, "returns", &accounts
-        )
+        refund_journal(RefundJournalParams {
+            tenant_id: "tenant-1",
+            refund_id: "refund-1",
+            sale_id: "sale-1",
+            currency: "IDR",
+            refund_total_minor: 999,
+            tenders: &tenders,
+            returns_account_id: "returns",
+            tender_accounts: &accounts,
+        })
         .unwrap_err(),
         LedgerError::SaleTotalMismatch {
             expected: 999,

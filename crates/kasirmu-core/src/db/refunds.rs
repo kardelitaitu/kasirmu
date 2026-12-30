@@ -579,22 +579,24 @@ impl Store<'_> {
         if let Some((tenders, returns_account_id, tender_accounts)) = ledger {
             crate::ledger_store::post_refund_journal_in_tx(
                 &tx,
-                sale_tenant
-                    .as_deref()
-                    .ok_or_else(|| CoreError::Validation {
-                        field: "tenant_id",
-                        message: "refund sale has no tenant".into(),
-                    })?,
-                &refund.id,
-                &refund.sale_id,
-                &cur_str,
-                refund.total.minor_units,
-                tenders,
-                returns_account_id,
-                tender_accounts,
+                crate::ledger::RefundJournalParams {
+                    tenant_id: sale_tenant
+                        .as_deref()
+                        .ok_or_else(|| CoreError::Validation {
+                            field: "tenant_id",
+                            message: "refund sale has no tenant".into(),
+                        })?,
+                    refund_id: &refund.id,
+                    sale_id: &refund.sale_id,
+                    currency: &cur_str,
+                    refund_total_minor: refund.total.minor_units,
+                    tenders,
+                    returns_account_id,
+                    tender_accounts,
+                },
             )
             .map_err(|error| CoreError::Validation {
-                field: "ledger".into(),
+                field: "ledger",
                 message: error.to_string(),
             })?;
         }

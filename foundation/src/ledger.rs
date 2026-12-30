@@ -228,20 +228,42 @@ pub struct SaleTender {
     pub amount_minor: i64,
 }
 
+/// Inputs for [`sale_journal`]: one sale settlement and its explicit
+/// tender-to-account mapping. Named fields keep the many same-typed
+/// identifiers (tenant, sale, currency, accounts) from being transposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaleJournalParams<'a> {
+    /// Owning tenant identifier.
+    pub tenant_id: &'a str,
+    /// Source sale identifier.
+    pub sale_id: &'a str,
+    /// ISO currency code shared by every line.
+    pub currency: &'a str,
+    /// Persisted sale total in minor units; tenders must sum to it.
+    pub sale_total_minor: i64,
+    /// Tenders included in the settlement.
+    pub tenders: &'a [SaleTender],
+    /// Configured revenue account credited for the sale total.
+    pub revenue_account_id: &'a str,
+    /// Tender method (trimmed lowercase) to ledger account identifier.
+    pub tender_accounts: &'a BTreeMap<String, String>,
+}
+
 /// Build a balanced sale journal from explicit tender-to-account mappings.
 ///
 /// Every tender becomes a debit line and the configured revenue account receives
 /// one credit for the persisted sale total. Mapping keys are normalized to
 /// lowercase ASCII before lookup; no account identifier is guessed.
-pub fn sale_journal(
-    tenant_id: &str,
-    sale_id: &str,
-    currency: &str,
-    sale_total_minor: i64,
-    tenders: &[SaleTender],
-    revenue_account_id: &str,
-    tender_accounts: &BTreeMap<String, String>,
-) -> Result<Journal, LedgerError> {
+pub fn sale_journal(params: SaleJournalParams<'_>) -> Result<Journal, LedgerError> {
+    let SaleJournalParams {
+        tenant_id,
+        sale_id,
+        currency,
+        sale_total_minor,
+        tenders,
+        revenue_account_id,
+        tender_accounts,
+    } = params;
     let mut tendered_minor = 0_i64;
     let mut lines = Vec::with_capacity(tenders.len() + 1);
     for (index, tender) in tenders.iter().enumerate() {
@@ -290,21 +312,46 @@ pub fn sale_journal(
     Ok(journal)
 }
 
+/// Inputs for [`refund_journal`]: one refund settlement and its explicit
+/// tender-to-account mapping. Named fields keep the many same-typed
+/// identifiers (tenant, refund, sale, currency, accounts) from being
+/// transposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefundJournalParams<'a> {
+    /// Owning tenant identifier.
+    pub tenant_id: &'a str,
+    /// Source refund identifier.
+    pub refund_id: &'a str,
+    /// Sale the refund reverses, named in the journal description.
+    pub sale_id: &'a str,
+    /// ISO currency code shared by every line.
+    pub currency: &'a str,
+    /// Refund total in minor units; tenders must sum to it.
+    pub refund_total_minor: i64,
+    /// Caller-allocated tender reversal; partial refunds state their own.
+    pub tenders: &'a [SaleTender],
+    /// Configured sales-returns account debited for the refund total.
+    pub returns_account_id: &'a str,
+    /// Tender method (trimmed lowercase) to ledger account identifier.
+    pub tender_accounts: &'a BTreeMap<String, String>,
+}
+
 /// Build a balanced refund journal from explicit tender-to-account mappings.
 ///
 /// The configured returns account receives one debit and each tender account
 /// receives a credit. The tender amounts must equal the refund total; no account
 /// identifier is inferred from a payment method.
-pub fn refund_journal(
-    tenant_id: &str,
-    refund_id: &str,
-    sale_id: &str,
-    currency: &str,
-    refund_total_minor: i64,
-    tenders: &[SaleTender],
-    returns_account_id: &str,
-    tender_accounts: &BTreeMap<String, String>,
-) -> Result<Journal, LedgerError> {
+pub fn refund_journal(params: RefundJournalParams<'_>) -> Result<Journal, LedgerError> {
+    let RefundJournalParams {
+        tenant_id,
+        refund_id,
+        sale_id,
+        currency,
+        refund_total_minor,
+        tenders,
+        returns_account_id,
+        tender_accounts,
+    } = params;
     let mut tendered_minor = 0_i64;
     let mut credit_lines = Vec::with_capacity(tenders.len());
     for (index, tender) in tenders.iter().enumerate() {

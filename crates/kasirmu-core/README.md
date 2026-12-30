@@ -61,7 +61,7 @@ Domain models, SQLite persistence, and migrations for kasir.mu. Every other crat
 | `inventory` | Stock adjustment types |
 | `inventory_transaction` | Inventory transaction types |
 | `kds` | Kitchen Display System types |
-| `ledger` | General-ledger contracts — `Account`/`AccountType` (normal balances), `Journal`/`JournalLine` double-entry validation, balanced `reversal`, explicit tender-mapped `sale_journal`/`SaleTender` and `refund_journal` |
+| `ledger` | General-ledger contracts — `Account`/`AccountType` (normal balances), `Journal`/`JournalLine` double-entry validation, balanced `reversal`, explicit tender-mapped `sale_journal`/`SaleJournalParams`/`SaleTender` and `refund_journal`/`RefundJournalParams` |
 | `ledger_store` | Atomic SQLite ledger persistence — `create_account`, `set_account_active`, `set_account_parent`, `post_journal` (immutable journal identity, idempotent source keys), `post_journal_in_tx` (caller-owned transaction), `post_sale_journal_in_tx`, `post_sale_journal_from_payments_in_tx`, `post_refund_journal_in_tx`, `load_journal`, `post_reversal`, `list_accounts`/`list_journals`, `account_ledger`, `account_statement`, `account_statement_with_opening_balance`, `trial_balance`, signed `account_balances`, `income_statement`, `balance_sheet`, `cash_flow` |
 | `legal_entity` | Legal Entity domain type for the Organization/Tenant hierarchy |
 | `license_verification` | License verification types |

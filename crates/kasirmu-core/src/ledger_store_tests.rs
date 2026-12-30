@@ -1,5 +1,7 @@
 use super::*;
-use crate::ledger::{EntryDirection, JournalLine, SaleTender};
+use crate::ledger::{
+    EntryDirection, JournalLine, RefundJournalParams, SaleJournalParams, SaleTender,
+};
 
 fn connection() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -150,13 +152,15 @@ fn post_sale_journal_in_tx_composes_builder_and_caller_transaction() {
     let accounts = std::collections::BTreeMap::from([("cash".into(), "cash".into())]);
     let status = post_sale_journal_in_tx(
         &tx,
-        "tenant-1",
-        "sale-posted",
-        "IDR",
-        1_000,
-        &tenders,
-        "sales",
-        &accounts,
+        SaleJournalParams {
+            tenant_id: "tenant-1",
+            sale_id: "sale-posted",
+            currency: "IDR",
+            sale_total_minor: 1_000,
+            tenders: &tenders,
+            revenue_account_id: "sales",
+            tender_accounts: &accounts,
+        },
     )
     .unwrap();
     assert_eq!(status, PostStatus::Posted);
@@ -183,7 +187,17 @@ fn post_refund_journal_in_tx_composes_builder_and_caller_transaction() {
     }];
     let accounts = std::collections::BTreeMap::from([("cash".into(), "cash".into())]);
     let status = post_refund_journal_in_tx(
-        &tx, "tenant-1", "refund-1", "sale-1", "IDR", 1_000, &tenders, "sales", &accounts,
+        &tx,
+        RefundJournalParams {
+            tenant_id: "tenant-1",
+            refund_id: "refund-1",
+            sale_id: "sale-1",
+            currency: "IDR",
+            refund_total_minor: 1_000,
+            tenders: &tenders,
+            returns_account_id: "sales",
+            tender_accounts: &accounts,
+        },
     )
     .unwrap();
     assert_eq!(status, PostStatus::Posted);

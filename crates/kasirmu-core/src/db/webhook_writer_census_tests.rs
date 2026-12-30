@@ -54,12 +54,14 @@ fn classified() -> BTreeMap<&'static str, Vec<Writer>> {
             "crates/kasirmu-core/src/db/sales_checkout.rs",
             vec![Capturing("checkout settlement")],
         ),
-        // finalize_sale, finalize_sale_in_tx (shared helpers),
+        // finalize_sale_with_ledger, finalize_sale, finalize_sale_in_tx
+        // (shared helpers; capture already happened at checkout seat),
         // shortfall-retry insert ('completed'), void_pending_sale
         // CAS, void_sale CAS.
         (
             "crates/kasirmu-core/src/db/sales_lifecycle.rs",
             vec![
+                Suppressed("finalize_sale_with_ledger helper"),
                 Suppressed("finalize_sale helper"),
                 Suppressed("finalize_sale_in_tx sync helper"),
                 Capturing("shortfall-retry settlement"),
@@ -523,7 +525,7 @@ fn every_product_capture_seat_is_classified() {
                 (count > 0).then_some((*kind, count))
             })
             .collect();
-        seats.sort();
+        seats.sort_unstable();
         if !seats.is_empty() {
             found.insert(path, seats);
         }
@@ -532,7 +534,7 @@ fn every_product_capture_seat_is_classified() {
     let table: BTreeMap<String, Vec<(&'static str, usize)>> = classified_product_seats()
         .into_iter()
         .map(|(path, mut seats)| {
-            seats.sort();
+            seats.sort_unstable();
             (path.to_owned(), seats)
         })
         .collect();
