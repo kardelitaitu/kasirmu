@@ -133,3 +133,89 @@ fn padded_sealed_row_loads_the_same_identity() {
     kasirmu_core::Settings::set(&db, NOISE_STATIC_SETTING, &format!("  {sealed}\n")).unwrap();
     assert_eq!(load_or_create_noise_static(&db).unwrap(), secret);
 }
+
+#[test]
+fn concurrent_first_use_mints_one_identity_for_every_caller() {
+    // Two first-use callers on separate connections (a second daemon
+    // pass, a second process) must not each mint an identity: the
+    // loser's secret is overwritten in settings, so it presents a
+    // pinnable-looking key this session that silently changes on
+    // the next pass -- the exact failure the persist-failure arm
+    // refuses. Every caller must return the one persisted identity.
+    // Repeated rounds: the race window is the read-to-write gap, so
+    // one round can serialise by luck; twenty-five cannot be
+    // relied on to.
+    let dir = kasirmu_test_support::tempdir_with_prefix("kasirmu_lan_identity_race_");
+    let path = dir.path().join("identity.db");
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+    }
+    for round in 0..25 {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let conn = rusqlite::Connection::open(&path).unwrap();
+                    // Match production: migrations/state give 5 s.
+                    conn.busy_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    barrier.wait();
+                    load_or_create_noise_static(&conn)
+                })
+            })
+            .collect();
+        let identities: Vec<String> = handles
+            .into_iter()
+            .map(|h| h.join().unwrap().expect("identity minted or adopted"))
+            .collect();
+        assert!(
+            identities.windows(2).all(|w| w[0] == w[1]),
+            "round {round}: concurrent first use minted divergent identities: {identities:?}"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            load_or_create_noise_static(&conn).unwrap(),
+            identities[0],
+            "round {round}: the identity every caller presented must be the persisted one"
+        );
+        kasirmu_core::Settings::remove(&conn, NOISE_STATIC_SETTING).unwrap();
+    }
+}
+
+#[test]
+fn create_adopts_a_winner_sealed_after_the_first_read() {
+    // The losing caller re-reads under the write lock and must
+    // present the winner's identity, not mint over it.
+    let db = kasirmu_core::migrations::fresh_db();
+    let winner = "ef".repeat(32);
+    seal(&db, &winner);
+    let stored_before = kasirmu_core::Settings::get(&db, NOISE_STATIC_SETTING)
+        .unwrap()
+        .unwrap();
+    assert_eq!(create_noise_static(&db).unwrap(), winner);
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, NOISE_STATIC_SETTING)
+            .unwrap()
+            .unwrap(),
+        stored_before,
+        "adopting the winner must not rewrite the sealed row"
+    );
+}
+
+#[test]
+fn create_refuses_to_overwrite_a_corrupt_winner() {
+    // A non-blank row that appeared after the first read may be
+    // recoverable material: ephemeral fallback, never overwrite.
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&db, NOISE_STATIC_SETTING, "not-a-sealed-blob").unwrap();
+    assert!(create_noise_static(&db).is_none());
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, NOISE_STATIC_SETTING)
+            .unwrap()
+            .unwrap(),
+        "not-a-sealed-blob"
+    );
+}
