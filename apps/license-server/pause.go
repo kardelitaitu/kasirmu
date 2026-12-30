@@ -242,7 +242,7 @@ func handleWebPauseSubscription(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "failed to pause subscription"})
 		}
 		log.Printf("web-pause audit: tenant=%s actor=%s subscription=%s pause_months=%d paused_until=%s",
-			tenant.Id, tenant.GetString("email"), sub.Id, req.PauseMonths, pausedUntil.Format(time.RFC3339))
+			tenant.Id, maskEmail(tenant.GetString("email")), sub.Id, req.PauseMonths, pausedUntil.Format(time.RFC3339))
 		return e.JSON(http.StatusOK, webPauseState(sub, true))
 	}
 }

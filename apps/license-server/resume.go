@@ -374,7 +374,7 @@ func handleWebResumeSubscription(app core.App) func(e *core.RequestEvent) error 
 		// Audit: who resumed what, and how much paused time was
 		// credited to the billing window.
 		log.Printf("web-resume audit: tenant=%s actor=%s subscription=%s paused_duration=%s expires_at=%s",
-			tenant.Id, tenant.GetString("email"), sub.Id,
+			tenant.Id, maskEmail(tenant.GetString("email")), sub.Id,
 			extension.Round(time.Second), newExpiresAt.Format(time.RFC3339))
 
 		return e.JSON(http.StatusOK, webResumeState(sub, true, extension))

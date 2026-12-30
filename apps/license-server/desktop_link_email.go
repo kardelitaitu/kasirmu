@@ -78,7 +78,7 @@ func handleDesktopLinkEmailRequest(app core.App) func(e *core.RequestEvent) erro
 		webOtpStore.storeCodeFor(purposeLink, email, hashOtpCode(code))
 		if err := sendOTPEmail(email, code); err != nil {
 			webOtpStore.deleteCode(email) // never leave a code the user was not told about
-			log.Printf("/desktop/link/email/request: delivery to %q failed: %v", email, err)
+			log.Printf("/desktop/link/email/request: delivery to %q failed: %v", maskEmail(email), err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not send the code, please try again"})
 		}
 		log.Printf("/desktop/link/email: link code sent for tenant %s", tenant.Id)
