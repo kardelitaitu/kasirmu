@@ -1,0 +1,6 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+
+[permissions]
+required_permissions = ["cart:read", "cart:write", "tax:read", "tax:write", "inventory:read", "inventory:write", "reporting:read", "system:time", "log:write"]

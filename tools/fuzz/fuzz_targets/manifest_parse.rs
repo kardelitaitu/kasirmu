@@ -42,6 +42,17 @@
 //! every typed field plausible and raw-vs-typed fidelity comparing
 //! `None` to `None`).
 //!
+//! The permission allowlist is also checked for completeness, not
+//! only for the spellings an input happens to declare: five of the
+//! nine canonical permissions appeared in no corpus seed, so a
+//! regression dropping one from permission_from_str (while
+//! ALL_PERMISSION_NAMES still listed it) passed corpus replay
+//! untouched, and blind mutation is unlikely to synthesise the exact
+//! spelling. The oracle therefore asserts every listed name is
+//! distinct, round-trips, and is accepted in both the single-string
+//! and array declaration forms on every run; the count pin forces a
+//! new permission to extend the valid-all-permissions seed.
+//!
 //! Deliberately NOT asserted: script/driver path shape. `validate()`
 //! does not check declared script paths — the loader's
 //! `resolve_plugin_scripts` rejects absolute/traversal paths when it
@@ -319,8 +330,74 @@ fn reference_accepts(text: &str) -> bool {
             .all(|spelling| ALL_PERMISSION_NAMES.contains(spelling))
 }
 
+/// Permission-allowlist completeness (see module docs): every name in
+/// ALL_PERMISSION_NAMES must be distinct, round-trip through
+/// permission_from_str/Display, and be accepted by the real
+/// parse+validate path in both declaration forms. Without this, a
+/// permission no seed declares could be dropped from the parser
+/// while the reference (which trusts the same list) and the corpus
+/// both stay green.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn assert_permission_allowlist_complete() {
+    assert_eq!(
+        ALL_PERMISSION_NAMES.len(),
+        9,
+        "permission allowlist changed: extend corpus seed valid-all-permissions"
+    );
+    for (index, name) in ALL_PERMISSION_NAMES.iter().enumerate() {
+        assert!(
+            !ALL_PERMISSION_NAMES[..index].contains(name),
+            "duplicate permission name in allowlist: {name:?}"
+        );
+        let permission = permission_from_str(name)
+            .unwrap_or_else(|| panic!("allowlisted permission does not parse: {name:?}"));
+        assert_eq!(
+            permission.to_string(),
+            *name,
+            "allowlisted permission Display diverged: {name:?}"
+        );
+        let single = format!(
+            "[plugin]\nname = \"x\"\nversion = \"1.0.0\"\n[permissions]\nrequired_permissions = {name:?}\n"
+        );
+        let manifest = toml::from_str::<PluginManifest>(&single)
+            .unwrap_or_else(|error| panic!("single-string permission {name:?} refused: {error}"));
+        manifest
+            .validate()
+            .unwrap_or_else(|error| panic!("single-string permission {name:?} invalid: {error}"));
+        assert_eq!(
+            manifest.permissions.required_permissions,
+            [permission],
+            "single-string permission {name:?} parsed to a different permission"
+        );
+    }
+    let declared = ALL_PERMISSION_NAMES
+        .iter()
+        .map(|name| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let array = format!(
+        "[plugin]\nname = \"x\"\nversion = \"1.0.0\"\n[permissions]\nrequired_permissions = [{declared}]\n"
+    );
+    let manifest = toml::from_str::<PluginManifest>(&array)
+        .expect("array form declaring every permission must parse");
+    manifest
+        .validate()
+        .expect("array form declaring every permission must validate");
+    let parsed: Vec<String> = manifest
+        .permissions
+        .required_permissions
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        parsed, ALL_PERMISSION_NAMES,
+        "array form must preserve every declared permission in order"
+    );
+}
+
 #[cfg(feature = "kasirmu-plugin-fuzz")]
 fuzz_target!(|data: &[u8]| {
+    assert_permission_allowlist_complete();
     if data.len() > 256 * 1024 {
         return;
     }
