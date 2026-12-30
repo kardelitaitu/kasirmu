@@ -69,6 +69,16 @@ pub enum Acquisition {
     AlreadyRunning,
 }
 
+/// The named-mutex identity two launches contend for. This string is a
+/// cross-version contract, not a label: renaming it lets a build carrying
+/// the new name run alongside a build carrying the old one, both believing
+/// they hold single-instance ownership of the same database. It is pinned
+/// by test on every platform, including the ones where it is not compiled
+/// into a call, so a rename cannot slip through a platform that never
+/// exercises it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const PRIMARY_INSTANCE_MUTEX_NAME: &str = "Local\\mu.kasir.app-primary-instance";
+
 /// Attempts to acquire the single-instance guard.
 ///
 /// On Windows, acquires Local\mu.kasir.app-primary-instance. On every other platform it
@@ -78,7 +88,7 @@ pub fn acquire() -> Acquisition {
     #[cfg(windows)]
     {
         acquire_windows(
-            "Local\\mu.kasir.app-primary-instance",
+            PRIMARY_INSTANCE_MUTEX_NAME,
             std::time::Duration::from_millis(2000),
         )
     }
