@@ -71,7 +71,9 @@
 //! A revocation is durable: the store is written before the endpoint answers
 //! 200, so a restart cannot resurrect a revoked token. A store read failure on
 //! the request path keeps the last known snapshot instead of silently
-//! un-revoking (a loud `tracing::warn!` names the failure).
+//! un-revoking (a loud `tracing::warn!` names the failure); with no snapshot
+//! yet (cold start) it fails closed and retries on the next request, never
+//! caching an empty record over a store it could not read.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, RwLock};
@@ -400,7 +402,11 @@ async fn snapshot(secret: Option<&str>) -> Arc<RevocationTable> {
     let previous = cached(&key);
     let backend = backends().get(&key).cloned();
     let table = match backend {
-        None => Arc::new(RevocationTable::default()),
+        // No backend registered for this secret: an empty record,
+        // but NOT cached — a backend installed a moment later (mount
+        // wiring order) must take effect on the next request, not
+        // after the snapshot TTL.
+        None => return Arc::new(RevocationTable::default()),
         Some(backend) => match backend.load().await {
             Ok(loaded) => Arc::new(loaded),
             Err(e) => {
@@ -412,7 +418,19 @@ async fn snapshot(secret: Option<&str>) -> Arc<RevocationTable> {
                 );
                 match previous {
                     Some(previous) => return previous,
-                    None => Arc::new(RevocationTable::default()),
+                    // Cold start with an unreadable store: there is no
+                    // last-known snapshot, and an empty record would
+                    // silently un-revoke every token — then be cached
+                    // as fresh, hiding revocations for the whole TTL
+                    // after the store recovers. Fail closed instead
+                    // (a cutoff past every iat), uncached, so the
+                    // next request retries the read.
+                    None => {
+                        return Arc::new(RevocationTable {
+                            global_cutoff: i64::MAX,
+                            ..RevocationTable::default()
+                        });
+                    }
                 }
             }
         },
