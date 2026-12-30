@@ -49,6 +49,39 @@ fn loopback_and_invalid_binds_resolve_fail_closed() {
     }
 }
 
+#[test]
+fn discovery_terminal_id_survives_a_contended_lock() {
+    // The discovery payload is built once and served all session. A
+    // single try_lock() that lost to a momentary holder baked an
+    // empty restaurant_pos_id into it: a registered terminal read as
+    // unregistered to every KDS peer until restart, silently. The
+    // identity read must retry briefly (the kernel-lock registration
+    // in configure already does, for the same reason) and recover the
+    // registered id once the holder releases.
+    let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some("pos-1".to_string())));
+    let guard = terminal_id.clone().try_lock_owned().expect("hold the lock");
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        drop(guard);
+    });
+    assert_eq!(
+        // 2000 attempts, not 250: the releaser is an OS thread and a full
+        // 1100-test sweep can starve it for longer than half a second, which
+        // made this test read the empty fallback and fail in some sweeps.
+        discovery_terminal_id(&terminal_id, 2000, std::time::Duration::from_millis(2)),
+        "pos-1",
+        "a contended terminal_id lock must not bake an empty POS identity into discovery"
+    );
+    releaser.join().expect("releaser thread");
+    // A genuinely unregistered terminal still reads empty: only the
+    // contended case changed.
+    let unregistered = tokio::sync::Mutex::new(None);
+    assert_eq!(
+        discovery_terminal_id(&unregistered, 1, std::time::Duration::ZERO),
+        ""
+    );
+}
+
 fn setting(db: &rusqlite::Connection, key: &str) -> Option<String> {
     kasirmu_core::Settings::get(db, key).unwrap()
 }
