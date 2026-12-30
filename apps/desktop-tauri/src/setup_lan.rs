@@ -181,11 +181,13 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     let uplink_handler: crate::lan_server::UplinkHandler =
         std::sync::Arc::new(move |raw_msg: String| {
             // Re-broadcast uplink event to all other connected peers --
-            // except table-lease frames, which wait for the tracker
-            // verdict below: re-broadcasting first announced refused
-            // acquires and foreign releases to every peer, and a peer
-            // whose replica had not seen the holder then accepted the
-            // refused terminal as holder.
+            // except table-lease and table-claim frames, which wait
+            // for their verdict below: re-broadcasting first announced
+            // refused acquires and foreign releases to every peer, and
+            // a peer whose replica had not seen the holder then
+            // accepted the refused terminal as holder; an implausible
+            // claim likewise propagated as a handover request naming
+            // no table or requester.
             if !uplink_rebroadcast_deferred(&raw_msg) {
                 uplink_forwarder_handle.broadcast(raw_msg.clone());
             }
@@ -327,7 +329,24 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             }
                         }
                         crate::lan_server::TableSyncEvent::ClaimRequested(claim) => {
-                            let _ = uplink_app_handle.emit("tables:claim-requested", claim);
+                            // Announce -- and re-broadcast, deferred
+                            // above -- only a claim that names a
+                            // table, a requester, and a parseable
+                            // request time. The emit used to be
+                            // unconditional, so a claim for no table
+                            // from no terminal was announced here and
+                            // propagated to every peer as a handover
+                            // request nobody could act on.
+                            if table_claim_should_announce(claim) {
+                                uplink_forwarder_handle.broadcast(raw_msg.clone());
+                                let _ = uplink_app_handle.emit("tables:claim-requested", claim);
+                            } else {
+                                tracing::warn!(
+                                    table_id = %claim.table_id,
+                                    requester = %claim.requester_terminal_id,
+                                    "refusing an implausible replicated table claim request"
+                                );
+                            }
                         }
                         crate::lan_server::TableSyncEvent::StatusChanged(change) => {
                             // The floor plan is replicated over the LAN, so a status
@@ -449,18 +468,21 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// Whether an uplink frame's peer re-broadcast must wait for the
-/// lease-tracker verdict. Only a frame that parses as a table-lease
-/// transition is judged here; every other frame -- including a table
-/// frame this build cannot parse, which a newer peer may still
-/// understand -- keeps the immediate raw re-broadcast.
+/// Whether an uplink frame's peer re-broadcast must wait for its
+/// verdict: the lease tracker for a table-lease transition, the
+/// plausibility gate for a table-claim request. Only a frame that
+/// parses as one of those is judged here; every other frame --
+/// including a table frame this build cannot parse, which a newer
+/// peer may still understand -- keeps the immediate raw
+/// re-broadcast.
 fn uplink_rebroadcast_deferred(raw_msg: &str) -> bool {
     let trimmed = raw_msg.trim();
     trimmed.starts_with(crate::lan_server::TABLE_EVENT_TAG_PREFIX)
         && matches!(
             serde_json::from_str::<crate::lan_server::TableSyncEvent>(trimmed),
             Ok(crate::lan_server::TableSyncEvent::LockAcquired(_)
-                | crate::lan_server::TableSyncEvent::LockReleased(_))
+                | crate::lan_server::TableSyncEvent::LockReleased(_)
+                | crate::lan_server::TableSyncEvent::ClaimRequested(_))
         )
 }
 
@@ -537,6 +559,21 @@ fn kds_event_should_announce(outcomes: impl IntoIterator<Item = KdsStoreOutcome>
     outcomes
         .into_iter()
         .any(|outcome| outcome == KdsStoreOutcome::Applied)
+}
+
+/// Whether a replicated table-claim request may be announced to
+/// the UI (`tables:claim-requested`) and re-broadcast to peers:
+/// only when it names a table and a requesting terminal in the
+/// producer identity shape (matched verbatim downstream, so a
+/// blank or padded spelling names nothing a holder can act on)
+/// and carries a parseable request time. A claim is a request,
+/// not a state change, so no tracker or store verdict applies --
+/// plausibility is the whole gate, and an implausible claim
+/// announces and propagates nothing.
+fn table_claim_should_announce(claim: &crate::lan_server::TableClaimRequested) -> bool {
+    foundation::identity::classify_identity(&claim.table_id).is_ok()
+        && foundation::identity::classify_identity(&claim.requester_terminal_id).is_ok()
+        && foundation::timestamp::parse_stamp(&claim.requested_at).is_some()
 }
 
 /// A table-lease transition the tracker accepted, to announce to the UI.
