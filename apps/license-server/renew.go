@@ -264,6 +264,13 @@ func handleRenew(app core.App) func(e *core.RequestEvent) error {
 		newSub.Set("starts_at", sub.StartsAt)
 		newSub.Set("expires_at", sub.ExpiresAt)
 		newSub.Set("grace_until", sub.GraceUntil)
+		// Persist the grafted grants on the replacement row too:
+		// the old row is expired below, and the next graft reads
+		// the most recent live row, so payload-only grafting lost
+		// the admin grant/withhold instructions one renewal later.
+		if sub.Features != nil {
+			newSub.Set("feature_grants", sub.Features)
+		}
 		newSub.Set("signed_payload", payloadStr)
 		newSub.Set("signature", signature)
 		if err := app.Save(newSub); err != nil {
