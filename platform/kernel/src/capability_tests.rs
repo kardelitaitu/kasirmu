@@ -249,3 +249,77 @@ fn parse_splits_on_the_first_colon_only() {
     assert_eq!(trailing.namespace(), "read");
     assert_eq!(trailing.as_str(), "read:sales:");
 }
+
+/// `missing` is exactly required-minus-granted, in sorted order — not
+/// granted-minus-required, and not merely a count. (Mutation survivor:
+/// the set difference reversed, which the length-only pins could not
+/// distinguish when both sides had one element.)
+#[test]
+fn missing_is_exactly_required_minus_granted_in_sorted_order() {
+    let m = ModuleCapabilities::none()
+        .require(cap("write:sales"))
+        .require(cap("read:sales"))
+        .require(cap("read:inventory"))
+        .grant(cap("read:sales"))
+        .grant(cap("use:reporting_facade"));
+    let missing: Vec<&str> = m.missing().iter().map(|c| c.as_str()).collect();
+    assert_eq!(missing, vec!["read:inventory", "write:sales"]);
+    assert!(!m.is_satisfied());
+}
+
+/// `unsatisfied` names every ungranted module in module-id order with
+/// that module's own missing set, so boot diagnostics are stable and
+/// complete rather than first-failure only.
+#[test]
+fn unsatisfied_lists_every_ungranted_module_in_id_order() {
+    let mut reg = CapabilityRegistry::new();
+    reg.register("zeta", ModuleCapabilities::none().require(cap("read:x")));
+    reg.register(
+        "alpha",
+        ModuleCapabilities::none()
+            .require(cap("write:y"))
+            .require(cap("read:y")),
+    );
+    reg.register(
+        "mid",
+        ModuleCapabilities::none()
+            .require(cap("read:z"))
+            .grant(cap("read:z")),
+    );
+    let bad: Vec<(&str, Vec<&str>)> = reg
+        .unsatisfied()
+        .iter()
+        .map(|(id, missing)| (*id, missing.iter().map(|c| c.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        bad,
+        vec![
+            ("alpha", vec!["read:y", "write:y"]),
+            ("zeta", vec!["read:x"]),
+        ]
+    );
+}
+
+/// Declaring or granting the same capability twice is one declaration:
+/// duplicates collapse instead of double-counting in the boot check.
+#[test]
+fn duplicate_require_and_grant_collapse_to_one() {
+    let m = ModuleCapabilities::none()
+        .require(cap("read:sales"))
+        .require(cap("read:sales"))
+        .grant(cap("read:sales"))
+        .grant(cap("read:sales"));
+    assert_eq!(m.required().len(), 1);
+    assert_eq!(m.granted().len(), 1);
+    assert!(m.missing().is_empty());
+    assert!(m.is_satisfied());
+}
+
+/// An empty registry verifies clean: no modules, nothing missing.
+#[test]
+fn verify_all_passes_on_an_empty_registry() {
+    let reg = CapabilityRegistry::new();
+    assert!(reg.verify_all().is_ok());
+    assert!(reg.unsatisfied().is_empty());
+    assert!(reg.get("anything").is_none());
+}

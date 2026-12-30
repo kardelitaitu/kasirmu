@@ -89,3 +89,30 @@ fn a_granted_capability_is_a_typed_bool_not_a_generic_bag() {
     assert!(ctx.has("read:sales"));
     assert!(!ctx.has("read:inventory"));
 }
+
+/// Capability lookup is exact: case or whitespace variants of a granted
+/// capability are NOT granted. Normalising here would silently widen a
+/// grant beyond what the manifest declared. (Mutation survivor:
+/// trim/lowercase inside `has`.)
+#[test]
+fn capability_lookup_is_exact_no_case_or_whitespace_normalisation() {
+    let reg = registry();
+    let ctx = KernelContext::new("inventory", &reg);
+    assert!(ctx.has("read:sales"), "the exact granted string");
+    for variant in [
+        "Read:sales",
+        "read:Sales",
+        "READ:SALES",
+        " read:sales",
+        "read:sales ",
+        "read: sales",
+        "read :sales",
+    ] {
+        assert!(
+            !ctx.has(variant),
+            "variant {variant:?} must not match the grant"
+        );
+        assert!(!ctx.has_capability(variant));
+    }
+    assert_eq!(ctx.granted(), vec!["read:sales"]);
+}
