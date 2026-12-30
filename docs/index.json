@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announce announces applied apps broadcast cannot changed claim crdt desktop device event handshake identity kds lease noise passphrase peer psk received refused shop snapshot src status store table tablet tauri terminal toko transition v1 v2"
+   "keywords": "announce announces applied apps batch broadcast cannot changed claim crdt desktop device event identity kds lease noise passphrase peer psk received refused shop snapshot src status store table tablet tauri terminal toko transition v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -4195,7 +4195,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted any apply array blank cannot closed desktop device empty enrolment handshake hex identity json list loopback open passphrase pending pinned read refused row salt sealed server src static still store toko v1 value",
+   "keywords": "accepted any apply array cannot closed desktop device empty enrolment every handshake hex identity instead json list logs loopback open passphrase pending pinned read refused row salt sealed server src static store toko v1",
    "audited": "2026-12-26"
   },
   {
@@ -4335,7 +4335,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because bridge build cadangan call candidate carries cashier client cloud code column commands copy core count crates database day default dev dir directory docker drops edit either email empty envelope event exactly false full function github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin paddle password path pause pembayaran permission platform production push rather read records recovery refuses registered release reports resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store stored table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume wal warning web window without workflow written yml",
+   "keywords": "above account action against already amplop answers api applies back because bridge build cadangan call candidate carries cashier client cloud code column commands copy core count crates database day default dev dir directory docker drops edit either email empty envelope event exactly false full function github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin paddle password path pause pembayaran permission platform production push rather read records recovery refuses registered release reports restart resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store stored table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume wal warning web window without workflow written yml",
    "audited": "2026-12-17"
   },
   {
