@@ -777,3 +777,143 @@ async fn enabled_tick_refuses_a_301_response_with_a_valid_shaped_body() {
     assert_eq!(stored_rates(&db).len(), 1, "only the seeded rate may exist");
     assert_eq!(stored_rates(&db)[0].2, 900_000);
 }
+
+// ── A cycle that stores nothing, or stores future-dated rates, is not
+//    a success ─────────────────────────────────────────────────────────
+//
+// The status bookkeeping set `last_error = None` unconditionally after
+// the storage phase. An empty `rates` map, a map whose every rate was
+// rejected as out-of-range, and a garbage `date` (every upsert refused
+// by the repository) all reported a healthy sync while stored rates
+// stayed stale forever. Separately, a future-dated response was
+// stored verbatim: latest-rate selection orders by effective_date
+// descending, so one future row becomes the effective rate
+// indefinitely and every later legitimate sync inserts earlier dates
+// that never win again.
+
+#[tokio::test]
+async fn enabled_tick_refuses_a_future_dated_response() {
+    let db = enabled_tick_db();
+    seed_good_eur_rate(&db);
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2999-01-01","rates":{"EUR":0.5}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("2999-01-01"),
+        "expected the refused date in the error, got: {error}"
+    );
+    drop(s);
+    assert_eq!(
+        stored_rates(&db),
+        vec![(
+            "USD".into(),
+            "EUR".into(),
+            900_000,
+            "manual".into(),
+            "2026-06-29".into()
+        )],
+        "a future-dated rate must not be stored where it would win latest-rate selection"
+    );
+}
+
+#[tokio::test]
+async fn enabled_tick_empty_rates_is_an_error_not_a_success() {
+    let db = enabled_tick_db();
+    seed_good_eur_rate(&db);
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0);
+    assert!(
+        s.last_error.is_some(),
+        "an empty rates map stored nothing; it must not clear the error"
+    );
+    drop(s);
+    assert_eq!(stored_rates(&db).len(), 1, "only the seeded rate may exist");
+}
+
+#[tokio::test]
+async fn enabled_tick_all_rates_rejected_is_an_error_not_a_success() {
+    // Partial rejection stays a success (pinned above); total rejection
+    // means the stored rates are exactly as stale as before the cycle.
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"IDR":10000000000.0}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0);
+    assert!(
+        s.last_error.is_some(),
+        "every rate rejected must surface as a cycle error"
+    );
+    drop(s);
+    assert!(stored_rates(&db).is_empty());
+}
+
+#[tokio::test]
+async fn enabled_tick_garbage_date_is_an_error_not_a_success() {
+    // The repository refuses a non-date effective_date per rate; with
+    // every upsert refused the cycle stored nothing and must say so.
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"not-a-date","rates":{"EUR":0.92}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0);
+    assert!(
+        s.last_error.is_some(),
+        "a garbage date stored nothing; it must not clear the error"
+    );
+    drop(s);
+    assert!(stored_rates(&db).is_empty());
+}
+
+#[tokio::test]
+async fn enabled_tick_refuses_an_oversized_response_body() {
+    // A real Frankfurter answer is a few kilobytes. An unbounded
+    // body read lets a broken or hostile endpoint stream arbitrary
+    // bytes into memory inside the 30s client timeout; the tick
+    // must refuse past a fixed cap instead of parsing whatever
+    // arrived. Trailing whitespace keeps the body valid JSON, so
+    // only the size can refuse it.
+    let db = enabled_tick_db();
+    seed_good_eur_rate(&db);
+    let mut body =
+        String::from(r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"EUR":0.5}}"#);
+    body.push_str(&" ".repeat(1024 * 1024));
+    let body: &'static str = Box::leak(body.into_boxed_str());
+    let (base_url, server) = stub_api("200 OK", body);
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("too large"),
+        "expected a size refusal, got: {error}"
+    );
+    drop(s);
+    assert_eq!(stored_rates(&db).len(), 1, "only the seeded rate may exist");
+    assert_eq!(stored_rates(&db)[0].2, 900_000);
+}
