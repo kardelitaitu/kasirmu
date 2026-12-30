@@ -571,6 +571,15 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before changing tier"})
 		case "revoked":
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"})
+		case "expired":
+			// Expired is terminal here too: this handler forces
+			// status active and re-signs without extending
+			// expires_at, so flipping a lapsed row active would
+			// report active on /status and re-enter the client
+			// grace ladder at the new tier grace length on an
+			// unpaid period. Renew alone may revive expired,
+			// because it moves expiry into the future.
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is expired; renew or grant-subscription to revive"})
 		}
 
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
