@@ -20192,3 +20192,34 @@ splits `AppState::new` / `app_setup::configure` / `app_builder::run` into value-
 
 The floor is now within 2 points of a crate whose remaining dark is one architectural seam; a future
 round can either take that seam (with approval) or move the campaign to a crate with headroom.
+
+## Round 435 — 2026-12-30 · two instrument questions answered: nothing hidden, nothing raisable
+
+No test landed this round; both instruments were audited for headroom instead, because the Rust
+ranking says the rest is the AppHandle wall.
+
+**1. Is any test suite committed but not mounted?** A scan of the 89 `*_tests.rs` files under
+`apps/desktop-tauri/src` against every mount found four "unmounted" files — all of them false
+positives: `commands/topology/` mounts by plain module declaration (`mod topology_tests;`) rather than
+`#[path = ...]`, which my first pass did not match. There are **no orphaned suites** in this crate, and
+exactly **one `#[ignore]`** in 1,115 tests, on the IPC binding generator that runs from a script. So the
+"hidden suite" route to coverage is closed: nothing is sitting dark because it was never wired.
+
+**2. Is the UI floor raisable?** One full `vitest run --coverage` (1,025 files, 244 s):
+
+| metric | measured | floor | margin |
+|---|---|---|---|
+| lines | 98.60 | 97.0 | **1.60** |
+| statements | 97.43 | 96.0 | **1.43** |
+| functions | 97.80 | 96.4 | **1.40** |
+| branches | 90.17 | 89.7 | **0.47** |
+
+Every margin is **inside** the two-point rule, so measured-minus-two sits *below* the current floors and
+no ratchet is possible. Two consequences worth writing down:
+
+- the UI floors are at their practical ceiling for the floor convention — a future UI floor can only move
+  on new tests, never on a re-measurement;
+- the **lines** margin is the tightest at 1.60 and was 97.0 when the floor was set on 2026-12-27, while
+  statements/functions/branches have all risen since. That pattern — line percentage slipping while the
+  other three climb — means lines were added faster than they were covered, i.e. a small amount of new,
+  untested UI code. It is not a break; it is the shape a coverage gate is supposed to reveal.
