@@ -917,3 +917,25 @@ async fn enabled_tick_refuses_an_oversized_response_body() {
     assert_eq!(stored_rates(&db).len(), 1, "only the seeded rate may exist");
     assert_eq!(stored_rates(&db)[0].2, 900_000);
 }
+
+#[tokio::test]
+async fn enabled_tick_refuses_a_non_padded_future_dated_response() {
+    // The repository canonicalises "2999-1-1" to a real future date,
+    // so the future check must recognise the same shapes the
+    // repository accepts, not only zero-padded YYYY-MM-DD.
+    let db = enabled_tick_db();
+    seed_good_eur_rate(&db);
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2999-1-1","rates":{"EUR":0.5}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_error.is_some(), "future date must be refused");
+    drop(s);
+    assert_eq!(stored_rates(&db).len(), 1, "only the seeded rate may exist");
+    assert_eq!(stored_rates(&db)[0].2, 900_000);
+}
