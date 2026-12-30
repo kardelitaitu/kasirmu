@@ -162,10 +162,16 @@ impl DbusBackend {
 }
 
 impl SecretServiceBackend for DbusBackend {
-    fn search_items(&self, attrs: &HashMap<String, String>) -> Result<Vec<String>, SecurityError> {
-        let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+    fn search_items(
+        &self,
+        attrs: &HashMap<String, String>,
+    ) -> Result<(Vec<String>, Vec<String>), SecurityError> {
+        let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
             self.call(SECRET_PATH, SECRET_IFACE, "SearchItems", &(attrs,))?;
-        Ok(unlocked.iter().map(ToString::to_string).collect())
+        Ok((
+            unlocked.iter().map(ToString::to_string).collect(),
+            locked.iter().map(ToString::to_string).collect(),
+        ))
     }
 
     fn open_session(&self) -> Result<String, SecurityError> {
