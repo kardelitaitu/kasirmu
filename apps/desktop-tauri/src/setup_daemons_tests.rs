@@ -1031,3 +1031,50 @@ async fn memo_expiry_tick_survives_a_rejected_push_and_retries_next_tick() {
         .expect("count");
     assert_eq!(remaining, 1, "a failed push must not consume the row");
 }
+
+#[tokio::test]
+async fn topology_revision_tick_is_quiet_when_nothing_needs_deflating() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let deflated = topology_revision_tick(&db)
+        .await
+        .expect("a fresh database needs no deflating");
+    assert_eq!(deflated, 0, "no branch has revisions yet");
+}
+
+#[tokio::test]
+async fn topology_revision_tick_reports_a_missing_table() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE topology_revisions")
+            .expect("drop the revisions table");
+    }
+    let err = topology_revision_tick(&db)
+        .await
+        .expect_err("a missing table is an error, not a silent zero");
+    assert!(
+        !err.is_empty(),
+        "the loop logs this text; it must not be empty"
+    );
+}
+
+#[tokio::test]
+async fn trash_purge_tick_is_quiet_on_an_empty_trash_and_reports_a_missing_table() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    assert_eq!(
+        trash_purge_tick(&db)
+            .await
+            .expect("an empty trash purges nothing"),
+        (0, 0),
+        "nothing expired is erased, and that is a success"
+    );
+
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE roles").expect("drop roles");
+    }
+    assert!(
+        trash_purge_tick(&db).await.is_err(),
+        "a missing table is reported so the loop can log and retry"
+    );
+}

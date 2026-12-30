@@ -388,11 +388,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 daemon_interval(std::time::Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
-                let conn = db.lock().await;
-                match commands::topology::cleanup_old_topology_revisions(
-                    &conn,
-                    commands::topology::TOPOLOGY_REVISION_RESTORABLE_KEEP,
-                ) {
+                match topology_revision_tick(&db).await {
                     Ok(n) if n > 0 => {
                         tracing::info!("topology revision retention: deflated {n} snapshot(s)")
                     }
@@ -453,12 +449,10 @@ pub(crate) fn configure<R: tauri::Runtime>(
             // First tick fires immediately: startup sweep, then hourly.
             loop {
                 interval.tick().await;
-                let conn = db.lock().await;
-                let store = kasirmu_core::db::Store::new(&conn);
-                match store.purge_expired_trash() {
-                    Ok(counts) if counts.users > 0 || counts.roles > 0 => tracing::info!(
-                        users = counts.users,
-                        roles = counts.roles,
+                match trash_purge_tick(&db).await {
+                    Ok((users, roles)) if users > 0 || roles > 0 => tracing::info!(
+                        users,
+                        roles,
                         "trash purge sweep: erased expired staff/role trash entries"
                     ),
                     Ok(_) => {}
@@ -493,6 +487,39 @@ pub(crate) fn configure<R: tauri::Runtime>(
     }
 
     Ok(())
+}
+
+/// One topology-retention tick: deflate restorable snapshots beyond the newest
+/// `keep` per branch, leaving every row's who/when/why intact.
+///
+/// Split out of the daemon loop so the rule can be driven directly; the loop
+/// keeps the cadence. Returns how many snapshots were deflated, or the error
+/// text the loop logs and moves on from.
+pub(crate) async fn topology_revision_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+) -> Result<usize, String> {
+    let conn = db.lock().await;
+    commands::topology::cleanup_old_topology_revisions(
+        &conn,
+        commands::topology::TOPOLOGY_REVISION_RESTORABLE_KEEP,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// One staff/role trash-purge tick: erase trash entries whose retention window
+/// closed. Returns `(users, roles)` erased, or the error text the loop logs.
+///
+/// Split out of the daemon loop for the same reason as the other ticks: the
+/// sweep is the rule, the hourly cadence is the caller's.
+pub(crate) async fn trash_purge_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+) -> Result<(usize, usize), String> {
+    let conn = db.lock().await;
+    let store = kasirmu_core::db::Store::new(&conn);
+    match store.purge_expired_trash() {
+        Ok(counts) => Ok((counts.users, counts.roles)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// One audit-chain verification tick over the global database and every open store.
