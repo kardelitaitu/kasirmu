@@ -1063,7 +1063,7 @@ func midtransCaptureRevenue(app core.App, n midtransNotification) {
 	if n.SubscriptionID != "" {
 		notes += " subscription_id=" + n.SubscriptionID
 	}
-	saveRevenueEvent(app, revenueEvent{
+	if _, err := saveRevenueEvent(app, revenueEvent{
 		Provider:          "midtrans",
 		EventID:           n.TransactionID,
 		TenantID:          tenant.Id,
@@ -1072,7 +1072,9 @@ func midtransCaptureRevenue(app core.App, n midtransNotification) {
 		NativeCurrency:    "IDR",
 		SubscriptionID:    n.SubscriptionID,
 		Notes:             notes,
-	})
+	}); err != nil {
+		log.Printf("midtrans revenue: failed to record transaction=%s: %v", n.TransactionID, err)
+	}
 }
 
 // midtransCaptureAdjustment records a Midtrans refund / partial refund as
@@ -1123,7 +1125,7 @@ func midtransCaptureAdjustment(app core.App, n midtransNotification) {
 	if n.SubscriptionID != "" {
 		notes += " subscription_id=" + n.SubscriptionID
 	}
-	saveRevenueAdjustment(app, revenueAdjustment{
+	if _, err := saveRevenueAdjustment(app, revenueAdjustment{
 		Provider:          "midtrans",
 		EventID:           midtransAdjustmentEventID(kind, n.TransactionID),
 		TenantID:          tenantID,
@@ -1131,7 +1133,9 @@ func midtransCaptureAdjustment(app core.App, n midtransNotification) {
 		NativeAmountMinor: amountIDRMinor,
 		NativeCurrency:    "IDR",
 		Notes:             notes,
-	})
+	}); err != nil {
+		log.Printf("midtrans adjustment: failed to record transaction=%s: %v", n.TransactionID, err)
+	}
 }
 
 // verifyMidtransConfig is the boot-time webhook gate (called from main

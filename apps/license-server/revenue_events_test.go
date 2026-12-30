@@ -4,9 +4,12 @@ package main
 // capture, and stats endpoint real-revenue aggregation.
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -507,5 +510,39 @@ func TestRevenueBooking_AmountBounds(t *testing.T) {
 	})
 	if err != nil || !saved {
 		t.Fatalf("ceiling revenue adjustment: saved=%v err=%v", saved, err)
+	}
+}
+
+// An over-ceiling webhook amount is refused at booking (f6408f0a6),
+// but the capture call sites discarded the save error: revenue was
+// silently lost with no operator-visible log, despite the capture
+// comments promising "failures are logged". The refusal must be
+// logged (both provider twins) while still recording nothing and
+// never failing the webhook (best-effort capture, 200 already sent).
+func TestRevenueCapture_OverBoundAmountRefusalIsLogged(t *testing.T) {
+	setMidtransEnv(t)
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+	seedMidtransCheckoutIntent(t, app, "OZ-REV-OVER", "plus", "month", "", "149000", "rev-over@example.com")
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	midtransCaptureRevenue(app, midtransNotification{
+		TransactionID: "txn_rev_over", OrderID: "OZ-REV-OVER",
+		GrossAmount: "1000000000001", PaymentType: "qris", CustomField2: "rev-over@example.com",
+	})
+	paddleCaptureRevenue(app, paddleEvent{EventID: "evt_rev_over", EventType: "transaction.completed",
+		Data: json.RawMessage(`{"id":"txn_paddle_over","status":"completed","custom_data":{"email":"rev-over@example.com"},"totals":{"grand_total":1000000000001}}`)})
+
+	if n := countRecords(t, app, "revenue_events"); n != 0 {
+		t.Errorf("revenue_events = %d, want 0 (over-ceiling amounts must not book)", n)
+	}
+	out := buf.String()
+	for _, want := range []string{"txn_rev_over", "evt_rev_over", "outside"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("capture refusal log missing %q; log was: %q", want, out)
+		}
 	}
 }
