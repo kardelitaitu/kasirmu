@@ -552,3 +552,78 @@ fn capitalised_message_is_an_ordinary_field() {
     });
     assert_eq!(output, " Message=\"hi\"");
 }
+
+// ── Twin hunt (2026-12-31, Coding Agent #3 slice C) ─────────────────
+// The `api`/`private` + `key` pair rule missed the other credential
+// pairs this repo actually carries: `midtrans.server_key` is a real
+// credential settings key, and `master_key` / `encryption_key` /
+// `signing_key` are real field names. A bare `session_id` is itself a
+// bearer credential, `jwt`/`totp` are credential classes like `otp`,
+// and `card_number` is a bearer value (gift-card balance/top-up by
+// number; a payment PAN in the same shape). All printed in plain text.
+// Ordinary `*_key` names (`idempotency_key`, `primary_key`) and
+// `card_type` are not credentials and must stay visible.
+#[test]
+fn server_and_card_credential_fields_are_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            server_key = "leak-server-key",
+            accessKey = "leak-access-key",
+            client_key = "leak-client-key",
+            master_key = "leak-master-key",
+            encryption_key = "leak-encryption-key",
+            signing_key = "leak-signing-key",
+            session_id = "leak-session-id",
+            sessionId = "leak-session-camel",
+            jwt = "leak-jwt",
+            totp_code = "leak-totp",
+            card_number = "leak-card-number",
+            cardNumber = "leak-card-camel",
+            idempotency_key = "idem-visible",
+            primary_key = "pk-visible",
+            card_type = "gift-visible",
+            user = "cashier-8"
+        );
+    });
+    for leaked in [
+        "leak-server-key",
+        "leak-access-key",
+        "leak-client-key",
+        "leak-master-key",
+        "leak-encryption-key",
+        "leak-signing-key",
+        "leak-session-id",
+        "leak-session-camel",
+        "leak-jwt",
+        "leak-totp",
+        "leak-card-number",
+        "leak-card-camel",
+    ] {
+        assert!(!output.contains(leaked), "{leaked} leaked: {output:?}");
+    }
+    for name in [
+        "server_key",
+        "accessKey",
+        "client_key",
+        "master_key",
+        "encryption_key",
+        "signing_key",
+        "session_id",
+        "sessionId",
+        "jwt",
+        "totp_code",
+        "card_number",
+        "cardNumber",
+    ] {
+        assert!(
+            output.contains(&format!("{name}=[REDACTED]")),
+            "{name} must redact: {output:?}"
+        );
+    }
+    // The dotted settings-key spelling segments the same way.
+    assert!(is_credential_field("midtrans.server_key"));
+    for visible in ["idem-visible", "pk-visible", "gift-visible", "cashier-8"] {
+        assert!(output.contains(visible), "ordinary fields stay: {output:?}");
+    }
+}
