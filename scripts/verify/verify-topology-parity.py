@@ -306,8 +306,25 @@ def main(argv=None, root=None) -> int:
     """r203: argv and root parameterized, the r166..r202 contract -- the
     vendored copy, the UI canonical, the ui/ tree question and the corpus
     all resolve under the contract root together."""
-    if argv is not None and "--self-test" in argv:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["--self-test"]:
         return self_test()
+    if args:
+        # Strict argv, never ignored: this gate implements exactly one flag.
+        # Grading the tree under an unrecognised argument -- worst case a
+        # mistyped --self-tset -- returns the ordinary verdict for a check
+        # nobody ran, and on a clean tree that verdict is rc 0. Name the
+        # first argument that is not the one flag (a repeated --self-test
+        # names the repeat), so a valid flag with an unknown companion
+        # points at the companion, not at itself.
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        print(f"verify-topology-parity: REFUSED -- unrecognised argument "
+              f"{offender!r}. This gate implements no such argument.",
+              file=sys.stderr)
+        print("  usage: python3 scripts/verify/verify-topology-parity.py "
+              "[--self-test]", file=sys.stderr)
+        return 2
     base = ROOT if root is None else Path(root).resolve()
     copies, copies_skipped = check_contract_copies(base)
     ui = _res(globals()["UI"], base)
@@ -663,7 +680,28 @@ def _shell_ladder_body() -> int:
             print(f"  x rung 7: nested --self-test must exit 0 (rc={rc} text={text[-90:]!r})", file=sys.stderr)
             return 1
 
-    print(f"LADDER OK ({rungs} rungs: contract-drift-kill, parity-clean, missing-ui-contract, server-only-skip, missing-corpus, stale-corpus, nested-selftest)")
+    # rung 8 -- strict argv: an unrecognised argument must REFUSE rc 2 naming
+    # it, before grading. The fixture tree is parity-clean, so grading under
+    # a mistyped --self-tset would exit 0 -- the exact silent green this
+    # rung exists to kill. The --self-test-plus-unknown case pins the other
+    # direction: the valid flag must not let an unknown companion ride along.
+    rungs += 1
+    with _tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
+        t_base = Path(td).resolve()
+        build_tree(t_base, ctext, ctext, good_matrix)
+        for bad_argv in (["--bogus-flag"], ["--self-tset"],
+                         ["some-positional"], ["--self-test", "--bogus-flag"],
+                         ["--self-test", "--self-test"]):
+            rc, text = run_ladder(t_base, argv=bad_argv)
+            offender = [a for a in bad_argv if a != "--self-test"]
+            offender = offender[0] if offender else bad_argv[1]
+            if (rc != 2 or "unrecognised argument" not in text
+                    or offender not in text
+                    or "byte-identical" in text or "corpus covers" in text):
+                print(f"  x rung 8: unrecognised argv {bad_argv!r} must refuse rc 2 naming it, before grading (rc={rc} text={text[-120:]!r})", file=sys.stderr)
+                return 1
+
+    print(f"LADDER OK ({rungs} rungs: contract-drift-kill, parity-clean, missing-ui-contract, server-only-skip, missing-corpus, stale-corpus, nested-selftest, strict-argv)")
     return 0
 
 
