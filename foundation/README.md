@@ -57,6 +57,7 @@ wired at the bottom of each production file. Property tests are the
   uppercase (`usd` → `USD`), and bytes that are not a three-letter
   alphabetic code refuse at serialise time rather than writing money that
   reads back as a different currency or not at all.
+- **Loyalty/lifetime-spend reversals never over-reverse.** Both reversal deltas are cumulative-target based and floored at zero; a negative prior cumulative refund or prior reversal (corrupt rows) reads as zero already reversed — including the lifetime-spend legacy branch for a non-positive sale total, where the delta is `max(cumulative - max(prior, 0), 0)` and never exceeds the cumulative refund itself.
 - **Cart totals conserve.** `subtotal == total + discount_amount`; a persisted
   negative fixed discount reads as no fixed discount in both `total` and
   `discount_amount`, and the fixed-discount cap is floored at zero so it can

@@ -52,6 +52,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Legacy lifetime-spend reversal clamps a negative prior**: on a non-positive sale total, a corrupt negative prior cumulative refund now reads as zero, so the reversal delta never exceeds the cumulative refund itself and a still-negative cumulative deducts nothing; honest inputs are unchanged.
 - **Android QRIS signed figure behind a format character refused**: a minus hidden behind a zero-width/format character (`-`+ZWSP+`Rp 50.000`) now reads as money leaving and falls back to manual confirmation instead of auto-confirming a pending sale; a spaced dash stays punctuation.
 - **LAN identity mints atomically on first use (both shells)**: concurrent first-use callers mint one sealed identity under `BEGIN IMMEDIATE` and the loser adopts the winner instead of overwriting it, so no session presents a pinnable key that silently changes next start; a corrupt winner is never overwritten, and lock/commit failure fails closed on desktop / falls back to ephemeral on tablet.
 - **Served store authorized verbatim on local-API doors**: a padded served (primary) store id names no branch for branch-scoped holders on status/lifecycle/mint doors instead of authorizing as its trimmed form, while unrestricted holders still read it; caller-supplied targets still trim, empty still means primary.
@@ -270,7 +271,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **Licence tenant creation adopts a race winner**: a concurrent first purchase or activation that commits the tenant row first is adopted in both webhook upsert and activation instead of failing the paid flow, with the same existing-tenant gates applied.
 - **Webhook destinations refuse non-global space**: every IPv6 address outside the `2000::/3` global-unicast allocation, the `3fff::/20` documentation and `2001:2::/48` benchmarking prefixes, and the `192.88.99.2/32` relay anycast are always blocked for webhook delivery.
 - **Staff self-role and last-owner census read the effective role**: re-saving the effective role is allowed while naming the stale `users.role_id` spelling refuses, and phantom Owners no longer inflate the last-owner count.
-- **CRM mirror refuses garbage timestamps**: supplied `created_at`/`updated_at` stamps that do not parse as RFC 3339 refuse; empty means absent and a valid stamp is preserved verbatim.
+- **CRM mirror canonicalises supplied customer stamps and refuses an inverted pair**: supplied `created_at`/`updated_at` stamps that do not parse as RFC 3339 refuse and empty means absent; a valid stamp is stored in canonical UTC-millisecond form (offset/non-millisecond spellings normalised, not preserved verbatim), and a supplied pair whose updated instant precedes its created instant refuses (`Validation` on `updated_at`; equal instants stay legitimate).
 - **Blank stock-route targets are skipped**: a blank route target no longer shadows a later real warehouse route.
 - **Credential stripping covers the disabled-interval ledger**: database copies strip `webhook_disabled_intervals` with the rest of the webhook registry.
 
