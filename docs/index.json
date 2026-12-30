@@ -3614,7 +3614,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 106,
+   "lines": 107,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3631,7 +3631,7 @@
     "Session Lock",
     "Terminal status"
    ],
-   "keywords": "again bill cannot cashier clock counts customer device enter future heartbeat label lanjutkan last min minutes name number open party pelanggan pembayaran pengguna penjualan produk read receipt refund resume retur saved screen section select size stored struk tab table tap ticket time urgent",
+   "keywords": "again another bill cannot cashier clock counts customer device enter future heartbeat label lanjutkan last min minutes name never number open party pelanggan pembayaran pengguna penjualan produk read receipt refund resume retur saved screen section select size stored struk tab table tap ticket",
    "audited": "2026-10-11"
   },
   {
