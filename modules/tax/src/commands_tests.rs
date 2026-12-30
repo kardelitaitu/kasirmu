@@ -1647,3 +1647,114 @@ fn legacy_update_of_scoped_rate_preserves_scope_window_and_global_default() {
         Some("2026-01-01")
     );
 }
+
+/// Each legacy-preserve trigger stands alone: a scoped rate with NO
+/// window and a windowed rate with NO scope must both route through
+/// the scoped writer on an all-absent update. The combined fixture
+/// above (location scope AND a window) cannot see either trigger
+/// being dropped: scope-only routing sends a window-only rate down
+/// the legacy arm, whose DTO reports no window; window-only routing
+/// sends a scope-only rate down the legacy arm, whose default claim
+/// clears the GLOBAL tier default and reprices unscoped sales.
+/// Mutation-proven both ways (2026-12-30): deleting the window
+/// disjuncts fails the window arms, deleting the scope disjunct
+/// fails the scope arms.
+#[test]
+fn legacy_update_preserve_triggers_each_stand_alone() {
+    // Scope-only arms (location, then legal entity), no window.
+    for (label, entity, location) in [
+        ("location", None, Some("default")),
+        ("legal_entity", Some("default:default-legal-entity"), None),
+    ] {
+        let conn = temp_conn();
+        let mut global = create_args("Global VAT", 1100);
+        global.is_default = true;
+        let global = run_create_tax_rate(&conn, &global).unwrap();
+
+        let mut scoped = create_args("Scoped VAT", 700);
+        scoped.is_default = true;
+        scoped.legal_entity_id = entity.map(str::to_owned);
+        scoped.location_id = location.map(str::to_owned);
+        let scoped = run_create_tax_rate(&conn, &scoped).unwrap();
+
+        let mut update = update_args(&scoped.id, "Scoped VAT 2", 800);
+        update.is_default = true;
+        let updated = run_update_tax_rate(&conn, &update).unwrap();
+        assert_eq!(
+            updated.scope.as_ref().unwrap().scope,
+            label,
+            "{label}-only rate must keep its tier on a legacy update"
+        );
+        assert!(
+            updated.window.as_ref().unwrap().effective_from.is_none()
+                && updated.window.as_ref().unwrap().effective_to.is_none(),
+            "{label}-only rate has no window to report"
+        );
+        let rows = run_list_tax_rates(&conn).unwrap();
+        let global_row = rows.iter().find(|r| r.id == global.id).unwrap();
+        assert!(
+            global_row.is_default,
+            "{label}-tier default claim must not clear the global default"
+        );
+        let scoped_row = rows.iter().find(|r| r.id == scoped.id).unwrap();
+        assert!(scoped_row.is_default);
+        assert_eq!(scoped_row.scope.as_ref().unwrap().scope, label);
+    }
+
+    // Window-only arms (from-only, then to-only), global scope.
+    for (from, to) in [(Some("2026-01-01"), None), (None, Some("2027-01-01"))] {
+        let conn = temp_conn();
+        let mut global = create_args("Global VAT", 1100);
+        global.is_default = true;
+        let global = run_create_tax_rate(&conn, &global).unwrap();
+
+        let mut windowed = create_args("Windowed VAT", 700);
+        windowed.effective_from = from.map(str::to_owned);
+        windowed.effective_to = to.map(str::to_owned);
+        let windowed = run_create_tax_rate(&conn, &windowed).unwrap();
+
+        let mut update = update_args(&windowed.id, "Windowed VAT 2", 800);
+        update.is_default = true;
+        let updated = run_update_tax_rate(&conn, &update).unwrap();
+        assert_eq!(updated.scope.as_ref().unwrap().scope, "global");
+        let window = updated.window.as_ref().unwrap();
+        assert_eq!(
+            window.effective_from.as_deref(),
+            from,
+            "from-only window must survive a legacy update"
+        );
+        assert_eq!(
+            window.effective_to.as_deref(),
+            to,
+            "to-only window must survive a legacy update"
+        );
+        // The claim is on the global tier, so it DOES take the
+        // global default from the unwindowed row.
+        let rows = run_list_tax_rates(&conn).unwrap();
+        let global_row = rows.iter().find(|r| r.id == global.id).unwrap();
+        assert!(
+            !global_row.is_default,
+            "windowed global default claim clears the global tier"
+        );
+        let windowed_row = rows.iter().find(|r| r.id == windowed.id).unwrap();
+        assert!(windowed_row.is_default);
+        assert_eq!(
+            windowed_row
+                .window
+                .as_ref()
+                .unwrap()
+                .effective_from
+                .as_deref(),
+            from
+        );
+        assert_eq!(
+            windowed_row
+                .window
+                .as_ref()
+                .unwrap()
+                .effective_to
+                .as_deref(),
+            to
+        );
+    }
+}
