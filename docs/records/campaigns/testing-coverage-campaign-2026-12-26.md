@@ -20528,3 +20528,48 @@ Filtered pair on `apps/desktop-tauri/src/setup_local_api.rs`:
   on this shell. `kasirmu_local_api::webhook_delivery` is not a path and
   `webhooks::drain` is not a module — that cost three compile rounds.
 - `DeliveryError::Invalid` takes `&str`, not `String`.
+
+## Round 442 — a rotation that cannot put its certificate back (2026-12-30)
+
+### What was paid
+
+- `a_rotation_whose_certificate_restore_is_refused_reports_both_failures`
+  (apps/desktop-tauri/src/commands/local_api_lan_tests.rs). The arm round 440
+  called out as needing trickery: `local_api_lan.rs:568-573`, the nested
+  failure where the failure to restart is followed by a failure to RESTORE the
+  pinned identity.
+
+The fixture is the interesting part. A blanket block on the identity keys would
+have failed the ROTATION before it ever reached the restart (the rotation writes
+those same rows), so the trigger is VALUE-conditional: after enabling, the test
+reads the pinned `local_api.lan_tls_cert` / `_key` rows and installs
+
+```sql
+CREATE TRIGGER block_old_identity_ins BEFORE INSERT ON settings
+WHEN NEW.key IN ('local_api.lan_tls_cert','local_api.lan_tls_key')
+ AND NEW.value IN (<old cert>, <old key>)
+BEGIN SELECT RAISE(ABORT, 'restore blocked for test'); END;
+```
+
+plus the same trigger `BEFORE UPDATE` (a stored row takes the update path). The
+rotation's FRESH pair passes; the restore's OLD pair is refused. The restart
+failure then comes from the round-103 recipe: delete `local_api.secret` and
+block its re-insert.
+
+### Evidence
+
+Filtered pair on `apps/desktop-tauri/src/commands/local_api_lan.rs`:
+
+| | lines | tests in module |
+|---|---|---|
+| before | 455 / 475 | 29 |
+| after | **459 / 475** | **30** |
+
+The four closed lines are exactly :568-:573.
+
+### Traps
+
+- `Settings::set` takes the UPDATE path once a row exists, so an INSERT-only
+  trigger silently fails to block a restore. Install both.
+- The PEM values carry newlines and quotes; they must be embedded with
+  single quotes doubled rather than parameterised.
