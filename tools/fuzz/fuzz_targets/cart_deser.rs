@@ -58,9 +58,12 @@
 //! explicit `null` for percent/fixed is refused by production, so
 //! an accepted cart never carries it). Both serde shapes are
 //! covered: the derive also accepts the sequence form
-//! (`[id, currency, lines, …]`, likewise per line and per `Money`,
-//! trailing defaulted fields omissible), so raw fields are read by
-//! name from objects and by position from arrays.
+//! (`[id, currency, lines, …]`, likewise per line, trailing
+//! defaulted fields omissible), so raw fields are read by name from
+//! objects and by position from arrays. `Money` is the exception:
+//! its hand-written deserializer is map-only, so a sequence-form
+//! amount (`[500, "IDR"]`) is refused at unit and override level
+//! alike and the structural oracle below pins that refusal.
 //!
 //! Refusal-side structural oracle (added 2026-12-30): the raw
 //! re-parse above collapses duplicate object keys (last wins) and
@@ -75,12 +78,37 @@
 //! duplicate-preserving raw tree (map entries in declaration order,
 //! keys already unescaped by the parser) and an accepted cart must
 //! carry each known key at most once per level and sequence lengths
-//! inside the schema range (cart 3..=6, line 5..=9, money exactly
-//! 2; trailing defaulted fields omissible). The scan is path-aware:
+//! inside the schema range (cart 3..=6, line 5..=9; trailing
+//! defaulted fields omissible) and every `Money` in object form.
+//! The scan is path-aware:
 //! duplicate unknown keys, and known names duplicated inside an
 //! unknown field's value, remain accepted exactly as production
 //! accepts them today — the oracle pins refusal of declared-schema
 //! ambiguity, not a stricter JSON dialect.
+//!
+//! Depth-capped raw tree (fixed 2026-12-30): production skips an
+//! unknown field's value iteratively, so a cart carrying an unknown
+//! field nested hundreds of arrays deep is accepted, while the
+//! previous oracle re-parsed the input as a `serde_json::Value` and
+//! an uncapped raw tree — both recursion-limited — and panicked on
+//! that accepted cart: a false crash that would mask real findings
+//! in Fuzz Nightly. The raw tree now carries scalar values itself
+//! (one parse serves fidelity and structure) and collapses any
+//! subtree deeper than the schema can reach via `IgnoredAny`, the
+//! same skip production performs; schema levels are at most four
+//! deep, so no declared field can hide in a collapsed subtree.
+//!
+//! Byte door (added 2026-12-30): the target feeds the raw fuzz
+//! bytes to `serde_json::from_slice` instead of skipping non-UTF-8
+//! input. An accepted byte cart always runs the money/round-trip
+//! oracle; the raw-fidelity oracle additionally runs when the bytes
+//! are UTF-8. Non-UTF-8 can only survive inside a skipped unknown
+//! field (known strings refuse it), so no declared value escapes
+//! fidelity that way. Exponent/float integer spellings (`1e2`,
+//! `2.0`, `-0`), a BOM prefix, and trailing data after the cart
+//! are refused today and seeded; an accepted cart must also
+//! round-trip through `serde_json::Value` (`to_value`/`from_value`
+//! twin door), not only through text.
 //!
 //! Deliberately NOT asserted, because production does not claim
 //! them (flagged for the coordinator, not invented here): unknown
@@ -166,45 +194,58 @@ fn expected_cart_minor(cart: &Cart) -> (Option<i64>, Option<i64>) {
     )
 }
 
-/// One raw field of an accepted cart/line/money value: by name from
+/// One raw field of an accepted cart/line/money node: by name from
 /// the object form, by declaration position from the sequence form
 /// the derive also accepts. `None` means absent (only defaulted or
 /// optional fields may be absent in an accepted cart).
 #[cfg(feature = "kasirmu-core-fuzz")]
-fn raw_field<'a>(
-    value: &'a serde_json::Value,
-    name: &str,
-    index: usize,
-) -> Option<&'a serde_json::Value> {
-    match value {
-        serde_json::Value::Object(map) => map.get(name),
-        serde_json::Value::Array(seq) => seq.get(index),
-        other => panic!("accepted cart field container is not object/array: {other}"),
+fn raw_field<'a>(node: &'a RawNode, name: &str, index: usize) -> Option<&'a RawNode> {
+    match node {
+        RawNode::Map(entries) => entries
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value),
+        RawNode::Seq(items) => items.get(index),
+        RawNode::Scalar(_) => None,
+    }
+}
+
+/// Scalar payload of a raw node, when it is one.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn raw_scalar(node: &RawNode) -> Option<&serde_json::Value> {
+    match node {
+        RawNode::Scalar(value) => Some(value),
+        RawNode::Map(_) | RawNode::Seq(_) => None,
     }
 }
 
 /// Raw integer field of an accepted cart: present, a JSON integer,
-/// and inside `i64` (a float or out-of-range spelling is refused by
-/// production, so it cannot appear here).
+/// and inside `i64` (a float/exponent or out-of-range spelling is
+/// refused by production, so it cannot appear here).
 #[cfg(feature = "kasirmu-core-fuzz")]
-fn raw_i64(value: &serde_json::Value, name: &str, index: usize) -> i64 {
-    raw_field(value, name, index)
-        .unwrap_or_else(|| panic!("accepted cart is missing raw field {name}"))
-        .as_i64()
+fn raw_i64(node: &RawNode, name: &str, index: usize) -> i64 {
+    raw_field(node, name, index)
+        .and_then(raw_scalar)
+        .and_then(serde_json::Value::as_i64)
         .unwrap_or_else(|| panic!("accepted cart raw field {name} is not an i64"))
 }
 
 /// Raw optional-string field: absent or `null` reads as `None`, a
 /// string is stored verbatim (no setter normalisation on this door).
 #[cfg(feature = "kasirmu-core-fuzz")]
-fn raw_opt_str(value: &serde_json::Value, name: &str, index: usize) -> Option<String> {
-    match raw_field(value, name, index) {
-        None | Some(serde_json::Value::Null) => None,
-        Some(raw) => Some(
-            raw.as_str()
-                .unwrap_or_else(|| panic!("accepted cart raw field {name} is not a string"))
-                .to_owned(),
-        ),
+fn raw_opt_str(node: &RawNode, name: &str, index: usize) -> Option<String> {
+    match raw_field(node, name, index) {
+        None => None,
+        Some(raw) => match raw_scalar(raw) {
+            Some(serde_json::Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .unwrap_or_else(|| panic!("accepted cart raw field {name} is not a string"))
+                    .to_owned(),
+            ),
+            None => panic!("accepted cart raw field {name} is not a string"),
+        },
     }
 }
 
@@ -229,9 +270,9 @@ fn uuid_digits(spelling: &str) -> String {
 
 /// Raw currency field: three ASCII letters, stored uppercased.
 #[cfg(feature = "kasirmu-core-fuzz")]
-fn assert_currency_fidelity(raw: &serde_json::Value, stored: foundation::money::Currency) {
-    let spelling = raw
-        .as_str()
+fn assert_currency_fidelity(raw: &RawNode, stored: foundation::money::Currency) {
+    let spelling = raw_scalar(raw)
+        .and_then(serde_json::Value::as_str)
         .expect("accepted cart currency is not a string");
     assert!(
         spelling.len() == 3 && spelling.bytes().all(|b| b.is_ascii_alphabetic()),
@@ -246,7 +287,7 @@ fn assert_currency_fidelity(raw: &serde_json::Value, stored: foundation::money::
 
 /// Raw `Money` fidelity, in either serde shape.
 #[cfg(feature = "kasirmu-core-fuzz")]
-fn assert_money_fidelity(raw: &serde_json::Value, stored: Money) {
+fn assert_money_fidelity(raw: &RawNode, stored: Money) {
     assert_eq!(
         raw_i64(raw, "minor_units", 0),
         stored.minor_units,
@@ -318,18 +359,121 @@ fn assert_serialised_keys(cart: &Cart) {
     }
 }
 
-/// Duplicate-preserving raw JSON tree for the structural oracle:
+/// Duplicate-preserving raw JSON tree serving both raw oracles:
 /// map entries keep declaration order and duplicates (keys arrive
 /// unescaped, so an escaped spelling of a known key is the same
-/// entry), sequences keep every element, scalars collapse — only
-/// schema shape is judged here, values belong to the fidelity
-/// oracle. `serde_json`'s recursion limit bounds the tree depth
-/// exactly as it bounds the typed parse.
+/// entry), sequences keep every element, and scalars carry their
+/// value for the fidelity oracle.
+///
+/// Depth cap: schema levels are at most four deep (cart, lines,
+/// line, money), so a subtree nested deeper than
+/// [`RAW_DEPTH_CAP`] can only be an unknown field's value, which
+/// production skips iteratively without a recursion limit. Such a
+/// subtree is collapsed via `IgnoredAny` — the same skip — instead
+/// of recursing into `serde_json`'s recursion limit and panicking
+/// on an accepted cart (the false crash this cap fixes). A
+/// collapsed subtree reads as `Scalar(Null)` and is never walked:
+/// the structural scan follows only declared schema paths.
 #[cfg(feature = "kasirmu-core-fuzz")]
+#[derive(Debug)]
 enum RawNode {
     Map(Vec<(String, RawNode)>),
     Seq(Vec<RawNode>),
-    Scalar,
+    Scalar(serde_json::Value),
+}
+
+/// Deepest raw nesting materialised; deeper subtrees collapse.
+/// Comfortably above the four schema levels, far below any stack
+/// or parser recursion limit.
+#[cfg(feature = "kasirmu-core-fuzz")]
+const RAW_DEPTH_CAP: usize = 8;
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+struct RawSeed(usize);
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+impl<'de> serde::de::DeserializeSeed<'de> for RawSeed {
+    type Value = RawNode;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<RawNode, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        if self.0 > RAW_DEPTH_CAP {
+            let _ = <serde::de::IgnoredAny as serde::Deserialize>::deserialize(deserializer)?;
+            return Ok(RawNode::Scalar(serde_json::Value::Null));
+        }
+        deserializer.deserialize_any(RawVisitor(self.0))
+    }
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+struct RawVisitor(usize);
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+impl<'de> serde::de::Visitor<'de> for RawVisitor {
+    type Value = RawNode;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_map<A>(self, mut access: A) -> Result<RawNode, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        let mut entries = Vec::new();
+        while let Some(key) = access.next_key::<String>()? {
+            let value = access.next_value_seed(RawSeed(self.0 + 1))?;
+            entries.push((key, value));
+        }
+        Ok(RawNode::Map(entries))
+    }
+
+    fn visit_seq<A>(self, mut access: A) -> Result<RawNode, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        let mut items = Vec::new();
+        while let Some(value) = access.next_element_seed(RawSeed(self.0 + 1))? {
+            items.push(value);
+        }
+        Ok(RawNode::Seq(items))
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<RawNode, E> {
+        Ok(RawNode::Scalar(serde_json::Value::Bool(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<RawNode, E> {
+        Ok(RawNode::Scalar(serde_json::Value::from(value)))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<RawNode, E> {
+        Ok(RawNode::Scalar(serde_json::Value::from(value)))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<RawNode, E> {
+        // JSON numbers are finite, so the conversion holds; a
+        // float/exponent spelling stays a float scalar, which the
+        // fidelity oracle refuses to read as an integer.
+        let number = serde_json::Number::from_f64(value)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null);
+        Ok(RawNode::Scalar(number))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<RawNode, E> {
+        Ok(RawNode::Scalar(serde_json::Value::from(value)))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<RawNode, E> {
+        Ok(RawNode::Scalar(serde_json::Value::from(value)))
+    }
+
+    fn visit_unit<E>(self) -> Result<RawNode, E> {
+        Ok(RawNode::Scalar(serde_json::Value::Null))
+    }
 }
 
 #[cfg(feature = "kasirmu-core-fuzz")]
@@ -338,67 +482,7 @@ impl<'de> serde::Deserialize<'de> for RawNode {
     where
         D: serde::Deserializer<'de>,
     {
-        struct RawVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for RawVisitor {
-            type Value = RawNode;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("any JSON value")
-            }
-
-            fn visit_map<A>(self, mut access: A) -> Result<RawNode, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                let mut entries = Vec::new();
-                while let Some((key, value)) = access.next_entry::<String, RawNode>()? {
-                    entries.push((key, value));
-                }
-                Ok(RawNode::Map(entries))
-            }
-
-            fn visit_seq<A>(self, mut access: A) -> Result<RawNode, A::Error>
-            where
-                A: serde::de::SeqAccess<'de>,
-            {
-                let mut items = Vec::new();
-                while let Some(value) = access.next_element::<RawNode>()? {
-                    items.push(value);
-                }
-                Ok(RawNode::Seq(items))
-            }
-
-            fn visit_bool<E>(self, _value: bool) -> Result<RawNode, E> {
-                Ok(RawNode::Scalar)
-            }
-
-            fn visit_i64<E>(self, _value: i64) -> Result<RawNode, E> {
-                Ok(RawNode::Scalar)
-            }
-
-            fn visit_u64<E>(self, _value: u64) -> Result<RawNode, E> {
-                Ok(RawNode::Scalar)
-            }
-
-            fn visit_f64<E>(self, _value: f64) -> Result<RawNode, E> {
-                Ok(RawNode::Scalar)
-            }
-
-            fn visit_str<E>(self, _value: &str) -> Result<RawNode, E> {
-                Ok(RawNode::Scalar)
-            }
-
-            fn visit_string<E>(self, _value: String) -> Result<RawNode, E> {
-                Ok(RawNode::Scalar)
-            }
-
-            fn visit_unit<E>(self) -> Result<RawNode, E> {
-                Ok(RawNode::Scalar)
-            }
-        }
-
-        deserializer.deserialize_any(RawVisitor)
+        serde::de::DeserializeSeed::deserialize(RawSeed(0), deserializer)
     }
 }
 
@@ -442,33 +526,17 @@ fn assert_no_duplicate_known(entries: &[(String, RawNode)], known: &[&str], leve
     }
 }
 
-/// One raw child by name (object form) or position (sequence form),
-/// mirroring [`raw_field`] on the duplicate-preserving tree.
-#[cfg(feature = "kasirmu-core-fuzz")]
-fn raw_child<'a>(node: &'a RawNode, name: &str, index: usize) -> Option<&'a RawNode> {
-    match node {
-        RawNode::Map(entries) => entries
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value),
-        RawNode::Seq(items) => items.get(index),
-        RawNode::Scalar => None,
-    }
-}
-
-/// Money level: no duplicate known keys; sequence form is exactly
-/// `[minor_units, currency]` — an extra element is a declared
-/// value silently dropped, which production refuses today.
+/// Money level: object form only, no duplicate known keys. The
+/// hand-written `Money` deserializer refuses the sequence form
+/// (`[minor_units, currency]`) so an array minted for another
+/// context cannot be read as an amount; an accepted sequence-form
+/// amount at unit or override level is therefore a crash here.
 #[cfg(feature = "kasirmu-core-fuzz")]
 fn check_money_structure(node: &RawNode) {
     match node {
         RawNode::Map(entries) => assert_no_duplicate_known(entries, &MONEY_KEYS, "money"),
-        RawNode::Seq(items) => assert_eq!(
-            items.len(),
-            MONEY_KEYS.len(),
-            "accepted money sequence carries extra elements"
-        ),
-        RawNode::Scalar => panic!("accepted money is not an object/array"),
+        RawNode::Seq(_) => panic!("accepted money in sequence form; Money is map-only"),
+        RawNode::Scalar(_) => panic!("accepted money is not an object"),
     }
 }
 
@@ -484,14 +552,14 @@ fn check_line_structure(node: &RawNode) {
             "accepted line sequence length {} outside schema range",
             items.len()
         ),
-        RawNode::Scalar => panic!("accepted line is not an object/array"),
+        RawNode::Scalar(_) => panic!("accepted line is not an object/array"),
     }
-    let unit_price = raw_child(node, "unit_price", 3).expect("accepted line missing unit_price");
+    let unit_price = raw_field(node, "unit_price", 3).expect("accepted line missing unit_price");
     check_money_structure(unit_price);
     // An absent or `null` override is legitimate; a present one is
     // held to the money shape.
     if let Some(overridden @ (RawNode::Map(_) | RawNode::Seq(_))) =
-        raw_child(node, "overridden_price", 4)
+        raw_field(node, "overridden_price", 4)
     {
         check_money_structure(overridden);
     }
@@ -510,9 +578,9 @@ fn check_cart_structure(node: &RawNode) {
             "accepted cart sequence length {} outside schema range",
             items.len()
         ),
-        RawNode::Scalar => panic!("accepted cart is not an object/array"),
+        RawNode::Scalar(_) => panic!("accepted cart is not an object/array"),
     }
-    match raw_child(node, "lines", 2) {
+    match raw_field(node, "lines", 2) {
         Some(RawNode::Seq(lines)) => {
             for line in lines {
                 check_line_structure(line);
@@ -522,29 +590,23 @@ fn check_cart_structure(node: &RawNode) {
     }
 }
 
-/// Refusal-side structural oracle for an accepted cart (see module
-/// docs): duplicate known keys and extra sequence elements must
-/// stay refused, so their presence in an accepted cart is a crash.
+/// Raw-vs-stored fidelity plus refusal-side structure for an
+/// accepted cart (see module docs), from one depth-capped raw
+/// re-parse: duplicate known keys, extra sequence elements, and
+/// sequence-form money must stay refused, so their presence in an
+/// accepted cart is a crash, and every declared field must match
+/// the stored cart. Duplicate unknown keys are preserved by the
+/// tree but ignored by both parses, exactly as production ignores
+/// them, so no declared value can hide behind one.
 #[cfg(feature = "kasirmu-core-fuzz")]
-fn check_raw_structure(input: &str) {
+fn check_raw_fidelity(input: &str, cart: &Cart) {
     let raw: RawNode =
         serde_json::from_str(input).expect("accepted cart must re-parse as a raw JSON tree");
     check_cart_structure(&raw);
-}
-
-/// Raw-vs-stored fidelity for an accepted cart (see module docs).
-/// Duplicate unknown keys collapse in the raw re-parse exactly as
-/// they are ignored by the typed parse, so no declared value can
-/// hide; duplicate known keys are policed separately by
-/// [`check_raw_structure`], whose scan preserves them.
-#[cfg(feature = "kasirmu-core-fuzz")]
-fn check_raw_fidelity(input: &str, cart: &Cart) {
-    check_raw_structure(input);
-    let raw: serde_json::Value =
-        serde_json::from_str(input).expect("accepted cart must re-parse as a raw JSON value");
 
     let raw_id = raw_field(&raw, "id", 0)
-        .and_then(|v| v.as_str())
+        .and_then(raw_scalar)
+        .and_then(serde_json::Value::as_str)
         .expect("accepted cart id is not a string");
     assert_eq!(
         uuid_digits(raw_id),
@@ -561,7 +623,11 @@ fn check_raw_fidelity(input: &str, cart: &Cart) {
     // its type; a negative fixed amount is stored verbatim and
     // only read as none by the totals).
     let raw_percent = raw_field(&raw, "discount_percent", 3)
-        .map(|v| v.as_i64().expect("accepted discount_percent is not an i64"))
+        .map(|v| {
+            raw_scalar(v)
+                .and_then(serde_json::Value::as_i64)
+                .expect("accepted discount_percent is not an i64")
+        })
         .unwrap_or(0);
     assert!(
         (0..=100).contains(&raw_percent),
@@ -579,7 +645,8 @@ fn check_raw_fidelity(input: &str, cart: &Cart) {
     );
     let raw_fixed = raw_field(&raw, "fixed_discount_minor", 5)
         .map(|v| {
-            v.as_i64()
+            raw_scalar(v)
+                .and_then(serde_json::Value::as_i64)
                 .expect("accepted fixed_discount_minor is not an i64")
         })
         .unwrap_or(0);
@@ -589,9 +656,10 @@ fn check_raw_fidelity(input: &str, cart: &Cart) {
         "stored fixed_discount_minor diverged from the declared value"
     );
 
-    let raw_lines = raw_field(&raw, "lines", 2)
-        .and_then(|v| v.as_array())
-        .expect("accepted cart lines is not an array");
+    let raw_lines = match raw_field(&raw, "lines", 2) {
+        Some(RawNode::Seq(items)) => items,
+        _ => panic!("accepted cart lines is not an array"),
+    };
     assert_eq!(
         raw_lines.len(),
         cart.line_count(),
@@ -599,7 +667,8 @@ fn check_raw_fidelity(input: &str, cart: &Cart) {
     );
     for (raw_line, line) in raw_lines.iter().zip(cart.lines()) {
         let raw_line_id = raw_field(raw_line, "id", 0)
-            .and_then(|v| v.as_str())
+            .and_then(raw_scalar)
+            .and_then(serde_json::Value::as_str)
             .expect("accepted line id is not a string");
         assert_eq!(
             uuid_digits(raw_line_id),
@@ -607,7 +676,8 @@ fn check_raw_fidelity(input: &str, cart: &Cart) {
             "stored line id diverged from the declared identity"
         );
         let raw_sku = raw_field(raw_line, "sku", 1)
-            .and_then(|v| v.as_str())
+            .and_then(raw_scalar)
+            .and_then(serde_json::Value::as_str)
             .expect("accepted line sku is not a string");
         assert_eq!(
             raw_sku.trim(),
@@ -632,7 +702,7 @@ fn check_raw_fidelity(input: &str, cart: &Cart) {
             raw_field(raw_line, "overridden_price", 4),
             line.overridden_price,
         ) {
-            (None | Some(serde_json::Value::Null), None) => {}
+            (None | Some(RawNode::Scalar(serde_json::Value::Null)), None) => {}
             (Some(raw_override), Some(stored_override)) => {
                 assert_money_fidelity(raw_override, stored_override);
             }
@@ -704,16 +774,31 @@ fn check_cart(cart: &Cart) {
     let json = serde_json::to_string(cart).expect("cart serialises");
     let restored: Cart = serde_json::from_str(&json).expect("serialised cart deserialises");
     assert_eq!(&restored, cart, "cart must round-trip through serde");
+    // Twin door: the same cart through a `serde_json::Value` must
+    // restore identically — the map-only `Money`, range-checked
+    // `Percentage`, and validating `Sku`/`Currency` deserializers
+    // must not diverge between text and value inputs.
+    let value = serde_json::to_value(cart).expect("cart serialises to a value");
+    let restored_value: Cart =
+        serde_json::from_value(value).expect("serialised cart value deserialises");
+    assert_eq!(
+        &restored_value, cart,
+        "cart must round-trip through serde_json::Value"
+    );
 }
 
 #[cfg(feature = "kasirmu-core-fuzz")]
 fuzz_target!(|data: &[u8]| {
-    if let Ok(s) = std::str::from_utf8(data) {
-        // Attempt to deserialize a Cart from arbitrary JSON.
-        // This must never panic — only return Err or Ok — and an
-        // accepted cart must satisfy the exact oracle above.
-        if let Ok(cart) = serde_json::from_str::<Cart>(s) {
-            check_cart(&cart);
+    // Deserialize a Cart from arbitrary bytes. This must never
+    // panic — only return Err or Ok — and an accepted cart must
+    // satisfy the exact oracle above. Non-UTF-8 bytes can only be
+    // accepted inside a skipped unknown field, so the money and
+    // round-trip oracle always runs and raw fidelity runs whenever
+    // the accepted bytes are UTF-8 (every declared field is then
+    // visible to it).
+    if let Ok(cart) = serde_json::from_slice::<Cart>(data) {
+        check_cart(&cart);
+        if let Ok(s) = std::str::from_utf8(data) {
             check_raw_fidelity(s, &cart);
         }
     }
