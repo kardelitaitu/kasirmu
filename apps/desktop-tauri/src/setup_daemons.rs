@@ -385,8 +385,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 // fail-closed rule: no valid row, no sweep.
                 let tier = {
                     let conn = db.lock().await;
-                    let store = kasirmu_core::db::Store::new(&conn);
-                    audit_retention_tier(&store)
+                    audit_retention_tier_for(&conn)
                 };
                 let Some(tier) = tier else {
                     tracing::warn!(
@@ -397,8 +396,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 // Global DB first…
                 {
                     let conn = db.lock().await;
-                    let store = kasirmu_core::db::Store::new(&conn);
-                    match store.sweep_audit_retention(&tier, &now) {
+                    match audit_sweep_with_tier(&conn, &tier, &now) {
                         Ok(n) if n > 0 => tracing::info!(
                             "audit retention sweep (global): deleted {n} expired audit row(s) (tier: {})",
                             tier.name()
@@ -596,6 +594,29 @@ pub(crate) fn configure<R: tauri::Runtime>(
 /// status -- from purging. Mirrors the mobile twin in
 /// `apps/mobile-tauri/src/audit_retention.rs` (0f61a9581); keep
 /// the two decisions identical.
+/// Resolve the retention tier from a connection, the same fail-closed rule
+/// audit_retention_tier owns: no valid subscription row, no sweep.
+pub(crate) fn audit_retention_tier_for(
+    conn: &rusqlite::Connection,
+) -> Option<kasirmu_core::SubscriptionTier> {
+    let store = kasirmu_core::db::Store::new(conn);
+    audit_retention_tier(&store)
+}
+
+/// Sweep one connection with an already-resolved tier.
+///
+/// Split from the daemon loop so the sweep can be driven per connection:
+/// the global DB and every open store share the tier resolved once per
+/// tick, but each has its own audit table.
+pub(crate) fn audit_sweep_with_tier(
+    conn: &rusqlite::Connection,
+    tier: &kasirmu_core::SubscriptionTier,
+    now: &str,
+) -> Result<usize, kasirmu_core::CoreError> {
+    let store = kasirmu_core::db::Store::new(conn);
+    store.sweep_audit_retention(tier, now)
+}
+
 fn audit_retention_tier(store: &kasirmu_core::db::Store) -> Option<kasirmu_core::SubscriptionTier> {
     let ent = kasirmu_core::entitlements::build_entitlements(
         store,

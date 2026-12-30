@@ -668,3 +668,37 @@ async fn memo_phase_one_logs_an_unreadable_database_instead_of_panicking() {
         "a broken table must degrade to no push, not a panic"
     );
 }
+
+#[test]
+fn audit_retention_fails_closed_without_a_subscription_row() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    assert!(
+        audit_retention_tier_for(&conn).is_none(),
+        "no subscription row means no tier, and no tier means no sweep"
+    );
+}
+
+#[test]
+fn audit_retention_sweeps_one_connection_with_the_resolved_tier() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    let tier = audit_retention_tier_for(&conn).expect("the seeded baseline carries a subscription");
+    assert_eq!(
+        audit_sweep_with_tier(&conn, &tier, "2026-12-30T00:00:00.000Z").expect("sweep"),
+        0,
+        "an empty audit table sweeps nothing"
+    );
+}
+
+#[test]
+fn audit_sweep_reports_an_unreadable_table_instead_of_panicking() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    let tier = audit_retention_tier_for(&conn).expect("the seeded baseline carries a subscription");
+    conn.execute_batch("DROP TABLE audit_log")
+        .expect("drop audit_log");
+    assert!(
+        audit_sweep_with_tier(&conn, &tier, "2026-12-30T00:00:00.000Z").is_err(),
+        "the daemon reports the failure and keeps ticking"
+    );
+}
