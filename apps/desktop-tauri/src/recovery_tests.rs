@@ -693,3 +693,56 @@ fn refuses_a_request_naming_the_live_database_as_its_own_candidate() {
         "nothing was consumed, so nothing may be archived as done"
     );
 }
+
+/// The hash pin binds only the candidate's main file, but validation,
+/// the store-name check and the staged copy all read through a `-wal`
+/// sidecar. A wal that appears (or changes) after prepare therefore
+/// changes the database that gets promoted while the pin still passes:
+/// the operator confirmed one database and boot promotes another. A
+/// candidate carrying an uncheckpointed wal must refuse until it is
+/// checkpointed into the pinned file and the restore re-prepared.
+#[test]
+fn refuses_a_candidate_carrying_an_unpinned_wal_sidecar() {
+    let dir = scratch("wal_sidecar");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    // Post-prepare change that lives only in the wal: the main file the
+    // pin hashes is untouched, and the store name still matches.
+    let wal_conn = Connection::open(&candidate).expect("open candidate");
+    wal_conn
+        .execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; \
+             INSERT INTO settings (key, value) VALUES ('restore.wal_probe', 'unconfirmed');",
+        )
+        .expect("write uncheckpointed wal frame");
+    let wal = with_suffix(&candidate, "-wal");
+    assert!(
+        std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0) > 0,
+        "fixture must carry a non-empty wal sidecar"
+    );
+
+    let outcome = consume_pending_restore(&db);
+    drop(wal_conn);
+
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("-wal"),
+            "refusal must name the wal sidecar, got: {reason}"
+        ),
+        other => panic!("expected Refused for an unpinned wal, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+}

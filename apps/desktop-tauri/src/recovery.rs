@@ -229,6 +229,19 @@ fn read_request(request_path: &Path) -> Result<(PathBuf, RestoreRequest), String
 
 /// Verify the candidate is the exact database the request pinned.
 fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<(), String> {
+    // The pin hashes only the main file, but validation, the name check
+    // below and the staged copy all read through a `-wal` sidecar, so a
+    // wal added or changed after prepare would promote a database nobody
+    // confirmed while the pin still passes. Refuse until the candidate
+    // is checkpointed into the pinned file and the restore re-prepared.
+    let wal = with_suffix(candidate, "-wal");
+    if std::fs::metadata(&wal).is_ok_and(|meta| meta.len() > 0) {
+        return Err(format!(
+            "candidate {} carries an uncheckpointed '-wal' sidecar the hash pin does not cover; \
+             refusing to promote it (checkpoint the candidate, then re-prepare the restore)",
+            candidate.display()
+        ));
+    }
     let pinned = request
         .candidate_sha256
         .as_deref()
