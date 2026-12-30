@@ -52,6 +52,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Secret-debug gate covers `card_number`**: `check-secret-debug.py` gains the (`card`, `number`) pair with self-tests (`card_number` flags, `card_number_id` exempt via the `_id` suffix), no gate exemption, matching the gift-card Debug redaction.
 - **Stripe subscription events refuse undated or extreme timestamps**: a subscription-lifecycle event with no `created`, a non-positive `created`, or one more than 300 s in the future answers `400` before tenant resolution instead of bypassing/freezing the per-tenant plan watermark; old redeliveries and payment events are unaffected.
 - **Licence `/status` database failures fail closed**: machine-lookup, revoke-save, and latest-subscription lookup errors answer `500` (`machine lookup failed` / `machine revoke failed` / `subscription lookup failed`) instead of `device_revoked=false` with a hardware token or an `active`/`free` verdict clients would cache; only empty results mean not-registered/Free.
 - **QRIS refuses an empty additional-data template**: wire `6200` at parse and a present-but-empty `AdditionalData` in `validate_all` refuse as `InvalidTagValue`; a template carrying only an unknown sub-tag stays valid.
