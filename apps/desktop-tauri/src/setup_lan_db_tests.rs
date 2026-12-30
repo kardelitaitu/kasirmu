@@ -788,3 +788,111 @@ fn a_foreign_tenant_crdt_batch_is_neither_applied_nor_announced() {
         ]
     );
 }
+
+#[test]
+fn a_remote_table_status_is_applied_and_announced_once() {
+    use kasirmu_lan::TableStatusChanged;
+
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    let created = {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::db::Store::new(&db)
+            .create_table(&kasirmu_core::Table {
+                id: "T1".to_string(),
+                name: "Table 1".to_string(),
+                capacity: 4,
+                pos_x: 0.0,
+                pos_y: 0.0,
+                shape: "square".to_string(),
+                width: 80.0,
+                height: 80.0,
+                status: "available".to_string(),
+                active_sale_id: None,
+                section: String::new(),
+                active: true,
+                sort_order: 0,
+                created_at: now(),
+                updated_at: now(),
+            })
+            .expect("create the table")
+    };
+
+    // A transition stamped ahead of the local row is applied and announced:
+    // both the floor-plan reload and the open-bills reload are asked for.
+    let mut remote = created.clone();
+    remote.status = "reserved".to_string();
+    let occurred_at = (chrono::Utc::now() + chrono::Duration::seconds(60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: remote,
+            occurred_at: occurred_at.clone(),
+        }))
+        .expect("wire form"),
+    );
+
+    assert_eq!(
+        probe.emit_names(),
+        vec![
+            "tables:status-changed".to_string(),
+            "tabs:changed".to_string()
+        ]
+    );
+    let payload = probe.emits.lock().unwrap()[0].1.clone();
+    assert_eq!(payload["status"], "reserved");
+    assert_eq!(payload["updated_at"], occurred_at);
+
+    let reread = {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::db::Store::new(&db)
+            .get_table("T1")
+            .expect("read back")
+            .expect("the row exists")
+    };
+    assert_eq!(reread.status, "reserved");
+    assert_eq!(reread.updated_at, occurred_at);
+}
+
+#[test]
+fn a_status_change_for_an_unknown_table_announces_nothing() {
+    use kasirmu_lan::TableStatusChanged;
+
+    let probe = UplinkProbe::new();
+    probe
+        .manager
+        .open_store("store-pos")
+        .expect("open the store");
+    // Creation travels with the discovery handshake, so a row this terminal
+    // does not have is not invented here -- and with nothing applied, neither
+    // the floor plan nor the open bills are reloaded.
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: kasirmu_core::Table {
+                id: "T-ghost".to_string(),
+                name: "Ghost".to_string(),
+                capacity: 2,
+                pos_x: 0.0,
+                pos_y: 0.0,
+                shape: "square".to_string(),
+                width: 80.0,
+                height: 80.0,
+                status: "occupied".to_string(),
+                active_sale_id: None,
+                section: String::new(),
+                active: true,
+                sort_order: 1,
+                created_at: now(),
+                updated_at: now(),
+            },
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+
+    assert!(
+        probe.emit_names().is_empty(),
+        "an unknown table must not be announced, got {:?}",
+        probe.emit_names()
+    );
+}
