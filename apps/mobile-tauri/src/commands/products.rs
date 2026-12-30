@@ -37,6 +37,18 @@ pub use kasirmu_bridge::products::{
 
 // ── Adjust stock ────────────────────────────────────────────────────
 
+/// Terminal identity for a stock write, from the cache or the session:
+/// padding is repaired, a blank or control-carrying value reads as
+/// absent. `Store::with_terminal_id` stores its argument verbatim as
+/// the pub/sub tag peers exact-match to skip their own writes, and the
+/// session identity is stamped on `stock_movements.source_terminal_id`
+/// and exact-matched against `terminals` — a padded/blank/garbled
+/// spelling names a phantom terminal no peer or row accepts, and a
+/// blank one is an identity every such session shares.
+fn stock_terminal_id(raw: Option<String>) -> Option<String> {
+    foundation::identity::trimmed_identity_strict_control(raw)
+}
+
 /// Adjust stock for a product identified by SKU.
 ///
 /// Positive `delta` restocks, negative `delta` removes stock.
@@ -58,7 +70,7 @@ pub async fn adjust_stock(
     // the next .await point when we lock the kernel for event publishing.
     let new_qty = {
         let db = state.db.lock().await;
-        let tid = state.terminal_id.lock().await.clone();
+        let tid = stock_terminal_id(state.terminal_id.lock().await.clone());
         let store = kasirmu_core::db::Store::new(&db).with_terminal_id(tid);
         #[allow(deprecated)]
         store.adjust_stock(&args.sku, args.delta)?
@@ -218,7 +230,7 @@ fn apply_stock_adjustment(
     sku: &str,
     delta: i64,
     reason: &str,
-    terminal: &kasirmu_core::terminal::TerminalId,
+    terminal: Option<&kasirmu_core::terminal::TerminalId>,
     user: &kasirmu_core::user::UserId,
 ) -> Result<i64, AppError> {
     let tx = db
@@ -234,7 +246,7 @@ fn apply_stock_adjustment(
         &loc,
         Some(reason),
         None,
-        Some(terminal),
+        terminal,
         Some(user),
     )?;
     tx.commit()
@@ -268,7 +280,7 @@ pub async fn adjust_stock_scoped(
 
     // Get terminal_id before acquiring the DB lock (await must not be
     // inside a block that holds a std::sync::MutexGuard, which is !Send).
-    let tid = state.terminal_id.lock().await.clone();
+    let tid = stock_terminal_id(state.terminal_id.lock().await.clone());
 
     // Scope the DB borrow so Store (which is !Send) is dropped before
     // the next .await point when we lock the kernel for event publishing.
@@ -284,7 +296,9 @@ pub async fn adjust_stock_scoped(
             &args.sku,
             args.delta,
             &args.reason,
-            &kasirmu_core::terminal::TerminalId::from(session.terminal_id.as_str()),
+            stock_terminal_id(Some(session.terminal_id.clone()))
+                .map(|id| kasirmu_core::terminal::TerminalId::from(id.as_str()))
+                .as_ref(),
             &kasirmu_core::user::UserId::from(session.user_id.clone()),
         )?
     };

@@ -423,7 +423,7 @@ fn a_stock_adjustment_records_its_reason_and_actor() {
         "WIDGET",
         5,
         "restock",
-        &kasirmu_core::terminal::TerminalId::from("term-mobile"),
+        Some(&kasirmu_core::terminal::TerminalId::from("term-mobile")),
         &kasirmu_core::user::UserId::from("user-stock"),
     )
     .unwrap();
@@ -1157,4 +1157,74 @@ async fn the_serial_search_and_write_doors_round_trip() {
         recipe.is_empty(),
         "a plain product has no recipe: {recipe:?}"
     );
+}
+
+/// A session terminal identity is stamped verbatim on the movement
+/// (`source_terminal_id`) and exact-matched against `terminals` for the
+/// allow-negative lookup, so padding must be repaired and a blank or
+/// control-carrying identity must read as absent — never a phantom
+/// terminal every such session shares.
+#[tokio::test]
+async fn a_stock_adjustment_normalises_the_session_terminal_identity() {
+    use tauri::Manager as _;
+    let (app, _dir) = products_owner_app();
+    for (token, terminal) in [
+        ("padded-token", " terminal-1 \n"),
+        ("blank-token", "   "),
+        ("control-token", "term\u{1}inal"),
+    ] {
+        app.state::<AppState>()
+            .session_store
+            .write()
+            .unwrap()
+            .insert(
+                token.into(),
+                kasirmu_core::session::SessionContext::new(
+                    "user-owner".into(),
+                    "role-owner".into(),
+                    terminal.into(),
+                    "store-a".into(),
+                    "instance-1".into(),
+                    "pos".into(),
+                    None,
+                    0,
+                ),
+            );
+    }
+    for (token, delta) in [
+        ("padded-token", 5),
+        ("blank-token", 6),
+        ("control-token", 7),
+    ] {
+        adjust_stock_scoped(
+            token.into(),
+            AdjustStockArgs {
+                sku: "LATTE".into(),
+                delta,
+                reason: "restock".into(),
+            },
+            app.state(),
+        )
+        .await
+        .expect("a permitted adjustment");
+    }
+    let st = app.state::<AppState>();
+    let conn = st.db_manager.open_store("store-a").unwrap();
+    let db = conn.lock().unwrap();
+    let stamped = |delta: i64| -> Option<String> {
+        db.query_row(
+            "SELECT source_terminal_id FROM stock_movements \
+             WHERE item_id = 'p-latte' AND delta = ?1",
+            [delta],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        stamped(5).as_deref(),
+        Some("terminal-1"),
+        "padding repaired"
+    );
+    assert_eq!(stamped(6), None, "blank identity is absent, not shared");
+    assert_eq!(stamped(7), None, "control identity is absent, not stamped");
 }
