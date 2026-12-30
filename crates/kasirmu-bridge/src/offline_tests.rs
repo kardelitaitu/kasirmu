@@ -993,6 +993,16 @@ async fn s28d_enqueue_subscription_gates_refuse_without_queueing() {
 /// grace on the wall clock (writable), but the ledger 40 days ahead
 /// proves grace lapsed, so enqueue refuses as read-only and queues
 /// nothing. This door has no `validate_clock_rollback` on its path.
+///
+/// The Plus stamp rides the seeded `BOOTSTRAP_FREE` sentinel, which
+/// only a debug build accepts on a paid row
+/// (`seeded_row_reaches_a_paid_tier`); no fixture can mint a
+/// verifying paid signature. Release therefore never reaches the
+/// read-only lock: the signature gate ahead of it refuses first,
+/// and that precedence — not a weakened read-only assertion — is
+/// what the release arm pins. The ledger-time lock itself is
+/// pinned profile-independently in kasirmu-core
+/// (`test_enforce_pos_writable_for_connection`).
 #[tokio::test]
 async fn enqueue_judges_read_only_lock_at_ledger_time() {
     let bridge = crate::testing::TestBridge::new();
@@ -1015,13 +1025,17 @@ async fn enqueue_judges_read_only_lock_at_ledger_time() {
         )
         .unwrap();
     }
-    let err = enqueue_offline_scoped(&ctx, off15_args("complete_sale", None, None), &token)
-        .await
-        .expect_err("ledger-proven grace lapse must lock the register read-only");
-    assert!(
-        format!("{err:?}").contains("read-only"),
-        "the refusal must name the read-only lock, got {err:?}"
-    );
+    let result =
+        enqueue_offline_scoped(&ctx, off15_args("complete_sale", None, None), &token).await;
+    if crate::testing::seeded_row_reaches_a_paid_tier() {
+        let err = result.expect_err("ledger-proven grace lapse must lock the register read-only");
+        assert!(
+            format!("{err:?}").contains("read-only"),
+            "the refusal must name the read-only lock, got {err:?}"
+        );
+    } else {
+        crate::testing::assert_refused_by_the_seeded_row(&bridge, result, "plus").await;
+    }
     assert_eq!(
         pending_offline_count_scoped(&ctx, &token).await.unwrap(),
         0,
