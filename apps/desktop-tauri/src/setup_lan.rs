@@ -118,20 +118,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             std::sync::Arc::new(move || cache.read().ok().as_deref().cloned().unwrap_or_default());
         let table_db_manager = state.db_manager.clone();
         let table_provider: crate::lan_server::TableStateProvider =
-            std::sync::Arc::new(move || {
-                let mut all_tables = Vec::new();
-                for store_id in table_db_manager.open_store_ids() {
-                    if let Ok(conn) = table_db_manager.open_store(&store_id)
-                        && let Ok(db) = conn.lock()
-                    {
-                        let store = kasirmu_core::db::Store::new(&db);
-                        if let Ok(tables) = store.list_tables(None) {
-                            all_tables.extend(tables);
-                        }
-                    }
-                }
-                all_tables
-            });
+            std::sync::Arc::new(move || collect_table_states(&table_db_manager));
         let lease_tracker = state.table_lease_tracker.clone();
         let table_lease_provider: crate::lan_server::TableLeaseProvider =
             std::sync::Arc::new(move || {
@@ -466,6 +453,73 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+/// Table states for the discovery payload: the union of every open
+/// store's active tables.
+///
+/// Extracted from the provider closure so the union is drivable
+/// without a Tauri app. A store that cannot be opened, locked or
+/// read contributes nothing and only logs: the peer applies the
+/// snapshot monotonically (unknown rows created, known rows only
+/// when newer), so a partial union can leave a table stale but can
+/// never roll one back or delete it -- refusing the whole snapshot
+/// for one unreadable store would withhold every other store's
+/// tables for no gain. The log line is the point: the closure this
+/// replaces skipped a failed store silently, so a reconnecting peer
+/// served a partial floor plan with nothing anywhere saying why.
+///
+/// A table id read from two stores publishes NEITHER copy: the peer
+/// applies the union into one database keyed by id, so two rows
+/// with one identity would let whichever copy lands last overwrite
+/// the other store's table on its floor plan (the same ambiguity
+/// the KDS snapshot rebuild refuses). The unambiguous tables still
+/// publish.
+fn collect_table_states(
+    db_manager: &platform_core::StoreDatabaseManager,
+) -> Vec<kasirmu_core::Table> {
+    let mut all_tables = Vec::new();
+    for store_id in db_manager.open_store_ids() {
+        let conn = match db_manager.open_store(&store_id) {
+            Ok(conn) => conn,
+            Err(e) => {
+                tracing::warn!(store_id, error = ?e, "table discovery: store db unavailable; serving the other stores");
+                continue;
+            }
+        };
+        let db = match conn.lock() {
+            Ok(db) => db,
+            Err(_) => {
+                tracing::warn!(
+                    store_id,
+                    "table discovery: store db lock poisoned; serving the other stores"
+                );
+                continue;
+            }
+        };
+        let store = kasirmu_core::db::Store::new(&db);
+        match store.list_tables(None) {
+            Ok(tables) => all_tables.extend(tables),
+            Err(e) => {
+                tracing::warn!(store_id, error = %e, "table discovery: listing tables failed; serving the other stores");
+            }
+        }
+    }
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut duplicated: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for table in &all_tables {
+        if !seen.insert(table.id.as_str()) {
+            duplicated.insert(table.id.clone());
+        }
+    }
+    if !duplicated.is_empty() {
+        tracing::warn!(
+            duplicated = duplicated.len(),
+            "table discovery: table id claimed by two stores; publishing neither copy"
+        );
+        all_tables.retain(|table| !duplicated.contains(table.id.as_str()));
+    }
+    all_tables
 }
 
 /// Whether an uplink frame's peer re-broadcast must wait for its

@@ -1383,3 +1383,73 @@ fn implausible_table_claim_is_not_announced_or_rebroadcast() {
         );
     }
 }
+
+#[test]
+fn table_discovery_drops_a_table_id_two_stores_claim_and_skips_an_unreadable_store() {
+    // The discovery payload is the union of every open store's
+    // tables, and the peer applies it into ONE database keyed by
+    // table id. The same id read from two stores names two rows
+    // with one identity: publishing both lets whichever copy the
+    // peer applies last (or, on equal stamps, first) overwrite the
+    // other store's table on its floor plan. Neither copy may
+    // publish; the unambiguous tables still do. A store whose
+    // tables cannot be read contributes nothing rather than
+    // withholding the rest -- the peer's monotonic apply makes a
+    // partial union stale at worst, never a rollback.
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-table-discovery");
+    let manager = platform_core::StoreDatabaseManager::new(
+        dir.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    let seed = |store_id: &str, tables: &[(&str, &str)]| {
+        let conn = manager.open_store(store_id).unwrap();
+        let db = conn.lock().unwrap();
+        let store = kasirmu_core::db::Store::new(&db);
+        for (id, name) in tables {
+            store
+                .create_table(&kasirmu_core::Table {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    capacity: 4,
+                    pos_x: 10.0,
+                    pos_y: 20.0,
+                    shape: "circle".into(),
+                    width: 10.0,
+                    height: 10.0,
+                    status: "available".into(),
+                    active_sale_id: None,
+                    section: "Main".into(),
+                    active: true,
+                    sort_order: 0,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                })
+                .unwrap();
+        }
+    };
+    seed(
+        "store-a",
+        &[("table-shared", "A copy"), ("table-a-only", "A only")],
+    );
+    seed(
+        "store-b",
+        &[("table-shared", "B copy"), ("table-b-only", "B only")],
+    );
+    seed("store-broken", &[("table-broken", "Broken")]);
+    {
+        let conn = manager.open_store("store-broken").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE tables").unwrap();
+    }
+
+    let mut ids: Vec<String> = collect_table_states(&manager)
+        .into_iter()
+        .map(|table| table.id)
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        vec!["table-a-only".to_string(), "table-b-only".to_string()],
+        "a duplicated id publishes neither copy; an unreadable store withholds only itself"
+    );
+}
