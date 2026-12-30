@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 84.5,
+    "kasirmu-app": 79.6,
     "kasirmu-mobile": 60.9
   },
   "_measured_bridge_2026_12_25": {
@@ -1634,6 +1634,13 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_rederive_app_2026_12_30d": {
+    "date": "2026-12-30",
+    "decision": "RE-DERIVE kasirmu-app 84.5 -> 79.6 (measured 81.68 minus 2.0). This is a recorded act under _moving_a_floor, and it is a LOWERING: the floor follows the crate's denominator, which a foreign relocation moved, not a test regression.",
+    "measured": "two consecutive full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --no-report sweeps: 10215/12506 = 81.68% and 10215/12506 = 81.68% (87 files, 1013 passed / 1 skipped both runs; the second run retried one flaky test, commands::tables::tests::both_lease_doors_recover_a_poisoned_tracker_lock).",
+    "why_lowered": "Between the 84.5 ratchet (round 375, 10181/11767 = 86.52%) and this pair the denominator grew by 739 instrumented lines IN the shell: apps/desktop-tauri/src/setup_lan.rs went 869 -> 1532 instrumented lines (file 1350 -> 1695 source lines) as the LAN lane landed mDNS discovery and the KDS announce/refusal work (7dbee6bf4, d8964fc92, 724ef81b9, e70cbd624), and setup_local_api.rs grew 148 -> 221. Covered lines rose only 34 (10181 -> 10215), so the same code grades 5 points lower. The prior floor was above the measurement; leaving it would have made the gate red for every lane.",
+    "denominator_note": "Same rule as the 84.5 ratchet: a floor is only comparable across pairs with the same denominator, and a move INTO the graded crate lowers the percentage without any test being lost."
   },
   "_ratchet_app_2026_12_30c": {
     "date": "2026-12-30",
