@@ -827,3 +827,77 @@ async fn a_token_with_an_invalid_identity_claim_is_refused_at_validation() {
         "an ordinary tenant + terminal pair must keep validating"
     );
 }
+
+/// The `jti` is the one handle individual revocation has, and the
+/// revoke door trims its input and refuses blank or over-128 ids --
+/// so a token whose `jti` is blank, padded, or over-long can never
+/// be named on the denylist verbatim: it is individually
+/// unrevocable, killable only by a global/terminal cutoff that also
+/// ends every sibling credential. Mint always writes a UUID, so such
+/// a claim is a legacy or foreign-minter credential; validation
+/// refuses it like the blank tenant/terminal claims. The `sub` is
+/// the actor the write audit and topology publish record: a blank
+/// one attributes money writes to nobody (the local mint door
+/// already defaults a blank label), so it is refused too -- while a
+/// label with interior spaces stays a legitimate human label.
+#[tokio::test]
+async fn a_token_with_an_unrevocable_jti_or_blank_sub_is_refused_at_validation() {
+    let secret = "unrevocable-jti-secret-0423";
+    let now = chrono::Utc::now().timestamp();
+    let encode = |sub: &str, jti: &str| {
+        let claims = ApiTokenClaims {
+            sub: sub.into(),
+            jti: jti.into(),
+            iat: now as usize,
+            exp: (now + 3600) as usize,
+            tenant_id: Some("tenant-a".into()),
+            terminal_id: None,
+            permissions: None,
+        };
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
+        )
+        .expect("hand-encoding a test token")
+    };
+    let overlong = "x".repeat(129);
+    for jti in ["", "   ", " tok-1", "tok-1 ", "tok 1", overlong.as_str()] {
+        let err = validate_token_with_secret(&encode("kitchen-display", jti), Some(secret))
+            .await
+            .expect_err("an unrevocable jti must not validate");
+        assert!(
+            matches!(err.kind(), jsonwebtoken::errors::ErrorKind::InvalidToken),
+            "jti {jti:?} must be an invalid token, got {err}"
+        );
+    }
+    for sub in ["", "   "] {
+        let err = validate_token_with_secret(
+            &encode(sub, &uuid::Uuid::now_v7().to_string()),
+            Some(secret),
+        )
+        .await
+        .expect_err("a blank sub must not validate");
+        assert!(
+            matches!(err.kind(), jsonwebtoken::errors::ErrorKind::InvalidToken),
+            "sub {sub:?} must be an invalid token, got {err}"
+        );
+    }
+    // Legitimate shapes keep validating: a UUID jti, a 128-char jti
+    // (the revoke door's own ceiling), and a human label with spaces.
+    assert!(
+        validate_token_with_secret(
+            &encode("kitchen display 1", &uuid::Uuid::now_v7().to_string()),
+            Some(secret)
+        )
+        .await
+        .is_ok(),
+        "a spaced human label with a UUID jti must keep validating"
+    );
+    assert!(
+        validate_token_with_secret(&encode("till-1", &"x".repeat(128)), Some(secret))
+            .await
+            .is_ok(),
+        "a 128-char jti is still nameable at the revoke door"
+    );
+}

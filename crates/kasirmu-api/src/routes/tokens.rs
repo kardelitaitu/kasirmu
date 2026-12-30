@@ -237,6 +237,19 @@ pub async fn create_token_handler(
     single_tenant: Option<Extension<SingleTenantSurface>>,
     Json(body): Json<CreateTokenRequest>,
 ) -> impl IntoResponse {
+    // A blank label mints a blank `sub` -- the actor the write audit
+    // and topology publish record as nobody -- and validation now
+    // refuses such a token, so minting one would hand back a dead
+    // credential. Refused before either path: the label is
+    // caller-chosen on both, and naming it leaks nothing.
+    if body.label.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid_label"})),
+        )
+            .into_response();
+    }
+
     // ADR sync-auth-hardening P3: terminal client-credentials path. A
     // registered terminal mints its own scoped token — no admin key needed.
     if let (Some(client_id), Some(client_secret)) =
@@ -621,7 +634,7 @@ pub async fn revoke_token_handler(
             .into_response();
     }
     let jti = body.jti.trim();
-    if jti.is_empty() || jti.len() > 128 {
+    if jti.is_empty() || jti.len() > crate::auth::MAX_JTI_LEN {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "invalid_jti"})),

@@ -1272,3 +1272,59 @@ async fn terminal_credentials_with_a_blank_stored_tenant_mint_nothing() {
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["error"], "invalid_credentials");
 }
+
+/// A blank label mints a blank `sub`: the actor every write-audit row
+/// and topology publish would record as nobody. The local mint door
+/// defaults a blank label; this door refuses it instead of minting a
+/// credential validation will not honour -- on both the admin and
+/// the terminal-credentials paths, since the label is caller-chosen
+/// on each.
+#[tokio::test]
+async fn a_blank_label_mints_nothing_on_either_path() {
+    for label in ["", "   "] {
+        let mut body = request_body();
+        body.label = label.into();
+        let response = create_token_handler(
+            State(state_with_admin_key(None)),
+            HeaderMap::new(),
+            None,
+            Json(body),
+        )
+        .await
+        .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "admin mint with label {label:?} must be refused"
+        );
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], "invalid_label");
+    }
+
+    let state = state_with_admin_key(None);
+    {
+        let conn = state.db.lock().await;
+        register_terminal(&conn, "term-blank-label", "device-secret-abc");
+    }
+    let response = create_token_handler(
+        State(state),
+        HeaderMap::new(),
+        None,
+        Json(body_with_credentials(
+            "  ",
+            "term-blank-label",
+            "device-secret-abc",
+        )),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "terminal mint with a blank label must be refused"
+    );
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error"], "invalid_label");
+}

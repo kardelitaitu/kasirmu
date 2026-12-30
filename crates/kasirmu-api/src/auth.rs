@@ -200,6 +200,11 @@ impl JwtCache {
 pub(crate) static JWT_CACHE: LazyLock<RwLock<JwtCache>> =
     LazyLock::new(|| RwLock::new(JwtCache::default()));
 
+/// Longest `jti` the revoke door will name. Validation refuses a
+/// longer one: a token the denylist cannot name is individually
+/// unrevocable, killable only by a cutoff that ends its siblings.
+pub(crate) const MAX_JTI_LEN: usize = 128;
+
 /// The payload embedded in every API token.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ApiTokenClaims {
@@ -546,6 +551,18 @@ pub async fn validate_token_with_secret(
     // so it refuses both, as `InvalidToken` rather than an expiry:
     // re-minting through the same broken registration would reproduce
     // the claim; an operator must fix the identity.
+    // The `jti` and `sub` are identity claims of the same kind. The
+    // revoke door trims its input and refuses blank or over-long
+    // ids, so a blank, padded, or over-`MAX_JTI_LEN` `jti` can never
+    // be named on the denylist verbatim -- individually unrevocable,
+    // killable only by a global/terminal cutoff that also ends every
+    // sibling credential. Mint always writes a UUID, so such a claim
+    // is legacy or foreign-minter material. A blank `sub` names no
+    // actor: it is what the write audit and topology publish record,
+    // and the local mint door already defaults a blank label rather
+    // than minting one. A label with interior spaces stays legitimate
+    // -- `sub` is a human label, not a matched identity -- so only
+    // blankness faults there.
     let identity_claim_invalid = claims
         .tenant_id
         .as_deref()
@@ -553,7 +570,10 @@ pub async fn validate_token_with_secret(
         || claims
             .terminal_id
             .as_deref()
-            .is_some_and(|id| foundation::identity::classify_identity(id).is_err());
+            .is_some_and(|id| foundation::identity::classify_identity(id).is_err())
+        || foundation::identity::classify_identity(&claims.jti).is_err()
+        || claims.jti.len() > MAX_JTI_LEN
+        || claims.sub.trim().is_empty();
     if identity_claim_invalid {
         return Err(jsonwebtoken::errors::Error::from(
             jsonwebtoken::errors::ErrorKind::InvalidToken,
