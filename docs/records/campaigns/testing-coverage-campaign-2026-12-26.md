@@ -20346,3 +20346,29 @@ recorded as a boundary rather than a gap.
 
 **Fixture note**: `LanCertDto` exposes `cert_pem`, `fingerprint`, `fingerprint_sha256` and
 `cert_expires_at` — there is no `pem` field, which cost one compile round.
+
+## Round 441 — 2026-12-30 · the self-refusal set: a listener that moved
+
+`own_ports` builds the set of the desktop's **own** ports that a webhook destination may never name —
+the configured loopback and LAN ports plus any running handle whose bound port diverged (port 0, or a
+restart race). The divergence arms had no test: every webhook fixture ran with no listener attached.
+
+**Three tests** (`local_api_webhooks_tests.rs`, 24 → 27 in the module):
+
+- `own_ports_includes_a_running_listener_that_diverged_from_the_configured_port` — start the loopback
+  surface on port 0 (its bound port differs from the configured one by construction), then assert the
+  bound port joins the refused set **and** that the configured port appears exactly once;
+- `own_ports_without_a_listener_is_the_configured_pair` — nothing running: just the configured pair, no
+  duplicates;
+- `door_errors_keep_their_class` — a `WebhookDoorError::Internal` becomes `AppError::Internal` with the
+  message intact, so an internal failure is never reclassified as a user-facing validation error.
+
+**Measured**: `commands/local_api_webhooks.rs` 585 / 602 → **586 / 602** (+1 line). Small, and honest: the
+second divergence arm (`:168`, the LAN handle's port) stays dark because starting a LAN listener needs
+an assigned private interface, which a fixture cannot synthesise; the rest of the file's dark is
+concentrated in the requeue scan's non-permission error propagation.
+
+**Why three tests bought one line**: two of them pin behaviour that was already *reached* through other
+paths but not *asserted* (the dedupe and the error mapping). That is the trade at this end of the
+campaign — assertions on thin margins cost more than the lines they move, and are still worth having
+where the alternative is a silent regression.
