@@ -52,6 +52,18 @@ custom-report SQL builder, and the `Store` inherent methods.
   `http_client()` constructor (COR-31).
 - `sync-http` feature mirrors core's: the cloud destinations need
   reqwest.
+- Cloud export honours the report selection before any warehouse
+  login, for both destinations: `include_all_reports` sends every
+  report and `report_types` is then inert; otherwise `report_types`
+  must name at least one of the ten report types (`daily_revenue`,
+  `weekly_revenue`, `monthly_revenue`, `top_products`,
+  `hourly_heatmap`, `category_breakdown`, `low_stock_alerts`,
+  `active_stock_alerts`, `category_popularity`, `category_forecast`,
+  exact case-sensitive names) and only those sections are sent, in
+  bundle order, duplicates collapsed. An empty selection or any
+  unknown name refuses the whole export as a `report_types`
+  validation error; a selection whose reports are all empty is a
+  successful no-op that never contacts the warehouse.
 - Snowflake completion is HTTP 200 only: a 202 (statement still
   executing), any other non-200, or a post-dispatch transport error
   stops at the first non-completing batch and returns a failed result
@@ -60,7 +72,7 @@ custom-report SQL builder, and the `Store` inherent methods.
   stopped batch is unknown — check the warehouse/statement before
   retrying, or the retry duplicates the confirmed prefix. Auth-step
   transport errors remain errors, since nothing was inserted.
-- BigQuery sends the whole bundle in one `insertAll` request, so a
+- BigQuery sends all selected rows in one `insertAll` request, so a
   post-dispatch transport error is an unknown outcome for every row:
   it returns a failed result with `rows_exported: 0` (no response
   confirmed any row), never a bare error. Every row carries a
