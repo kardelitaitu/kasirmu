@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // maskLicenseKey renders a license key for logging without handing over the
@@ -50,10 +51,16 @@ func maskLicenseKey(key string) string {
 	}
 	// Sanitize the tail: callers pass attacker-controlled request
 	// values, and a tail carrying CR/LF would forge whole log lines.
-	// Control runes become "?" so the fixed-width shape survives.
+	// Anything that is not graphic text becomes "?" so the
+	// fixed-width shape survives: that covers control runes, the
+	// U+2028/U+2029 line/paragraph separators (Zl/Zp, which log
+	// viewers and JSON-lines parsers can break lines on), and Cf
+	// format runes such as bidi overrides and zero-width spaces,
+	// which can reorder or hide rendered log text. A generated
+	// key tail is [A-Z2-9-], so no legitimate tail loses anything.
 	tail := r[len(r)-tailChars:]
 	for i, c := range tail {
-		if unicode.IsControl(c) {
+		if !unicode.IsGraphic(c) {
 			tail[i] = '?'
 		}
 	}
@@ -64,15 +71,21 @@ func maskLicenseKey(key string) string {
 // plus the domain ("p***@example.com"). Admin log lines already carry
 // the tenant id; the full address is PII that log aggregation does not
 // need. Malformed input (no single @, empty side, control chars) masks
-// entirely rather than echoing attacker text into the log stream.
+// entirely rather than echoing attacker text into the log stream. The
+// domain is echoed verbatim, so non-graphic runes (bidi overrides,
+// zero-width spaces) and invalid UTF-8 refuse too — both would
+// otherwise reach the log stream exactly as supplied.
 func maskEmail(email string) string {
 	email = strings.TrimSpace(email)
+	if !utf8.ValidString(email) {
+		return "***"
+	}
 	local, domain, ok := strings.Cut(email, "@")
 	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
 		return "***"
 	}
 	for _, c := range email {
-		if unicode.IsControl(c) || unicode.IsSpace(c) {
+		if unicode.IsSpace(c) || !unicode.IsGraphic(c) {
 			return "***"
 		}
 	}
