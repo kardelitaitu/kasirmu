@@ -1307,8 +1307,10 @@ impl SyncEngine {
             // (clock skew / late delivery), which would re-fetch history on
             // every cycle. ISO-8601 timestamps are fixed-format, so
             // lexicographic ordering equals chronological ordering here.
-            let page_max = pull_result.items.iter().map(|i| i.created_at.clone()).max();
-            let new_since = std::cmp::max(pull_since.clone(), page_max);
+            let new_since = crate::daemon::daemon_tick::monotonic_anchor(
+                pull_since.as_deref(),
+                &pull_result.items,
+            );
             store.set_sync_pull_state(new_since.as_deref(), pull_result.next_cursor.as_deref())?;
             let sent_cursor = cursor.clone();
             pull_since = new_since;

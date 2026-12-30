@@ -69,6 +69,47 @@ fn an_equal_stamp_keeps_the_anchor() {
     );
 }
 
+/// A far-future envelope stamp must not become the durable anchor:
+/// the next pull would ask for rows after year 9999 and every real
+/// mutation (stamped with a real clock) would fall behind the
+/// anchor and never be fetched. The plausible sibling still
+/// advances the anchor; the poison row re-serves and the receipt
+/// ledger absorbs it.
+#[test]
+fn a_far_future_stamp_never_becomes_the_anchor() {
+    let page = [
+        item("a", "2026-12-22T12:00:00.000Z"),
+        item("b", "9999-12-31T23:59:59.999Z"),
+    ];
+    assert_eq!(
+        monotonic_anchor(Some("2026-12-22T11:00:00.000Z"), &page).as_deref(),
+        Some("2026-12-22T12:00:00.000Z"),
+        "anchor advances over the plausible row only"
+    );
+    assert_eq!(
+        monotonic_anchor(None, &[item("b", "9999-12-31T23:59:59.999Z")]),
+        None,
+        "a poison-only first page leaves a fresh install unanchored"
+    );
+}
+
+/// Same poisoning shape in lexicographic form: a garbage stamp
+/// sorting after every real one (`zzzz...`) is not a producer
+/// timestamp, so it must not name the resume point either — the
+/// server refuses such an anchor and the terminal would snapshot-
+/// recover and re-pull the same page every cycle.
+#[test]
+fn a_garbage_stamp_never_becomes_the_anchor() {
+    let page = [
+        item("a", "2026-12-22T12:00:00.000Z"),
+        item("b", "zzzz-not-a-timestamp"),
+    ];
+    assert_eq!(
+        monotonic_anchor(Some("2026-12-22T11:00:00.000Z"), &page).as_deref(),
+        Some("2026-12-22T12:00:00.000Z")
+    );
+}
+
 // ── CRL poll cadence ─────────────────────────────────────────
 //
 // `should_poll_crl` gates the licence ride-along's revocation-list download.

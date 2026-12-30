@@ -1217,7 +1217,15 @@ fn apply_pulled_page(
 /// computed the same way as `SyncEngine`'s pull loop (`lib.rs`), so all three
 /// paths advance the anchor by one rule.
 pub(crate) fn monotonic_anchor(prev: Option<&str>, page: &[OfflineQueueItem]) -> Option<String> {
-    let page_max = page.iter().map(|i| i.created_at.as_str()).max();
+    // Only a plausible producer stamp may move the anchor: a
+    // far-future or garbage envelope stamp that became the resume
+    // point would strand every real row behind it (see
+    // `crate::queue::anchorable_created_at`).
+    let page_max = page
+        .iter()
+        .map(|i| i.created_at.as_str())
+        .filter(|stamp| crate::queue::anchorable_created_at(stamp))
+        .max();
     std::cmp::max(prev, page_max).map(str::to_owned)
 }
 
