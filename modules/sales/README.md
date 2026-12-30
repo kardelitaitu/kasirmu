@@ -50,7 +50,7 @@ The Sales module is the core point-of-sale vertical. It owns the entire sale pip
 - **API** — TypeScript API client (`ui/src/api/sales.ts`)
 - **Locale** — Fluent translation strings (`shared-ui/locales/sales.ftl`)
 
-In the current phase the runtime sale pipeline still runs through the files above (notably `crates/kasirmu-core/src/db/sales.rs`). The pure POS helpers in `pos_helpers.rs` are wired into the runtime behind the bridge doors. The crate also carries a parity-tested mirror — `repository.rs` (`SalesRepository`) and `service.rs` (`SalesService`) — pinned by `tests/boundary_contract.rs`, but these are **not yet wired into the runtime** (the lifecycle hooks below are stubs). A subsequent phase will move the implementation fully into `modules/sales/`.
+In the current phase the runtime sale pipeline still runs through the files above (notably `crates/kasirmu-core/src/db/sales.rs`). The pure POS helpers in `pos_helpers.rs` are wired into the runtime behind the bridge doors. The crate also carries a parity-tested mirror — `repository.rs` (`SalesRepository`) and `service.rs` (`SalesService`) — pinned by `tests/boundary_contract.rs`, but these are **not yet wired into the runtime** (the lifecycle hooks below are stubs). A subsequent phase will move the implementation fully into `modules/sales/`. The mirror's `create_sale_tx` refuses, before any row is written, the money `validate_sale_charges` refuses (ceiling, discount range, tip/service/tender/unit-price sign, base-conversion coherence) and non-positive line quantities.
 
 ## Lifecycle
 

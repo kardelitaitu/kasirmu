@@ -24,7 +24,7 @@ Present node, wire, endpoint, and branch-profile identities must be non-empty wi
 
 Replication containment precedes idempotence: a revision outside the tenant/org/branch boundary is refused whole even when stale, never skipped as a duplicate.
 
-Signed replication envelopes are shape-checked whole after signature verification (`verify_remote_topology_revision`): a non-object payload, missing or non-array `nodes`/`wires`, or a present-but-unsupported `schema_version` refuses as `InvalidTopology` — never applied as an empty topology, and the watermark does not advance. A missing `schema_version` remains accepted as the legacy shape.
+Signed replication envelopes are shape-checked whole after signature verification (`verify_remote_topology_revision`): a non-object payload, missing or non-array `nodes`/`wires`, or a present-but-unsupported `schema_version` refuses as `InvalidTopology` — never applied as an empty topology, and the watermark does not advance. A missing `schema_version` remains accepted as the legacy shape. The envelope's inner `revision` must also equal the outer revision row's — a missing, non-integer, or mismatched inner revision refuses as `InvalidTopology` after signature verification and the watermark does not advance, since the live setting reads the inner number while the watermark reads the outer.
 
 ## Read permission
 
