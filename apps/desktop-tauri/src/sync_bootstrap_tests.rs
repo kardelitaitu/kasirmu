@@ -1173,3 +1173,44 @@ async fn an_unmirrorable_device_pairs_under_the_legacy_uuid() {
         "the fallback still pairs and stores the server secret"
     );
 }
+
+#[test]
+fn persist_rolls_back_the_url_when_the_key_write_fails_partway() {
+    // The atomicity contract is about a failure PARTWAY: the URL write
+    // lands, then the API-key write fails. A URL persisted without its
+    // key reads as "already configured" to should_auto_provision, so
+    // every later launch would skip the bootstrap and sync would stay
+    // broken with no key to present. All three writes must roll back
+    // together, leaving the install unconfigured and retryable.
+    let mut conn = migrations::fresh_db();
+    let url_before = Settings::get_sync_server_url(&conn).unwrap();
+    let enabled_before = Settings::is_sync_enabled(&conn).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_api_key_insert BEFORE INSERT ON settings \
+         WHEN NEW.key = 'sync_api_key' \
+         BEGIN SELECT RAISE(ABORT, 'api key write failed'); END; \
+         CREATE TRIGGER fail_api_key_update BEFORE UPDATE ON settings \
+         WHEN NEW.key = 'sync_api_key' \
+         BEGIN SELECT RAISE(ABORT, 'api key write failed'); END;",
+    )
+    .unwrap();
+
+    let err = persist_provisioned_sync(&mut conn, LOCAL_SYNC_URL, "jwt-token");
+
+    assert!(
+        err.is_err(),
+        "the failed key write must surface as an error"
+    );
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap(),
+        url_before,
+        "the URL written before the failure must roll back with the rest"
+    );
+    assert_eq!(Settings::get_sync_api_key(&conn).unwrap(), None);
+    assert_eq!(
+        Settings::is_sync_enabled(&conn).unwrap(),
+        enabled_before,
+        "sync must not be enabled by a half-provisioned persist"
+    );
+    assert!(conn.is_autocommit(), "the transaction was rolled back");
+}
