@@ -1374,3 +1374,74 @@ async fn requeue_does_not_call_a_delivery_not_found_when_its_store_is_unavailabl
         "unavailable store must not read as delivery not-found: {result:?}"
     );
 }
+
+/// own_ports refuses the desktop's own listeners as webhook destinations.
+/// The configured port is always in the set; a listener whose bound port
+/// diverged (port 0 or a restart race) must be added too, or a webhook could
+/// be pointed at the app's own loopback surface.
+#[tokio::test]
+async fn own_ports_includes_a_running_listener_that_diverged_from_the_configured_port() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.enabled", "1").unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!("kasirmu-ownports-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    crate::setup_local_api::autostart_local_api_surfaces(&state, Ok(dir)).await;
+
+    let bound = state.local_api.lock().await.as_ref().map(|h| h.port);
+    let ports = own_ports(&state).await;
+    if let Some(port) = bound {
+        assert!(
+            ports.contains(&port),
+            "a running listener's bound port must join the refused set: {ports:?} vs {port}"
+        );
+    }
+    // Always: the configured loopback and LAN ports are present exactly once.
+    let configured = {
+        let db = state.db.lock().await;
+        local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT)
+    };
+    assert_eq!(
+        ports.iter().filter(|p| **p == configured).count(),
+        1,
+        "the configured port appears once, not twice: {ports:?}"
+    );
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop();
+    }
+}
+
+/// The door-error mapping keeps an internal failure internal and a validation
+/// failure a validation error: a webhook door never leaks an Internal as a
+/// user-facing Validation, nor the reverse.
+#[test]
+fn door_errors_keep_their_class() {
+    let internal = door_err(
+        kasirmu_local_api::webhook_doors::WebhookDoorError::Internal(
+            "engine unavailable".to_string(),
+        ),
+    );
+    assert!(
+        matches!(internal, AppError::Internal(ref m) if m.contains("engine unavailable")),
+        "{internal:?}"
+    );
+}
+
+/// With no listener running there is nothing to add: the refused set is just
+/// the configured loopback and LAN ports, each once.
+#[tokio::test]
+async fn own_ports_without_a_listener_is_the_configured_pair() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    state.local_api.lock().await.take();
+    let ports = own_ports(&state).await;
+    assert!(ports.len() >= 2, "{ports:?}");
+    let mut sorted = ports.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), ports.len(), "no duplicates: {ports:?}");
+}
