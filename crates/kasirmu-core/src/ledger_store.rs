@@ -74,6 +74,24 @@ pub fn create_account(conn: &Connection, account: &Account) -> Result<(), Ledger
     Ok(())
 }
 
+/// Change whether an account may receive new postings.
+/// The account remains in the chart and its historical lines remain readable.
+pub fn set_account_active(
+    conn: &Connection,
+    tenant_id: &str,
+    account_id: &str,
+    active: bool,
+) -> Result<bool, LedgerStoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let changed = tx.execute(
+        "UPDATE ledger_accounts SET active = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ?2 AND tenant_id = ?3",
+        params![active, account_id, tenant_id],
+    )?;
+    tx.commit()?;
+    Ok(changed == 1)
+}
+
 /// Load one committed journal and its lines in insertion order.
 pub fn load_journal(
     conn: &Connection,

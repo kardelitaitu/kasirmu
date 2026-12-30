@@ -315,3 +315,35 @@ fn account_ledger_is_tenant_and_currency_scoped() {
             == EntryDirection::Credit
     );
 }
+
+#[test]
+fn inactive_account_rejects_new_postings_but_keeps_history() {
+    let conn = connection();
+    post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
+    assert_eq!(
+        set_account_active(&conn, "tenant-1", "cash", false).unwrap(),
+        true
+    );
+    assert_eq!(
+        set_account_active(&conn, "tenant-2", "cash", false).unwrap(),
+        false
+    );
+    let error = post_journal(&conn, &journal("journal-2", "sale-2")).unwrap_err();
+    assert!(
+        matches!(error, LedgerStoreError::MissingAccount { account_id, .. } if account_id == "cash")
+    );
+    assert_eq!(
+        account_ledger(&conn, "tenant-1", "cash", "IDR")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        set_account_active(&conn, "tenant-1", "cash", true).unwrap(),
+        true
+    );
+    assert_eq!(
+        post_journal(&conn, &journal("journal-2", "sale-2")).unwrap(),
+        PostStatus::Posted
+    );
+}
