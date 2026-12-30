@@ -4195,7 +4195,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted any apply array batch cannot closed desktop device empty enrolment every handshake hex identity list loopback open pairing passphrase pending pinned read refused row salt server src static still store terminal toko v1",
+   "keywords": "accepted apply apps cannot closed corrupt desktop device empty enrolment error every handshake identity list logs loopback open pairing pass passphrase pending pinned read refused row sealed server src static still store toko v1",
    "audited": "2026-12-26"
   },
   {
