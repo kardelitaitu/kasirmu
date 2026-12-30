@@ -19437,3 +19437,34 @@ generic-runtime story as `setup_cloud`: the module's only body ends in
 list testable therefore means splitting `run()` out of the chain — that is the seam-3 boot-order
 change the plan file has carried since round 83, and it still needs the owner's explicit approval.
 Recorded here rather than attempted unasked.
+
+## Round 408 — 2026-12-30 · a pair whose denominators agree, and the floor follows to 88.0
+
+**Why a pair again.** Rounds 405-407 moved three files (local-API boot seams, cloud boot phases, the
+uplink failure arms) without re-measuring the crate, so the floor still rested on the round-400
+pair at 88.45 %.
+
+**The pair.**
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10808 / 12008 | 90.01 | 87 | 1076 passed / 1 skipped |
+| B | 10807 / 12008 | 90.00 | 87 | 1076 passed / 1 skipped |
+
+**Denominators identical at 12008.** Covered differs by exactly one line, and the line is worth
+naming: `apps/desktop-tauri/src/setup_daemons.rs:481`, a `let conn = db.lock().await;` inside a
+spawned daemon tick that runs before the sweep ends only on some schedules. The measurement
+protocol asks for identical *denominators* rather than identical covered counts, so the pair stands
+— and the line is recorded as the crate's only scheduling-dependent covered line: a coverage-probe
+race, not a red test (both runs passed 1076).
+
+**Ratchet**: `kasirmu-app` 87.3 → **88.0** (measured minus 2.0, block `_ratchet_app_2026_12_30i`).
+Self-test LADDER OK.
+
+**State of the crate.** 90.0 % measured over 87 files, floor 88.0, 1076 tests. What is left is the
+wall, in three files: `state.rs` ~145 (AppState::new and its concrete `AppHandle<Wry>` field),
+`app_setup.rs` ~120 (configure, same field), `app_builder.rs` 28 (`run()` and the same closure).
+Every command shim is now at 90-95 % and its remaining dark was verified this round to be
+`#[tauri::command]` decorators and `.await` continuation lines — decorator noise, not statements.
+Outside the wall the only genuinely uncovered arm left in the LAN path is behind a store whose
+tenant the gate accepts and whose write then fails, which round 407 covered.
