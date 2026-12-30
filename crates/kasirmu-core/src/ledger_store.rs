@@ -322,27 +322,66 @@ pub fn trial_balance(
     currency: &str,
 ) -> Result<Vec<TrialBalanceRow>, LedgerStoreError> {
     let mut statement = conn.prepare(
-        "SELECT a.id, a.code, a.name, l.currency,
-                SUM(CASE WHEN l.direction = 'debit' THEN l.amount_minor ELSE 0 END),
-                SUM(CASE WHEN l.direction = 'credit' THEN l.amount_minor ELSE 0 END)
+        "SELECT a.id, a.code, a.name, l.currency, l.direction, l.amount_minor
          FROM ledger_lines l
          JOIN ledger_journals j ON j.id = l.journal_id
          JOIN ledger_accounts a ON a.id = l.account_id AND a.tenant_id = j.tenant_id
          WHERE j.tenant_id = ?1 AND j.currency = ?2 AND l.currency = ?2
-         GROUP BY a.id, a.code, a.name, l.currency
-         ORDER BY a.code, a.id",
+         ORDER BY a.code, a.id, l.id",
     )?;
-    let rows = statement.query_map(params![tenant_id, currency.trim()], |row| {
-        Ok(TrialBalanceRow {
-            account_id: row.get(0)?,
-            account_code: row.get(1)?,
-            account_name: row.get(2)?,
-            currency: row.get(3)?,
-            debit_minor: row.get(4)?,
-            credit_minor: row.get(5)?,
-        })
+    let mapped = statement.query_map(params![tenant_id, currency.trim()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, i64>(5)?,
+        ))
     })?;
-    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    let mut result: Vec<TrialBalanceRow> = Vec::new();
+    for row in mapped {
+        let (account_id, account_code, account_name, row_currency, direction, amount_minor) = row?;
+        let Some(existing) = result.iter_mut().find(|item| item.account_id == account_id) else {
+            result.push(TrialBalanceRow {
+                account_id,
+                account_code,
+                account_name,
+                currency: row_currency,
+                debit_minor: if direction == "debit" {
+                    amount_minor
+                } else {
+                    0
+                },
+                credit_minor: if direction == "credit" {
+                    amount_minor
+                } else {
+                    0
+                },
+            });
+            continue;
+        };
+        match direction.as_str() {
+            "debit" => {
+                existing.debit_minor = existing.debit_minor.checked_add(amount_minor).ok_or(
+                    LedgerStoreError::ReportOverflow {
+                        report: "trial_balance",
+                        field: "debit_minor",
+                    },
+                )?;
+            }
+            "credit" => {
+                existing.credit_minor = existing.credit_minor.checked_add(amount_minor).ok_or(
+                    LedgerStoreError::ReportOverflow {
+                        report: "trial_balance",
+                        field: "credit_minor",
+                    },
+                )?;
+            }
+            _ => return Err(LedgerStoreError::Database(rusqlite::Error::InvalidQuery)),
+        }
+    }
+    Ok(result)
 }
 
 /// A signed balance for one chart-of-accounts entry.

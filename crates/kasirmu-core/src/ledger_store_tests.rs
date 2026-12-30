@@ -1110,6 +1110,27 @@ fn trial_balance_is_tenant_and_currency_scoped_and_deterministic() {
 }
 
 #[test]
+fn trial_balance_rejects_total_overflow() {
+    let conn = connection();
+    for (id, source_id) in [
+        ("trial-max-1", "trial-max-1"),
+        ("trial-max-2", "trial-max-2"),
+    ] {
+        let mut entry = journal(id, source_id);
+        entry.lines[0].amount_minor = i64::MAX;
+        entry.lines[1].amount_minor = i64::MAX;
+        post_journal(&conn, &entry).unwrap();
+    }
+
+    let error = trial_balance(&conn, "tenant-1", "IDR").unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::ReportOverflow { report, field }
+            if report == "trial_balance" && field == "debit_minor"
+    ));
+}
+
+#[test]
 fn account_ledger_is_tenant_and_currency_scoped() {
     let conn = connection();
     post_journal(&conn, &journal("journal-1", "sale-1")).unwrap();
