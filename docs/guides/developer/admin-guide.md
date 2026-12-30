@@ -69,7 +69,7 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 
 On the POS screen, closing a shift is refused while the cart still has lines or a customer tab is outstanding. The check runs when **Close Shift** is clicked and again when the close is confirmed, so a cart line scanned in, or a tab that becomes outstanding, while the counted-cash dialog is open still blocks the close: the dialog stays open with the cart or open-tab message, and nothing is closed until the cart or tab is cleared and the close is confirmed again. This is a POS-screen guard; the `close_shift_scoped` command itself takes no cart or tab state.
 
-While a shift is opening, repeated Enter presses do not submit another open request.
+While a shift is opening, repeated Enter presses do not submit another open request. While an open, cash-payout, or close write is in flight, the dialog cannot be dismissed — Escape, the close button, and Cancel are all inert until the write settles, so a failure is shown in the dialog with the typed figures still present.
 
 ## Reporting
 
