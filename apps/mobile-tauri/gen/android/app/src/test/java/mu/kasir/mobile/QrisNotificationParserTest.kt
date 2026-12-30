@@ -1418,6 +1418,47 @@ class QrisNotificationParserTest {
         }
     }
 
+    // A signed figure with an invisible format character between
+    // sign and figure ("-\u200BRp 50.000", "-\u200D50.000 Rp"):
+    // the sign check looked only at the immediately preceding
+    // character, so the format character hid the minus and a
+    // debit figure read as money arriving, auto-confirming a
+    // pending sale against money that left. The plain signed
+    // form already refused; a spaced dash stays punctuation and
+    // a format character elsewhere in settled text still parses.
+    @Test
+    fun signedFigureBehindFormatCharNeverParsesAsPayment() {
+        for ((pkg, text) in listOf(
+            "id.dana" to "Pembayaran QRIS -\u200BRp 50.000 berhasil",
+            "id.dana" to "Pembayaran QRIS -\uFEFFRp 50.000 berhasil",
+            "com.bca" to "Pembayaran QRIS \u2212\u200BRp 50.000 berhasil",
+            "com.bca" to "Pembayaran -\u200D50.000 Rp berhasil",
+            "id.dana" to "Pembayaran QRIS -\u00AD\u2060Rp 50.000 berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for ((pkg, text, amount) in listOf(
+            Triple("com.bca", "QRIS masuk Rp 50.000 dari BUDI", 50000L),
+            Triple("com.bca", "- Rp 50.000 QRIS masuk dari BUDI", 50000L),
+            Triple("com.bca", "QRIS\u200B masuk Rp 50.000 dari BUDI", 50000L)
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, amount, settled!!.amountMinor)
+        }
+    }
+
     @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(

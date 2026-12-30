@@ -574,8 +574,7 @@ object QrisNotificationParser {
         )) {
             for (match in regex.findAll(text)) {
                 val group = match.groups[1] ?: continue
-                val attachedSign = text.getOrNull(match.range.first - 1)
-                    ?.let { it == '-' || it == '\u2212' } ?: false
+                val attachedSign = hasAttachedSign(text, match.range.first)
                 if (found.none { it.span == group.range }) {
                     found.add(AmountCandidate(group.range, forceSigned || attachedSign))
                 }
@@ -614,6 +613,25 @@ object QrisNotificationParser {
             }
         }
         return amount
+    }
+
+    /**
+     * Whether a sign is attached to the figure whose match starts at
+     * [matchStart], possibly with invisible format characters
+     * between sign and figure (`-\u200BRp 50.000`,
+     * `-\u200D50.000 Rp`, unicode minus included). The format
+     * characters are invisible, so the figure still reads as
+     * negative -- money leaving -- and checking only the
+     * immediately preceding character let such a debit figure
+     * parse as money arriving and auto-confirm a pending sale.
+     * Whitespace between sign and figure stays a spaced dash
+     * (punctuation, not a sign), so the lookback skips format
+     * characters only, never whitespace.
+     */
+    private fun hasAttachedSign(text: String, matchStart: Int): Boolean {
+        var index = matchStart - 1
+        while (index >= 0 && text[index] in FORMAT_CHARS) index--
+        return index >= 0 && (text[index] == '-' || text[index] == '\u2212')
     }
 
     /**
