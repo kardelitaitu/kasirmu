@@ -142,6 +142,55 @@ pub(crate) fn sweep_kds_health(db_manager: &platform_core::StoreDatabaseManager)
 /// and App::handle, both of which every runtime provides, so the concrete
 /// Wry type was an accident of the call site rather than a requirement.
 /// Boot order and behaviour are unchanged.
+/// Phase 1 of the memo daemon: the three local sweeps plus the outbound
+/// snapshot, under ONE lock acquisition and with no `await` inside the
+/// guarded block.
+///
+/// Both properties are load-bearing. `Store` borrows the guard and is not
+/// `Send`, so the guard must die lexically before the HTTP push in phase 2;
+/// and keeping phase 1 as its own function is what makes the sweeps and the
+/// snapshot narrowing testable without a running app -- the caller needs
+/// only the connection and the current stamp.
+async fn memo_sweep_phase_one(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    now: &str,
+) -> Option<(
+    kasirmu_core::sync_client::SyncConfig,
+    Vec<kasirmu_core::sync_client::MemoPushRow>,
+)> {
+    let conn = db.lock().await;
+    let store = kasirmu_core::db::Store::new(&conn);
+    match store.sweep_all_expired(now) {
+        Ok(n) if n > 0 => tracing::info!("memo expiry sweep: expired {n} memo(s)"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "memo expiry sweep failed"),
+    }
+    match store.sweep_ended_to_archived(now) {
+        Ok(n) if n > 0 => tracing::info!("memo retention sweep: archived {n} memo(s)"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "memo retention sweep failed"),
+    }
+    match store.sweep_expired_archives(now, kasirmu_core::memo::RETENTION_WINDOW_DAYS) {
+        Ok(n) if n > 0 => tracing::info!("memo retention sweep: deleted {n} archived memo(s)"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "memo retention delete failed"),
+    }
+    match kasirmu_core::sync_client::SyncConfig::from_settings(&store) {
+        Ok(Some(config)) => match store.collect_memo_sync_snapshot() {
+            Ok(snapshot) => Some((config, snapshot)),
+            Err(e) => {
+                tracing::warn!(error = %e, "memo snapshot failed");
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "memo sync config read failed");
+            None
+        }
+    }
+}
+
 pub(crate) fn configure<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -244,57 +293,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 // `Store` borrow of the guard is not `Send`, so the
                 // guard must die here, lexically, before the HTTP
                 // await below.
-                let push_state = {
-                    let conn = db.lock().await;
-                    let store = kasirmu_core::db::Store::new(&conn);
-                    match store.sweep_all_expired(&now) {
-                        Ok(n) if n > 0 => {
-                            tracing::info!("memo expiry sweep: expired {n} memo(s)")
-                        }
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(error = %e, "memo expiry sweep failed"),
-                    }
-                    match store.sweep_ended_to_archived(&now) {
-                        Ok(n) if n > 0 => {
-                            tracing::info!("memo retention sweep: archived {n} memo(s)")
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(error = %e, "memo retention sweep failed")
-                        }
-                    }
-                    match store
-                        .sweep_expired_archives(&now, kasirmu_core::memo::RETENTION_WINDOW_DAYS)
-                    {
-                        Ok(n) if n > 0 => {
-                            tracing::info!("memo retention sweep: deleted {n} archived memo(s)")
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(error = %e, "memo retention delete failed")
-                        }
-                    }
-                    // Cloud reconciliation (2026-09-07 cloud-read
-                    // ruling): push the tenant's COMPLETE memo
-                    // state — the cloud upserts and deletes by
-                    // omission, so a previously failed push
-                    // self-corrects on this tick. Best-effort: a
-                    // failure only logs; the next tick re-pushes.
-                    match kasirmu_core::sync_client::SyncConfig::from_settings(&store) {
-                        Ok(Some(config)) => match store.collect_memo_sync_snapshot() {
-                            Ok(snapshot) => Some((config, snapshot)),
-                            Err(e) => {
-                                tracing::warn!(error = %e, "memo snapshot failed");
-                                None
-                            }
-                        },
-                        Ok(None) => None,
-                        Err(e) => {
-                            tracing::warn!(error = %e, "memo sync config read failed");
-                            None
-                        }
-                    }
-                };
+                let push_state = memo_sweep_phase_one(&db, &now).await;
                 // Phase 2 — HTTP push, no lock or borrow held.
                 if let Some((config, snapshot)) = push_state {
                     let ack =

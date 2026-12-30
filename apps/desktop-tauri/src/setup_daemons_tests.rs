@@ -582,3 +582,89 @@ fn configure_spawns_every_daemon_over_a_mock_runtime() {
         "the state must still be managed after the daemons are wired"
     );
 }
+
+// ── memo daemon phase 1 (round 397) ────────────────────────────────────
+//
+// The three local sweeps and the outbound snapshot used to live inside a
+// spawned loop, so none of them could be driven. Phase 1 is now a function
+// of the connection and the current stamp.
+
+fn memo_db_with(rows: &str) -> tokio::sync::Mutex<rusqlite::Connection> {
+    let conn = kasirmu_core::migrations::fresh_db();
+    if !rows.is_empty() {
+        conn.execute_batch(rows).expect("seed memos");
+    }
+    tokio::sync::Mutex::new(conn)
+}
+
+const PAST: &str = "2026-01-01T00:00:00.000Z";
+const NOW: &str = "2026-12-30T00:00:00.000Z";
+
+fn memo_row(id: &str, status: &str, expires_at: &str, archived_at: &str) -> String {
+    format!(
+        "INSERT INTO memos (id, tenant_id, author_user_id, author_role, title, body, status, \
+         duration, revision, published_at, expires_at, stopped_at, stopped_by, archived_at, \
+         created_at, updated_at) VALUES ('{id}', 'default', 'user-owner', 'Owner', 'T', 'B', \
+         '{status}', '24h', 1, '{PAST}', {exp}, NULL, NULL, {arch}, '{PAST}', '{PAST}');",
+        exp = if expires_at.is_empty() {
+            "NULL".to_string()
+        } else {
+            format!("'{expires_at}'")
+        },
+        arch = if archived_at.is_empty() {
+            "NULL".to_string()
+        } else {
+            format!("'{archived_at}'")
+        },
+    )
+}
+
+#[tokio::test]
+async fn memo_phase_one_sweeps_expiry_then_archives_with_no_sync_configured() {
+    let db = memo_db_with(&memo_row("memo-exp", "published", PAST, ""));
+    let push = memo_sweep_phase_one(&db, NOW).await;
+    assert!(push.is_none(), "no sync config means nothing to push");
+
+    let conn = db.lock().await;
+    let status: String = conn
+        .query_row("SELECT status FROM memos WHERE id = 'memo-exp'", [], |r| {
+            r.get(0)
+        })
+        .expect("read status");
+    assert_eq!(
+        status, "archived",
+        "an expired memo is swept and archived in one tick"
+    );
+}
+
+#[tokio::test]
+async fn memo_phase_one_returns_the_snapshot_once_sync_is_configured() {
+    let db = memo_db_with(&memo_row("memo-live", "published", "", ""));
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, "https://sync.example").expect("url");
+    }
+
+    let (config, snapshot) = memo_sweep_phase_one(&db, NOW)
+        .await
+        .expect("a configured install pushes its complete memo state");
+    assert_eq!(config.server_url, "https://sync.example");
+    assert!(
+        snapshot.iter().any(|row| row.id == "memo-live"),
+        "the snapshot must carry the live memo"
+    );
+}
+
+#[tokio::test]
+async fn memo_phase_one_logs_an_unreadable_database_instead_of_panicking() {
+    let db = memo_db_with("");
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE memos").expect("drop memos");
+    }
+    assert!(
+        memo_sweep_phase_one(&db, NOW).await.is_none(),
+        "a broken table must degrade to no push, not a panic"
+    );
+}
