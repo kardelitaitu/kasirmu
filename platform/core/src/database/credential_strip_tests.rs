@@ -43,6 +43,8 @@ fn conn_with_webhooks() -> Connection {
         "CREATE TABLE webhook_endpoints_local (id TEXT PRIMARY KEY, secret_ciphertext TEXT NOT NULL);\
          CREATE TABLE webhook_events (id TEXT PRIMARY KEY, body TEXT NOT NULL);\
          CREATE TABLE webhook_deliveries (id TEXT PRIMARY KEY, endpoint_id TEXT NOT NULL);\
+         CREATE TABLE webhook_disabled_intervals (id TEXT PRIMARY KEY, endpoint_id TEXT NOT NULL, store_id TEXT NOT NULL, disabled_from TEXT NOT NULL, disabled_until TEXT);\
+         INSERT INTO webhook_disabled_intervals VALUES ('di-1', 'wh-1', 'store-1', '2026-12-30T00:00:00Z', NULL);\
          INSERT INTO webhook_endpoints_local VALUES ('wh-1', 'cipher-secret-bytes');\
          INSERT INTO webhook_events VALUES ('ev-1', '{\"sale\":1}');\
          INSERT INTO webhook_deliveries VALUES ('dl-1', 'wh-1');\
@@ -64,12 +66,14 @@ fn wipe_removes_webhook_registry_events_and_deliveries() {
     assert_eq!(wiped.webhook_endpoints, 1);
     assert_eq!(wiped.webhook_events, 1);
     assert_eq!(wiped.webhook_deliveries, 2);
-    assert_eq!(wiped.total(), 6);
+    assert_eq!(wiped.webhook_disabled_intervals, 1);
+    assert_eq!(wiped.total(), 7);
     for table in [
         "api_keys",
         "webhook_endpoints_local",
         "webhook_events",
         "webhook_deliveries",
+        "webhook_disabled_intervals",
     ] {
         let left: i64 = conn
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -112,6 +116,8 @@ fn stripped_backup_carries_no_endpoint_or_secret_bytes() {
              CREATE TABLE webhook_endpoints_local (id TEXT PRIMARY KEY, secret_ciphertext TEXT NOT NULL);\
              CREATE TABLE webhook_events (id TEXT PRIMARY KEY, body TEXT NOT NULL);\
              CREATE TABLE webhook_deliveries (id TEXT PRIMARY KEY, endpoint_id TEXT NOT NULL);\
+             CREATE TABLE webhook_disabled_intervals (id TEXT PRIMARY KEY, endpoint_id TEXT NOT NULL, store_id TEXT NOT NULL, disabled_from TEXT NOT NULL, disabled_until TEXT);\
+             INSERT INTO webhook_disabled_intervals VALUES ('di-1', 'wh-1', 'store-transplant-marker', '2026-12-30T00:00:00Z', NULL);\
              INSERT INTO api_keys VALUES ('key-1', 'hash-transplant-marker');\
              INSERT INTO webhook_endpoints_local VALUES ('wh-1', 'cipher-transplant-marker');\
              INSERT INTO webhook_events VALUES ('ev-1', 'event-transplant-marker');\
@@ -125,6 +131,7 @@ fn stripped_backup_carries_no_endpoint_or_secret_bytes() {
             "webhook_endpoints_local",
             "webhook_events",
             "webhook_deliveries",
+            "webhook_disabled_intervals",
         ] {
             let left: i64 = copy
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -146,6 +153,7 @@ fn stripped_backup_carries_no_endpoint_or_secret_bytes() {
         "hash-transplant-marker",
         "cipher-transplant-marker",
         "event-transplant-marker",
+        "store-transplant-marker",
     ] {
         assert!(
             !bytes

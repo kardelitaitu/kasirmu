@@ -9,8 +9,11 @@
 //! (`webhook_endpoints_local`, ADR-89 D4) has the same placement
 //! and a worse transplant: a restored endpoint is a planted
 //! destination and its sealed secret a usable signing credential,
-//! and the store-DB `webhook_events` / `webhook_deliveries` rows
-//! would resurrect pending sends to it. The LAN TLS identity pair
+//! the store-DB `webhook_events` / `webhook_deliveries` rows
+//! would resurrect pending sends to it, and the
+//! `webhook_disabled_intervals` ledger rows name its endpoint and
+//! store ids — inert without the registry, but a copy must carry
+//! no trace of the destination either way. The LAN TLS identity pair
 //! (`settings.local_api.lan_tls_key` / `local_api.lan_tls_cert`,
 //! ADR-88 D3) lives in settings rows rather than a table of its own,
 //! and its transplant is impersonation: a restored sealed private
@@ -63,6 +66,8 @@ pub struct CredentialWipe {
     pub webhook_events: usize,
     /// Webhook delivery rows removed (ADR-89 D4).
     pub webhook_deliveries: usize,
+    /// Webhook disabled-interval ledger rows removed (ADR-89 D4).
+    pub webhook_disabled_intervals: usize,
     /// LAN TLS identity settings rows removed — the sealed private
     /// key and its certificate (ADR-88 D3). Zero when the database
     /// has no `settings` table (an old backup) or neither row.
@@ -77,6 +82,7 @@ impl CredentialWipe {
             + self.webhook_endpoints
             + self.webhook_events
             + self.webhook_deliveries
+            + self.webhook_disabled_intervals
             + self.lan_tls_identity
     }
 }
@@ -84,9 +90,10 @@ impl CredentialWipe {
 /// The credential tables, in delete order: deliveries and events
 /// before the registry they reference, so a future foreign key
 /// between them cannot refuse the wipe.
-const CREDENTIAL_TABLES: [&str; 4] = [
+const CREDENTIAL_TABLES: [&str; 5] = [
     "webhook_deliveries",
     "webhook_events",
+    "webhook_disabled_intervals",
     "webhook_endpoints_local",
     "api_keys",
 ];
@@ -171,6 +178,9 @@ pub fn wipe_credentials(conn: &mut Connection) -> Result<CredentialWipe, Platfor
                 "api_keys" => wiped.api_keys = removed,
                 "webhook_endpoints_local" => wiped.webhook_endpoints = removed,
                 "webhook_events" => wiped.webhook_events = removed,
+                "webhook_disabled_intervals" => {
+                    wiped.webhook_disabled_intervals = removed;
+                }
                 _ => wiped.webhook_deliveries = removed,
             }
         }

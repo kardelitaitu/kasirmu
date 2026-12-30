@@ -50,7 +50,12 @@ cancelled rows all prune after 30 days, delivered from delivery and
 dead-letter/cancelled from the transition that parked them, which bounds
 the dead-letter requeue window; pending/delivering rows never prune, and
 an event referenced by a pending row or an in-window dead letter is kept
-however old it is). Remaining:
+however old it is) and the credential-strip arm for the interval ledger
+(closed 2026-12-30 — `wipe_credentials` strips
+`webhook_disabled_intervals` with the registry/events/deliveries in every
+database-copy arm, transplant-pinned to zero rows and no interval bytes;
+the local-api coverage floor residual also closed 2026-12-30 at 97.41%
+per-crate, twice identical, against floor 93.3). Remaining:
 the envelope `store_id` can read `"default"` when neither the sale row nor
 a primary location names a store (receiver-distinguishable binding closed by
 the `X-OZ-Store-Id` amendment below; the body stamp itself is unchanged);
