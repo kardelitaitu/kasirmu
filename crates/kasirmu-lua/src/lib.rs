@@ -1540,13 +1540,13 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             //
             // `false` is a money VALUE on this path, not an absence:
             // `compute_line_tax` divides by `10_000` when exclusive but by
-            // `10_000 + rate_bps` when inclusive (`db/sales.rs:599-608`), so a
+            // `10_000 + rate_bps` when inclusive (`db/sales.rs:953-972`), so a
             // hook that omitted the key priced every line differently, and the
             // exclusive branch also accumulated it into `exclusive_tax`, which is
-            // added to the sale total (`db/sales_tax.rs:194-202`).
+            // added to the sale total (`db/sales_tax.rs:228-237`).
             //
             // The documented shape is `{rate_bps, is_inclusive}` or `nil`
-            // (`lib.rs:34`, `docs/guides/developer/plugin-guide.md:190`,
+            // (`lib.rs:118`, `docs/guides/developer/plugin-guide.md:248`,
             // `crates/kasirmu-lua/README.md:16`), with `nil` as the way to return nothing, so `None`
             // is the contract-conformant answer for a half-formed table -- and the
             // fail-SAFE one: the override is dropped and the line falls back to the
