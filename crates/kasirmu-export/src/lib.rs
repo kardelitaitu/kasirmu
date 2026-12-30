@@ -842,13 +842,18 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("daily_revenue.csv")?;
         write_csv_section(
             &mut w,
-            b"date,total_minor,currency,sale_count\n",
+            b"date,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,gross_margin_percent,refund_minor,net_revenue_minor\n",
             bundle.daily_revenue.iter().map(|r| {
                 vec![
                     r.date.clone(),
                     r.total_minor.to_string(),
                     r.currency.clone(),
                     r.sale_count.to_string(),
+                    r.cogs_minor.to_string(),
+                    r.gross_profit_minor.to_string(),
+                    format!("{:.2}", r.gross_margin_percent),
+                    r.refund_minor.to_string(),
+                    r.net_revenue_minor.to_string(),
                 ]
             }),
         )?;
@@ -859,13 +864,18 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("weekly_revenue.csv")?;
         write_csv_section(
             &mut w,
-            b"week_start,total_minor,currency,sale_count\n",
+            b"week_start,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,gross_margin_percent,refund_minor,net_revenue_minor\n",
             bundle.weekly_revenue.iter().map(|r| {
                 vec![
                     r.week_start.clone(),
                     r.total_minor.to_string(),
                     r.currency.clone(),
                     r.sale_count.to_string(),
+                    r.cogs_minor.to_string(),
+                    r.gross_profit_minor.to_string(),
+                    format!("{:.2}", r.gross_margin_percent),
+                    r.refund_minor.to_string(),
+                    r.net_revenue_minor.to_string(),
                 ]
             }),
         )?;
@@ -876,13 +886,18 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("monthly_revenue.csv")?;
         write_csv_section(
             &mut w,
-            b"month,total_minor,currency,sale_count\n",
+            b"month,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,gross_margin_percent,refund_minor,net_revenue_minor\n",
             bundle.monthly_revenue.iter().map(|r| {
                 vec![
                     r.month.clone(),
                     r.total_minor.to_string(),
                     r.currency.clone(),
                     r.sale_count.to_string(),
+                    r.cogs_minor.to_string(),
+                    r.gross_profit_minor.to_string(),
+                    format!("{:.2}", r.gross_margin_percent),
+                    r.refund_minor.to_string(),
+                    r.net_revenue_minor.to_string(),
                 ]
             }),
         )?;
@@ -893,7 +908,7 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("top_products.csv")?;
         write_csv_section(
             &mut w,
-            b"currency,sku,name,total_qty,total_minor\n",
+            b"currency,sku,name,total_qty,total_minor,product_id,cogs_minor,gross_profit_minor,gross_margin_percent\n",
             bundle.top_products.iter().map(|r| {
                 vec![
                     r.currency.clone(),
@@ -901,6 +916,10 @@ fn write_bundle_into(
                     r.name.clone(),
                     r.total_qty.to_string(),
                     r.total_minor.to_string(),
+                    r.product_id.clone(),
+                    r.cogs_minor.to_string(),
+                    r.gross_profit_minor.to_string(),
+                    format!("{:.2}", r.gross_margin_percent),
                 ]
             }),
         )?;
@@ -929,7 +948,7 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("category_breakdown.csv")?;
         write_csv_section(
             &mut w,
-            b"currency,category_name,total_minor,sale_count,percentage\n",
+            b"currency,category_name,total_minor,sale_count,percentage,category_id\n",
             bundle.category_breakdown.iter().map(|r| {
                 vec![
                     r.currency.clone(),
@@ -937,6 +956,7 @@ fn write_bundle_into(
                     r.total_minor.to_string(),
                     r.sale_count.to_string(),
                     format!("{:.1}", r.percentage),
+                    r.category_id.clone().unwrap_or_default(),
                 ]
             }),
         )?;
@@ -947,7 +967,7 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("low_stock_alerts.csv")?;
         write_csv_section(
             &mut w,
-            b"product_id,sku,name,current_qty,threshold\n",
+            b"product_id,sku,name,current_qty,threshold,currency,price_minor,cost_minor\n",
             bundle.low_stock_alerts.iter().map(|r| {
                 vec![
                     r.product_id.clone(),
@@ -955,6 +975,9 @@ fn write_bundle_into(
                     r.name.clone(),
                     r.current_qty.to_string(),
                     r.threshold.to_string(),
+                    r.currency.clone(),
+                    r.price_minor.to_string(),
+                    r.cost_minor.to_string(),
                 ]
             }),
         )?;
@@ -1015,7 +1038,7 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("active_stock_alerts.csv")?;
         write_csv_section(
             &mut w,
-            b"id,threshold_id,product_id,location_id,current_qty,threshold,status,triggered_at,product_sku,product_name\n",
+            b"id,threshold_id,product_id,location_id,current_qty,threshold,status,triggered_at,product_sku,product_name,acknowledged_at,resolved_at,acknowledged_by\n",
             bundle.active_stock_alerts.iter().map(|r| {
                 vec![
                     r.id.clone(),
@@ -1028,6 +1051,9 @@ fn write_bundle_into(
                     r.triggered_at.clone(),
                     r.product_sku.clone(),
                     r.product_name.clone(),
+                    r.acknowledged_at.clone().unwrap_or_default(),
+                    r.resolved_at.clone().unwrap_or_default(),
+                    r.acknowledged_by.clone().unwrap_or_default(),
                 ]
             }),
         )?;

@@ -43,6 +43,13 @@ custom-report SQL builder, and the `Store` inherent methods.
   destination under an unwritable parent) installs file by file instead,
   marker last. No fsync is performed.
 
+- Bundle CSV sections carry every money field their rows hold, appended
+  after the established columns: revenue sections include COGS, gross
+  profit/margin, refunds and net revenue (so a refund-heavy period does
+  not export as gross takings only), top products include product id and
+  COGS/gross/margin, low-stock alerts include currency/price/cost, and
+  category breakdown / stock alerts include their ids and acknowledgement
+  fields.
 - SMTP and cloud-export secrets are sealed at rest via `kasirmu-crypto`;
   a supplied secret is never stored in the clear and an encrypt failure
   fails closed (F-029).
