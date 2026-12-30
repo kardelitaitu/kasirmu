@@ -24,6 +24,11 @@ kasirmu-core = { workspace = true }
 # `kasirmu_core::crypto`, which is how every other lane in this crate reaches it,
 # so a second edge would only add a way for the two to diverge.
 kasirmu-security = { workspace = true }
+# The kasirpkg customer-currency door delegates to the shared
+# `modules_currency::customer_currency_code` helper the bridge twin uses, so
+# the two import doors cannot drift on blank/carried/invalid codes. Core
+# deliberately does not re-export the currency module, hence the direct edge.
+modules-currency = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 clap = { workspace = true }

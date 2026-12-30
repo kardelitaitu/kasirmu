@@ -669,24 +669,18 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
             }
             let email_str = cust.email.map(|e| e.to_string());
             let phone_str = cust.phone.map(|p| p.to_string());
-            // Same typed door for a carried code: canonicalise
-            // (trim/uppercase) through `foundation::Currency`, and
-            // refuse a non-blank code no reader can parse instead of
-            // planting it verbatim beside the balance; the `?` rolls
-            // the whole import transaction back, like the
+            // Carried-code handling delegates to the shared
+            // `modules_currency::customer_currency_code` helper the
+            // bridge twin uses (CLI-KASIRPKG-CUSTOMER-CURRENCY-01
+            // adoption): blank resolves from the store default above,
+            // a carried code lands canonical (trimmed, uppercased),
+            // and a non-blank code no reader can parse refuses the
+            // whole import instead of planting verbatim beside the
+            // balance; the `?` rolls the transaction back, like the
             // negative-balance gates above.
-            let currency = if cust.currency.trim().is_empty() {
-                blank_currency.clone()
-            } else {
-                match cust.currency.trim().parse::<foundation::Currency>() {
-                    Ok(parsed) => parsed.to_string(),
-                    Err(_) => anyhow::bail!(
-                        "package customer {} carries invalid currency ({:?}); a customer currency must be a three-letter code. Nothing was imported.",
-                        cust.id,
-                        cust.currency
-                    ),
-                }
-            };
+            let currency = modules_currency::customer_currency_code(&cust.id, &cust.currency)
+                .map_err(anyhow::Error::msg)?
+                .unwrap_or_else(|| blank_currency.clone());
             upsert.execute(rusqlite::params![
                 cust.id,
                 cust.name,

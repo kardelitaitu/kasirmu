@@ -3721,6 +3721,7 @@ dependencies = [
  "kasirmu-core",
  "kasirmu-security",
  "kasirmu-test-support",
+ "modules-currency",
  "rand 0.10.1",
  "rusqlite",
  "serde",
