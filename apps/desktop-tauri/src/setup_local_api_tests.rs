@@ -469,3 +469,61 @@ fn a_tick_logs_only_the_stores_that_did_something() {
     // A tick that could not run at all is retried next poll.
     log_webhook_tick_outcome(Err("the registry query failed".to_string()));
 }
+
+/// The boot auto-start is a one-shot launcher, not a daemon: it binds
+/// whichever surfaces the merchant left enabled, stores the handles
+/// on the state, and returns -- the servers then live in those
+/// handles, not in this future. Registering the launcher as a daemon
+/// makes the watchdog report "local API server exited unexpectedly"
+/// on every boot that auto-starts a surface and puts a healthy,
+/// serving listener in the registry dead set, masking a real death
+/// behind an already-exited entry (the prune-launcher class).
+/// The loopback slot is pre-filled with a real ephemeral listener so
+/// the launcher completes without binding the configured port; the
+/// classification under test is independent of bind success.
+#[test]
+fn configure_does_not_report_the_autostart_launcher_as_a_dead_daemon() {
+    // Plain test, not tokio: configure reads the boot intents under
+    // blocking_lock, which panics inside a runtime. The ephemeral
+    // listener is started through block_on for the same reason.
+    let state = state_with(&[("local_api.enabled", "1")]);
+    let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-autostart-launcher");
+    let handle = tauri::async_runtime::block_on(kasirmu_local_api::start(
+        state.db.clone(),
+        std::path::PathBuf::from(":memory:"),
+        image_dir.path().to_path_buf(),
+        "autostart-launcher-secret".into(),
+        0,
+    ))
+    .expect("start the loopback server on an ephemeral port");
+    *state.local_api.blocking_lock() = Some(handle);
+
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configure spawns the webhook daemon and the launcher");
+
+    let registry = platform_startup::daemon_registry();
+    // 30s, not 5: the launcher runs on its own thread and a full sweep
+    // has 1100 tests competing for cores, so a 5s ceiling timed out under
+    // load and reported a healthy listener as Running (never "dead").
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while registry.state("local API server") == platform_startup::DaemonState::Running
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        registry.state("local API server"),
+        platform_startup::DaemonState::Completed,
+        "the auto-start launcher finished its work; it must not read as a dead daemon"
+    );
+    assert!(
+        !registry
+            .dead()
+            .iter()
+            .any(|name| name == "local API server"),
+        "a healthy auto-started server must not sit in the dead set"
+    );
+}

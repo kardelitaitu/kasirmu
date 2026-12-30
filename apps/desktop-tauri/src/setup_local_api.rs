@@ -106,7 +106,7 @@ async fn webhook_running_ports(state: &AppState) -> Vec<u16> {
     ports
 }
 
-fn spawn_webhook_daemon(app: &tauri::App) {
+fn spawn_webhook_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     let state = app.state::<AppState>();
     let db_path = state.db_path.clone();
     let db_manager = state.db_manager.clone();
@@ -219,7 +219,9 @@ fn lan_boot_error_to_surface(
     }
 }
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn configure<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // ── Outbound webhook delivery daemon (ADR-89 D7) ──
     // Unconditional: independent of both listener toggles.
     spawn_webhook_daemon(app);
@@ -238,7 +240,13 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         };
         if loopback_at_boot || lan_at_boot {
             let app_handle = app.handle().clone();
-            platform_startup::spawn_daemon("local API server", async move {
+            // One-shot launcher, not a daemon: it binds the enabled
+            // surfaces, stores their handles on the state, and
+            // returns -- the servers live in those handles. As a
+            // daemon it reported "local API server exited
+            // unexpectedly" on every auto-starting boot and put a
+            // healthy listener in the registry dead set.
+            platform_startup::spawn_once("local API server", async move {
                 let state = app_handle.state::<AppState>();
                 let image_dir = resolve_local_api_image_dir(app_handle.path().app_cache_dir());
                 autostart_local_api_surfaces(&state, image_dir).await;
