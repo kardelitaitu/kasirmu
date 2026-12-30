@@ -1712,3 +1712,124 @@ fn menu_engineering_refuses_malformed_date_bounds_as_validation() {
     // A real leap day stays legitimate.
     assert!(query_menu_engineering(&conn, "2028-02-29", "2028-02-29").is_ok());
 }
+
+fn line_id_of(conn: &Connection, sale_id: &str) -> String {
+    conn.query_row(
+        "SELECT id FROM sale_lines WHERE sale_id = ?1",
+        rusqlite::params![sale_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn seed_refund(
+    conn: &Connection,
+    refund_id: &str,
+    sale_id: &str,
+    line_id: &str,
+    sku: &str,
+    qty: i64,
+    line_minor: i64,
+) {
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by) \
+         VALUES (?1, ?2, ?3, 'USD', 'returned', 'u1')",
+        rusqlite::params![refund_id, sale_id, line_minor],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'USD')",
+        rusqlite::params![
+            format!("{refund_id}-line"),
+            refund_id,
+            line_id,
+            sku,
+            qty,
+            line_minor / qty,
+            line_minor
+        ],
+    )
+    .unwrap();
+}
+
+/// Refunds are netted on the REFUND's day, sales on the SALE's day, so a
+/// window can legitimately net negative: two units sold before the window
+/// and refunded inside it against one unit sold inside it. The row filter
+/// that drops a fully refunded (exact-zero) product also dropped this
+/// negative row, so the matrix silently lost -1 unit / -1000 revenue /
+/// -700 margin and the medians were taken without it. Only an all-zero
+/// row has nothing to report.
+#[test]
+fn menu_engineering_keeps_a_product_whose_refunds_exceed_its_window_sales() {
+    let conn = fresh();
+    seed_product(&conn, "NEG-NET", 1000, 300);
+    let prior_sale = complete_sale(&conn, "NEG-NET", 2, 1000);
+    conn.execute(
+        "UPDATE sales SET created_at = '2020-06-01T00:00:00.000Z' WHERE id = ?1",
+        rusqlite::params![prior_sale],
+    )
+    .unwrap();
+    complete_sale(&conn, "NEG-NET", 1, 1000);
+    seed_refund(
+        &conn,
+        "rf-neg-net",
+        &prior_sale,
+        &line_id_of(&conn, &prior_sale),
+        "NEG-NET",
+        2,
+        2000,
+    );
+
+    let result = query_menu_engineering(&conn, "2021-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1, "a negative net is still a net");
+    let row = &result.rows[0];
+    assert_eq!(row.total_volume, -1, "1 sold in window minus 2 refunded");
+    assert_eq!(row.total_revenue_minor, -1000);
+    assert_eq!(
+        row.total_margin_minor, -700,
+        "gross margin 700 minus refunded margin (2000 - 2 x 300)"
+    );
+}
+
+/// The same filter, one dimension over: volume and revenue can net to
+/// exactly zero while margin does not, when the refunded unit was sold at
+/// a different cost snapshot than the unit sold in the window. Dropping
+/// the row hid a real -200 margin; only volume, revenue AND margin all
+/// zero means nothing net happened.
+#[test]
+fn menu_engineering_keeps_a_zero_volume_row_with_nonzero_net_margin() {
+    let conn = fresh();
+    seed_product(&conn, "ZERO-VOL", 1000, 300);
+    let prior_sale = complete_sale(&conn, "ZERO-VOL", 1, 1000);
+    conn.execute(
+        "UPDATE sales SET created_at = '2020-06-01T00:00:00.000Z' WHERE id = ?1",
+        rusqlite::params![prior_sale],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET cost_minor = 100 WHERE sale_id = ?1",
+        rusqlite::params![prior_sale],
+    )
+    .unwrap();
+    complete_sale(&conn, "ZERO-VOL", 1, 1000);
+    seed_refund(
+        &conn,
+        "rf-zero-vol",
+        &prior_sale,
+        &line_id_of(&conn, &prior_sale),
+        "ZERO-VOL",
+        1,
+        1000,
+    );
+
+    let result = query_menu_engineering(&conn, "2021-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1, "zero volume, nonzero margin");
+    let row = &result.rows[0];
+    assert_eq!(row.total_volume, 0);
+    assert_eq!(row.total_revenue_minor, 0);
+    assert_eq!(
+        row.total_margin_minor, -200,
+        "window margin 700 minus refunded margin (1000 - 100 snapshot cost)"
+    );
+}

@@ -406,7 +406,14 @@ pub fn query_menu_engineering(
     // A product that was sold and then FULLY refunded in the window has nothing
     // net sold. Leaving the zero row in would put a product with no sales into the
     // matrix — and, when every row nets to zero, into `Star` at a zero median.
-    rows.retain(|row| row.total_volume > 0 || row.total_revenue_minor > 0);
+    // Only the ALL-zero row goes: refunds net on the refund's day while sales
+    // net on the sale's, so a window's refunds can exceed its sales (negative
+    // volume/revenue/margin), and volume/revenue can net to zero at a
+    // different cost snapshot while margin does not. Those rows are real
+    // money the medians must see; a `> 0` filter silently dropped them.
+    rows.retain(|row| {
+        row.total_volume != 0 || row.total_revenue_minor != 0 || row.total_margin_minor != 0
+    });
     // Netting rewrites total_revenue_minor after merge_same_product_rows
     // sorted by the gross figure, so the documented revenue-descending
     // order only holds if the rows are sorted again on the net figure:
