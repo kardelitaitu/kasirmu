@@ -808,6 +808,49 @@ fn poisoned_store_prune_still_removes_expired() {
 }
 
 #[test]
+fn poisoned_store_removal_recovery_does_not_resurrect_resolution() {
+    let state = AppState::for_test();
+    insert_session(&state, "expired", ctx_for("user-1", Some(1)));
+    insert_session(&state, "live", ctx_for("user-1", None));
+    poison_session_store(&state);
+    // Removal recovers the guard and drains expired sessions...
+    assert_eq!(state.prune_expired_sessions(), 1);
+    // ...but that recovery must not clear the poison or resurrect
+    // resolution: a session minted before the panic stays refused
+    // (fail-closed Internal, never Ok) until process restart, while
+    // removal keeps working on the same poisoned store.
+    assert!(matches!(
+        state.resolve_session("live"),
+        Err(AppError::Internal(_))
+    ));
+    assert!(state.invalidate_session("live"));
+    // Even with the token now gone, poison still reports Internal,
+    // never a plain InvalidSession a caller might treat as a
+    // routine re-login.
+    assert!(matches!(
+        state.resolve_session("live"),
+        Err(AppError::Internal(_))
+    ));
+}
+
+#[test]
+fn read_guard_panic_does_not_poison_session_store() {
+    let state = AppState::for_test();
+    insert_session(&state, "live", ctx_for("user-1", None));
+    // A panic holding only a READ guard (the resolve fast path)
+    // must not poison the store: std RwLock poisons on write-guard
+    // panic only, so one panicking lookup cannot brick every
+    // session for the life of the process.
+    let store = state.session_store.clone();
+    let _ = std::panic::catch_unwind(move || {
+        let _guard = store.read().unwrap();
+        panic!("panic under read guard");
+    });
+    assert!(state.resolve_session("live").is_ok());
+    assert!(state.invalidate_session("live"));
+}
+
+#[test]
 fn read_session_ttl_negative_falls_back_to_default() {
     let conn = migrated_conn();
     // A non-positive setting (typo, bad sync payload) must never
