@@ -10,7 +10,7 @@ next: when this mirror is wired into the runtime, route writes through platform_
 use crate::error::SettingsError;
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
-use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
+use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedStore};
 use kasirmu_core::settings::keys::is_secret_setting_key;
 use rusqlite::Connection;
 
@@ -100,7 +100,12 @@ impl<'a> SettingsRepository<'a> {
     /// negative `credit.max_limit`, unknown `tax.rounding_mode`, or
     /// out-of-bounds key/value refuses here exactly as there. The
     /// synthetic terminal id names this door for the validation
-    /// question only; it stamps no delta (see below).
+    /// question only; it stamps no delta (see below). The row itself
+    /// carries the canonical local-write origin stamp — the write
+    /// instant and the trimmed `sync_terminal_id`, exactly as
+    /// `Settings::set` stamps it — so a remote write older than this
+    /// edit cannot overwrite it on arrival, and an overwrite never
+    /// keeps the previous writer's origin identity.
     ///
     /// What is still NOT asked:
     ///
@@ -156,11 +161,33 @@ impl<'a> SettingsRepository<'a> {
             OWNER,
             Grants::from_manifest_json(OWNER, MANIFEST),
         );
-        let rows = ns.own().execute(
-            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3",
+        let rows = match ns.own().execute(
+            "INSERT INTO settings (key, value, updated_at, origin_created_at, origin_terminal_id)
+             VALUES (?1, ?2, ?3, ?3,
+                     TRIM(COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''),
+                          char(9, 10, 11, 12, 13, 32)))
+             ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3,
+                                            origin_created_at = ?3,
+                                            origin_terminal_id = excluded.origin_terminal_id",
             rusqlite::params![key, value, now],
-        )?;
+        ) {
+            Ok(rows) => rows,
+            // A pre-origin-stamp table shape (unmigrated fixture
+            // database) has no stamp columns; degrade to the
+            // unstamped write there, exactly as the canonical
+            // `Settings::set` does. A migrated database never takes
+            // this arm, and any other failure still surfaces.
+            Err(NamespaceError::Db(message))
+                if message.contains("no column") || message.contains("no such column") =>
+            {
+                ns.own().execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3",
+                    rusqlite::params![key, value, now],
+                )?
+            }
+            Err(err) => return Err(err.into()),
+        };
         // Unreachable by construction for this statement: an UPSERT always
         // accounts for its one row, even when the value and the timestamp are
         // both unchanged (measured with SELECT changes() in all four cases).
