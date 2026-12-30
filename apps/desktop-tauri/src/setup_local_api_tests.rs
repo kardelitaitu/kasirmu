@@ -612,9 +612,12 @@ fn a_tick_logs_the_stores_that_did_something() {
     // No registered endpoints is the cheap skip; a pass with work says how much
     // was delivered; a per-store failure names the store instead of hiding it.
     log_webhook_tick_outcome(Ok(None));
-    let mut report = crate::local_api::webhooks::delivery::DrainReport::default();
-    report.materialised = 2;
-    report.delivered = 2;
+    let report = crate::local_api::webhooks::delivery::DrainReport {
+        materialised: 2,
+        delivered: 2,
+        ..Default::default()
+    };
+    log_webhook_tick_outcome(Ok(Some(vec![("store-a".to_string(), Ok(report))])));
     log_webhook_tick_outcome(Ok(Some(vec![(
         "store-b".to_string(),
         Err(crate::local_api::webhooks::delivery::DeliveryError::Invalid("bad payload")),
