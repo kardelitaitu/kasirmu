@@ -1488,3 +1488,30 @@ fn table_discovery_drops_a_table_id_two_stores_claim_and_skips_an_unreadable_sto
         "a duplicated id publishes neither copy; an unreadable store withholds only itself"
     );
 }
+
+/// The LAN boot step is the largest unreachable block in the crate: it
+/// takes `&mut tauri::App`, so no unit test could call it. Its body only
+/// touches `App::state`/`App::handle`, which every Tauri runtime
+/// provides, so it is generic now and a mock run can drive the real code.
+///
+/// With no LAN configured the step must still answer Ok and leave the
+/// app usable — that early return is the path every install takes.
+#[test]
+fn configure_over_a_mock_runtime_answers_ok_with_no_lan_configured() {
+    let mut app = tauri::test::mock_builder()
+        .manage(AppState::for_test_with_conn(
+            kasirmu_core::migrations::fresh_db(),
+        ))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build the mock app");
+
+    configure(&mut app).expect("an unconfigured LAN must not fail the boot");
+    assert!(
+        app.state::<AppState>()
+            .db
+            .try_lock()
+            .expect("state survives the boot step")
+            .is_autocommit(),
+        "the connection is untouched by a disabled LAN"
+    );
+}

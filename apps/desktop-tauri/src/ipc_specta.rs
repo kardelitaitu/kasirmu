@@ -575,7 +575,7 @@ pub struct KdsCourseFiredEvent(pub kasirmu_bridge::kds::KdsCourseFired);
 /// the legacy `emit("kds:orders-changed", Value::Null)`: the payload
 /// serializes as JSON `null`. Requires `builder().mount_events(app)` in
 /// setup (app_builder does this before `app_setup::configure`).
-pub fn emit_kds_orders_changed(handle: &tauri::AppHandle) {
+pub fn emit_kds_orders_changed<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
     use tauri_specta::Event as _;
     let event = KdsOrdersChangedEvent(kasirmu_bridge::kds::KdsOrdersChanged(()));
     let _ = event.emit(handle);

@@ -9,7 +9,9 @@ use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
 use tauri::{Emitter, Manager};
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn configure<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // ── LAN event forwarder ────────────────────────────────────
     // Read LAN server config from the settings table (C-4).
     // Default: loopback-only, no PSK. External bind requires
