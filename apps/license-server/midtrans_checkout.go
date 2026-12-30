@@ -301,7 +301,7 @@ func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 		// order the webhook will fail safe on, i.e. a buyer who paid
 		// and got no licence.
 		if err := createMidtransCheckoutIntent(app, orderID, tenant.Id, tier, period, bundle, amount); err != nil {
-			log.Printf("midtrans snap: checkout intent persistence failed for tenant %q order %s: %v", tenant.GetString("email"), orderID, err)
+			log.Printf("midtrans snap: checkout intent persistence failed for tenant %q order %s: %v", maskEmail(tenant.GetString("email")), orderID, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "checkout could not be recorded",
 			})
@@ -315,7 +315,7 @@ func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 			Email:       tenant.GetString("email"),
 		})
 		if err != nil {
-			log.Printf("midtrans snap: token creation failed for tenant %q: %v", tenant.GetString("email"), err)
+			log.Printf("midtrans snap: token creation failed for tenant %q: %v", maskEmail(tenant.GetString("email")), err)
 			return e.JSON(http.StatusBadGateway, map[string]any{
 				"error": "checkout provider error",
 			})

@@ -246,7 +246,7 @@ func (in *midtransCheckoutIntent) verifyAgainstNotification(n midtransNotificati
 	if cf := strings.TrimSpace(n.CustomField2); cf != "" && tenantEmail != "" &&
 		!strings.EqualFold(cf, tenantEmail) {
 		return fmt.Errorf("custom_field2 email %q disagrees with checkout intent tenant %q for order %s — rejecting",
-			cf, tenantEmail, in.OrderID)
+			maskEmail(cf), maskEmail(tenantEmail), in.OrderID)
 	}
 	// Replay guard: an intent settled by a DIFFERENT transaction must
 	// not provision again. The same transaction re-delivered is the
