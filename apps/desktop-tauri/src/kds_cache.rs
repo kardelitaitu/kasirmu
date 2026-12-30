@@ -53,26 +53,36 @@ pub(crate) fn scan_cached_kds_snapshot(
 ) {
     let guard = kds_queue_snapshot_guard(cache);
     let mut reusable = std::collections::HashMap::new();
-    let mut foreign = Vec::new();
-    let (mut ambiguous, mut owners) = (
+    let mut foreign: Vec<crate::lan_server::KdsQueueTicket> = Vec::new();
+    let (mut ambiguous, mut owners, mut seen) = (
         std::collections::HashSet::new(),
         std::collections::HashMap::new(),
+        std::collections::HashSet::new(),
     );
     for ticket in &guard.tickets {
         let oid = ticket.order.id.as_str();
+        // Every id is recorded, foreign included: a foreign ticket
+        // is carried over, not classified into `reusable`, so
+        // keying duplicate detection on `reusable` alone let two
+        // foreign copies of one id both carry over (and let an own
+        // copy after a foreign one reuse), publishing the duplicate
+        // the setup_lan rebuild refuses whole. Ambiguity drops the
+        // earlier foreign copy too, whichever side was seen first.
         let mut bad = ambiguous.contains(oid)
-            || reusable.contains_key(oid)
+            || !seen.insert(oid)
             || !crate::setup_lan::kds_snapshot_ticket_plausible(ticket);
         for item in &ticket.line_items {
             bad |= item.kds_order_id != oid;
             if let Some(owner) = owners.insert(item.id.as_str(), oid) {
                 reusable.remove(owner);
+                foreign.retain(|t| t.order.id != owner);
                 ambiguous.insert(owner);
                 bad = true;
             }
         }
         if bad {
             reusable.remove(oid);
+            foreign.retain(|t| t.order.id != oid);
             ambiguous.insert(oid);
         } else if session.is_some_and(|s| {
             matches!(&ticket.order.target_instance_id, Some(t) if t != &s.instance_id)
@@ -89,3 +99,7 @@ pub(crate) fn scan_cached_kds_snapshot(
     }
     (reusable, foreign)
 }
+
+#[cfg(test)]
+#[path = "kds_cache_tests.rs"]
+mod tests;
