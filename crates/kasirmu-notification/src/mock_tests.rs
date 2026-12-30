@@ -402,3 +402,35 @@ async fn mock_message_ids_are_the_send_sequence() {
     assert_eq!(second.message_id.as_deref(), Some("mock-msg-2"));
     assert_eq!(client.sent_count(), 2);
 }
+
+/// Mutation pin (2026-12-30 slice): the recorded `accepted` flag
+/// was never asserted for either send path, so recording
+/// `accepted: false` for a send the mock accepted survived. The
+/// record must agree with the returned status: a mock that records
+/// a refusal it did not make lets handler tests pass against a
+/// delivery history production would never produce.
+#[tokio::test]
+async fn mock_recorded_messages_are_marked_accepted() {
+    let client = MockNotificationClient::new();
+
+    let template_status = client
+        .send_template(
+            "+6281234567890",
+            "order_confirmed",
+            &[TemplateParameter::text("Coffee")],
+            Some("id"),
+        )
+        .await
+        .unwrap();
+    let text_status = client
+        .send_text("+6281234567890", "Your order is ready!")
+        .await
+        .unwrap();
+
+    assert!(template_status.accepted);
+    assert!(text_status.accepted);
+    let msgs = client.sent_messages();
+    assert_eq!(msgs.len(), 2);
+    assert!(msgs[0].accepted, "template record: {msgs:?}");
+    assert!(msgs[1].accepted, "text record: {msgs:?}");
+}
