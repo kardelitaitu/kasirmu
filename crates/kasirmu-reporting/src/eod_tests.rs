@@ -872,3 +872,40 @@ fn eod_zero_total_sale_does_not_headline_over_collections() {
     assert_eq!(report.receivable_collections_total, 0);
     assert!(report.mixed_currency);
 }
+
+/// Mutation pin: tender names that differ only in case or padding are
+/// one tender. Without the lowercase step the sheet printed `Cash` and
+/// `CASH` as two methods and split the day's cash total across them.
+#[test]
+fn eod_fold_merges_case_and_padding_variants_of_one_tender() {
+    let rows = fold_method_rows(
+        vec![
+            PaymentBreakdown {
+                method: " Cash ".into(),
+                count: 1,
+                total: 3_000,
+            },
+            PaymentBreakdown {
+                method: "CASH".into(),
+                count: 2,
+                total: 2_000,
+            },
+            PaymentBreakdown {
+                method: "card".into(),
+                count: 1,
+                total: 1_000,
+            },
+        ],
+        "other",
+    )
+    .unwrap();
+    let order: Vec<(&str, i64, i64)> = rows
+        .iter()
+        .map(|r| (r.method.as_str(), r.count, r.total))
+        .collect();
+    assert_eq!(
+        order,
+        vec![("cash", 3, 5_000), ("card", 1, 1_000)],
+        "case/padding variants fold into one cash row with summed count and total"
+    );
+}

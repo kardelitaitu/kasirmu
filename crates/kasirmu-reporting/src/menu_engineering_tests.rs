@@ -1941,3 +1941,217 @@ fn subtract_refunds_nets_only_the_refunded_sku_row() {
         "the refunded sku row nets volume, revenue and margin"
     );
 }
+
+/// Mutation pin: only `completed` sales are menu revenue. An active or
+/// pending sale has not been paid for yet and a voided one never will
+/// be; a `status != 'voided'` filter counted the first two as sold
+/// units with full margin.
+#[test]
+fn menu_engineering_counts_only_completed_sales() {
+    let conn = fresh();
+    seed_product(&conn, "COFFEE", 100, 40);
+    seed_sale_at(&conn, "me-done", "COFFEE", "2026-07-10T10:00:00.000Z", 500);
+    for (sale_id, status, line_minor) in [
+        ("me-active", "active", 9_001),
+        ("me-pending", "pending", 9_002),
+        ("me-voided", "voided", 9_003),
+    ] {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
+             VALUES (?1, ?2, 'USD', 1, ?3, '2026-07-10T11:00:00.000Z', '2026-07-10T11:00:00.000Z', ?2, 0)",
+            params![sale_id, line_minor, status],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+             VALUES (?1, ?2, 'COFFEE', 1, ?3, ?3, 'USD', 0)",
+            params![format!("sl-{sale_id}"), sale_id, line_minor],
+        )
+        .unwrap();
+    }
+
+    let result = query_menu_engineering(&conn, "2026-07-01", "2026-07-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(
+        (
+            result.rows[0].total_volume,
+            result.rows[0].total_revenue_minor
+        ),
+        (1, 500),
+        "active/pending/voided sales contribute no volume or revenue"
+    );
+}
+
+/// Mutation pin: refund netting uses the same half-open window as the
+/// sales aggregate — a refund at the first instant of the window nets,
+/// one at the first instant after it does not. Either edge slipping
+/// moves refunded money into the neighbouring period's matrix.
+#[test]
+fn subtract_refunds_window_is_half_open() {
+    for (refund_at, expected_volume) in [
+        ("2026-07-01T00:00:00.000Z", 9),
+        ("2026-08-01T00:00:00.000Z", 10),
+    ] {
+        let conn = fresh();
+        seed_product(&conn, "EDGE", 1000, 300);
+        let sale_id = complete_sale(&conn, "EDGE", 1, 1000);
+        seed_refund(
+            &conn,
+            "rf-edge",
+            &sale_id,
+            &line_id_of(&conn, &sale_id),
+            "EDGE",
+            1,
+            1000,
+        );
+        conn.execute(
+            "UPDATE refunds SET created_at = ?1 WHERE id = 'rf-edge'",
+            params![refund_at],
+        )
+        .unwrap();
+        let product_id: String = conn
+            .query_row("SELECT id FROM products WHERE sku = 'EDGE'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let mut rows = vec![merge_probe_row(10, 7_000, 10_000)];
+        rows[0].product_id = product_id;
+        rows[0].sku = "EDGE".to_string();
+        subtract_refunds(
+            &conn,
+            &mut rows,
+            "2026-07-01T00:00:00.000Z",
+            "2026-08-01T00:00:00.000Z",
+        )
+        .unwrap();
+        assert_eq!(
+            rows[0].total_volume, expected_volume,
+            "refund at {refund_at} against the July window"
+        );
+    }
+}
+
+/// Mutation pin: refund netting matches on currency as well as
+/// product and sku. The same product sold in two currencies keeps two
+/// rows; a USD refund must net the USD row only, never whichever row
+/// for the product happens to come first.
+#[test]
+fn subtract_refunds_nets_only_the_refunded_currency_row() {
+    let conn = fresh();
+    seed_product(&conn, "DUAL", 1000, 300);
+    let sale_id = complete_sale(&conn, "DUAL", 1, 1000);
+    seed_refund(
+        &conn,
+        "rf-currency-match",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        "DUAL",
+        1,
+        1000,
+    );
+    let product_id: String = conn
+        .query_row("SELECT id FROM products WHERE sku = 'DUAL'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let mut rows: Vec<MenuEngineeringRow> = ["IDR", "USD"]
+        .iter()
+        .map(|currency| {
+            let mut row = merge_probe_row(10, 7_000, 10_000);
+            row.product_id = product_id.clone();
+            row.sku = "DUAL".to_string();
+            row.currency = (*currency).to_string();
+            row
+        })
+        .collect();
+    subtract_refunds(
+        &conn,
+        &mut rows,
+        "2000-01-01T00:00:00.000Z",
+        "2099-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    assert_eq!(
+        (rows[0].total_volume, rows[0].total_revenue_minor),
+        (10, 10_000),
+        "the IDR row is untouched by a USD refund"
+    );
+    assert_eq!(
+        (
+            rows[1].total_volume,
+            rows[1].total_revenue_minor,
+            rows[1].total_margin_minor
+        ),
+        (9, 9_000, 6_300),
+        "the USD row nets volume, revenue and margin"
+    );
+}
+
+/// Mutation pin: a row whose volume nets negative while revenue and
+/// margin net to exactly zero is still a row. One unit sold at 100
+/// (zero cost) and two refunded at 50 leaves -1 unit and no money;
+/// a `total_volume > 0` retain dropped it and the medians never saw
+/// the negative volume.
+#[test]
+fn menu_engineering_keeps_a_negative_volume_row_with_zero_net_money() {
+    let conn = fresh();
+    seed_product(&conn, "NEG-VOL", 100, 0);
+    seed_sale_at(
+        &conn,
+        "me-neg-vol",
+        "NEG-VOL",
+        "2026-07-10T10:00:00.000Z",
+        100,
+    );
+    seed_refund(
+        &conn,
+        "rf-neg-vol",
+        "me-neg-vol",
+        &line_id_of(&conn, "me-neg-vol"),
+        "NEG-VOL",
+        2,
+        100,
+    );
+    conn.execute(
+        "UPDATE refunds SET created_at = '2026-07-15T10:00:00.000Z' WHERE id = 'rf-neg-vol'",
+        [],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2026-07-01", "2026-07-31").unwrap();
+    assert_eq!(result.rows.len(), 1, "negative volume is still a net");
+    let row = &result.rows[0];
+    assert_eq!(
+        (
+            row.total_volume,
+            row.total_revenue_minor,
+            row.total_margin_minor
+        ),
+        (-1, 0, 0)
+    );
+    assert_eq!(result.median_volume, -1, "the median sees the negative row");
+}
+
+/// Mutation pin: an even-sum margin interval's threshold is its exact
+/// mean, not its upper bound. Bounds (4, 6) publish 5, so a margin of
+/// 5 is high; collapsing the lower bound to the upper published 6
+/// and painted that row low. Odd-sum intervals cannot tell the two
+/// apart, which is why this case is even-sum.
+#[test]
+fn classify_with_range_even_sum_threshold_is_the_exact_mean() {
+    assert_eq!(
+        classify_quadrant_with_range(10, 5, 10, (4, 6)),
+        MenuQuadrant::Star,
+        "margin 5 is at the (4, 6) median of 5"
+    );
+    assert_eq!(
+        classify_quadrant_with_range(10, 5, 10, (6, 4)),
+        MenuQuadrant::Star,
+        "reversed bounds normalise to the same median"
+    );
+    assert_eq!(
+        classify_quadrant_with_range(10, 4, 10, (4, 6)),
+        MenuQuadrant::Plowhorse,
+        "margin 4 is below the median of 5"
+    );
+}
