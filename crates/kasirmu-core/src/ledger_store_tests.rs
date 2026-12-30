@@ -417,6 +417,62 @@ fn cash_flow_scopes_accounts_and_period_and_sums_direct_movements() {
 }
 
 #[test]
+fn account_statement_scopes_period_and_tracks_normal_balance() {
+    let conn = connection();
+    let opening = journal("opening-journal", "opening-1");
+    post_journal(&conn, &opening).unwrap();
+    let mut refund = journal("refund-journal", "refund-1");
+    refund.lines[0].direction = EntryDirection::Credit;
+    refund.lines[1].direction = EntryDirection::Debit;
+    refund.lines[0].amount_minor = 500;
+    refund.lines[1].amount_minor = 500;
+    post_journal(&conn, &refund).unwrap();
+    conn.execute(
+        "UPDATE ledger_journals SET posted_at = CASE id WHEN 'opening-journal' THEN '2026-01-15T00:00:00Z' ELSE '2026-02-01T00:00:00Z' END",
+        [],
+    )
+    .unwrap();
+
+    let january = account_statement(
+        &conn,
+        "tenant-1",
+        "cash",
+        "IDR",
+        "2026-01-01T00:00:00Z",
+        "2026-02-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(january.len(), 1);
+    assert_eq!(january[0].journal_id, "opening-journal");
+    assert_eq!(january[0].direction, EntryDirection::Debit);
+    assert_eq!(january[0].amount_minor, 10_000);
+    assert_eq!(january[0].balance_minor, 10_000);
+
+    let full = account_statement(
+        &conn,
+        "tenant-1",
+        "cash",
+        "IDR",
+        "2026-01-01T00:00:00Z",
+        "2026-03-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(full.len(), 2);
+    assert_eq!(full[1].direction, EntryDirection::Credit);
+    assert_eq!(full[1].balance_minor, 9_500);
+    assert!(
+        account_statement(&conn, "tenant-2", "cash", "IDR", "", "9999")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        account_statement(&conn, "tenant-1", "cash", "USD", "", "9999")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn posts_header_and_lines_atomically() {
     let conn = connection();
     assert_eq!(
