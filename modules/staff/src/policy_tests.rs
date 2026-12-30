@@ -1465,3 +1465,94 @@ fn last_owner_count_reads_the_effective_spelling() {
     )
     .expect("demoting one of two effective Owners is allowed");
 }
+
+#[test]
+fn corrupt_caller_assignment_refuses_reach_instead_of_unrestricted() {
+    // Kills: the corrupt arm of `caller_staff_reach` returning
+    // `Ok(None)` — "unrestricted" — for a caller whose assignment
+    // row cannot be read. That is the widest reach the schema can
+    // express, handed to exactly the account whose scope is
+    // unprovable; the no-row arm was already pinned, the corrupt
+    // arm was not (mutation audit 2026-12-30).
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-corrupt', 'corrupt', 'hash', 'Corrupt', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-corrupt', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL);",
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET branch_scope = 'bogus' WHERE user_id = 'user-corrupt'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let store = Store::new(&conn);
+
+    let reach = caller_staff_reach(&store, "user-corrupt");
+    assert!(
+        matches!(&reach, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "corrupt caller row must refuse reach, got {reach:?}"
+    );
+    // The write policy rides the same reach verdict: a corrupt
+    // caller may not rewrite anyone, spec or no spec.
+    let write = enforce_staff_scope_policy(&store, "user-corrupt", Some("user-cashier"), None);
+    assert!(
+        matches!(&write, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "corrupt caller must not administer staff, got {write:?}"
+    );
+}
+
+#[test]
+fn unreadable_owner_spelling_does_not_inflate_last_owner_count() {
+    // Kills: `count_effective_active_owners` dropping its
+    // unreadable-row exclusion, so an account whose assignment
+    // cannot be read but whose `users.role_id` still says Owner
+    // counts as a second Owner — and the sole effective Owner
+    // becomes demotable, leaving zero Owners (mutation audit
+    // 2026-12-30). An unreadable row proves no Owner.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin',   'admin',   'hash', 'Admin',   'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-phantom', 'phantom', 'hash', 'Phantom', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-phantom', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL);",
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET branch_scope = 'bogus' WHERE user_id = 'user-phantom'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let store = Store::new(&conn);
+
+    let err =
+        enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+            .expect_err("sole effective Owner stays protected despite unreadable phantom");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+
+    // A second readable Owner makes the same demotion legitimate:
+    // the guard counts Owners, it does not freeze the account.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner2', 'owner2', 'hash', 'Owner Two', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+        .expect("demoting one of two effective Owners is allowed");
+}
