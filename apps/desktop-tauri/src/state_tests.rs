@@ -1709,3 +1709,93 @@ fn an_unreadable_settings_table_falls_back_to_local_defaults() {
     assert_eq!(runtime.cache_ttl, 300);
     assert_eq!(runtime.session_ttl_seconds, DEFAULT_SESSION_TTL_SECONDS);
 }
+
+// ── local API accessors (round 389) ───────────────────────────────────
+//
+// The two accessors below are what the credential and enable doors gate
+// on: a minted token is a credential for the SERVED store, which is the
+// handle's store when one runs and the persisted selection otherwise.
+// Both were dark — every existing test drove the doors, never these
+// projections directly.
+
+#[tokio::test]
+async fn local_api_serves_is_false_until_a_handle_is_installed() {
+    let state = AppState::for_test();
+    assert!(
+        !state.local_api_serves("store-1").await,
+        "without a running server nothing is served"
+    );
+    let expected = {
+        let db = state.db.lock().await;
+        crate::local_api::resolve_store_id(&db)
+    };
+    assert_eq!(
+        state.local_api_served_store_id().await,
+        expected,
+        "with no handle the projection is the persisted selection"
+    );
+}
+
+#[tokio::test]
+async fn local_api_serves_follows_the_installed_handle_not_the_selection() {
+    let state = AppState::for_test();
+    let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-image");
+    let mut handle = kasirmu_local_api::start(
+        state.db.clone(),
+        std::path::PathBuf::from(":memory:"),
+        image_dir.path().to_path_buf(),
+        "round-389-secret".into(),
+        0,
+    )
+    .await
+    .expect("start the loopback server on an ephemeral port");
+    handle.store_id = Some("store-b".into());
+    *state.local_api.lock().await = Some(handle);
+
+    assert!(state.local_api_serves("store-b").await);
+    assert!(
+        !state.local_api_serves("store-a").await,
+        "a different store is not served, whatever the persisted selection says"
+    );
+    assert_eq!(
+        state.local_api_served_store_id().await,
+        "store-b",
+        "the handle's store wins over the persisted selection"
+    );
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop_async().await;
+    }
+}
+
+#[tokio::test]
+async fn served_store_id_falls_back_to_the_persisted_selection() {
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let expected = {
+        let db = state.db.lock().await;
+        crate::local_api::resolve_store_id(&db)
+    };
+    assert_eq!(state.local_api_served_store_id().await, expected);
+
+    let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-image-fallback");
+    let mut handle = kasirmu_local_api::start(
+        state.db.clone(),
+        std::path::PathBuf::from(":memory:"),
+        image_dir.path().to_path_buf(),
+        "round-389-fallback".into(),
+        0,
+    )
+    .await
+    .expect("start the loopback server on an ephemeral port");
+    handle.store_id = Some("store-b".into());
+    *state.local_api.lock().await = Some(handle);
+    assert_eq!(state.local_api_served_store_id().await, "store-b");
+
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop_async().await;
+    }
+    assert_eq!(
+        state.local_api_served_store_id().await,
+        expected,
+        "with the server stopped the projection returns to the persisted selection"
+    );
+}
