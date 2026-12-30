@@ -2862,6 +2862,71 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     expect(tableButton().style.height).toBe('10%');
   });
 
+  it('does not roll back over a newer inspector edit when the drag write is refused late', async () => {
+    // The drag write stays in flight while the operator steps the width up in
+    // the inspector. That second write carries the WHOLE row -- the dropped
+    // position included -- and the backend accepts it, so the server now
+    // holds the new position AND the new width. When the drag write is then
+    // refused, its rollback must not resurrect the pre-drag row over the
+    // edit that landed (the guard rollbackArrangeGeometry already applies
+    // to inspector edits; the drag/resize rollbacks replaced the whole row).
+    await enterArrange(makeTable({ shape: 'rectangle', width: 8, height: 10, pos_x: 10, pos_y: 20 }));
+    // Armed after entry: selecting the table in arrange mode already
+    // persists once (pointer-up with no move), and that write must not be
+    // the deferred one.
+    mockUpdateTable.mockClear();
+    let rejectDrag: ((err: Error) => void) | undefined;
+    mockUpdateTable.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectDrag = reject; }),
+    );
+
+    fireEvent.pointerDown(tableButton(), { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(tableButton(), { clientX: 400, clientY: 300, pointerId: 1 });
+    fireEvent.pointerUp(tableButton(), { clientX: 400, clientY: 300, pointerId: 1 });
+    await waitFor(() => expect(mockUpdateTable).toHaveBeenCalledTimes(1));
+    expect(tableButton().style.left).toBe('50%');
+
+    await userEvent.click(screen.getByTestId('tables-arrange-width-inc'));
+    await waitFor(() => expect(tableButton().style.width).toBe('10%'));
+    expect(mockUpdateTable).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 't-1', pos_x: 50, width: 10 }),
+    );
+
+    await act(async () => { rejectDrag?.(new Error('locked')); });
+    await waitFor(() => expect(document.querySelectorAll('.toast--error').length).toBeGreaterThan(0));
+    // The landed inspector edit (and the position its whole-row write
+    // carried to the server) survives the late drag refusal.
+    expect(tableButton().style.width).toBe('10%');
+    expect(tableButton().style.left).toBe('50%');
+  });
+
+  it('does not roll back over a newer inspector edit when the resize write is refused late', async () => {
+    await enterArrange(makeTable({ shape: 'rectangle', width: 8, height: 10 }));
+    mockUpdateTable.mockClear();
+    let rejectResize: ((err: Error) => void) | undefined;
+    mockUpdateTable.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectResize = reject; }),
+    );
+
+    const handle = screen.getByTestId('tables-resize-handle-Table 1');
+    fireEvent.pointerDown(handle, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 300, clientY: 300, pointerId: 1 });
+    fireEvent.pointerUp(handle, { clientX: 300, clientY: 300, pointerId: 1 });
+    await waitFor(() => expect(mockUpdateTable).toHaveBeenCalledTimes(1));
+    expect(tableButton().style.width).toBe('34%');
+
+    await userEvent.click(screen.getByTestId('tables-arrange-width-inc'));
+    await waitFor(() => expect(tableButton().style.width).toBe('36%'));
+    expect(mockUpdateTable).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 't-1', width: 36, height: 40 }),
+    );
+
+    await act(async () => { rejectResize?.(new Error('locked')); });
+    await waitFor(() => expect(document.querySelectorAll('.toast--error').length).toBeGreaterThan(0));
+    expect(tableButton().style.width).toBe('36%');
+    expect(tableButton().style.height).toBe('40%');
+  });
+
   it('keeps a circle square while growing it from the inspector', async () => {
     await enterArrange(makeTable({ shape: 'circle', width: 10, height: 10 }));
     await userEvent.click(screen.getByTestId('tables-arrange-width-inc'));

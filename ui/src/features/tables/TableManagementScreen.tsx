@@ -1434,12 +1434,27 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // describe reality again and makes a retry send the ORIGINAL position.
         const origin = dragOriginPos.current;
         if (origin) {
-          const restored: Table = { ...currentTable, pos_x: origin.pos_x, pos_y: origin.pos_y };
-          setTables((prev) => prev.map((item) => (item.id === restored.id ? restored : item)));
-          setTablePool((prev) => prev.map((item) => (item.id === restored.id ? restored : item)));
-          tablesRef.current = tablesRef.current.map((item) =>
-            item.id === restored.id ? restored : item,
-          );
+          // Restore the position ONLY while the row still carries this
+          // drag's geometry. A newer arrange edit that landed while the
+          // drag write was in flight wrote the WHOLE row (dropped position
+          // included) and the backend accepted it, so rolling back over it
+          // would resurrect the pre-drag row over a landed edit and make
+          // the plan disagree with the server -- the same guard
+          // rollbackArrangeGeometry applies to inspector edits. Spreading
+          // the CURRENT item also keeps any status/name change that
+          // arrived meanwhile.
+          const restore = (item: Table): Table =>
+            item.id === currentTable.id &&
+            item.pos_x === currentTable.pos_x &&
+            item.pos_y === currentTable.pos_y &&
+            item.shape === currentTable.shape &&
+            item.width === currentTable.width &&
+            item.height === currentTable.height
+              ? { ...item, pos_x: origin.pos_x, pos_y: origin.pos_y }
+              : item;
+          setTables((prev) => prev.map(restore));
+          setTablePool((prev) => prev.map(restore));
+          tablesRef.current = tablesRef.current.map(restore);
         }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
@@ -1511,9 +1526,21 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       } catch (err) {
         const origin = resizeOriginDim.current;
         if (origin) {
-          const restored = { ...currentTable, width: origin.width, height: origin.height };
-          setTables((prev) => prev.map((item) => (item.id === restored.id ? restored : item)));
-          setTablePool((prev) => prev.map((item) => (item.id === restored.id ? restored : item)));
+          // Same guard as the drag rollback above: restore the size only
+          // while the row still carries this resize's geometry, so a
+          // newer landed edit is never rolled back over.
+          const restore = (item: Table): Table =>
+            item.id === currentTable.id &&
+            item.pos_x === currentTable.pos_x &&
+            item.pos_y === currentTable.pos_y &&
+            item.shape === currentTable.shape &&
+            item.width === currentTable.width &&
+            item.height === currentTable.height
+              ? { ...item, width: origin.width, height: origin.height }
+              : item;
+          setTables((prev) => prev.map(restore));
+          setTablePool((prev) => prev.map(restore));
+          tablesRef.current = tablesRef.current.map(restore);
         }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
