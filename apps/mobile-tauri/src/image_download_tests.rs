@@ -1503,3 +1503,51 @@ async fn run_cycle_retires_a_directory_squatting_on_a_referenced_hash() {
     assert_eq!(mgr.lru.len(), 1, "the landed image enters the LRU");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_cycle_does_not_delete_an_unreadable_cached_image() {
+    // A cached file that cannot be READ (permission error here; a
+    // transient storage error in the field) is not a corrupt file:
+    // `cached_image_verifies` collapsed every metadata/open/read
+    // failure into the same `false` as a hash mismatch, and the
+    // present scan deleted the file as poisoned. With the server
+    // unreachable the tablet then lost an image it already held,
+    // over an error that proved nothing about the bytes. An
+    // unreadable entry is partial proof, like a failed present
+    // scan: abort the cycle, delete and evict nothing, retry next
+    // cycle. Only bytes that were actually read and failed
+    // verification are retired as corrupt.
+    use std::os::unix::fs::PermissionsExt;
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Dead server: a deleted image cannot be re-downloaded either.
+    configure_sync_and_image(&db, "http://127.0.0.1:1", &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.seeded = true;
+    mgr.lru.touch(&hash, body.len() as u64);
+    mgr.run_cycle(&db, &tmp).await;
+
+    let survived = path.exists();
+    // Restore permissions before asserting so cleanup and the read
+    // below work either way.
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+    assert!(
+        survived,
+        "an unreadable cached image must not be deleted as corrupt"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        body,
+        "the held image bytes survive an unreadable cycle"
+    );
+    assert_eq!(mgr.lru.len(), 1, "the entry stays tracked for the retry");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

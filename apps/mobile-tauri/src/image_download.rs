@@ -190,32 +190,36 @@ fn verified_image_bytes(hash: &str, bytes: &[u8]) -> bool {
 /// Whether the cached file at `path` still verifies for `hash`. The
 /// read is bounded (`take(cap + 1)`) and the file must be a regular
 /// file within the cap, so a poisoned oversize/FIFO/device entry is
-/// refused without buffering it.
-async fn cached_image_verifies(path: &std::path::Path, hash: &str) -> bool {
+/// refused without buffering it. `Ok(false)` is proven absent/corrupt;
+/// `Err` is unreadable -- it proves nothing about the bytes, so the
+/// caller must not delete the file as poisoned on its strength.
+async fn cached_image_verifies(path: &std::path::Path, hash: &str) -> std::io::Result<bool> {
     use tokio::io::AsyncReadExt;
     // Metadata before open: opening a FIFO blocks until a writer
     // appears, so a non-regular entry must be refused without opening.
-    match tokio::fs::metadata(path).await {
-        Ok(meta) if meta.is_file() && meta.len() >= 1 && meta.len() <= MAX_IMAGE_BYTES as u64 => {}
-        _ => return false,
-    }
-    let Ok(mut file) = tokio::fs::File::open(path).await else {
-        return false;
+    let in_cap = |meta: &std::fs::Metadata| {
+        meta.is_file() && meta.len() >= 1 && meta.len() <= MAX_IMAGE_BYTES as u64
     };
-    match file.metadata().await {
-        Ok(meta) if meta.is_file() && meta.len() >= 1 && meta.len() <= MAX_IMAGE_BYTES as u64 => {}
-        _ => return false,
+    match tokio::fs::metadata(path).await {
+        Ok(meta) if in_cap(&meta) => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !in_cap(&file.metadata().await?) {
+        return Ok(false);
     }
     let mut bytes = Vec::new();
-    if (&mut file)
+    (&mut file)
         .take(MAX_IMAGE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    verified_image_bytes(hash, &bytes)
+        .await?;
+    Ok(verified_image_bytes(hash, &bytes))
 }
 
 /// Stream a response body under the size cap and verify it for `hash`.
@@ -626,9 +630,6 @@ impl ImageDownloadManager {
                         return;
                     }
                 };
-                let Ok(ft) = entry.file_type().await else {
-                    continue;
-                };
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
@@ -638,6 +639,15 @@ impl ImageDownloadManager {
                 if !referenced_valid.contains(hash) {
                     continue;
                 }
+                // A per-entry error on a referenced hash is partial
+                // proof, like a mid-scan failure: abort, don't skip.
+                let ft = match entry.file_type().await {
+                    Ok(ft) => ft,
+                    Err(e) => {
+                        tracing::warn!(hash, error = %e, "image download: entry unreadable");
+                        return;
+                    }
+                };
                 if !ft.is_file() {
                     // A directory (or other non-regular entry)
                     // squatting on a referenced content-addressed
@@ -658,22 +668,30 @@ impl ImageDownloadManager {
                     self.lru.remove(hash);
                     continue;
                 }
-                if cached_image_verifies(&entry.path(), hash).await {
-                    present.insert(hash.to_owned());
-                    // A verified present file is a cache hit: refresh
-                    // its recency, or a frequently referenced image
-                    // keeps its seed-time rank and is evicted ahead
-                    // of newer entries nothing references.
-                    if let Ok(meta) = tokio::fs::metadata(entry.path()).await {
-                        self.lru.touch(hash, meta.len());
+                match cached_image_verifies(&entry.path(), hash).await {
+                    Ok(true) => {
+                        present.insert(hash.to_owned());
+                        // A verified present file is a cache hit: refresh
+                        // its recency, or a frequently referenced image
+                        // keeps its seed-time rank and is evicted ahead
+                        // of newer entries nothing references.
+                        if let Ok(meta) = tokio::fs::metadata(entry.path()).await {
+                            self.lru.touch(hash, meta.len());
+                        }
                     }
-                } else {
-                    tracing::warn!(
-                        hash,
-                        "image download: cached file does not verify, re-downloading"
-                    );
-                    let _ = tokio::fs::remove_file(entry.path()).await;
-                    self.lru.remove(hash);
+                    Ok(false) => {
+                        tracing::warn!(
+                            hash,
+                            "image download: cached file does not verify, re-downloading"
+                        );
+                        let _ = tokio::fs::remove_file(entry.path()).await;
+                        self.lru.remove(hash);
+                    }
+                    Err(e) => {
+                        // Unreadable is not corrupt; abort (see above).
+                        tracing::warn!(hash, error = %e, "image download: file unreadable");
+                        return;
+                    }
                 }
             }
         }
