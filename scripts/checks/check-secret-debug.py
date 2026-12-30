@@ -12,8 +12,16 @@ derived Debug prints the secret exactly like a struct would. The remedy
 is a hand-written redacted Debug impl, as in the Wave 5 fix.
 
 Field-name matching is token-based (split on '_'): pin, password, passwd,
-secret, token, signature, credential, otp, apikey, plus the pairs
-api_key / private_key / session_key / access_key. Names that merely
+secret, token, signature, credential, otp, apikey, authorization,
+bearer, sealed, plus the pairs api_key / private_key / session_key /
+access_key. A bare `key` field of string/byte type also flags: the
+sealed LAN identity row and the legacy CRL cleartext licence key both
+hid behind that exact name (fixed 6a5518239 and the CRL twin), while
+qualified names (type_key, idempotency_key, public_key) do not. Bare
+`url` is not flagged yet: a tokenised webhook URL is the same leak
+class, but one live candidate (the cloud webhook endpoint DTO) sits
+in apps/ awaiting its owning lane, and flagging it here would either
+redden the gate or force a dishonest allowlist entry. Names that merely
 *describe* a secret are exempt: has_/is_/needs_ prefixes and
 _count/_present/_verified/_valid/_expired/_len/_length suffixes, and
 bool-typed fields (a flag cannot hold the secret). A numeric pin still
@@ -34,7 +42,8 @@ from pathlib import Path
 
 SECRET_TOKENS = {
     "pin", "password", "passwd", "secret", "token", "signature",
-    "credential", "credentials", "otp", "apikey",
+    "credential", "credentials", "otp", "apikey", "authorization",
+    "bearer", "sealed",
 }
 SECRET_PAIRS = {("api", "key"), ("private", "key"), ("session", "key"),
                 ("access", "key"), ("signing", "key"), ("master", "key")}
@@ -45,7 +54,37 @@ EXEMPT_SUFFIXES = ("_count", "_present", "_verified", "_valid",
 
 # (relative path, struct, field) -> reason. Keep empty unless a field is
 # proven non-secret; every entry needs a reason a reviewer can check.
-ALLOWLIST: dict[tuple[str, str, str], str] = {}
+# The bare-`key` entries below were each read at their definition: a
+# feature/workspace/settings/storage key NAME or a device PUBLIC key,
+# never key material.
+ALLOWLIST: dict[tuple[str, str, str], str] = {
+    ("crates/kasirmu-bridge/src/features.rs", "FeatureDto", "key"):
+        "feature-flag kebab key, e.g. simple-retail",
+    ("crates/kasirmu-bridge/src/features.rs", "SetFeatureArgs", "key"):
+        "feature-flag kebab key naming the toggle",
+    ("crates/kasirmu-bridge/src/lan_peers.rs", "PendingLanPeerDto", "key"):
+        "device static PUBLIC key, lowercase hex",
+    ("crates/kasirmu-bridge/src/lan_peers.rs", "LanPeerKeyArgs", "key"):
+        "device static PUBLIC key, hex",
+    ("crates/kasirmu-bridge/src/settings/dto.rs", "UserPrefEntry", "key"):
+        "user-preference name in a key-value pair",
+    ("crates/kasirmu-bridge/src/workspaces.rs", "WorkspaceTypeDto", "key"):
+        "workspace-type key name",
+    ("crates/kasirmu-cli/src/cli.rs", "SettingsAction", "key"):
+        "settings key name, e.g. store.name (value is the sibling field)",
+    ("crates/kasirmu-cli/src/commands/rekey.rs", "SweepTarget", "key"):
+        "stored settings key NAME; the type carries no value by design",
+    ("crates/kasirmu-core/src/db/workspaces.rs", "WorkspaceRow", "key"):
+        "workspace-type key name",
+    ("crates/kasirmu-core/src/db/workspaces.rs", "WorkspaceTypeRow", "key"):
+        "workspace-type key name, e.g. restaurant-pos",
+    ("crates/kasirmu-lan/src/enrolment.rs", "PendingLanPeer", "key"):
+        "device static PUBLIC key, lowercase hex",
+    ("crates/kasirmu-media/src/pipeline.rs", "MediaVariant", "key"):
+        "media storage path key",
+    ("crates/kasirmu-media/src/storage.rs", "StoredMedia", "key"):
+        "media storage path key",
+}
 
 
 def secret_field(name: str, type_text: str) -> bool:
@@ -53,6 +92,16 @@ def secret_field(name: str, type_text: str) -> bool:
         return False
     if type_text.strip() == "bool":
         return False
+    if name == "key":
+        # Bare `key` hid a sealed private-key row and a cleartext
+        # licence key. Only string/byte types can hold key material:
+        # a RegistryKey handle or a &'static str literal (already in
+        # the source tree) cannot leak a runtime secret.
+        t = type_text.strip()
+        if "'static str" in t:
+            return False
+        return ("String" in t or "Vec<u8>" in t or "[u8" in t
+                or re.search(r"(?<![A-Za-z])str(?![A-Za-z])", t) is not None)
     tokens = name.split("_")
     if any(t in SECRET_TOKENS for t in tokens):
         return True
@@ -294,6 +343,18 @@ SELF_TEST_CASES = [
      " token_label: String }, Tuple(String), Unit }", 0),
     ("#[cfg_attr(test, derive(Debug))]\nenum T { K { api_key: String } }", 1),
     ("#[derive(Clone)]\nenum NoDebug { K { secret: String } }", 0),
+    # Bare `key` of string/byte type flags (sealed identity row, legacy
+    # CRL cleartext key); qualified names and non-string handles do not.
+    ("#[derive(Debug)]\nstruct IdentityRows { cert: Option<String>,"
+     " key: Option<String> }", 1),
+    ("#[derive(Debug)]\nstruct CrlEntry { key: String, key_hash: String }", 1),
+    ("#[derive(Debug)]\nenum Act { Get { key: String } }", 1),
+    ("#[derive(Debug)]\nstruct Qualified { type_key: String,"
+     " idempotency_key: String, public_key: Vec<u8> }", 0),
+    ("#[derive(Debug)]\nstruct Handle { key: RegistryKey }", 0),
+    ("#[derive(Debug)]\nstruct Literal { key: &'static str }", 0),
+    ("#[derive(Debug)]\nstruct Hdr { authorization: String,"
+     " sealed: String }", 2),
     # The enum scan must not swallow a following struct's own derive.
     ("#[derive(Debug)]\nenum E { A { name: String } }\n"
      "#[derive(Debug)]\nstruct S { password: String }", 1),
@@ -358,6 +419,14 @@ def self_test() -> int:
             failures += 1
             print(f"self-test case {idx}: expected {expected} finding(s), "
                   f"got {len(got)}: {got}")
+    # An allowlisted bare-`key` site scans clean under its real path.
+    allowed = scan_source(
+        "#[derive(Debug)]\nstruct PendingLanPeer { key: String }",
+        "crates/kasirmu-lan/src/enrolment.rs")
+    if allowed:
+        failures += 1
+        print(f"self-test allowlist case: expected 0 findings, "
+              f"got {allowed}")
     tree_failures = self_test_tree()
     for failure in tree_failures:
         print(f"self-test {failure}")
