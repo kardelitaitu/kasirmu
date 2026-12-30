@@ -1262,3 +1262,68 @@ async fn run_cycle_seed_eviction_never_deletes_a_referenced_image() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn run_cycle_retries_lru_seeding_after_a_failed_seed_scan() {
+    // Seeding marked itself done even when the seed scan could not read
+    // the images directory at all: `seed_lru` swallowed the `read_dir`
+    // error and the caller set `seeded = true` unconditionally. One
+    // transient failure (or an `images` path that is not a directory)
+    // therefore left every pre-existing cache file outside the LRU for
+    // the life of the process -- never counted against the budget and
+    // never evicted, so the cache could grow past its budget forever.
+    // A failed scan must be retried next cycle; only a scan that
+    // actually ran (or proved the cache empty, below) may mark seeded.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    // `images` as a regular file: read_dir fails NotADirectory, which is
+    // not proof of an empty cache.
+    std::fs::write(tmp.join("images"), b"not a directory").unwrap();
+    configure_sync_and_one_image(&db, "http://127.0.0.1:1").await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(10);
+    mgr.run_cycle(&db, &tmp).await;
+    assert!(
+        !mgr.seeded,
+        "a failed seed scan must be retried next cycle, not marked seeded"
+    );
+
+    // Repair the path and plant an unreferenced over-budget cache file:
+    // the retried seed must actually run and evict it.
+    std::fs::remove_file(tmp.join("images")).unwrap();
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let stale = tmp.join("images").join("aaaaaaaaaaaaaaaa.webp");
+    std::fs::write(&stale, vec![0u8; 80]).unwrap();
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert!(mgr.seeded, "a seed scan that ran marks the LRU seeded");
+    assert!(
+        !stale.exists(),
+        "the retried seed must count and evict the pre-existing cache file"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_missing_images_dir_seeds_as_empty_cache() {
+    // The other side of the retry rule: a missing images directory is
+    // a fresh install's empty cache, proven empty by the scan itself.
+    // It must mark seeded, or every cycle would re-seed and re-rank
+    // the LRU by mtime over the recency downloads had established.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    configure_sync_and_one_image(&db, "http://127.0.0.1:1").await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert!(
+        mgr.seeded,
+        "a missing images dir is an empty cache and must seed as such"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

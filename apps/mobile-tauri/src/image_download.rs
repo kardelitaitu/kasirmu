@@ -574,10 +574,12 @@ impl ImageDownloadManager {
             .filter(|hash| is_valid_hash16(hash))
             .collect();
 
-        // Seed the LRU from disk on first cycle.
+        // Seed the LRU from disk on first cycle. Only a seed scan that
+        // actually ran marks seeded: a failed scan is retried next
+        // cycle instead of leaving pre-existing cache files outside
+        // the LRU (uncounted, never evicted) for the process's life.
         if !self.seeded {
-            self.seed_lru(cache_dir, &referenced_valid);
-            self.seeded = true;
+            self.seeded = self.seed_lru(cache_dir, &referenced_valid);
         }
 
         // Phase 2: compute missing set (referenced minus present on disk).
@@ -781,10 +783,20 @@ impl ImageDownloadManager {
         &mut self,
         cache_dir: &std::path::Path,
         protected: &std::collections::HashSet<&str>,
-    ) {
+    ) -> bool {
         let img_dir = cache_dir.join("images");
-        let Ok(entries) = std::fs::read_dir(&img_dir) else {
-            return;
+        let entries = match std::fs::read_dir(&img_dir) {
+            Ok(entries) => entries,
+            // A missing images directory is a fresh install's empty
+            // cache: the scan proved there is nothing to seed.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "image download: LRU seed scan failed, retrying next cycle"
+                );
+                return false;
+            }
         };
         let mut files: Vec<(u128, String, u64)> = Vec::new();
         for entry in entries.flatten() {
@@ -849,6 +861,7 @@ impl ImageDownloadManager {
         for hash in self.lru.evict_except(protected) {
             let _ = std::fs::remove_file(img_dir.join(format!("{hash}.webp")));
         }
+        true
     }
 }
 
