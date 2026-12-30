@@ -187,6 +187,7 @@ impl PaymentProcessor for MockPaymentProcessor {
 
     async fn capture(&self, _transaction_id: &str) -> Result<PaymentResult, PaymentError> {
         self.capture_calls.fetch_add(1, Ordering::Relaxed);
+        self.check_unsupported()?;
         self.check_timeout()?;
 
         Ok(PaymentResult {
@@ -205,6 +206,7 @@ impl PaymentProcessor for MockPaymentProcessor {
         // behaviour (decline/timeout checked once, not twice).
         require_bounded_amount(&request.amount, "sale")?;
         self.authorize_calls.fetch_add(1, Ordering::Relaxed);
+        self.check_unsupported()?;
         self.check_timeout()?;
         self.check_decline()?;
 
@@ -230,6 +232,7 @@ impl PaymentProcessor for MockPaymentProcessor {
             require_bounded_amount(a, "refund")?;
         }
         self.refund_calls.fetch_add(1, Ordering::Relaxed);
+        self.check_unsupported()?;
 
         Ok(PaymentResult {
             success: true,
@@ -245,6 +248,7 @@ impl PaymentProcessor for MockPaymentProcessor {
 
     async fn void(&self, _transaction_id: &str) -> Result<PaymentResult, PaymentError> {
         self.void_calls.fetch_add(1, Ordering::Relaxed);
+        self.check_unsupported()?;
 
         Ok(PaymentResult {
             success: true,
@@ -258,6 +262,7 @@ impl PaymentProcessor for MockPaymentProcessor {
 
     async fn receipt(&self, transaction_id: &str) -> Result<PaymentReceipt, PaymentError> {
         self.receipt_calls.fetch_add(1, Ordering::Relaxed);
+        self.check_unsupported()?;
 
         Ok(PaymentReceipt {
             transaction_id: transaction_id.to_owned(),

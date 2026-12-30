@@ -172,3 +172,36 @@ async fn mock_refund_reports_the_refunded_amount() {
     assert!(result.success);
     assert_eq!(result.amount_charged, amount);
 }
+
+#[tokio::test]
+async fn mock_unsupported_refuses_every_method() {
+    // The builder documents Unsupported as persistent for EVERY
+    // method (an unimplemented driver); only authorize honoured it,
+    // so capture/sale/refund/void/receipt fabricated success from a
+    // driver that does not exist.
+    let p = MockPaymentProcessor::builder().unsupported(true).build();
+    assert!(matches!(
+        p.authorize(&make_req()).await,
+        Err(PaymentError::Unsupported(_))
+    ));
+    assert!(matches!(
+        p.capture("txn_001").await,
+        Err(PaymentError::Unsupported(_))
+    ));
+    assert!(matches!(
+        p.sale(&make_req()).await,
+        Err(PaymentError::Unsupported(_))
+    ));
+    assert!(matches!(
+        p.refund("txn_001", None, None).await,
+        Err(PaymentError::Unsupported(_))
+    ));
+    assert!(matches!(
+        p.void("txn_001").await,
+        Err(PaymentError::Unsupported(_))
+    ));
+    assert!(matches!(
+        p.receipt("txn_001").await,
+        Err(PaymentError::Unsupported(_))
+    ));
+}
