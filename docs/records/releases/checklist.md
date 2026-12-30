@@ -73,7 +73,7 @@
       The job and the env var landed in ONE commit on purpose: setting the
       variable with no `cargo doc` invocation would have been a dead setting
       that reads like a gate),
-      `fuzz-typecheck` (compiles the seven targets under `tools/fuzz` with
+      `fuzz-typecheck` (compiles the eleven targets under `tools/fuzz` with
       `--all-features`; added 2026-09-27 by P0-3. It does NOT run the fuzzers —
       libFuzzer + AddressSanitizer has no MSVC runtime in the nightly toolchain,
       so the linked build is Linux-only and a fuzz run needs a budget this gate
