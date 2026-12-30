@@ -1836,6 +1836,11 @@ fn validate_rate_request_boundaries() {
     assert!(validate_exchange_rate_request("USD", "IDR", 16_000_000, None).is_ok());
     // Pair + positivity.
     assert!(validate_exchange_rate_request("USD", "USD", 1, None).is_err());
+    // Case is not identity: parsing normalises to uppercase and the PG
+    // insert stores that canonical pair, so a mixed-case spelling of
+    // one currency is the same-currency pair, not a distinct rate.
+    assert!(validate_exchange_rate_request("usd", "USD", 2_000_000, None).is_err());
+    assert!(validate_exchange_rate_request("UsD", "uSd", 2_000_000, None).is_err());
     assert!(validate_exchange_rate_request("USD", "IDR", 0, None).is_err());
     assert!(validate_exchange_rate_request("USD", "IDR", -5, None).is_err());
     // ISO-4217 shape. `Currency` FromStr is case-insensitive (IPC

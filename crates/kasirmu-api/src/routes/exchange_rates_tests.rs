@@ -219,6 +219,30 @@ async fn create_rejects_same_currency_pair() {
 }
 
 #[tokio::test]
+async fn create_rejects_same_currency_pair_in_mixed_case_and_stores_nothing() {
+    // Currency parsing normalises case and both storage engines store
+    // the canonical uppercase pair, so "usd" -> "USD" IS the same-
+    // currency pair CUR-05 refuses -- at an arbitrary rate it would
+    // otherwise land as a USD/USD row in global reference data.
+    let s = state();
+    let resp = create_rate(
+        State(s.clone()),
+        empty_headers(),
+        admin_claims(),
+        Json(create("usd", "USD", 2_000_000, Some("2026-08-01"))),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let resp = list_rates(State(s)).await.into_response();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        json_body(resp).await.as_array().unwrap().is_empty(),
+        "a refused same-currency create must store nothing"
+    );
+}
+
+#[tokio::test]
 async fn create_rejects_non_iso_codes() {
     let resp = create_rate(
         State(state()),
