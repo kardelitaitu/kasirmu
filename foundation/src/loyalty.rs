@@ -143,8 +143,11 @@ pub fn lifetime_spend_reversal_delta(
     prior_cumulative_refunded_minor: i64,
 ) -> i64 {
     if sale_total_minor <= 0 {
+        // Clamp the prior at zero, as the main branch clamps its
+        // cumulative share: a negative prior (corrupt rows) must not
+        // inflate the delta past the cumulative refund itself.
         return cumulative_refunded_minor
-            .saturating_sub(prior_cumulative_refunded_minor)
+            .saturating_sub(prior_cumulative_refunded_minor.max(0))
             .max(0);
     }
     let base = match sale_base_total_minor {
