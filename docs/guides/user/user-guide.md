@@ -66,7 +66,8 @@ For kitchen staff:
 ## Tables and reservations
 
 - **Quick Seat** opens one tab for the selected party size. Repeated taps while the action is processing do not create another tab.
-- **Seat Guests** opens the reserved party's tab once. If the reservation can no longer be read, seating is refused before any tab, reservation, or table-status change is written.
+- **Seat Guests** opens the reserved party's tab once. If the reservation can no longer be read — or its stored record is unreadable — seating is refused before any tab, reservation, or table-status change is written.
+- Moving or merging a tab whose stored record cannot be read is refused before anything is written: both tabs stay exactly as they were and "Could not read this tab, so nothing was changed" is shown. The tab is never replaced by an empty one at the same total.
 - **Reserve** creates one reservation bill even if the form is submitted twice in quick succession (double tap or Enter); repeated submits while the first is processing do not create a second open bill.
 - **Mark Cleaned** returns a cleaning table to available once; repeated taps while processing do not write the status again.
 - If adding a section cannot be saved, the section is removed from the screen and the typed name remains available so the operator can retry.

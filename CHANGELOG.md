@@ -52,6 +52,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Table move, merge and seating refuse an unreadable tab record**: a stored tab that cannot be parsed now refuses before any write (originals untouched) instead of holding an empty tab at the stored total and deleting the original lines.
 - **QRIS builder preserves the primary merchant slot tag** through a `from_payload` round-trip (51 aggregator / 26–45 acquirer) instead of renumbering it to 26; extra merchant accounts take a unique tag in 26–51 distinct from the primary.
 - **Locked Linux Secret Service items refuse as unavailable**, never absent: get/set/delete refuse `KeyUnavailable` until the keyring is unlocked, mutating nothing, so a locked install key is never re-minted over.
 - **Custom reports denominate money with currency**: the `sales`, `inventory`, and `customers` datasets each gain a selectable `currency` column beside the money column it denominates (`total_minor`, `price_minor`, `total_spent_minor`), so a report spanning currencies no longer shows same-sized amounts in different denominations as identical. Unknown column names still refuse by name.
