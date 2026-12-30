@@ -48,6 +48,7 @@ use kasirmu_payment::drivers::qris::QrisPaymentProcessor;
 use kasirmu_payment::types::PaymentRequest;
 use kasirmu_payment::{PaymentError, PaymentProcessor, PaymentProcessorRegistry};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::CloudServerState;
@@ -319,6 +320,45 @@ async fn qris_charge_handler(
         ),
     };
 
+    // Same-tenant key misuse refuses BEFORE the gateway: if this key
+    // already issued a charge, the ledger row under the predicted
+    // `order_id` names the sale/amount it is bound to. Reusing the key
+    // for a different sale or amount used to reach the gateway, reuse
+    // the first charge's transaction, and then fail the ledger replay
+    // check as a 500 collision — a live QR settling against the first
+    // sale while the caller is told the charge failed (or, on a
+    // duplicate-resolution path, the first sale's QR handed back for
+    // the second sale). An exact replay (same sale and amount) falls
+    // through to the gateway, which resolves the duplicate to the
+    // original QR. A ledger read failure also refuses here, before any
+    // charge exists that settlement could not attribute.
+    let ledger = LedgerDb {
+        db: state.db.clone(),
+        pg: state.pg.clone(),
+    };
+    let predicted_order_id = predicted_order_id(&gateway_idempotency_key);
+    match ledger.lookup(&predicted_order_id).await {
+        Ok(Some(existing))
+            if existing.tenant_id != tenant_id
+                || existing.sale_id != body.sale_id
+                || existing.amount_minor != amount_minor =>
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                "idempotency_key is already bound to a different charge; \
+                 use a fresh key for a different sale or amount"
+                    .into(),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("charge not attempted: ledger lookup failed: {e}"),
+            ));
+        }
+    }
+
     let request = PaymentRequest {
         amount: Money {
             minor_units: amount_minor,
@@ -370,10 +410,6 @@ async fn qris_charge_handler(
     // flight (fast scanners pay in seconds). If this write fails the QR is
     // live but unattributable — log at ERROR with everything needed for
     // manual reconciliation, and fail the request loudly.
-    let ledger = LedgerDb {
-        db: state.db.clone(),
-        pg: state.pg.clone(),
-    };
     if let Err(e) = ledger
         .record_issue(&order_id, &tenant_id, &body.sale_id, amount_minor, "IDR")
         .await
@@ -401,6 +437,44 @@ async fn qris_charge_handler(
         sale_id: body.sale_id,
         expires_in_secs: QRIS_EXPIRY_SECS,
     }))
+}
+
+/// Predict the Midtrans `order_id` the QRIS driver will derive from
+/// `gateway_key`, so the ledger can be checked before the gateway is
+/// called. This mirrors `QrisPaymentProcessor::order_id_for`
+/// (`crates/kasirmu-payment/src/drivers/qris.rs`), which is private to
+/// the driver: a clean key (`[A-Za-z0-9_-]`, at most 44 chars, not
+/// spelling the reserved hashed form) is used verbatim after the
+/// `QRIS-` prefix; anything lossy under sanitisation or the length cap
+/// derives `<sanitised prefix, 27 chars>-<16 hex of SHA-256>`. The
+/// shapes are pinned end to end by
+/// `idempotency_key_reuse_with_different_charge_is_refused_before_gateway`,
+/// so a driver derivation change that breaks this prediction fails
+/// that test instead of silently reopening the misuse path. The key
+/// here is never blank (both derivation arms above are non-empty), so
+/// the driver's fresh-order fallback cannot trigger.
+fn predicted_order_id(gateway_key: &str) -> String {
+    let sanitised: String = gateway_key
+        .matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        .collect();
+    let clean = sanitised == gateway_key && gateway_key.len() <= 44;
+    let spells_hashed_form = gateway_key
+        .rsplit_once('-')
+        .is_some_and(|(prefix, suffix)| {
+            !prefix.is_empty()
+                && prefix.len() <= 27
+                && suffix.len() == 16
+                && suffix
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        });
+    if clean && !spells_hashed_form {
+        return format!("QRIS-{gateway_key}");
+    }
+    let prefix: String = sanitised.chars().take(27).collect();
+    let digest = Sha256::digest(format!("kasirmu-qris-order-id:v1:{gateway_key}").as_bytes());
+    let suffix: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("QRIS-{prefix}-{suffix}")
 }
 
 /// Response body for the status poll.
