@@ -106,6 +106,16 @@ object QrisNotificationParser {
         Regex("[\u00AD\u200B-\u200D\u2060\uFEFF]+")
     private val SCAN_SPACED_REGEX =
         Regex("[\\s\\p{Z}\u0085\u00AD\u200B-\u200D\u2060\uFEFF]+")
+    // Exotic whitespace only -- every Unicode space except the
+    // ASCII space itself (which is also category Zs, so \\p{Z}
+    // cannot spell this set), plus U+0085: NBSP, ogham, en/em and
+    // thin spaces, line/paragraph separators, narrow NBSP, medium
+    // mathematical space, ideographic space. Removed outright in
+    // the refusal-only joined reading (see exoticJoinedVariant).
+    private val SCAN_EXOTIC_REGEX = Regex(
+        "[\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029" +
+            "\u202F\u205F\u3000\u00AD\u200B-\u200D\u2060\uFEFF]+"
+    )
 
     // Currency token immediately before a figure, stripped before
     // the balance/fee clause check in isNonPaymentFigure: the dot
@@ -364,6 +374,10 @@ object QrisNotificationParser {
         postTime: Long = System.currentTimeMillis()
     ): ParsedQrisPayment? {
         val scanTexts = keywordScanVariants(content)
+        // Refusals additionally scan the exotic-joined reading;
+        // the payment keyword deliberately does not (see
+        // exoticJoinedVariant).
+        val refusalTexts = scanTexts + exoticJoinedVariant(content)
 
         // Exact match on the package as Android reports it: lowercasing
         // first would admit case-variant spoofs (`COM.BCA` is not
@@ -373,18 +387,18 @@ object QrisNotificationParser {
             PAYMENT_KEYWORDS.any { text.contains(it) }
         }
         if (!hasPaymentKeyword) return null
-        val hasRejectKeyword = scanTexts.any { text ->
+        val hasRejectKeyword = refusalTexts.any { text ->
             REJECT_KEYWORDS.any { text.contains(it) }
         }
         if (hasRejectKeyword) return null
-        if (scanTexts.any { TOP_UP_REGEX.containsMatchIn(it) }) return null
-        if (scanTexts.any { OUTGOING_DIRECTION_REGEX.containsMatchIn(it) }) {
+        if (refusalTexts.any { TOP_UP_REGEX.containsMatchIn(it) }) return null
+        if (refusalTexts.any { OUTGOING_DIRECTION_REGEX.containsMatchIn(it) }) {
             return null
         }
-        if (scanTexts.any { OUTGOING_SPEND_REGEX.containsMatchIn(it) }) {
+        if (refusalTexts.any { OUTGOING_SPEND_REGEX.containsMatchIn(it) }) {
             return null
         }
-        if (scanTexts.any { OUTGOING_SUBJECT_REGEX.containsMatchIn(it) }) {
+        if (refusalTexts.any { OUTGOING_SUBJECT_REGEX.containsMatchIn(it) }) {
             return null
         }
 
@@ -436,6 +450,36 @@ object QrisNotificationParser {
             .lowercase()
         return listOf(spaced, stripped)
     }
+
+    /**
+     * Refusal-only third reading: exotic whitespace (NBSP and
+     * friends) and format characters removed outright instead of
+     * spaced, ASCII whitespace collapsed as usual. Exotic
+     * whitespace is ambiguous exactly like a format character --
+     * between words it separates ("tidak\u00A0diterima"), inside
+     * a word it splits ("ga\u00A0gal", "tidak diter\u00A0ima",
+     * "Anda memba\u00A0yar") -- but both readings above space it,
+     * so an NBSP split inside a reject word evaded every refusal
+     * while the plain payment keywords still matched, and money
+     * that never settled (or already left) read as money arriving.
+     * Scanning this reading for refusals only closes that without
+     * widening acceptance: a payment keyword split by NBSP stays
+     * unrecognised and falls back to manual confirmation, never
+     * the reverse. ASCII space/tab/newline are not removed --
+     * they are ordinary word separators, and joining across them
+     * would invent reject substrings across legitimate word
+     * boundaries; exotic whitespace between words can still join
+     * two words into a refusal here, which is fail-safe (manual
+     * confirmation). The Rust twin still spaces exotic whitespace
+     * in both readings and keeps this evasion; this side is
+     * deliberately stricter, never relaxed to match (see the
+     * class doc), and the twin owes the same reading.
+     */
+    private fun exoticJoinedVariant(content: String): String =
+        content
+            .replace(SCAN_EXOTIC_REGEX, "")
+            .replace(SCAN_WHITESPACE_REGEX, " ")
+            .lowercase()
 
     private fun isKnownPaymentApp(pkg: String): Boolean =
         pkg in BCA_PACKAGES || pkg in MANDIRI_PACKAGES || pkg in BRI_PACKAGES ||
