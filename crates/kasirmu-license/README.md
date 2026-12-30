@@ -3,12 +3,12 @@
 Licence verification and activation client: RSA-2048 signature checks over
 signed subscriptions and the CRL, the HTTP client for
 activate/renew/status/pause/resume/ping, server-origin resolution
-(ADR #55), origin attestation, and the service-health vocabulary.
+(ADR #55), origin attestation, the service-health vocabulary, and the desktop device-link / pairing / email sign-in client (`desktop_link`, extracted from core 2026-12-30; core re-exports it so `kasirmu_core::desktop_link` paths are unchanged).
 
 - **Package:** `kasirmu-license` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
-- **Depends on:** nothing in the workspace (leaf); `kasirmu-core` re-exports
+- **Depends on:** `foundation` in the workspace; `kasirmu-core` re-exports
   it as `license_verification` / `server_origin` / `service_health` /
-  `attestation` so call sites are unchanged.
+  `attestation` / `desktop_link` so call sites are unchanged.
 
 ## Purpose
 
@@ -31,7 +31,8 @@ lives here; the SQLite cache/store functions
 | `service_health` | Shared health-state vocabulary and license-server classifier. |
 | `local_payload_verdict` | Fail-closed licence verdict: non-active/unknown status or malformed expiry/grace dates are inactive; grace bounded by expiry plus tier grace days; a parseable `starts_at` or `issued_at` more than 300 s in the future is not yet valid (inactive, never debug-forgiven), while an empty/unparseable `starts_at`/`issued_at` carries no such bound. |
 | `crl_cache_decision` / `merge_crl_payloads` | CRL cache rule: same-instant lists union; future-dated (>300 s skew) or unparseable lists are enforced as the union but never stored as the freshness floor; a cached floor that is itself future-dated or unparseable neither starves a genuine list nor drops its revocations — the union is stored under the incoming instant; older replay enforces the cache. Legacy cleartext entries revoke and dedupe by the SHA-256 digest derived from `key` when `key_hash` is empty or omitted entirely — distinct legacy keys never collapse onto the empty string, and an omitted field never refuses the whole signed payload. |
-| `LicenseError` | `#[non_exhaustive]`; Display wire-identical to the former `CoreError` variants. |
+| `desktop_link` | Device-link client (ADR #54 §2.5/§2.6, ADR #56 pairing): PKCE/state generation, Google consent start/consume, emailed link codes, tablet pairing start/poll, and email OTP/password sign-in against the licence server. Refusals a merchant can act on map to `LicenseError::Validation` naming the field; outages stay `Internal`. |
+| `LicenseError` | `#[non_exhaustive]`; Display wire-identical to the former `CoreError` variants, including the `Validation { field, message }` arm device-link refusals use, converted back to `CoreError::Validation` by core. |
 
 ## Invariants
 

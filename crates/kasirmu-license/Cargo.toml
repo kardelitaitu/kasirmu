@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Licence verification and activation client for kasir.mu: RSA signature checks, CRL, server origin attestation."
+description = "Licence verification and activation client for kasir.mu: RSA signature checks, CRL, server origin attestation, desktop device-link."
 
 [lints]
 workspace = true
