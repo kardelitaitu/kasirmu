@@ -52,6 +52,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Product reads refuse a non-finite or negative popularity score** (`Validation` on `popularity_score`; zero stays legitimate, one such product fails the whole list) instead of forwarding a value that would serialize as JSON null.
+- **Settings mirror writes stamp the canonical origin** (write instant + trimmed `sync_terminal_id`), so an older remote write cannot overwrite a mirror write and an overwrite never keeps the previous writer's origin.
 - **Android QRIS dedupe ignores invisible format characters**: sender and raw text compare equal when they differ only by soft hyphen / zero-width / word-joiner / BOM characters, stripped or spaced, so an invisible-character re-delivery dedupes instead of double-confirming.
 - **Tagged raw LAN events must pass the producer shape gate** on the tablet: a recognised `order.course_fired`/`sale.completed` tag selects which shape must pass, never bypasses it, and a tagged payload matching only the other kind emits nothing.
 - **Padded session TTL is trimmed on the tablet** (matching desktop), so a padded short `session.ttl_seconds` takes effect instead of falling back to 24 hours.
