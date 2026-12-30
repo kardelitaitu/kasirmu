@@ -1646,7 +1646,7 @@
     "date": "2026-12-30",
     "decision": "Raise kasirmu-app 81.0 -> 84.5 (measured minus 2.0). Recorded act per _moving_a_floor; the value is a ratchet below the measurement, not a target.",
     "measured": "two consecutive full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --no-report sweeps, reports rendered from their profraws: 10181/11767 = 86.52% and 10181/11767 = 86.52%, 86 files both times, denominators identical, both runs 1004 passed / 1 skipped.",
-    "why_now": "ADR-88 Slice 7 (88490f002, opt-in mDNS discovery) moved the LAN server body out of apps/desktop-tauri/src/commands/local_api_lan.rs into the bridge crate: that file fell from 906 to 466 instrumented lines (128 of its dark lines closed without a test being written) while the crate denominator fell 12207 -> 11767. The crate percentage therefore rose mechanically from 83.28% to 86.52% on top of the 15 lines this campaign's own tests added since the last ratchet (10166 -> 10181).",
+    "why_now": "ADR-88 Slice 7 (88490f002, opt-in mDNS discovery) moved the LAN server body out of apps/desktop-tauri/src/commands/local_api_lan.rs into the bridge crate: that file fell from 906 to 466 instrumented lines (128 of its dark lines left the crate denominator without a test being written) while the crate denominator fell 12207 -> 11767. The crate percentage therefore rose mechanically from 83.28% to 86.52% on top of the 15 lines this campaign's own tests added since the last ratchet (10166 -> 10181).",
     "denominator_note": "A floor is only comparable across pairs with the same denominator; the shrink was verified as a real code MOVE (the LAN body still exists in crates/kasirmu-local-api and is graded there), not a deletion."
   },
   "_ratchet_app_2026_12_30b": {

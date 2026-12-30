@@ -1375,6 +1375,7 @@
       "id": "plugin-guide-parity",
       "label": "Plugin-guide parity",
       "status": "required",
+      "_note": "Implemented CLI = enum Command variants only (23 at 2026-12-30); sub-action variants (e.g. product list's list) documented as top-level commands fail MISSING CLI. The parser reads only brace-depth-1 variants of enum Command and fails closed if it is absent.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
