@@ -47,9 +47,13 @@ Run from the repo root:  python scripts/checks/check-debt-ledger.py
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -79,6 +83,7 @@ def git(*args: str, repo: Path | None = None) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        check=False,
     )
     return out.stdout if out.returncode == 0 else ""
 
@@ -156,7 +161,31 @@ def entries_marked_inline(text: str) -> set[str]:
     return out
 
 
-FILE_REF_RE = re.compile(r"`([A-Za-z0-9_./-]+\.(?:rs|ts|tsx|sql|go|ftl))(?::[0-9][0-9-]*)?"+"`")
+FILE_REF_RE = re.compile(r"`([A-Za-z0-9_./-]+\.(?:rs|ts|tsx|sql|go|ftl))(?::[0-9][0-9-]*)?`")
+
+
+def _closed_entries(text: str) -> set[str]:
+    """Ids marked closed either way: inline marker or a section heading."""
+    closed = entries_marked_inline(text)
+    for heading, _body in sections(text):
+        closed |= set(ID_RE.findall(heading))
+    return closed
+
+
+def _missing_refs(repo: Path, refs: list[str]) -> list[str]:
+    """The graded refs that do not exist under `repo`.
+
+    A bare filename is relative to the full path cited beside it.
+    """
+    dirs = [str((repo / r).parent.relative_to(repo)) for r in refs if "/" in r]
+    missing = []
+    for r in refs:
+        if (repo / r).exists():
+            continue
+        if "/" not in r and any((repo / d / r).exists() for d in dirs):
+            continue
+        missing.append(r)
+    return missing
 
 
 def entries_with_dead_file_refs(text: str, repo: Path | None = None) -> list[tuple[str, list[str]]]:
@@ -175,9 +204,7 @@ def entries_with_dead_file_refs(text: str, repo: Path | None = None) -> list[tup
     one a worker would open first.
     """
     repo = repo or REPO
-    closed = entries_marked_inline(text)
-    for heading, _body in sections(text):
-        closed |= set(ID_RE.findall(heading))
+    closed = _closed_entries(text)
 
     bad: list[tuple[str, list[str]]] = []
     lines = text.splitlines()
@@ -194,15 +221,7 @@ def entries_with_dead_file_refs(text: str, repo: Path | None = None) -> list[tup
             continue
         # Only flag when EVERY graded ref is missing: one surviving path means the
         # entry is still anchored somewhere a reader can reach.
-        # A bare filename is relative to the full path cited beside it.
-        dirs = [str((repo / r).parent.relative_to(repo)) for r in refs if "/" in r]
-        missing = []
-        for r in refs:
-            if (repo / r).exists():
-                continue
-            if "/" not in r and any((repo / d / r).exists() for d in dirs):
-                continue
-            missing.append(r)
+        missing = _missing_refs(repo, refs)
         if missing and len(missing) == len(refs):
             bad.append((entry, missing))
     return bad
@@ -256,36 +275,35 @@ SECTION_CASES = (
 )
 
 
-def self_test(run_ladder: bool = False) -> int:
-    """Run the rule cases; report EVERY failure rather than stopping at the first.
-
-    r228: run_ladder chains the shell ladder only from the EXPLICIT
-    --self-test dispatch. main()'s rules-deaf guard re-runs this self-test
-    on EVERY grade, so an unconditional chain would recurse (measured
-    2026-11-09 as a RecursionError before the guard existed).
-    """
+def _rule_case_failures() -> list[str]:
+    """Subject / inline-marker / section-heading cases, plus the split pin."""
     bad: list[str] = []
     for subject, expected in SUBJECT_CASES:
         got = is_closing_subject(subject)
         if got != expected:
-            bad.append("  subject %r: expected closing=%s, got %s" % (subject, expected, got))
+            bad.append(f"  subject {subject!r}: expected closing={expected}, got {got}")
     for body, expected in INLINE_CASES:
         got = bool(INLINE_CLOSE_RE.search(body))
         if got != expected:
-            bad.append("  inline %r: expected marked=%s, got %s"
-                       % (body.splitlines()[0], expected, got))
+            bad.append(f"  inline {body.splitlines()[0]!r}: expected marked={expected}, got {got}")
     for heading, expected in SECTION_CASES:
         got = bool(SECTION_RE.match(heading))
         if got != expected:
-            bad.append("  heading %r: expected section=%s, got %s" % (heading, expected, got))
+            bad.append(f"  heading {heading!r}: expected section={expected}, got {got}")
     # A section split is a SET operation, which is the shape that once reported "sets
     # agree" over two empty sets. Pin that the split actually produces one section.
     split = sections(SECTION_CASES[0][0] + "\nbody text here\n")
     if len(split) != 1:
-        bad.append("  sections(): expected 1 split for a single heading, got %d" % len(split))
+        bad.append(f"  sections(): expected 1 split for a single heading, got {len(split)}")
+    return bad
+
+
+def _table_case_failures() -> list[str]:
+    """The summary-table cases: correct, wrong Total, drifted row, missing row."""
     # The SUMMARY TABLE, which nothing verified until 2026-10-23 (it drifted 22 entries
     # with every gate green). A miniature journal with a known correct table, then the
     # two shapes that rot: a wrong total, and a row carried forward from an older file.
+    bad: list[str] = []
     fixture = "\n".join([
         "| Tier | Defined | Marked closed | Still open |",
         "|---|---|---|---|",
@@ -302,9 +320,10 @@ def self_test(run_ladder: bool = False) -> int:
         "DONE.",
     ])
     if table_findings(fixture):
-        bad.append("a correct summary table must produce no finding, got %r"
-                   % (table_findings(fixture),))
-    if not any("Total" in f for f in table_findings(fixture.replace("**2** | **2**", "**9** | **9**"))):
+        bad.append("a correct summary table must produce no finding, "
+                   f"got {table_findings(fixture)!r}")
+    if not any("Total" in f for f in table_findings(
+            fixture.replace("**2** | **2**", "**9** | **9**"))):
         bad.append("a wrong Total must be a finding")
     if not any("Medium" in f for f in table_findings(fixture.replace(
             "| Medium | 1 | **1** |", "| Medium | 7 | **7** |"))):
@@ -312,7 +331,11 @@ def self_test(run_ladder: bool = False) -> int:
     if not any("missing" in f for f in table_findings(fixture.replace(
             "| **High** | 1 | **1** | **0** |\n", ""))):
         bad.append("a missing tier row must be a finding")
+    return bad
 
+
+def _dead_ref_case_failures() -> list[str]:
+    """The dead-ref rule cases: first-two scope, closed exempt, one survivor anchors."""
     # THE DEAD-REF RULE, which no case reached before 2026-10-24. Its docstring records
     # why it exists: three entries were caught by hand on 2026-10-21 pointing at files
     # deleted weeks earlier, so an entry that cannot be opened wastes a reader's pass.
@@ -322,10 +345,11 @@ def self_test(run_ladder: bool = False) -> int:
     # citations are graded; CLOSED entries are exempt (a resolved entry legitimately
     # cites the file its fix created); and an entry is flagged only when EVERY graded
     # ref is missing -- one surviving path keeps it anchored.
-    # Paths are BACKTICKED, per FILE_REF_RE at :154 -- the first draft of this fixture
+    # Paths are BACKTICKED, per FILE_REF_RE -- the first draft of this fixture
     # wrote them bare and every case passed vacuously, because a regex that matches
     # nothing finds no refs and "no refs" skips the entry. A self-test whose fixture
     # cannot reach the rule is the failure mode this whole file is about.
+    bad: list[str] = []
     dead_fixture = "\n".join([
         "**O-H01 dead entry**",
         "See `crates/ghost-does-not-exist/src/lib.rs` for the whole story.",
@@ -353,38 +377,54 @@ def self_test(run_ladder: bool = False) -> int:
         ("a dead THIRD ref is out of scope", "O-H05", False),
     ):
         if (entry in dead_hits) is not expect:
-            bad.append("  dead-ref %s: %s flagged=%s" % (label, entry, entry in dead_hits))
+            bad.append(f"  dead-ref {label}: {entry} flagged={entry in dead_hits}")
     if entries_with_dead_file_refs("**O-H06 bare**\nnothing cited here\n"):
         bad.append("  dead-ref: an entry citing nothing must not be flagged")
+    return bad
 
-    # The git plumbing -- every ledger number flows out of it, so a gutted wrapper
-    # must turn the self-test red. Graded against a throwaway repo; REPO is patched
-    # for the duration and restored in finally.
+
+def _git_plumbing_cases(bad: list[str]) -> int:
+    """Grade the git wrapper against a throwaway repo; return cases run.
+
+    Every ledger number flows out of it, so a gutted wrapper must turn the
+    self-test red. REPO is patched for the duration and restored in finally.
+    """
     global REPO
-    import shutil as _shutil
-    import tempfile
     extra = 0
-    if _shutil.which("git"):
-        with tempfile.TemporaryDirectory() as td:
-            g = Path(td)
-            subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True)
-            _saved_repo = REPO
-            try:
-                REPO = g
-                extra += 1
-                top = (git("rev-parse", "--show-toplevel") or "").strip()
-                if Path(top).resolve() != g.resolve():
-                    bad.append("  git rev-parse: expected the throwaway repo, got %r" % (top,))
-                extra += 1
-                if git("status", "--porcelain") != "":
-                    bad.append("  git status in a clean repo: expected empty stdout")
-                extra += 1
-                if git("definitely-not-a-git-command") != "":
-                    bad.append("  a failing git command must return empty stdout")
-            finally:
-                REPO = _saved_repo
-    else:
+    if not shutil.which("git"):
         print("  (git unavailable: the plumbing cases are skipped)")
+        return extra
+    with tempfile.TemporaryDirectory() as td:
+        g = Path(td)
+        subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True, check=False)
+        _saved_repo = REPO
+        try:
+            REPO = g
+            extra += 1
+            top = (git("rev-parse", "--show-toplevel") or "").strip()
+            if Path(top).resolve() != g.resolve():
+                bad.append(f"  git rev-parse: expected the throwaway repo, got {top!r}")
+            extra += 1
+            if git("status", "--porcelain") != "":
+                bad.append("  git status in a clean repo: expected empty stdout")
+            extra += 1
+            if git("definitely-not-a-git-command") != "":
+                bad.append("  a failing git command must return empty stdout")
+        finally:
+            REPO = _saved_repo
+    return extra
+
+
+def self_test(run_ladder: bool = False) -> int:
+    """Run the rule cases; report EVERY failure rather than stopping at the first.
+
+    r228: run_ladder chains the shell ladder only from the EXPLICIT
+    --self-test dispatch. main()'s rules-deaf guard re-runs this self-test
+    on EVERY grade, so an unconditional chain would recurse (measured
+    2026-11-09 as a RecursionError before the guard existed).
+    """
+    bad = _rule_case_failures() + _table_case_failures() + _dead_ref_case_failures()
+    extra = _git_plumbing_cases(bad)
 
     if bad:
         sys.stderr.write("SELF-TEST WRONG:\n" + "\n".join(bad) + "\n")
@@ -392,8 +432,8 @@ def self_test(run_ladder: bool = False) -> int:
     # +1 for the sections() split case, +4 for the summary-table cases, +6 for the
     # dead-ref rule. Counted explicitly because a case that runs but is not counted
     # reads as coverage it is not -- the same shape as a gate that cannot fail.
-    print("SELF-TEST OK (%d cases, no file read)"
-          % (len(SUBJECT_CASES) + len(INLINE_CASES) + len(SECTION_CASES) + 1 + 4 + 6 + extra))
+    cases = len(SUBJECT_CASES) + len(INLINE_CASES) + len(SECTION_CASES) + 1 + 4 + 6 + extra
+    print(f"SELF-TEST OK ({cases} cases, no file read)")
     if run_ladder:
         return shell_ladder()
     return 0
@@ -406,6 +446,19 @@ TABLE_ROWS = (
     ("Low", "L"),
     ("Test", "T"),
 )
+
+
+def _tier_counts(defined: set[str], closed: set[str]) -> dict[str, list[int]]:
+    """Per-tier [defined, closed] counts recomputed from the entries."""
+    counts: dict[str, list[int]] = {tier: [0, 0] for _label, tier in TABLE_ROWS}
+    for entry in defined:
+        tier = entry.split("-")[1][0]
+        if tier not in counts:
+            continue
+        counts[tier][0] += 1
+        if entry in closed:
+            counts[tier][1] += 1
+    return counts
 
 
 def table_findings(text: str) -> list[str]:
@@ -422,19 +475,7 @@ def table_findings(text: str) -> list[str]:
     table cannot agree with the gate by coincidence -- it agrees by construction or not
     at all.
     """
-    defined = defined_entries(text)
-    closed = entries_marked_inline(text)
-    for heading, _body in sections(text):
-        closed |= set(ID_RE.findall(heading))
-
-    counts: dict[str, list[int]] = {tier: [0, 0] for _label, tier in TABLE_ROWS}
-    for entry in defined:
-        tier = entry.split("-")[1][0]
-        if tier not in counts:
-            continue
-        counts[tier][0] += 1
-        if entry in closed:
-            counts[tier][1] += 1
+    counts = _tier_counts(defined_entries(text), _closed_entries(text))
 
     out: list[str] = []
     for label, tier in TABLE_ROWS:
@@ -444,12 +485,12 @@ def table_findings(text: str) -> list[str]:
             r"\s*\*{0,2}(\d+)\*{0,2}\s*\|",
             text, re.M)
         if not row:
-            out.append("the %s row is missing from the summary table" % label)
+            out.append(f"the {label} row is missing from the summary table")
             continue
         got_d, got_c = int(row.group(1)), int(row.group(2))
         if (got_d, got_c) != (want_d, want_c):
-            out.append("%s row says %d defined / %d closed; the file holds %d / %d"
-                       % (label, got_d, got_c, want_d, want_c))
+            out.append(f"{label} row says {got_d} defined / {got_c} closed; "
+                       f"the file holds {want_d} / {want_c}")
 
     want_total_d = sum(c[0] for c in counts.values())
     want_total_c = sum(c[1] for c in counts.values())
@@ -461,10 +502,9 @@ def table_findings(text: str) -> list[str]:
     else:
         got_d, got_c = int(total.group(1)), int(total.group(2))
         if (got_d, got_c) != (want_total_d, want_total_c):
-            out.append("Total row says %d defined / %d closed; the file holds %d / %d"
-                       % (got_d, got_c, want_total_d, want_total_c))
+            out.append(f"Total row says {got_d} defined / {got_c} closed; "
+                       f"the file holds {want_total_d} / {want_total_c}")
     return out
-
 
 
 _LADDER_RUNNING = False
@@ -493,6 +533,179 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+_LADDER_SECTION_HEAD = "## \u00a711AA -- O-H01 resolved: the thing"
+
+
+def _ladder_run(root_dir, *argv):
+    """(rc, everything main() printed) for a fixture root."""
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = main(argv=list(argv), root=str(root_dir))
+    except SystemExit as se:
+        return se.code, buf.getvalue()
+    return rc, buf.getvalue()
+
+
+def _ladder_mkrepo(tmp, rung_n, journal=None, commits=()):
+    """A throwaway fixture repo, optionally holding a journal and commits."""
+    base = Path(tempfile.mkdtemp(dir=tmp, prefix=f"mini{next(rung_n)}_"))
+    if journal is not None:
+        # The parent must exist before the write. This fixture made
+        # docs/plans/_active while writing the ledger under _done (where it
+        # was archived 2026-12-25), so every ladder rung died with
+        # FileNotFoundError before grading anything -- the self-test was red
+        # in the 2026-12-28 quiet-tree baseline while the ledger itself
+        # passed. Create the directory the write actually targets.
+        (base / "docs/plans/_done").mkdir(parents=True, exist_ok=True)
+        (base / "docs/plans/_done/done-todo-optimize-crates.md").write_text(
+            journal, encoding="utf-8", newline="\n")
+    for msg in commits:
+        subprocess.run(["git", "init", "-q"], cwd=base, capture_output=True, check=False)
+        subprocess.run(["git", "add", "-A"], cwd=base, capture_output=True, check=False)
+        subprocess.run(["git", "-c", "user.email=l@l", "-c", "user.name=L",
+                        "commit", "-q", "-m", msg], cwd=base, capture_output=True,
+                       check=False)
+    return base
+
+
+def _ladder_table(hd, hc, total_d, total_c):
+    return "\n".join([
+        "| Tier | Defined | Marked closed | Still open |",
+        "|---|---|---|---|",
+        f"| **High** | {hd} | **{hc}** | **0** |",
+        "| Medium | 0 | 0 | 0 |",
+        "| Low | 0 | 0 | 0 |",
+        "| Test (O-T) | 0 | 0 | 0 |",
+        f"| **Total** | **{total_d}** | **{total_c}** | **0** |",
+    ])
+
+
+def _ladder_section(heading, body):
+    return heading + "\n" + body + "\n" + ("x" * 60) + "\n"
+
+
+def _ladder_rungs_1_3(tmp, rung_n) -> bool:
+    """Rungs 1-3: missing section (killing rung), consistent journal, drifted Total."""
+    # rung 1 IS the killing rung: a closing commit with no section
+    root = _ladder_mkrepo(
+        tmp, rung_n,
+        journal=_ladder_table(1, 0, 1, 0) + "\n\n**O-H01 the thing**\nbody prose here.\n",
+        commits=("fix(core): resolve O-H01 the thing",))
+    rc, said = _ladder_run(root)
+    if rc != 1 or "closed by a commit with no section" not in said \
+            or "O-H01" not in said:
+        print("  x rung 1: a closing commit over a section-less journal "
+              f"must fail rc 1 (rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    # rung 2: entry + marker + section + truthful table greens
+    root = _ladder_mkrepo(
+        tmp, rung_n,
+        journal=_ladder_table(1, 1, 1, 1) + "\n\n**O-H01 the thing**\nPAID.\n\n"
+        + _ladder_section(_LADDER_SECTION_HEAD, "resolved body."))
+    rc, said = _ladder_run(root)
+    if rc != 0 or "OK - 1 entries defined, 1 sections" not in said:
+        print("  x rung 2: a consistent miniature journal must green "
+              f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    # rung 3: the summary-table arm -- a carried-forward Total fails
+    root = _ladder_mkrepo(
+        tmp, rung_n,
+        journal=(_ladder_table(1, 1, 1, 1) + "\n\n**O-H01 the thing**\nPAID.\n\n"
+                 + _ladder_section(_LADDER_SECTION_HEAD, "resolved body.")).replace(
+                 "| **Total** | **1** | **1** |", "| **Total** | **9** | **9** |"))
+    rc, said = _ladder_run(root)
+    if rc != 1 or "Total row says 9 defined / 9 closed" not in said:
+        print("  x rung 3: a drifted Total must fail with the recompute "
+              f"action (rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rungs_4_6(tmp, rung_n) -> bool:
+    """Rungs 4-6: dead refs, unknown section, gutted section body."""
+    # rung 4: the dead-ref arm -- an open entry citing only a ghost file
+    root = _ladder_mkrepo(
+        tmp, rung_n,
+        journal=_ladder_table(1, 0, 1, 0) + "\n\n**O-H02 dead**\n"
+        "See `crates/ghost-does-not-exist/src/lib.rs` for the story.\n")
+    rc, said = _ladder_run(root)
+    if rc != 1 or "cite file(s) that no longer exist" not in said \
+            or "crates/ghost-does-not-exist/src/lib.rs" not in said:
+        print("  x rung 4: an open entry over dead-only refs must fail "
+              f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    # rung 5: the unknown-section arm -- a section naming an undefined id
+    root = _ladder_mkrepo(
+        tmp, rung_n,
+        journal=_ladder_table(1, 0, 1, 0) + "\n\n**O-H03 real**\nbody prose here.\n\n"
+        + _ladder_section("## \u00a711BB -- O-T99 ghost resolved: nothing", "unrelated body."))
+    rc, said = _ladder_run(root)
+    if rc != 1 or "which has no entry header" not in said:
+        print("  x rung 5: a section over an undefined id must fail "
+              f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    # rung 6: the gutted-body arm -- a section deleted down to a bare ---
+    root = _ladder_mkrepo(
+        tmp, rung_n,
+        journal=_ladder_table(1, 1, 1, 1) + "\n\n**O-H04 gutted**\nbody prose here.\n\n"
+        + "## \u00a711CC -- O-H04 resolved: thing\n---\n")  # raw: no padding, so it IS gutted
+    rc, said = _ladder_run(root)
+    if rc != 1 or "effectively empty body" not in said:
+        print(f"  x rung 6: a gutted section must fail (rc={rc!r} said={said[-240:]!r})",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rungs_7_8(tmp, rung_n) -> bool:
+    """Rungs 7-8: missing journal, --self-test dispatch."""
+    # rung 7: no journal in the fixture tree at all
+    root = _ladder_mkrepo(tmp, rung_n)
+    rc, said = _ladder_run(root)
+    if rc != 1 or "docs/plans/_done/done-todo-optimize-crates.md not found" not in said:
+        print("  x rung 7: a root without the journal must refuse rc 1 "
+              f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    # rung 8: --self-test dispatch flows through the argv parameter
+    root = _ladder_mkrepo(tmp, rung_n)
+    rc, said = _ladder_run(root, "--self-test")
+    if rc != 0 or "SELF-TEST OK" not in said \
+            or "ladder re-entry" not in said:
+        print("  x rung 8: --self-test through argv must pass rc 0 "
+              f"(rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung_9(tmp, rung_n) -> bool:
+    """Rung 9: strict argv."""
+    # rung 9 -- strict argv: --self-test stands alone and nothing else is
+    # accepted. An unknown flag, a typo (--self-tset, which used to fall
+    # through to a normal grade exiting 0 on a clean tree -- the
+    # self-test silently never ran), a positional and companions must
+    # each refuse rc 2 naming the offender without grading or
+    # self-testing; rungs 2 and 8 are the positive controls for the
+    # accepted shapes. The empty fixture root distinguishes refusal
+    # from fall-through, which would report the journal not found.
+    root = _ladder_mkrepo(tmp, rung_n)
+    for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                     ("some-positional",),
+                     ("--self-test", "--bogus-flag"),
+                     ("--self-test", "--self-test")):
+        rc, said = _ladder_run(root, *bad_argv)
+        unknown = [a for a in bad_argv if a != "--self-test"]
+        offender = unknown[0] if unknown else bad_argv[1]
+        if (rc != 2 or "unrecognised argument" not in said
+                or offender not in said
+                or "not found" in said
+                or "SELF-TEST OK" in said):
+            print(f"  x rung 9: argv {bad_argv!r} must refuse rc 2 naming {offender!r} "
+                  f"without grading (rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+            return False
+    return True
+
+
 def _shell_ladder_body() -> int:
     """r228: the root contract, graded on fixture repositories through main.
 
@@ -505,228 +718,75 @@ def _shell_ladder_body() -> int:
     argv itself; rung 9 is strict argv (unknown flag, typo, positional and
     companions refuse rc 2 naming the offender, grading nothing).
     """
-    import contextlib
-    import io
-    import subprocess as _sp
-    import tempfile
-
-    def run(root_dir, *argv):
-        buf = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                rc = main(argv=list(argv), root=str(root_dir))
-        except SystemExit as se:
-            return se.code, buf.getvalue()
-        return rc, buf.getvalue()
-
-    def mkrepo(tmp, journal=None, commits=()):
-        base = Path(tempfile.mkdtemp(dir=tmp, prefix="mini%d_" % next(rung_n)))
-        if journal is not None:
-            # The parent must exist before the write. This fixture made
-            # docs/plans/_active while writing the ledger under _done (where it
-            # was archived 2026-12-25), so every ladder rung died with
-            # FileNotFoundError before grading anything -- the self-test was red
-            # in the 2026-12-28 quiet-tree baseline while the ledger itself
-            # passed. Create the directory the write actually targets.
-            (base / "docs/plans/_done").mkdir(parents=True, exist_ok=True)
-            (base / "docs/plans/_done/done-todo-optimize-crates.md").write_text(
-                journal, encoding="utf-8", newline="\n")
-        for msg in commits:
-            _sp.run(["git", "init", "-q"], cwd=base, capture_output=True)
-            _sp.run(["git", "add", "-A"], cwd=base, capture_output=True)
-            _sp.run(["git", "-c", "user.email=l@l", "-c", "user.name=L",
-                     "commit", "-q", "-m", msg], cwd=base, capture_output=True)
-        return base
-
-    def table(hd, hc, total_d, total_c):
-        return "\n".join([
-            "| Tier | Defined | Marked closed | Still open |",
-            "|---|---|---|---|",
-            "| **High** | %d | **%d** | **0** |" % (hd, hc),
-            "| Medium | 0 | 0 | 0 |",
-            "| Low | 0 | 0 | 0 |",
-            "| Test (O-T) | 0 | 0 | 0 |",
-            "| **Total** | **%d** | **%d** | **0** |" % (total_d, total_c),
-        ])
-
-    def section(heading, body):
-        return heading + "\n" + body + "\n" + ("x" * 60) + "\n"
-
-    SECTION_HEAD = "## \u00a711AA -- O-H01 resolved: the thing"
     rung_n = iter(range(1000))
     shell = 0
     with tempfile.TemporaryDirectory() as tmp:
-        # rung 1 IS the killing rung: a closing commit with no section
-        root = mkrepo(tmp,
-                      journal=table(1, 0, 1, 0) + "\n\n**O-H01 the thing**\nbody prose here.\n",
-                      commits=("fix(core): resolve O-H01 the thing",))
-        rc, said = run(root)
-        if rc != 1 or "closed by a commit with no section" not in said \
-                or "O-H01" not in said:
-            print("  x rung 1: a closing commit over a section-less journal "
-                  "must fail rc 1 (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 2: entry + marker + section + truthful table greens
-        root = mkrepo(tmp, journal=table(1, 1, 1, 1) + "\n\n**O-H01 the thing**\nPAID.\n\n"
-                      + section(SECTION_HEAD, "resolved body."))
-        rc, said = run(root)
-        if rc != 0 or "OK - 1 entries defined, 1 sections" not in said:
-            print("  x rung 2: a consistent miniature journal must green "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 3: the summary-table arm -- a carried-forward Total fails
-        root = mkrepo(tmp, journal=(table(1, 1, 1, 1) + "\n\n**O-H01 the thing**\nPAID.\n\n"
-                      + section(SECTION_HEAD, "resolved body.")).replace(
-                      "| **Total** | **1** | **1** |", "| **Total** | **9** | **9** |"))
-        rc, said = run(root)
-        if rc != 1 or "Total row says 9 defined / 9 closed" not in said:
-            print("  x rung 3: a drifted Total must fail with the recompute "
-                  "action (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 4: the dead-ref arm -- an open entry citing only a ghost file
-        root = mkrepo(tmp, journal=table(1, 0, 1, 0) + "\n\n**O-H02 dead**\n"
-                      "See \x60crates/ghost-does-not-exist/src/lib.rs\x60 for the story.\n")
-        rc, said = run(root)
-        if rc != 1 or "cite file(s) that no longer exist" not in said \
-                or "crates/ghost-does-not-exist/src/lib.rs" not in said:
-            print("  x rung 4: an open entry over dead-only refs must fail "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 5: the unknown-section arm -- a section naming an undefined id
-        root = mkrepo(tmp, journal=table(1, 0, 1, 0) + "\n\n**O-H03 real**\nbody prose here.\n\n"
-                      + section("## \u00a711BB -- O-T99 ghost resolved: nothing", "unrelated body."))
-        rc, said = run(root)
-        if rc != 1 or "which has no entry header" not in said:
-            print("  x rung 5: a section over an undefined id must fail "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 6: the gutted-body arm -- a section deleted down to a bare ---
-        root = mkrepo(tmp, journal=table(1, 1, 1, 1) + "\n\n**O-H04 gutted**\nbody prose here.\n\n"
-                      + "## \u00a711CC -- O-H04 resolved: thing\n---\n")  # raw: no padding, so it IS gutted
-        rc, said = run(root)
-        if rc != 1 or "effectively empty body" not in said:
-            print("  x rung 6: a gutted section must fail (rc=%r said=%r)"
-                  % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 7: no journal in the fixture tree at all
-        root = mkrepo(tmp)
-        rc, said = run(root)
-        if rc != 1 or "docs/plans/_done/done-todo-optimize-crates.md not found" not in said:
-            print("  x rung 7: a root without the journal must refuse rc 1 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 8: --self-test dispatch flows through the argv parameter
-        root = mkrepo(tmp)
-        rc, said = run(root, "--self-test")
-        if rc != 0 or "SELF-TEST OK" not in said \
-                or "ladder re-entry" not in said:
-            print("  x rung 8: --self-test through argv must pass rc 0 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 9 -- strict argv: --self-test stands alone and nothing else is
-        # accepted. An unknown flag, a typo (--self-tset, which used to fall
-        # through to a normal grade exiting 0 on a clean tree -- the
-        # self-test silently never ran), a positional and companions must
-        # each refuse rc 2 naming the offender without grading or
-        # self-testing; rungs 2 and 8 are the positive controls for the
-        # accepted shapes. The empty fixture root distinguishes refusal
-        # from fall-through, which would report the journal not found.
-        root = mkrepo(tmp)
-        for bad_argv in (("--bogus-flag",), ("--self-tset",),
-                         ("some-positional",),
-                         ("--self-test", "--bogus-flag"),
-                         ("--self-test", "--self-test")):
-            rc, said = run(root, *bad_argv)
-            unknown = [a for a in bad_argv if a != "--self-test"]
-            offender = unknown[0] if unknown else bad_argv[1]
-            if (rc != 2 or "unrecognised argument" not in said
-                    or offender not in said
-                    or "not found" in said
-                    or "SELF-TEST OK" in said):
-                print("  x rung 9: argv %r must refuse rc 2 naming %r "
-                      "without grading (rc=%r said=%r)"
-                      % (bad_argv, offender, rc, said[-240:]), file=sys.stderr)
+        for rungs, count in ((_ladder_rungs_1_3, 3), (_ladder_rungs_4_6, 3),
+                             (_ladder_rungs_7_8, 2), (_ladder_rung_9, 1)):
+            if not rungs(tmp, rung_n):
                 return 1
-        shell += 1
+            shell += count
 
-    print("DEBT-LEDGER SHELL LADDER OK (%d cases through argv and root, no repository file touched)" % shell)
+    print(f"DEBT-LEDGER SHELL LADDER OK ({shell} cases through argv and root, "
+          "no repository file touched)")
     return 0
 
 
-def main(argv=None, root=None) -> int:
-    # r228: the r166 contract, in this file's own idiom -- there is no
-    # argparse to thread, so argv is the raw list (sys.argv[1:] when None)
-    # and root replaces the module REPO/LEDGER pair for the duration of the
-    # grade, flowing into git() and the dead-ref walker as parameters. The
-    # self-test already patched the REPO global for the same reason.
-    args = sys.argv[1:] if argv is None else list(argv)
-    # Strict argv, never ignored: --self-test is the only flag and it stands
-    # alone. Searching argv for it anywhere let an unknown flag and a typo
-    # (--self-tset) fall through to a normal grade that exited 0 on a clean
-    # tree -- a self-test that silently never ran -- and let companions
-    # ride along with --self-test. Refuse rc 2 naming the offender (the
-    # first unrecognised argument, or the companion when every argument is
-    # the known flag) before grading or self-testing.
+def _argv_verdict(args: list[str]) -> int | None:
+    """The exit code argv alone decides, or None to grade the journal.
+
+    Strict argv, never ignored: --self-test is the only flag and it stands
+    alone. Searching argv for it anywhere let an unknown flag and a typo
+    (--self-tset) fall through to a normal grade that exited 0 on a clean
+    tree -- a self-test that silently never ran -- and let companions
+    ride along with --self-test. Refuse rc 2 naming the offender (the
+    first unrecognised argument, or the companion when every argument is
+    the known flag) before grading or self-testing.
+    """
     if args == ["--self-test"]:
         return self_test(run_ladder=True)
-    if args:
-        unknown = [a for a in args if a != "--self-test"]
-        offender = unknown[0] if unknown else args[1]
-        print("check-debt-ledger: REFUSED -- unrecognised argument "
-              "%r. This gate implements no such argument." % offender,
-              file=sys.stderr)
-        print("  usage: python3 scripts/checks/check-debt-ledger.py "
-              "[--self-test]", file=sys.stderr)
-        return 2
-    # Grade the four predicates BEFORE grading the journal. Each of them has been wrong
-    # once already; a rule that stops matching reports a clean ledger over a dead scan.
-    rc = self_test()
-    if rc:
-        sys.stderr.write("RULES WENT DEAF: not trusting the ledger report below.\n")
-        return rc
+    if not args:
+        return None
+    unknown = [a for a in args if a != "--self-test"]
+    offender = unknown[0] if unknown else args[1]
+    print("check-debt-ledger: REFUSED -- unrecognised argument "
+          f"{offender!r}. This gate implements no such argument.",
+          file=sys.stderr)
+    print("  usage: python3 scripts/checks/check-debt-ledger.py "
+          "[--self-test]", file=sys.stderr)
+    return 2
 
-    if root is not None:
-        root = Path(root).resolve()
-    else:
-        root = REPO
+
+def _part_key(p: Path) -> int:
+    m = re.search(r"part-(\d+)\b", p.name)
+    return int(m.group(1)) if m else 0
+
+
+def _read_ledger(root: Path) -> str | None:
+    """The logical journal text under `root`, or None when it is absent.
+
+    The plan was split into an index plus ordered parts on 2026-12-07
+    (plan-docs-system-and-budget.md, P1/I7). A checker that reads only the index
+    grades a fragment — it would see zero of the 165 entries and report a clean
+    ledger over a dead scan, the exact failure this file's own header warns about.
+    Read the LOGICAL document: the index, then every <stem>-part-N.md sibling in
+    numeric order. An un-split ledger (the self-test's fixture, any other plan)
+    takes the same path with no parts found.
+    """
     ledger = root / "docs/plans/_done/done-todo-optimize-crates.md"
-
-    # The plan was split into an index plus ordered parts on 2026-12-07
-    # (plan-docs-system-and-budget.md, P1/I7). A checker that reads only the index
-    # grades a fragment — it would see zero of the 165 entries and report a clean
-    # ledger over a dead scan, the exact failure this file's own header warns about.
-    # Read the LOGICAL document: the index, then every <stem>-part-N.md sibling in
-    # numeric order. An un-split ledger (the self-test's fixture, any other plan)
-    # takes the same path with no parts found.
-    def _part_key(p: Path) -> int:
-        m = re.search(r"part-(\d+)\b", p.name)
-        return int(m.group(1)) if m else 0
-
     parts = sorted(ledger.parent.glob(ledger.stem + "-part-*.md"), key=_part_key)
-
     try:
-        text = "\n".join(
+        return "\n".join(
             [ledger.read_text(encoding="utf-8")]
             + [p.read_text(encoding="utf-8") for p in parts]
         )
     except FileNotFoundError:
-        print("check-debt-ledger: docs/plans/_done/done-todo-optimize-crates.md not found")
-        return 1
+        return None
 
-    defined = defined_entries(text)
-    heads = sections(text)
-    inline_marked = entries_marked_inline(text)
 
-    # Check 1: a closing commit must have its section.
-    log = git("log", "--format=%h\x01%s", "-n", "4000", repo=root)
+def _missing_sections(log: str, inline_marked: set[str],
+                      heads: list[tuple[str, str]]) -> dict[str, list[str]]:
+    """Check 1: a closing commit must have its section."""
     missing: dict[str, list[str]] = {}
     for line in log.splitlines():
         if "\x01" not in line:
@@ -738,75 +798,136 @@ def main(argv=None, root=None) -> int:
             if entry in inline_marked:
                 continue
             if not any(entry in heading for heading, _ in heads):
-                missing.setdefault(entry, []).append(sha + " " + subject)
+                missing.setdefault(entry, []).append(f"{sha} {subject}")
+    return missing
 
-    # Check 2: every section should name a defined entry.
+
+def _unknown_sections(heads: list[tuple[str, str]],
+                      defined: set[str]) -> list[tuple[str, str]]:
+    """Check 2: every section should name a defined entry."""
     unknown: list[tuple[str, str]] = []
     for heading, _body in heads:
         ids = set(ID_RE.findall(heading))
         if not ids:
             unknown.append((heading, "names no entry id at all"))
         for entry in sorted(ids - defined):
-            unknown.append((heading, "names " + entry + ", which has no entry header"))
+            unknown.append((heading, f"names {entry}, which has no entry header"))
+    return unknown
 
+
+def _report_table(table_bad: list[str]) -> bool:
+    """Print the summary-table arm; True when it has no findings."""
+    if not table_bad:
+        return True
+    print(f"FAIL: {len(table_bad)} summary-table row(s) disagree with the file:")
+    for line in table_bad:
+        print("  " + line)
+    print("  -> recompute the table from the entries; do not carry the numbers forward.")
+    return False
+
+
+def _report_dead_refs(dead_refs: list[tuple[str, list[str]]]) -> bool:
+    """Print the dead-ref arm; True when it has no findings."""
+    if not dead_refs:
+        return True
+    print(f"FAIL: {len(dead_refs)} open entr(y/ies) cite file(s) that no longer exist:")
+    for entry, refs in sorted(dead_refs):
+        print(f"  {entry} -> {', '.join(refs)}")
+    print("  -> re-anchor to the current path, or mark the entry MOOT if the target was deleted.")
+    return False
+
+
+def _report_missing(missing: dict[str, list[str]]) -> bool:
+    """Print the missing-section arm; True when it has no findings."""
+    if not missing:
+        return True
+    print(f"FAIL: {len(missing)} entr(y/ies) closed by a commit with no section:")
+    for entry, commits in sorted(missing.items()):
+        print("  " + entry)
+        for c in commits[:3]:
+            print("      " + c)
+    print("  -> add a section naming it, or the entry keeps reading as open.")
+    return False
+
+
+def _report_unknown(unknown: list[tuple[str, str]]) -> bool:
+    """Print the unknown-section arm; True when it has no findings."""
+    if not unknown:
+        return True
+    print("")
+    print(f"FAIL: {len(unknown)} section problem(s):")
+    for heading, why in unknown:
+        print("  " + heading[:70])
+        print("      " + why)
+    return False
+
+
+def _report_gutted(gutted: list[tuple[str, str]]) -> bool:
+    """Print the gutted-body arm; True when it has no findings."""
+    if not gutted:
+        return True
+    print("")
+    print(f"FAIL: {len(gutted)} section(s) with an effectively empty body:")
+    for heading, body in gutted:
+        print("  " + heading[:70])
+        print(f"      body is {len(body.strip())} chars")
+    return False
+
+
+def main(argv=None, root=None) -> int:
+    # r228: the r166 contract, in this file's own idiom -- there is no
+    # argparse to thread, so argv is the raw list (sys.argv[1:] when None)
+    # and root replaces the module REPO/LEDGER pair for the duration of the
+    # grade, flowing into git() and the dead-ref walker as parameters. The
+    # self-test already patched the REPO global for the same reason.
+    args = sys.argv[1:] if argv is None else list(argv)
+    verdict = _argv_verdict(args)
+    if verdict is not None:
+        return verdict
+    # Grade the four predicates BEFORE grading the journal. Each of them has been wrong
+    # once already; a rule that stops matching reports a clean ledger over a dead scan.
+    rc = self_test()
+    if rc:
+        sys.stderr.write("RULES WENT DEAF: not trusting the ledger report below.\n")
+        return rc
+
+    root = Path(root).resolve() if root is not None else REPO
+    text = _read_ledger(root)
+    if text is None:
+        print("check-debt-ledger: docs/plans/_done/done-todo-optimize-crates.md not found")
+        return 1
+
+    defined = defined_entries(text)
+    heads = sections(text)
+    inline_marked = entries_marked_inline(text)
+
+    missing = _missing_sections(
+        git("log", "--format=%h\x01%s", "-n", "4000", repo=root), inline_marked, heads)
+    unknown = _unknown_sections(heads, defined)
     # Check 3: effectively-empty bodies (the deletion shape).
     gutted = [
         (heading, body)
         for heading, body in heads
         if len(re.sub(r"[-\s]", "", body)) < 40
     ]
-
     # Check 4: an open entry whose graded citations all point at deleted files.
     dead_refs = entries_with_dead_file_refs(text, repo=root)
-
     # Check 5: the summary table agrees with the file. Nothing read it before, so it
     # drifted 22 entries behind while every gate stayed green.
     table_bad = table_findings(text)
 
-    ok = True
-
-    if table_bad:
-        ok = False
-        print("FAIL: " + str(len(table_bad)) + " summary-table row(s) disagree with the file:")
-        for line in table_bad:
-            print("  " + line)
-        print("  -> recompute the table from the entries; do not carry the numbers forward.")
-
-    if dead_refs:
-        ok = False
-        print("FAIL: " + str(len(dead_refs)) + " open entr(y/ies) cite file(s) that no longer exist:")
-        for entry, refs in sorted(dead_refs):
-            print("  " + entry + " -> " + ", ".join(refs))
-        print("  -> re-anchor to the current path, or mark the entry MOOT if the target was deleted.")
-
-    if missing:
-        ok = False
-        print("FAIL: " + str(len(missing)) + " entr(y/ies) closed by a commit with no section:")
-        for entry, commits in sorted(missing.items()):
-            print("  " + entry)
-            for c in commits[:3]:
-                print("      " + c)
-        print("  -> add a section naming it, or the entry keeps reading as open.")
-
-    if unknown:
-        ok = False
-        print("")
-        print("FAIL: " + str(len(unknown)) + " section problem(s):")
-        for heading, why in unknown:
-            print("  " + heading[:70])
-            print("      " + why)
-
-    if gutted:
-        ok = False
-        print("")
-        print("FAIL: " + str(len(gutted)) + " section(s) with an effectively empty body:")
-        for heading, body in gutted:
-            print("  " + heading[:70])
-            print("      body is " + str(len(body.strip())) + " chars")
-
+    # Every arm prints, in the original order; no short-circuit.
+    arms = [
+        _report_table(table_bad),
+        _report_dead_refs(dead_refs),
+        _report_missing(missing),
+        _report_unknown(unknown),
+        _report_gutted(gutted),
+    ]
+    ok = all(arms)
     if ok:
-        print("check-debt-ledger: OK - " + str(len(defined)) + " entries defined, "
-              + str(len(heads)) + " sections, every closing commit has its section.")
+        print(f"check-debt-ledger: OK - {len(defined)} entries defined, "
+              f"{len(heads)} sections, every closing commit has its section.")
     return 0 if ok else 1
 
 
