@@ -275,6 +275,47 @@ impl QrisPayload {
     /// even though neither this signature nor `QrisBuilder::build` warned the
     /// caller.
     pub fn to_qris_string(&self) -> Result<String, QrisError> {
+        // Money-field twin of the parser rule, like the display-
+        // control and unemittable-tag twins in encode_field: fields
+        // are public (and serde-constructible), so a payload can
+        // arrive here without passing parse, the builder or
+        // validate(). Emitting an amount/tip those doors refuse --
+        // zero, signed, fractional, past u64::MAX, a percentage
+        // past 100, or an amount on a static payload / none on a
+        // dynamic one -- would mint a CRC-valid QR charging a
+        // figure this crate itself will not parse back.
+        match (&self.initiation, &self.amount) {
+            (InitiationMethod::Static, Some(a)) => {
+                return Err(QrisError::InvalidTagValue {
+                    tag: TAG_AMOUNT,
+                    value: a.clone(),
+                    reason: "static payload must not carry a transaction amount",
+                });
+            }
+            (InitiationMethod::Dynamic, None) => {
+                return Err(QrisError::MissingTag(TAG_AMOUNT));
+            }
+            (_, Some(a))
+                if !crate::amount::is_valid_wire_amount(a)
+                    || crate::amount::parse_amount(a).map_or(true, |v| v == 0) =>
+            {
+                return Err(QrisError::InvalidAmount(a.clone()));
+            }
+            _ => {}
+        }
+        match &self.tip {
+            Some(Tip::Fixed { amount })
+                if !crate::amount::is_valid_wire_amount(amount)
+                    || crate::amount::parse_amount(amount).is_err() =>
+            {
+                return Err(QrisError::InvalidAmount(amount.clone()));
+            }
+            Some(Tip::Percentage { percent }) if !crate::amount::is_valid_wire_percent(percent) => {
+                return Err(QrisError::InvalidAmount(percent.clone()));
+            }
+            _ => {}
+        }
+
         let mut out = String::new();
 
         // 00: Payload Format Indicator

@@ -1012,3 +1012,89 @@ fn whitespace_only_known_fields_refuse_at_parse_like_empty_ones() {
     let parsed = QrisPayload::parse(&with_unknown).unwrap();
     assert_eq!(parsed.to_qris_string().unwrap(), with_unknown);
 }
+
+#[test]
+fn serializer_refuses_money_fields_the_parser_refuses() {
+    // QrisPayload fields are public (and serde-constructible), so a
+    // payload can reach to_qris_string() without passing parse, the
+    // builder or validate(). The serializer already mirrors the
+    // parser for display-control characters and unemittable tags;
+    // the money fields had no such twin, so a mutated amount of
+    // "0", "-50000" or "50000.99" serialised with a valid CRC into
+    // a QR the payer app reads as a charge this crate itself
+    // refuses to parse. Same for an overflowing fixed fee and an
+    // over-100 percentage, and for the static/dynamic amount
+    // pairing. Refuse at emission, with the parser's error shapes.
+    let dynamic = || {
+        QrisPayload::parse(&minimal_payload())
+            .unwrap()
+            .into_dynamic("50000")
+            .unwrap()
+    };
+
+    for bad in ["0", "-50000", "50000.99", "+50000", "18446744073709551616"] {
+        let mut p = dynamic();
+        p.amount = Some(bad.to_string());
+        let err = p
+            .to_qris_string()
+            .expect_err("invalid amount must not serialise");
+        assert!(
+            matches!(err, QrisError::InvalidAmount(ref a) if a == bad),
+            "{bad:?} got {err:?}"
+        );
+    }
+
+    // Static payload carrying an amount, and dynamic carrying none.
+    let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+    p.amount = Some("50000".to_string());
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::InvalidTagValue {
+            tag: TAG_AMOUNT,
+            ..
+        })
+    ));
+    let mut p = dynamic();
+    p.amount = None;
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::MissingTag(TAG_AMOUNT))
+    ));
+
+    // Fixed fee past u64::MAX and percentage past 100.
+    let mut p = dynamic();
+    p.tip = Some(Tip::Fixed {
+        amount: "18446744073709551616".to_string(),
+    });
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::InvalidAmount(_))
+    ));
+    let mut p = dynamic();
+    p.tip = Some(Tip::Percentage {
+        percent: "100.0001".to_string(),
+    });
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::InvalidAmount(_))
+    ));
+
+    // The legitimate shapes still serialise and re-parse: dynamic
+    // amount, fixed fee, percentage fee, prompted tip, static.
+    for tip in [
+        None,
+        Some(Tip::Prompted),
+        Some(Tip::Fixed {
+            amount: "1000".to_string(),
+        }),
+        Some(Tip::Percentage {
+            percent: "2.5".to_string(),
+        }),
+    ] {
+        let mut p = dynamic();
+        p.tip = tip;
+        let raw = p.to_qris_string().unwrap();
+        QrisPayload::parse(&raw).unwrap();
+    }
+    QrisPayload::parse(&minimal_payload()).unwrap();
+}
