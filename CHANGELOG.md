@@ -54,6 +54,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Arrange inspector steps tapped before a redraw both count**: rapid width/height (or shape) taps in arrange mode now build on the previous tap's size instead of the pre-tap row, so two quick width steps move a table two steps instead of silently losing one.
 
+- **Sync engine surfaces an empty pull page with a cursor as a stall**: `SyncEngine` now matches both daemons — a garbled empty page carrying a `next_cursor` returns a `Transport` error with the durable pull anchor retained and the cursor never persisted, instead of following it into a possible row-skip or an endless pull loop; a genuinely empty page stays a clean cycle.
+
+- **Cloud exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: Postgres history/latest/pair reads now also skip stored same-currency rows (any case spelling) and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate — a garbage date can no longer shadow the current rate as "latest" forever, and a same-currency-only pair answers 404.
+
 - **WhatsApp send-response bodies cap at 64 KiB**: template and text sends stream the provider response under a 65,536-byte cap instead of buffering it whole; an over-cap 2xx is an `Api` error (never an accepted send), an over-cap 429 still classifies `RateLimited` from its headers, and other over-cap errors report only the HTTP status.
 
 - **Custom reports refuse an inverted date range**: on the date-filtered datasets (`sales`, `customers`, `shifts`), `start_date` after `end_date` refuses `Validation` on `start_date` before querying instead of returning an empty report that reads as "no rows in range"; equal bounds stay a single-day report.

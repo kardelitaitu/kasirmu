@@ -42,10 +42,10 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | PATCH | `/api/v1/products/{sku}/stock` | scoped⁵ | Adjust stock (signed delta, `inventory:adjust`) |
 | GET | `/api/v1/categories` | JWT | List categories |
 | POST | `/api/v1/tax-rates` | scoped⁵ | Create tax rate (`reference:write`) |
-| GET | `/api/v1/exchange-rates` | JWT | Full rate history |
+| GET | `/api/v1/exchange-rates` | JWT | Usable rate history (legacy unusable rows omitted — see below) |
 | POST | `/api/v1/exchange-rates` | scoped⁵ | Create rate (6-decimal fixed point, `reference:write`; `effective_date` canonicalized to zero-padded `YYYY-MM-DD`; a same-currency pair is refused 400 even in mixed case, e.g. `usd`→`USD`, and stores nothing) |
-| GET | `/api/v1/exchange-rates/latest` | JWT | Newest rate per pair |
-| GET | `/api/v1/exchange-rates/latest/{from}/{to}` | JWT | Newest rate for one pair |
+| GET | `/api/v1/exchange-rates/latest` | JWT | Newest usable rate per pair |
+| GET | `/api/v1/exchange-rates/latest/{from}/{to}` | JWT | Newest usable rate for one pair (404 when only unusable rows exist) |
 | DELETE | `/api/v1/exchange-rates/{id}` | scoped⁵ | Delete rate (`reference:write`) |
 | GET | `/api/v1/tenants/me/plan` | JWT | Get my plan |
 | POST | `/api/v1/users` | JWT + Admin² | Create user |
@@ -68,6 +68,8 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | POST | `/api/v1/topology/plan` | JWT + Pro⁴ | Validate a desired-state topology graph and return a diff preview; writes nothing |
 | POST | `/api/v1/topology/publish` | JWT + Pro⁴ | Append an HMAC-SHA256-signed revision under optimistic concurrency (409 on a stale `base_revision`); 400 `invalid_topology` for a `:`-bearing `tenant_id`/`org_id`/`branch_id` (colon-joined canonical payload), minting no revision |
 | GET | `/api/v1/topology/revisions/pull` | JWT | Terminal replication watermark (`?branch_id=&since_revision=&limit=`, limit clamped 1–100) |
+
+Exchange-rate reads on the Postgres path omit stored rows a converter cannot use: a non-positive `rate_millionths`, a same-currency pair in any case spelling (`usd`→`USD` included), or an `effective_date` that is not zero-padded `YYYY-MM-DD` shape with month 01–12 and day 01–31. Writes refuse all three, but the schema has no CHECK, so a legacy/foreign writer can leave such rows behind — and because ordering is lexicographic on the stored date string, a non-padded or garbage date would otherwise shadow the real current rate as "latest" forever. History, latest-per-pair, and pair reads all skip unusable rows and fall back to the newest usable rate; the rows are not repaired or deleted by reading. The date test is shape-and-range only: a padded impossible day such as `2026-02-30` still passes and can be returned.
 
 ¹ `X-Admin-Key` header required when the server has an admin key configured (`OZ_ADMIN_KEY` on the cloud server; the per-install secret on the desktop local API); open in dev mode.
   Docker deploys: `ops/docker/docker-compose.yml` hard-requires `OZ_ADMIN_KEY` (`:?` fail-fast at parse time, matching `OZ_API_SECRET`) — unset now means no stack, not an open mint.
