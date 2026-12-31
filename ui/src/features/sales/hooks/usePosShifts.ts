@@ -62,6 +62,23 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
   const [activeShift, setActiveShift] = useState<ShiftDto | null>(null);
   const activeShiftRef = useRef(activeShift);
   activeShiftRef.current = activeShift;
+  // Identity of the session currently on screen, for the confirm writes
+  // below. The active-shift READ is sequence-guarded against a session
+  // switch (see shiftSeq), but a confirm write started under session A
+  // that resolves after a hot-swap to session B used to apply A's
+  // outcome to B's till: a late open installed A's shift as the gate
+  // for B's sales, a late close nulled B's genuinely open shift and
+  // showed A's summary, a late refusal bannered B with A's error. The
+  // write itself already happened server-side under A; only its
+  // adoption by B's screen is refused. The in-flight flags still clear
+  // in `finally` either way, so B's buttons re-arm.
+  const sessionRef = useRef({ sessionToken, userId });
+  sessionRef.current = { sessionToken, userId };
+  const writeSuperseded = useCallback(
+    (token: string, user: string) =>
+      sessionRef.current.sessionToken !== token || sessionRef.current.userId !== user,
+    [],
+  );
   const [shiftLoading, setShiftLoading] = useState(true);
   // -- Shift-service availability ------------------------------------
   // Whether the shift feature is reachable AT ALL on this shell. Shifts are
@@ -270,15 +287,17 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     setCloseShiftError(null);
     try {
       const closed = await closeShiftScoped(sessionToken, activeShift.id, balance, shiftNotes.trim() || null);
+      if (writeSuperseded(sessionToken, userId)) return;
       setClosedShiftSummary(closed);
       setActiveShift(null); // no longer active
     } catch (err) {
+      if (writeSuperseded(sessionToken, userId)) return;
       const msg = l10nErrorMessage(err, l10nRef.current, 'pos-close-shift-failed');
       setCloseShiftError(msg);
     } finally {
       setClosingShift(false);
     }
-  }, [activeShift, lines, hasOpenTab, hasOpenTabRef, closingBalance, shiftNotes, sessionToken, l10nRef, currency]); // l10n via ref - stable dep, see above
+  }, [activeShift, lines, hasOpenTab, hasOpenTabRef, closingBalance, shiftNotes, sessionToken, userId, writeSuperseded, l10nRef, currency]); // l10n via ref - stable dep, see above
 
   const handleOpenShiftClick = useCallback(() => {
     setOpeningBalance('');
@@ -293,9 +312,11 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     setOpeningShift(true);
     try {
       const shift = await openShiftScoped(sessionToken, balance);
+      if (writeSuperseded(sessionToken, userId)) return;
       setActiveShift(shift);
       openShiftExit.requestClose();
     } catch (err) {
+      if (writeSuperseded(sessionToken, userId)) return;
       // A refused open is NOT rare and was silently swallowed: the backend
       // rejects a second open shift for the signed-in user
       // (crates/kasirmu-core/src/db/shifts.rs:64-75), so before this line the click
@@ -309,7 +330,7 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     } finally {
       setOpeningShift(false);
     }
-  }, [openingBalance, openShiftExit, sessionToken, l10nRef, setCloseShiftError, currency]);
+  }, [openingBalance, openShiftExit, sessionToken, userId, writeSuperseded, l10nRef, setCloseShiftError, currency]);
 
   return {
     activeShift,
