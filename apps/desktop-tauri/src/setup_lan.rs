@@ -114,9 +114,15 @@ pub(crate) fn configure<R: tauri::Runtime>(
     let (lan_bind_addr, lan_psk, lan_psk_v2) = {
         let state = app.state::<AppState>();
         let db = state.db.blocking_lock();
-        let bind = kasirmu_core::Settings::get(&db, "lan_server.bind")
-            .unwrap_or(None)
-            .unwrap_or_else(|| "127.0.0.1".to_string());
+        // Keep the read result whole: flattening a failed read into
+        // "unset" (the old unwrap_or(None)) fell back to loopback
+        // with nothing logged, so an operator-configured external
+        // bind silently stopped serving LAN peers and a database
+        // read failure was indistinguishable from never setting the
+        // bind. Resolved below, once the PSK verdict is known, via
+        // resolve_lan_bind_read -- fail-closed like the unreadable
+        // PSK arm, but loud.
+        let bind_read = kasirmu_core::Settings::get(&db, "lan_server.bind");
         // Read through the TYPED getter, not a raw Settings::get.
         // `set_lan_server_psk` (platform/core/src/settings/typed.rs)
         // encrypts at rest, so a raw read would hand the forwarder
@@ -172,7 +178,15 @@ pub(crate) fn configure<R: tauri::Runtime>(
             Some(passphrase) => load_or_create_psk_v2(&db, passphrase),
             None => load_or_create_loopback_psk_v2(&db),
         };
-        (resolve_lan_bind_addr(&bind, psk.is_some()), psk, psk_v2)
+        let (lan_bind_addr, bind_read_error) = resolve_lan_bind_read(bind_read, psk.is_some());
+        if let Some(error) = bind_read_error {
+            tracing::error!(
+                error = %error,
+                "lan_server.bind could not be read; treating it as unset and \
+                 refusing any external bind"
+            );
+        }
+        (lan_bind_addr, psk, psk_v2)
     };
     // ── kds-sync: discovery payload + live queue provider ──────
     // The discovery response identifies this POS terminal to
@@ -1090,6 +1104,30 @@ fn apply_uplink_kds_event(
             }
         }
         crate::lan_server::KdsSyncEvent::OrderPlaced(_) => KdsStoreOutcome::NotApplied,
+    }
+}
+
+/// Resolve the `lan_server.bind` setting as READ, not as defaulted.
+///
+/// An absent bind and an unreadable bind both fail closed to
+/// loopback, but they are not the same operator state: absent is a
+/// deliberate loopback-only install, unreadable means a configured
+/// external bind may exist and LAN peers just lost their listener.
+/// The read error therefore rides back beside the address for the
+/// caller to log loudly, mirroring the unreadable-PSK arm in
+/// `configure`; only a genuinely unset or PSK-refused bind carries
+/// no error.
+fn resolve_lan_bind_read<E: std::fmt::Display>(
+    read: Result<Option<String>, E>,
+    has_operator_psk: bool,
+) -> (String, Option<String>) {
+    match read {
+        Ok(Some(bind)) => (resolve_lan_bind_addr(&bind, has_operator_psk), None),
+        Ok(None) => (resolve_lan_bind_addr("127.0.0.1", false), None),
+        Err(e) => (
+            resolve_lan_bind_addr("127.0.0.1", false),
+            Some(e.to_string()),
+        ),
     }
 }
 

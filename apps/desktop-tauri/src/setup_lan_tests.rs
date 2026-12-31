@@ -50,6 +50,38 @@ fn loopback_and_invalid_binds_resolve_fail_closed() {
 }
 
 #[test]
+fn unreadable_bind_setting_is_not_an_unset_bind_setting() {
+    // A failed lan_server.bind read used to flatten into "unset":
+    // the listener fell back to loopback with nothing logged, so a
+    // terminal whose operator had configured an external bind
+    // silently stopped serving LAN peers and the operator could
+    // not tell a database read failure from never having set the
+    // bind at all -- the exact distinction the lan_server.psk
+    // unreadable arm already logs loudly. The fallback stays
+    // fail-closed (loopback even with an operator PSK), but the
+    // read error must surface for the caller to log, while a
+    // genuinely unset bind and a PSK-refused external bind carry
+    // no read error.
+    let (addr, read_error) =
+        resolve_lan_bind_read::<String>(Err("settings table unreadable".to_string()), true);
+    assert_eq!(addr, "127.0.0.1:9180");
+    assert_eq!(read_error.as_deref(), Some("settings table unreadable"));
+
+    let (addr, read_error) = resolve_lan_bind_read::<String>(Ok(None), true);
+    assert_eq!(addr, "127.0.0.1:9180");
+    assert_eq!(read_error, None);
+
+    let (addr, read_error) = resolve_lan_bind_read::<String>(Ok(Some("0.0.0.0".to_string())), true);
+    assert_eq!(addr, "0.0.0.0:9180");
+    assert_eq!(read_error, None);
+
+    let (addr, read_error) =
+        resolve_lan_bind_read::<String>(Ok(Some("0.0.0.0".to_string())), false);
+    assert_eq!(addr, "127.0.0.1:9180");
+    assert_eq!(read_error, None);
+}
+
+#[test]
 fn discovery_terminal_id_survives_a_contended_lock() {
     // The discovery payload is built once and served all session. A
     // single try_lock() that lost to a momentary holder baked an
