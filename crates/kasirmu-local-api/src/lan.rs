@@ -663,6 +663,13 @@ fn serve_lan(
     // rule. Keys carry no tenant claim to smuggle, and every JWT
     // class is refused at the auth door unexamined.
     //
+    // Same ambiguous-guard-key refusal as the loopback mount: a
+    // duplicate Idempotency-Key field must never narrow silently
+    // to its first value on a sale submit (see
+    // `reject_duplicate_idempotency_key`).
+    .layer(axum::middleware::from_fn(
+        crate::reject_duplicate_idempotency_key,
+    ))
     // Security headers outermost, so even a Host-guard refusal
     // carries them (the loopback mount's MED-4 reasoning).
     .layer(axum::middleware::from_fn(

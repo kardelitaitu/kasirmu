@@ -364,6 +364,56 @@ async fn reject_foreign_tenant_writes(
     next.run(req).await
 }
 
+/// Refuse a sale submit carrying the `Idempotency-Key` field more
+/// than once.
+///
+/// THE HAZARD. The shared create-sale handler reads the guard key
+/// with `headers.get`, which yields only the FIRST value. A request
+/// whose first value is blank and whose second is the real key
+/// therefore books UNGUARDED while the client believes its replay
+/// is protected, and a retry double-books money and stock - the
+/// same silent-ignore the handler itself refuses for a non-ASCII
+/// key, one header shape over. Two different keys are no better:
+/// whichever the handler happens to read is not necessarily the one
+/// the client will replay with.
+///
+/// WHY A LAYER HERE. Both local mounts (loopback and LAN) serve the
+/// shared router, and this crate owns their assembly, so one rule
+/// at this boundary covers both without forking the handler. It
+/// only ever ADDS a refusal for a shape no well-formed client
+/// sends; a single key - or none - keeps its exact behaviour.
+/// Scoped to the one route that consumes the header, so a stray
+/// duplicate on any other request is untouched.
+pub(crate) async fn reject_duplicate_idempotency_key(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let guarded_submit =
+        req.method() == axum::http::Method::POST && req.uri().path() == "/api/v1/sales";
+    if guarded_submit
+        && req
+            .headers()
+            .get_all(kasirmu_api::routes::sales::IDEMPOTENCY_KEY_HEADER)
+            .iter()
+            .count()
+            > 1
+    {
+        tracing::warn!(
+            "local API: refused a sale submit carrying duplicate Idempotency-Key headers - reading only the first value could book it unguarded"
+        );
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": "idempotency key must be sent at most once",
+            })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
 /// Mark every request on this surface as SINGLE-TENANT (C39).
 ///
 /// The shared token route reads this marker and refuses a caller-supplied
@@ -958,6 +1008,7 @@ async fn start_inner(
     // LAST call outermost, so this marker runs before the guard, and the two
     // are independent anyway - the guard reads the TENANT CLAIM off the
     // bearer token, the marker writes an extension the token route reads.
+    .layer(axum::middleware::from_fn(reject_duplicate_idempotency_key))
     .layer(axum::middleware::from_fn(mark_single_tenant))
     // The guard is the OUTERMOST layer, so its refusal short-circuits before
     // the router's own security-headers layer runs and would otherwise be the

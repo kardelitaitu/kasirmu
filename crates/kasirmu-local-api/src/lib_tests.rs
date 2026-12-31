@@ -2558,3 +2558,82 @@ async fn start_with_keys_refuses_unopenable_global_db() {
     assert_eq!(handle.port, port);
     handle.stop_async().await;
 }
+
+/// Twin of the cloud non-ASCII idempotency refusal (9f7952616), one
+/// header-shape over: a request carrying the `Idempotency-Key` field
+/// TWICE. The shared handler reads the field with `headers.get`, which
+/// yields only the first value, so a blank first value followed by the
+/// real key books the sale UNGUARDED while the client believes its
+/// replay is protected - a retry then double-books money and stock.
+/// An ambiguous guard key must be refused before any write, never
+/// silently narrowed to whichever value happens to come first.
+#[tokio::test]
+async fn duplicate_idempotency_key_headers_are_refused_before_any_write() {
+    let (dir, _scratch) = temp_image_dir("dup-idempotency-key");
+    let db = Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db()));
+    let secret = "d".repeat(32);
+    let handle = start(
+        db.clone(),
+        PathBuf::from(":memory:"),
+        dir.clone(),
+        secret.clone(),
+        0,
+    )
+    .await
+    .unwrap();
+    let port = handle.port;
+    let token = mint_token(&secret, "dup-key", Some(1)).unwrap().token;
+    let body = r#"{"lines":[{"sku":"DUP-KEY-1","qty":1,"unit_price":{"minor_units":100,"currency":"IDR"}}]}"#;
+    let post = |key_headers: &str| {
+        format!(
+            "POST /api/v1/sales HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n{key_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+
+    // Blank first, real key second: the shape that books unguarded if
+    // only the first value is read.
+    let refused = raw_http(
+        port,
+        &post("Idempotency-Key: \r\nIdempotency-Key: dup-key-1\r\n"),
+    )
+    .await;
+    assert!(
+        refused.starts_with("HTTP/1.1 400"),
+        "duplicate Idempotency-Key headers must be refused, got: {refused}"
+    );
+    {
+        let store = db.lock().await;
+        let sales: i64 = store
+            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sales, 0, "a refused ambiguous key must book nothing");
+        let receipts: i64 = store
+            .query_row("SELECT COUNT(*) FROM sale_idempotency", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(receipts, 0, "a refused ambiguous key leaves no receipt");
+    }
+
+    // Control: the same key sent once still guards - first submit
+    // books, the replay answers the original sale instead of booking
+    // a second one on this mount.
+    let first = raw_http(port, &post("Idempotency-Key: dup-key-1\r\n")).await;
+    assert!(
+        first.starts_with("HTTP/1.1 201"),
+        "a single key still books: {first}"
+    );
+    let replay = raw_http(port, &post("Idempotency-Key: dup-key-1\r\n")).await;
+    assert!(
+        replay.starts_with("HTTP/1.1 200"),
+        "the replay answers the original sale: {replay}"
+    );
+    {
+        let store = db.lock().await;
+        let sales: i64 = store
+            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sales, 1, "guarded replay must not double-book");
+    }
+
+    handle.stop_async().await;
+}
