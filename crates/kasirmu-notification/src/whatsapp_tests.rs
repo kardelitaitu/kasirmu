@@ -1507,3 +1507,74 @@ fn parse_response_whitespace_message_id_is_no_id() {
         );
     }
 }
+
+#[tokio::test]
+async fn oversized_response_bodies_are_capped_not_buffered_whole() {
+    // The send response is a tiny JSON document (an id, or an error
+    // code/message). Reading it with `response.json()` buffered
+    // however many bytes the endpoint chose to send before any
+    // classification: a multi-megabyte error body was held whole in
+    // memory and then formatted whole into the Api error the
+    // handlers log. Bodies past the 64 KiB cap must stop being read
+    // at the cap, while status classification (429 retry above all)
+    // survives losing the body.
+    let huge_message = "x".repeat(200_000);
+    let error_body = format!(r#"{{"error":{{"message":"{huge_message}","code":100}}}}"#);
+
+    let (base, _rx) = stub_meta("400 Bad Request", "", &error_body).await;
+    let err = stub_client(base)
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Api(_)));
+    assert!(
+        err.to_string().len() < 70_000,
+        "error diagnostic must stay bounded, got {} bytes",
+        err.to_string().len()
+    );
+
+    // A rate-limit answer keeps its retry classification even when
+    // its body is past the cap: the status and Retry-After header
+    // decide, never the body.
+    let (base, _rx) = stub_meta("429 Too Many Requests", "retry-after: 7\r\n", &error_body).await;
+    let err = stub_client(base)
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            NotificationError::RateLimited {
+                retry_after_seconds: 7,
+                ..
+            }
+        ),
+        "oversized 429 body must still classify as rate limited"
+    );
+
+    // Success arm: a body at exactly the cap still parses and is
+    // accepted; one byte past it is refused as an Api error rather
+    // than buffered and trusted.
+    for (target_len, accepted) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+        let prefix = r#"{"messages":[{"id":"wamid.1"}],"pad":""#;
+        let suffix = r#""}"#;
+        let body = format!(
+            "{prefix}{}{suffix}",
+            "p".repeat(target_len - prefix.len() - suffix.len())
+        );
+        assert_eq!(body.len(), target_len);
+        let (base, _rx) = stub_meta("200 OK", "", &body).await;
+        let result = stub_client(base).send_text("+6281234567890", "hello").await;
+        if accepted {
+            let status = result.expect("body at the cap must be accepted");
+            assert!(status.accepted);
+            assert_eq!(status.message_id.as_deref(), Some("wamid.1"));
+        } else {
+            let err = result.unwrap_err();
+            assert!(
+                matches!(err, NotificationError::Api(_)),
+                "body past the cap must be refused"
+            );
+        }
+    }
+}
