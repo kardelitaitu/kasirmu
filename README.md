@@ -146,10 +146,14 @@ zero-compute cloud. Phase 8, the financial ledger, has started: the
 general-ledger foundation (chart of accounts, balanced double-entry
 journals, reversals, trial balance, account balances, statements incl.
 opening balances, account hierarchy, and income statement / balance sheet /
-cash flow queries in `kasirmu-core`) has landed, but
-automated posting from sales/refunds and any merchant-facing
-accounting UI have not; persisted ledger account mappings and an atomic
-mapped-finalize door have landed in core, unwired into checkout.
+cash flow queries in `kasirmu-core`), a seedable standard 16-account
+chart, persisted account mappings, a Settings → General Ledger screen
+(seed, mappings, trial balance), and opt-in automated sale posting have
+landed. Posting is off until an active revenue mapping exists; then a
+completed sale writes a balanced journal (debit each tender account,
+credit revenue for the gross total — no tax/COGS split yet) and a
+missing tender mapping rolls the sale back. Automated refund/void/
+cash-drop posting and any ledger API surface have not landed.
 
 ### Transparent gap disclosure (v0.0.44 in development; v0.0.43 latest published)
 
@@ -165,16 +169,17 @@ mapped-finalize door have landed in core, unwired into checkout.
   there is no auto-update in that build.
   Unsigned desktop and Android debug test builds may appear on the
   rolling `dev-builds` prerelease; they are not pilot builds.
-- **Ledger foundation landed, accounting not yet merchant-facing:**
+- **Ledger posting is opt-in, accounting still partial:**
   revenue, COGS, gross profit, shift cash tracking, purchase history,
   and receivables/payables exist, and Phase 8's core foundation is in
   (tenant-scoped chart of accounts, atomic balanced journal posting
   with idempotent source keys, reversals, trial balance, signed
   account balances and statements, account hierarchy, income statement,
   balance sheet and cash flow queries,
-  SQLite + Postgres-mirrored schema). Nothing posts to it
-  automatically yet — no sale/refund/void journal creation and no
-  UI or API surface.
+  SQLite + Postgres-mirrored schema). Nothing posts until the merchant
+  seeds the chart and activates a revenue mapping in Settings → General
+  Ledger; refunds, voids, and cash drops do not post automatically yet,
+  statements have no screen yet, and there is no ledger API surface.
 - **Payments in progress:** QRIS (static and dynamic) works today, free on
   every plan including Free. In-store Midtrans e-wallet/cards (Plus+) and
   Stripe cards (Pro+) are not live yet — webhook hardening has landed,
