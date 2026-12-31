@@ -1664,3 +1664,81 @@ fn dead_holder_holds_no_grants_reach_or_exemption() {
     enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
         .expect("restored owner is exempt again");
 }
+
+#[test]
+fn corrupt_assignment_does_not_resurrect_users_role_spelling() {
+    // `assignment_for_user` collapses a corrupt row to `None`, so
+    // `effective_role_id` fell back to `users.role_id`. For a caller
+    // whose assignment says Lite but whose users row still spells
+    // Owner/Admin, corrupting the assignment therefore RESURRECTED
+    // the privileged spelling: unrestricted staff reach and the
+    // Owner authoring exemption, for exactly the account whose
+    // scope authorization cannot read. A corrupt row proves no
+    // grants and no reach, whatever the users row spells.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-corrupt-owner', 'corruptowner', 'hash', 'Corrupt Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-corrupt-admin', 'corruptadmin', 'hash', 'Corrupt Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-corrupt-owner', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-corrupt-admin', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Positive controls while the Lite assignments are readable:
+    // restricted reach, and the ceiling judges Lite's grants only.
+    assert!(
+        caller_staff_reach(&store, "user-corrupt-admin")
+            .unwrap()
+            .is_some(),
+        "readable Lite assignment is restricted reach"
+    );
+    enforce_role_authoring_grants(&store, "user-corrupt-owner", &["sales:view".to_string()])
+        .expect("Lite holds sales:view");
+    let err =
+        enforce_role_authoring_grants(&store, "user-corrupt-owner", &["sales:void".to_string()])
+            .expect_err("Lite does not hold sales:void and is not exempt");
+    assert!(matches!(err, StaffPolicyError::PermissionDenied(_)));
+
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute_batch(
+        "UPDATE assignments SET branch_scope = 'bogus'
+         WHERE user_id IN ('user-corrupt-owner', 'user-corrupt-admin');",
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    for user in ["user-corrupt-owner", "user-corrupt-admin"] {
+        let reach = caller_staff_reach(&store, user);
+        assert!(
+            matches!(&reach, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{user}: corrupt assignment must refuse reach, not resurrect \
+             the privileged users.role_id spelling, got {reach:?}"
+        );
+        let write = enforce_staff_scope_policy(&store, user, Some("user-cashier"), None);
+        assert!(
+            matches!(&write, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{user}: corrupt caller must not administer staff, got {write:?}"
+        );
+    }
+    // The Owner exemption is a grant of the effective role; a
+    // corrupt assignment proves no effective role, so even a key
+    // Lite held is no longer the caller's to author.
+    for key in ["sales:void", "sales:view"] {
+        let err = enforce_role_authoring_grants(&store, "user-corrupt-owner", &[key.to_string()])
+            .expect_err("corrupt assignment holds no grants and no exemption");
+        assert!(
+            matches!(err, StaffPolicyError::PermissionDenied(_)),
+            "{key}: got {err:?}"
+        );
+    }
+    // Requesting nothing still needs no grants (ghost parity).
+    enforce_role_authoring_grants(&store, "user-corrupt-owner", &[])
+        .expect("empty request needs no holder");
+}
