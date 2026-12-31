@@ -1322,3 +1322,60 @@ fn create_sale_tx_refuses_duplicate_or_non_positive_line_position() {
     assert_eq!(count_rows(&conn, "sales"), 1);
     assert_eq!(count_rows(&conn, "sale_lines"), 2);
 }
+
+/// Read-side twin of the write door's currency coherence: `sale_lines`
+/// carries its own NOT NULL `currency` column and the core reader
+/// (`row_to_sale_line`) denominates line money from that column, but
+/// `load_lines` never selected it and stamped the header currency on
+/// every line. A stored EUR line under a USD header therefore read
+/// back as USD money converted at par — refund and receipt math
+/// would spend it as dollars. A line whose stored currency is
+/// foreign or unparseable must refuse as Validation on `currency`,
+/// the same fail-closed standard `get_sale` applies to a corrupt
+/// stored status; a matching line currency reads back unchanged.
+#[test]
+fn get_sale_refuses_line_currency_that_disagrees_with_header() {
+    for stored in ["EUR", "EURO"] {
+        let mut conn = fresh();
+        let sale = sample_sale();
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+
+        conn.execute(
+            "UPDATE sale_lines SET currency = ?1 WHERE id = ?2",
+            rusqlite::params![stored, sale.lines[0].id],
+        )
+        .unwrap();
+
+        let err = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .expect_err("a line currency disagreeing with the header must be refused");
+        assert!(
+            matches!(err, SalesError::Validation { field, .. } if field == "currency"),
+            "stored {stored}: expected a Validation error on `currency`, got {err:?}"
+        );
+    }
+
+    // Control: the untouched sale reads back with its line money in
+    // the header currency.
+    let mut conn = fresh();
+    let sale = sample_sale();
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+    let fetched = SalesRepository::new(&conn)
+        .get_sale(&sale.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.lines.len(), 2);
+    for line in &fetched.lines {
+        assert_eq!(line.unit_price.currency, usd());
+        assert_eq!(line.line_total.currency, usd());
+        assert_eq!(line.tax_amount.currency, usd());
+    }
+}

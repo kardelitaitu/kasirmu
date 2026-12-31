@@ -145,15 +145,40 @@ impl<'a> SalesRepository<'a> {
     }
 
     /// Load a sale's line items, in position order.
+    ///
+    /// Each line carries its own stored `currency` (NOT NULL, no
+    /// default), and the core reader denominates line money from
+    /// that column. Stamping the header currency instead — as this
+    /// loader did — silently re-denominated a foreign-currency line
+    /// at par into the header currency, the read-side twin of the
+    /// disagreement [`validate_sale_coherence`](Self::validate_sale_coherence)
+    /// refuses on write. A stored line currency that is unparseable
+    /// or disagrees with the header is therefore refused, the same
+    /// fail-closed standard `get_sale` applies to a corrupt status.
     fn load_lines(&self, id: &str, currency: Currency) -> Result<Vec<SaleLine>, SalesError> {
         self.ns.own().query_try(
-            "SELECT id, sale_id, sku, qty, unit_minor, line_minor, line_position, tax_minor, tax_rate_id, tax_breakdown_json, serial_number, course, modifiers_json
+            "SELECT id, sale_id, sku, qty, unit_minor, line_minor, line_position, tax_minor, tax_rate_id, tax_breakdown_json, serial_number, course, modifiers_json, currency
              FROM sale_lines WHERE sale_id = ?1 ORDER BY line_position ASC",
             rusqlite::params![id],
             |r| {
                 let unit_minor: i64 = r.get(4)?;
                 let line_minor: i64 = r.get(5)?;
                 let tax_amount_minor: i64 = r.get(7).unwrap_or(0);
+                let line_currency_str: String = r.get(13)?;
+                let line_currency: Currency = line_currency_str.parse().map_err(|_| {
+                    SalesError::validation(
+                        "currency",
+                        format!("invalid sale line currency code: {line_currency_str}"),
+                    )
+                })?;
+                if line_currency != currency {
+                    return Err(SalesError::validation(
+                        "currency",
+                        format!(
+                            "sale line money is in {line_currency} but the sale is in {currency}"
+                        ),
+                    ));
+                }
 
                 Ok(SaleLine {
                     id: r.get(0)?,
