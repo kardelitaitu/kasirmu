@@ -42,6 +42,18 @@
 //!    the cause and retrying the same sale folds exclusive tax and
 //!    charges exactly once, never twice.
 //!
+//! 9. **Statutory directive allocation** — a rate row's statutory
+//!    rounding directive (E1) rounds ONLY its own contribution: in a
+//!    stacked line each rate's amount equals the oracle under its
+//!    effective mode (directive where authored, store preference
+//!    elsewhere), the breakdown stamps that mode and its source per
+//!    row, conservation and preview parity survive the mixture, a Lua
+//!    override on the line is rounded by the WINNING rate's directive,
+//!    and clearing a directive returns that rate to the preference.
+//!    The sweeps count the cases where directive and preference
+//!    actually disagree, so the pin cannot pass vacuously on inputs
+//!    where both modes coincide.
+//!
 //! Deterministic seeded loops instead of proptest: `modules-tax` has no
 //! proptest dev-dependency, and a fixed seed keeps failures reproducible
 //! without adding a dependency for one test file.
@@ -191,9 +203,24 @@ fn assert_breakdown_stamps(
     base: i64,
     mode: RoundingMode,
 ) {
+    let with_modes: Vec<(Option<&str>, i64, bool, RoundingMode, &str)> = expected
+        .iter()
+        .map(|(id, bps, inclusive)| (*id, *bps, *inclusive, mode, "preference"))
+        .collect();
+    assert_breakdown_stamps_with_modes(line, &with_modes, base);
+}
+
+/// [`assert_breakdown_stamps`] with a per-row effective rounding mode
+/// and provenance (`statutory` when the rate row's directive decided,
+/// `preference` when the store preference did) — the E1 mixture.
+fn assert_breakdown_stamps_with_modes(
+    line: &SaleLine,
+    expected: &[(Option<&str>, i64, bool, RoundingMode, &str)],
+    base: i64,
+) {
     assert_eq!(
         line.tax_rate_id.as_deref(),
-        expected.first().and_then(|(id, _, _)| *id),
+        expected.first().and_then(|(id, _, _, _, _)| *id),
         "tax_rate_id must keep the first applicable rate"
     );
     if expected.is_empty() {
@@ -206,7 +233,7 @@ fn assert_breakdown_stamps(
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(line.tax_breakdown_json.as_deref().unwrap()).unwrap();
     assert_eq!(rows.len(), expected.len(), "one breakdown row per rate");
-    for (row, (rate_id, bps, inclusive)) in rows.iter().zip(expected) {
+    for (row, (rate_id, bps, inclusive, mode, source)) in rows.iter().zip(expected) {
         assert_eq!(
             row["rate_id"].as_str(),
             *rate_id,
@@ -224,7 +251,7 @@ fn assert_breakdown_stamps(
         );
         assert_eq!(
             i128::from(row["tax_minor"].as_i64().unwrap()),
-            oracle_tax(base, *bps, *inclusive, mode),
+            oracle_tax(base, *bps, *inclusive, *mode),
             "per-rate tax_minor must match the oracle, not just sum right: {row}"
         );
         assert_eq!(
@@ -234,8 +261,8 @@ fn assert_breakdown_stamps(
         );
         assert_eq!(
             row["rounding_source"].as_str(),
-            Some("preference"),
-            "no statutory directive was authored in these fixtures: {row}"
+            Some(*source),
+            "rounding_source stamp: {row}"
         );
     }
 }
@@ -832,4 +859,237 @@ fn hazard_cart_preview_payable_double_adds_inclusive_tax_under_mixed_rates() {
         "HAZARD: preview payable add-on exceeds the sale exclusive \
          add-on by the inclusive tax (double-added)"
     );
+}
+
+// ── 9. Statutory rounding directive rounds only its own contribution ──
+
+#[test]
+fn statutory_directive_rounds_only_its_own_contribution_over_seeded_sweep() {
+    // Three stacked rates on one SKU: an exclusive rate under a
+    // statutory Truncate directive, an exclusive rate with no directive
+    // (store preference decides), and an inclusive rate under a
+    // statutory HalfUp directive. Whatever the preference, each row's
+    // amount must equal the oracle under ITS effective mode — a
+    // directive leaking onto a sibling rate, or the preference
+    // overriding a directive, moves money on exactly the fractional
+    // bases this sweep is dense in.
+    let rate_spec: [(i64, bool, Option<RoundingMode>); 3] = [
+        (1000, false, Some(RoundingMode::Truncate)),
+        (525, false, None),
+        (1100, true, Some(RoundingMode::HalfUp)),
+    ];
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    let mut rate_ids = Vec::new();
+    for (i, (bps, inclusive, directive)) in rate_spec.iter().enumerate() {
+        let rate = store
+            .create_tax_rate(&format!("Statutory {i}"), *bps, false, *inclusive)
+            .unwrap();
+        if let Some(directive) = directive {
+            store
+                .set_tax_rate_rounding_mode(&rate.id, *directive)
+                .unwrap();
+        }
+        rate_ids.push(rate.id);
+    }
+    store
+        .create_product(
+            "SKU-STAT",
+            "Statutory Item",
+            money(1000),
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+    store.set_product_tax_rates("SKU-STAT", &rate_ids).unwrap();
+
+    let effective =
+        |directive: Option<RoundingMode>, preference: RoundingMode| directive.unwrap_or(preference);
+    let mut rng = Rng(0x5EED_2027_0101_0009);
+    let mut distinguishing = 0u32;
+
+    for case in 0..160u32 {
+        let preference = if rng.below(2) == 0 {
+            RoundingMode::HalfUp
+        } else {
+            RoundingMode::Truncate
+        };
+        let n = 1 + rng.below(12) as usize;
+        let spec: Vec<(&str, i64)> = (0..n)
+            .map(|_| {
+                let base = match rng.below(4) {
+                    0 => 0,
+                    1 => 1,
+                    // Small bases keep fractional parts dense, which is
+                    // where HalfUp and Truncate actually disagree.
+                    2 => rng.below(997) as i64,
+                    _ => rng.below(5_000_000) as i64,
+                };
+                ("SKU-STAT", base)
+            })
+            .collect();
+        let subtotal: i64 = spec.iter().map(|(_, b)| b).sum();
+        let tip = rng.below(200) as i64;
+        let service = rng.below(200) as i64;
+
+        let mut sale = make_sale(&spec, subtotal, tip, service);
+        store.compute_sale_tax(&mut sale, &[], preference).unwrap();
+
+        let stamps: Vec<(Option<&str>, i64, bool, RoundingMode, &str)> = rate_ids
+            .iter()
+            .zip(&rate_spec)
+            .map(|(id, (bps, inclusive, directive))| {
+                (
+                    Some(id.as_str()),
+                    *bps,
+                    *inclusive,
+                    effective(*directive, preference),
+                    if directive.is_some() {
+                        "statutory"
+                    } else {
+                        "preference"
+                    },
+                )
+            })
+            .collect();
+        for (line, (_, base)) in sale.lines.iter().zip(&spec) {
+            let expected: i128 = rate_spec
+                .iter()
+                .map(|(bps, inclusive, directive)| {
+                    oracle_tax(*base, *bps, *inclusive, effective(*directive, preference))
+                })
+                .sum();
+            let all_preference: i128 = rate_spec
+                .iter()
+                .map(|(bps, inclusive, _)| oracle_tax(*base, *bps, *inclusive, preference))
+                .sum();
+            if expected != all_preference {
+                distinguishing += 1;
+            }
+            assert_eq!(
+                i128::from(line.tax_amount.minor_units),
+                expected,
+                "case {case}: statutory-mixture line tax oracle mismatch \
+                 base={base} preference={preference:?}"
+            );
+            assert_breakdown_stamps_with_modes(line, &stamps, *base);
+        }
+        assert_conservation(&sale, subtotal, tip, service);
+
+        // Preview parity under the directive mixture: the customer is
+        // quoted the statutory amounts, not the preference amounts.
+        let cart_lines: Vec<CartLineTaxInput> = spec
+            .iter()
+            .map(|(sku, base)| CartLineTaxInput {
+                sku: (*sku).into(),
+                qty: 1,
+                unit_price_minor: *base,
+            })
+            .collect();
+        let preview = store
+            .compute_cart_tax(&cart_lines, idr(), preference)
+            .unwrap();
+        assert_eq!(
+            preview.tax_minor, sale.tax_total.minor_units,
+            "case {case}: preview must apply the same directives as the receipt"
+        );
+        assert!(preview.has_exclusive, "case {case}");
+    }
+    assert!(
+        distinguishing > 100,
+        "sweep must actually separate directive from preference, got {distinguishing} lines"
+    );
+
+    // Lua override arm: the plugin owns the rate (777 bps exclusive)
+    // but the WINNING DB rate's statutory directive (Truncate, the
+    // first assigned rate) owns the rounding — even under a HalfUp
+    // preference the override amount truncates, and the breakdown row
+    // stamps that provenance.
+    let mut lua_distinguishing = 0u32;
+    for case in 0..80u32 {
+        let preference = if case % 2 == 0 {
+            RoundingMode::HalfUp
+        } else {
+            RoundingMode::Truncate
+        };
+        let base = rng.below(997) as i64;
+        let mut sale = make_sale(&[("SKU-STAT", base)], base, 0, 0);
+        store
+            .compute_sale_tax(
+                &mut sale,
+                &[("SKU-STAT".to_string(), 777, false)],
+                preference,
+            )
+            .unwrap();
+        let expected = oracle_tax(base, 777, false, RoundingMode::Truncate);
+        if expected != oracle_tax(base, 777, false, preference) {
+            lua_distinguishing += 1;
+        }
+        assert_eq!(
+            i128::from(sale.lines[0].tax_amount.minor_units),
+            expected,
+            "case {case}: Lua override must round by the winning rate's \
+             directive base={base} preference={preference:?}"
+        );
+        assert_breakdown_stamps_with_modes(
+            &sale.lines[0],
+            &[(None, 777, false, RoundingMode::Truncate, "statutory")],
+            base,
+        );
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(sale.lines[0].tax_breakdown_json.as_deref().unwrap()).unwrap();
+        assert_eq!(rows[0]["rate_source"].as_str(), Some("lua_override"));
+        assert_conservation(&sale, base, 0, 0);
+    }
+    assert!(
+        lua_distinguishing > 10,
+        "Lua sweep must separate directive from preference, got {lua_distinguishing}"
+    );
+
+    // Clearing the first rate's directive returns ONLY that rate to
+    // the preference; the inclusive rate's HalfUp directive stands.
+    store.clear_tax_rate_rounding_mode(&rate_ids[0]).unwrap();
+    for case in 0..40u32 {
+        let preference = RoundingMode::HalfUp;
+        let base = rng.below(997) as i64;
+        let mut sale = make_sale(&[("SKU-STAT", base)], base, 0, 0);
+        store.compute_sale_tax(&mut sale, &[], preference).unwrap();
+        let cleared_spec: [(i64, bool, Option<RoundingMode>); 3] = [
+            (1000, false, None),
+            (525, false, None),
+            (1100, true, Some(RoundingMode::HalfUp)),
+        ];
+        let expected: i128 = cleared_spec
+            .iter()
+            .map(|(bps, inclusive, directive)| {
+                oracle_tax(base, *bps, *inclusive, effective(*directive, preference))
+            })
+            .sum();
+        assert_eq!(
+            i128::from(sale.lines[0].tax_amount.minor_units),
+            expected,
+            "case {case}: cleared directive must fall back to the preference base={base}"
+        );
+        let stamps: Vec<(Option<&str>, i64, bool, RoundingMode, &str)> = rate_ids
+            .iter()
+            .zip(&cleared_spec)
+            .map(|(id, (bps, inclusive, directive))| {
+                (
+                    Some(id.as_str()),
+                    *bps,
+                    *inclusive,
+                    effective(*directive, preference),
+                    if directive.is_some() {
+                        "statutory"
+                    } else {
+                        "preference"
+                    },
+                )
+            })
+            .collect();
+        assert_breakdown_stamps_with_modes(&sale.lines[0], &stamps, base);
+        assert_conservation(&sale, base, 0, 0);
+    }
 }
