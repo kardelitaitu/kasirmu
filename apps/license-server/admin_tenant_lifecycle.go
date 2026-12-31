@@ -208,6 +208,11 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be blank"})
 			}
 		}
+		if dup := duplicateJSONKey(raw); dup != "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "duplicate field " + dup + " in update-tenant body",
+			})
+		}
 		dec := json.NewDecoder(strings.NewReader(string(raw)))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil {
@@ -431,6 +436,11 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 			if err := json.Unmarshal(fields[name], &value); err != nil {
 				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must be a string"})
 			}
+		}
+		if dup := duplicateJSONKey(raw); dup != "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "duplicate field " + dup + " in set-region body",
+			})
 		}
 		dec := json.NewDecoder(strings.NewReader(string(raw)))
 		dec.DisallowUnknownFields()
@@ -1031,7 +1041,41 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 		var req deleteTenantRequest
 		if e.Request.Body != nil {
 			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-			_ = json.NewDecoder(e.Request.Body).Decode(&req) // malformed/empty → confirm mismatch below
+			raw, readErr := io.ReadAll(e.Request.Body)
+			if readErr == nil && strings.TrimSpace(string(raw)) != "" {
+				// Erasure is irreversible, so the body must say
+				// exactly one thing: duplicate keys resolved
+				// last-wins (a confirm_email naming another
+				// tenant, then this one, satisfied the gate), an
+				// unknown field was ignored, and a trailing
+				// object was never read. Malformed/empty still
+				// falls through to the confirm mismatch below.
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &fields); err == nil && fields != nil {
+					names := make([]string, 0, len(fields))
+					for name := range fields {
+						names = append(names, name)
+					}
+					sort.Strings(names)
+					for _, name := range names {
+						switch name {
+						case "confirm_email", "reason":
+						default:
+							return e.JSON(http.StatusBadRequest, map[string]any{
+								"error": "unknown field " + name + " in delete-tenant body (use confirm_email or reason)",
+							})
+						}
+					}
+					if dup := duplicateJSONKey(raw); dup != "" {
+						return e.JSON(http.StatusBadRequest, map[string]any{
+							"error": "duplicate field " + dup + " in delete-tenant body",
+						})
+					}
+					dec := json.NewDecoder(strings.NewReader(string(raw)))
+					dec.DisallowUnknownFields()
+					_ = dec.Decode(&req)
+				}
+			}
 		}
 
 		// Serialize on the per-tenant lock every other admin tenant

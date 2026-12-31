@@ -27,6 +27,10 @@ func TestReleasePins_MissingPinsFieldRefusesAndKeepsSet(t *testing.T) {
 		`{"note":"rotation"}`,
 		`{"pins":null,"note":"rotation"}`,
 		`{"pin":["` + anotherPin + `"],"note":"rotation"}`,
+		`{"pins":["` + aPin + `"],"pins":[],"note":"clear"}`,
+		`{"pins":["` + anotherPin + `"],"note":"rotation","note":"other"}`,
+		`{"pins":["` + anotherPin + `"],"note":"rotation","extra":1}`,
+		`{"pins":["` + anotherPin + `"],"note":"rotation"} {"pins":[],"note":"clear"}`,
 	} {
 		rec := doJSON(mux, http.MethodPost, "/api/v1/admin/release-channels/android/pins",
 			lifecycleAdminKey, body)

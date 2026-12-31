@@ -38,6 +38,8 @@ func TestEnterpriseCode_MisspelledOrNullFieldRefusesInsteadOfMinting(t *testing.
 		{`{"custom_code":"ACME-2026-04","days":365}`, "days"},
 		{`{"custom_code":"   "}`, "custom_code"},
 		{`{"custom_code":"ACME-2026-05","email":"  "}`, "email"},
+		{`{"custom_code":"DUP-CODE-01","custom_code":"DUP-CODE-02"}`, "duplicate field custom_code"},
+		{`{"custom_code":"DUP-CODE-03","email":"a@example.com","email":"b@example.com"}`, "duplicate field email"},
 		{`null`, "invalid JSON body"},
 	}
 	for _, tc := range cases {

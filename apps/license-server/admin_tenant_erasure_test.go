@@ -504,3 +504,34 @@ func TestAdminDeleteTenant_ErasureFailureRollsBack(t *testing.T) {
 		t.Error("web session must not be dropped when the cascade rolled back")
 	}
 }
+
+// Duplicate/unknown/trailing body fields must refuse before the
+// cascade: {"confirm_email":"other@x","confirm_email":"<tenant>"}
+// resolved last-wins and satisfied the confirm-by-email gate with a
+// body whose first instruction named a different tenant, an unknown
+// field was ignored, and a trailing object was never read. Erasure
+// is irreversible, so the body must say exactly one thing.
+func TestAdminDeleteTenant_DuplicateConfirmEmailRefusesAndKeepsTenant(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	t.Setenv("OZ_ADMIN_EMAIL", lifecycleNonAdminEmail)
+
+	for i, body := range []string{
+		`{"confirm_email":"someone-else@test.com","confirm_email":"EMAIL"}`,
+		`{"confirm_email":"EMAIL","reason":"a","reason":"b"}`,
+		`{"confirm_email":"EMAIL","force":true}`,
+		`{"confirm_email":"EMAIL"} {"confirm_email":"someone-else@test.com"}`,
+	} {
+		email := "erase-dup-" + strings.Repeat("x", i+1) + "@test.com"
+		tenant := seedLifecycleTenant(t, app, email, "active")
+		rec := doJSON(mux, http.MethodDelete, "/api/v1/admin/tenants/"+tenant.Id,
+			lifecycleAdminKey, strings.ReplaceAll(body, "EMAIL", email))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("delete body %s: got %d, want 400 (%s)", body, rec.Code, rec.Body.String())
+		}
+		if _, err := app.FindRecordById("tenants", tenant.Id); err != nil {
+			t.Errorf("delete body %s: tenant erased on refused body: %v", body, err)
+		}
+	}
+}

@@ -102,6 +102,11 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 					return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
 				}
 			}
+			if dup := duplicateJSONKey(raw); dup != "" {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "duplicate field " + dup + " in enterprise code body",
+				})
+			}
 			dec := json.NewDecoder(strings.NewReader(string(raw)))
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&req); err != nil {

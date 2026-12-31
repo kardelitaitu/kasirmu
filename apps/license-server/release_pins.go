@@ -31,8 +31,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -199,7 +201,46 @@ func handleAdminSetReleasePins(app core.App) func(e *core.RequestEvent) error {
 		}
 		var req releasePinUpdateRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		// A body carrying an instruction the struct cannot see must
+		// refuse instead of replacing the pin set anyway: an unknown
+		// field was ignored while the operator believed it
+		// constrained the rotation, a second trailing JSON object
+		// was never read, and duplicate keys silently resolved
+		// last-wins -- {"pins":[<pin>],"pins":[]} cleared the
+		// channel and disabled build pinning while the first
+		// instruction said pin it. Presence is checked on the raw
+		// object, and unmarshalling the whole body also refuses
+		// trailing data. Mirrors the other admin field refusals.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			switch name {
+			case "pins", "note":
+			default:
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "unknown field " + name + " in release-pins body (use pins or note)",
+				})
+			}
+		}
+		if dup := duplicateJSONKey(raw); dup != "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "duplicate field " + dup + " in release-pins body",
+			})
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 
