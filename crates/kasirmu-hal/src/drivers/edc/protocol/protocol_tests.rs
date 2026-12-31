@@ -106,7 +106,7 @@ fn protocol_message_variants_hold_their_payloads() {
 // fault — and must never panic on attacker/terminal-controlled lengths.
 
 use super::LoopbackCodec;
-use super::loopback::{CMD_SALE_RESP, CMD_STATUS_RESP, ETX, STX};
+use super::loopback::{CMD_REFUND_RESP, CMD_SALE_RESP, CMD_STATUS_RESP, CMD_VOID_RESP, ETX, STX};
 use crate::error::HalErrorKind;
 
 fn assert_protocol<T>(result: Result<T, crate::error::HalError>) {
@@ -270,4 +270,143 @@ fn encode_rejects_payload_beyond_u16_frame_capacity() {
 #[should_panic(expected = "payload exceeds loopback frame capacity")]
 fn encode_frame_panics_rather_than_truncating_oversize_payload() {
     let _ = LoopbackCodec::encode_frame(CMD_SALE_RESP, &vec![b'a'; 65_534]);
+}
+
+// ── Mutation pins (2026-12-31) ──────────────────────────────────────────
+//
+// Manual mutation of loopback.rs left 12 survivors in the scoped suite:
+// the exact request command bytes / payload order / amount, the exact
+// LRC value (encode and decode share the helper, so a wrong LRC was
+// self-consistent), the ETX terminator check, the 6-byte floor, blank
+// optional authorised fields, and refund/void response decoding. The
+// pins below kill each survivor with literal wire bytes or the exact
+// decoded variant.
+
+/// A sale framed as a refund (or with the amount altered / fields
+/// swapped) moves money the wrong way; pin the whole frame byte for
+/// byte, LRC included, for every request kind.
+#[test]
+fn encode_requests_pin_exact_wire_bytes() {
+    let codec = LoopbackCodec;
+    assert_eq!(
+        codec.encode_sale(usd(12345), "INV-1").unwrap().as_slice(),
+        b"\x02\x00\x0d\x0112345|INV-1\x03\x02"
+    );
+    assert_eq!(
+        codec.encode_refund(usd(500), "TXN-9").unwrap().as_slice(),
+        b"\x02\x00\x0b\x02500|TXN-9\x03\x1e"
+    );
+    assert_eq!(
+        codec.encode_void("TXN-9").unwrap().as_slice(),
+        b"\x02\x00\x07\x03TXN-9\x03\x56"
+    );
+    assert_eq!(
+        LoopbackCodec::encode_ready().as_slice(),
+        b"\x02\x00\x07\x80READY\x03\xc8"
+    );
+}
+
+/// The body must terminate with ETX even when the LRC over the
+/// (unterminated) body is correct — otherwise a frame whose payload
+/// swallowed the terminator decodes as an approval.
+#[test]
+fn decode_rejects_frame_without_etx_even_with_valid_lrc() {
+    let codec = LoopbackCodec;
+    let mut body = vec![CMD_SALE_RESP];
+    body.extend_from_slice(b"00|TXN-1|AUTH1");
+    body.push(0x04); // not ETX
+    let mut frame = vec![STX, 0, body.len() as u8];
+    frame.extend_from_slice(&body);
+    frame.push(LoopbackCodec::calculate_lrc(&body));
+    assert_protocol(codec.decode(&frame));
+}
+
+/// The 6-byte floor is load-bearing: a 5-byte frame claiming a 1-byte
+/// ETX-only body has no command byte and must refuse, not panic
+/// slicing the payload.
+#[test]
+fn decode_rejects_five_byte_frame_without_panicking() {
+    let codec = LoopbackCodec;
+    assert_protocol(codec.decode(&[STX, 0, 1, ETX, ETX]));
+}
+
+/// Absent or blank card scheme / last4 are `None`, never `Some("")` —
+/// a blank scheme on the authorised record reads as reported data.
+#[test]
+fn decode_authorised_blank_or_absent_optional_fields_are_none() {
+    let codec = LoopbackCodec;
+    for payload in [
+        &b"00|TXN-1|AUTH1"[..],
+        b"00|TXN-1|AUTH1||",
+        b"00|TXN-1|AUTH1|  | ",
+    ] {
+        match codec.decode(&LoopbackCodec::encode_frame(CMD_SALE_RESP, payload)) {
+            Ok(ProtocolMessage::Authorised {
+                transaction_id,
+                auth_code,
+                card_scheme,
+                card_last4,
+            }) => {
+                assert_eq!(transaction_id, "TXN-1");
+                assert_eq!(auth_code, "AUTH1");
+                assert_eq!(card_scheme, None);
+                assert_eq!(card_last4, None);
+            }
+            other => panic!("expected Authorised, got {other:?}"),
+        }
+    }
+    match codec.decode(&LoopbackCodec::encode_frame(
+        CMD_SALE_RESP,
+        b"00|TXN-1|AUTH1|Visa|",
+    )) {
+        Ok(ProtocolMessage::Authorised {
+            card_scheme,
+            card_last4,
+            ..
+        }) => {
+            assert_eq!(card_scheme.as_deref(), Some("Visa"));
+            assert_eq!(card_last4, None);
+        }
+        other => panic!("expected Authorised, got {other:?}"),
+    }
+}
+
+/// Refund and void responses carry the same status payloads as sale
+/// responses; decoding them as `Raw` would leave a refund approval
+/// unrecognised by the caller's state machine.
+#[test]
+fn decode_refund_and_void_responses_like_sale() {
+    let codec = LoopbackCodec;
+    for cmd in [CMD_REFUND_RESP, CMD_VOID_RESP] {
+        match codec.decode(&LoopbackCodec::encode_frame(
+            cmd,
+            b"00|TXN-2|AUTH2|Visa|4242",
+        )) {
+            Ok(ProtocolMessage::Authorised {
+                transaction_id,
+                auth_code,
+                card_scheme,
+                card_last4,
+            }) => {
+                assert_eq!(transaction_id, "TXN-2");
+                assert_eq!(auth_code, "AUTH2");
+                assert_eq!(card_scheme.as_deref(), Some("Visa"));
+                assert_eq!(card_last4.as_deref(), Some("4242"));
+            }
+            other => panic!("cmd {cmd:#04x}: expected Authorised, got {other:?}"),
+        }
+        match codec.decode(&LoopbackCodec::encode_frame(cmd, b"05|already voided")) {
+            Ok(ProtocolMessage::Declined { reason }) => {
+                assert_eq!(reason.as_deref(), Some("already voided"));
+            }
+            other => panic!("cmd {cmd:#04x}: expected Declined, got {other:?}"),
+        }
+        match codec.decode(&LoopbackCodec::encode_frame(cmd, b"99|7|jammed")) {
+            Ok(ProtocolMessage::Error { code, message }) => {
+                assert_eq!(code, 7);
+                assert_eq!(message, "jammed");
+            }
+            other => panic!("cmd {cmd:#04x}: expected Error, got {other:?}"),
+        }
+    }
 }
