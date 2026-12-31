@@ -1,15 +1,15 @@
 /**
  * Dev-mock handlers — general-ledger domain.
  *
- * The eight `*_ledger_*_scoped` commands are scoped-only (no unscoped twin),
+ * The eleven `*_ledger_*_scoped` commands are scoped-only (no unscoped twin),
  * so the dispatcher's alias rule cannot invent them: before this module,
  * `invoke()` returned null in browser preview and GeneralLedgerScreen
  * silently rendered its failure path (the IPC-parity gate's dev-mock rule).
  *
  * The mock mirrors `crates/kasirmu-bridge/src/ledger.rs` over the core
  * ledger modules, at the fidelity a browser preview can honestly claim:
- *   - a fresh store has NO chart and NO mappings (the screen's empty states
- *     are the real first-run path, not an error);
+ *   - a fresh store has NO chart, NO mappings and NO journals (the screen's
+ *     empty states are the real first-run path, not an error);
  *   - seeding creates the same 16-account standard chart as
  *     `ledger_seed.rs::STANDARD_CHART`, with the same deterministic ids
  *     (`coa:default:IDR:<code>`), and is idempotent — a repeat call
@@ -19,10 +19,18 @@
  *     same shapes `mapping_key` refuses (method on revenue/returns, no
  *     method on tender, unknown purpose) plus an account that is not an
  *     active chart entry, like `upsert_ledger_account_mapping`;
- *   - no journals ever post in the mock, so the trial balance is empty and
- *     both statements are zero rows in IDR (the bridge's default currency
- *     when the store has none configured) — with the bridge's date and
- *     period validation, so a bad range fails here the way it fails there.
+ *   - no sale journals post in the mock (mock checkout does not write the
+ *     ledger), so the journal store starts empty like the chart, the trial
+ *     balance is empty and both statements are zero rows in IDR (the
+ *     bridge's default currency when the store has none configured) — with
+ *     the bridge's date and period validation, so a bad range fails here
+ *     the way it fails there;
+ *   - journals live in memory in their detail shape, so list/get/reverse
+ *     keep the core semantics (`ledger_journals.rs`): list is the
+ *     posted-at/id-ordered page window with the bridge's limit clamp, get
+ *     is null for an unknown id, and reverse posts the mirrored
+ *     `reversal:{id}` journal once — false on a retry, refused for a
+ *     reversal of a reversal or an unknown journal.
  *
  * State is module-level and session-scoped, like the other handler modules;
  * a page reload is a fresh store.
@@ -32,6 +40,9 @@ import type {
   LedgerAccount,
   LedgerBalanceSheet,
   LedgerIncomeStatement,
+  LedgerJournal,
+  LedgerJournalDetail,
+  LedgerJournalLine,
   LedgerMapping,
 } from '../../api/ledger';
 import type { MockHandler } from '../core/mockDispatcher';
@@ -62,6 +73,8 @@ const STANDARD_CHART: ReadonlyArray<readonly [string, string, string]> = [
 
 const mockAccounts: LedgerAccount[] = [];
 const mockMappings: LedgerMapping[] = [];
+/** Committed journals in detail shape; list projects the header off these. */
+const mockJournals: LedgerJournalDetail[] = [];
 
 /**
  * The bridge's `mapping_key`: normalise (purpose, method) or refuse with
@@ -121,6 +134,50 @@ interface SetActiveArgs {
   purpose?: unknown;
   method?: unknown;
   active?: unknown;
+}
+
+interface ListJournalsArgs {
+  limit?: unknown;
+  offset?: unknown;
+}
+
+interface GetJournalArgs {
+  journalId?: unknown;
+}
+
+interface ReverseJournalArgs {
+  journalId?: unknown;
+  reason?: unknown;
+}
+
+/** Header projection for the list, like `LedgerJournalDto::from_summary`. */
+function journalHeader(journal: LedgerJournalDetail): LedgerJournal {
+  return {
+    id: journal.id,
+    sourceType: journal.sourceType,
+    sourceId: journal.sourceId,
+    description: journal.description,
+    currency: journal.currency,
+    postedAt: journal.postedAt,
+  };
+}
+
+/** A copy, so a caller mutating lines cannot rewrite the stored journal. */
+function journalDetail(journal: LedgerJournalDetail): LedgerJournalDetail {
+  return { ...journal, lines: journal.lines.map((line) => ({ ...line })) };
+}
+
+/** Bridge pagination: limit defaults to 50 and clamps to [1, 200]. */
+function pageWindow(args: ListJournalsArgs): { limit: number; offset: number } {
+  const limit =
+    typeof args.limit === 'number' && Number.isFinite(args.limit)
+      ? Math.min(200, Math.max(1, Math.floor(args.limit)))
+      : 50;
+  const offset =
+    typeof args.offset === 'number' && Number.isFinite(args.offset)
+      ? Math.max(0, Math.floor(args.offset))
+      : 0;
+  return { limit, offset };
 }
 
 export const ledgerHandlers: Record<string, MockHandler> = {
@@ -205,7 +262,7 @@ export const ledgerHandlers: Record<string, MockHandler> = {
     return true;
   },
 
-  // No journals post in the mock, so there is nothing to total.
+  // No sale journals post in the mock, so there is nothing to total.
   'get_ledger_trial_balance_scoped': () => [],
 
   'get_ledger_income_statement_scoped': (args) => {
@@ -244,5 +301,69 @@ export const ledgerHandlers: Record<string, MockHandler> = {
       currency: CURRENCY,
     };
     return sheet;
+  },
+
+  // Page window over the in-memory journals for the store currency, in the
+  // core list order (`ORDER BY posted_at, id` in `list_journals`), headers
+  // only. The dispatcher unwraps the `{ args, sessionToken }` envelope.
+  'list_ledger_journals_scoped': (args) => {
+    const { limit, offset } = pageWindow((args ?? {}) as ListJournalsArgs);
+    return [...mockJournals]
+      .filter((journal) => journal.currency === CURRENCY)
+      .sort(
+        (a, b) =>
+          a.postedAt.localeCompare(b.postedAt) || a.id.localeCompare(b.id),
+      )
+      .slice(offset, offset + limit)
+      .map(journalHeader);
+  },
+
+  // No `args` envelope on this command, so the dispatcher hands over the
+  // whole `{ journalId, sessionToken }` payload. An unknown id is null,
+  // like `journal_detail` returning Ok(None) — not an error.
+  'get_ledger_journal_scoped': (args) => {
+    const { journalId } = (args ?? {}) as GetJournalArgs;
+    const journal = mockJournals.find((entry) => entry.id === journalId);
+    return journal ? journalDetail(journal) : null;
+  },
+
+  // Mirrors `reverse_journal`: the mirrored journal posts under the stable
+  // `reversal:{id}` identity, so a retry is false rather than a second
+  // posting; an unknown journal and a reversal of a reversal are refused.
+  'reverse_ledger_journal_scoped': (args) => {
+    const { journalId, reason } = (args ?? {}) as ReverseJournalArgs;
+    const original = mockJournals.find((entry) => entry.id === journalId);
+    if (!original) {
+      throw new Error(
+        `ledger journal ${JSON.stringify(journalId)} does not exist`,
+      );
+    }
+    if (original.sourceType === 'reversal') {
+      throw new Error(
+        `ledger journal ${original.id} is a reversal and cannot be reversed again`,
+      );
+    }
+    const reversalId = `reversal:${original.id}`;
+    if (mockJournals.some((entry) => entry.id === reversalId)) {
+      return false;
+    }
+    const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+    const lines: LedgerJournalLine[] = original.lines.map((line) => ({
+      ...line,
+      direction: line.direction === 'debit' ? 'credit' : 'debit',
+    }));
+    mockJournals.push({
+      id: reversalId,
+      tenantId: original.tenantId,
+      sourceType: 'reversal',
+      sourceId: original.id,
+      description:
+        `Reversal of ${original.sourceType} ${original.sourceId}` +
+        (cleanReason === '' ? '' : `: ${cleanReason}`),
+      currency: original.currency,
+      postedAt: new Date().toISOString(),
+      lines,
+    });
+    return true;
   },
 };
