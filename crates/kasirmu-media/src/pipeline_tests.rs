@@ -660,3 +660,37 @@ fn transform_preserves_preset_order_and_duplicates() {
     assert_eq!(variants[2].dimensions, ImageDimensions::new(64, 48));
     assert_eq!(variants[3].dimensions, variants[1].dimensions);
 }
+
+#[test]
+fn transform_surfaces_original_variant_encode_failure() {
+    // Mutation survivor: ignoring the original variant's encode
+    // result passed, because no fixture could make encoding a valid
+    // cropped frame fail. WebP cannot encode a side past 16383px, so
+    // a caller who raises the ingest limits past that must still see
+    // the stage error instead of a variant whose bytes never encoded.
+    let img = RgbImage::from_pixel(20_000, 1, image::Rgb([1, 2, 3]));
+    let mut src = Vec::new();
+    img.write_to(&mut Cursor::new(&mut src), image::ImageFormat::Png)
+        .unwrap();
+    let pipeline = MediaPipeline::with_limits(
+        LocalStorage::new("/fixtures/media"),
+        MediaLimits {
+            max_pixels: 1_000_000,
+            max_side: 30_000,
+            ..MediaLimits::default()
+        },
+    );
+    let result = pipeline.transform(
+        "wide.png",
+        &src,
+        CropMode::TrimBorders,
+        None,
+        ImageFormat::WebP,
+        Quality::Medium,
+        &[],
+    );
+    assert!(
+        matches!(result, Err(MediaError::InvalidImage(_))),
+        "encode failure must surface, got {result:?}"
+    );
+}
