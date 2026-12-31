@@ -83,6 +83,8 @@ Pinned by `set_refuses_every_deny_listed_credential_key` and
 `get_refuses_deny_listed_credential_key_even_if_row_exists` in
 `src/repository_tests.rs`.
 
+The write door also asks the table-capacity question (`Settings::settings_capacity_refusal`, inside the write transaction on the canonical value, exactly as the tracked funnel asks it): growth past 8192 keys, 2048 keys in one namespace, or 16 MiB total refuses `Validation` on `value` with nothing written, while overwriting an existing row still lands; a capacity-scan storage failure surfaces as `Db`, never as a validation refusal. Pinned by `set_asks_the_table_capacity_gate`.
+
 Still unguarded: no `settings:edit` permission check (the permission this
 module's own manifest declares), no `IngestPolicy`, and no delta-ledger
 entry — so the write never reaches the DB-08 delta ledger. When this mirror is

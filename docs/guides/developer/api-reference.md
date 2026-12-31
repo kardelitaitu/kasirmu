@@ -333,7 +333,7 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 
 ### `commands::exchange_rates` (5)
 
-- **`create_exchange_rate_scoped`** [D+T] — Create an exchange rate in the store resolved from a session token. ADR #7. Codes are trimmed/uppercased; a pair that is the same currency after normalization (e.g. `USD`→`usd`) is refused at the repository with `Validation` on `to_currency`, behind the bridge's verbatim compare. The effective date is stored canonical zero-padded; impossible dates refuse `Validation` on `effective_date`.
+- **`create_exchange_rate_scoped`** [D+T] — Create an exchange rate in the store resolved from a session token. ADR #7. Codes are trimmed/uppercased; a pair that is the same currency after normalization (e.g. `USD`→`usd`) is refused at the repository with `Validation` on `to_currency`, behind the bridge's verbatim compare. The effective date is stored canonical zero-padded; impossible dates refuse `Validation` on `effective_date`. A duplicate `(pair, effective_date)` refuses `Validation` on `effective_date` (never a raw Db/internal error), original rate untouched; use upsert to replace deliberately.
 - **`delete_exchange_rate_scoped`** [D+T] — Delete an exchange rate in the store resolved from a session token. ADR #7.
 - **`get_latest_exchange_rate_scoped`** [D+T] — Return the latest exchange rate for a pair effective on/before the given date (forward fallback), store resolved from a session token. Pair lookups normalize codes the same way, so any accepted spelling reads its own row back. A non-padded as-of date is canonicalized the same way; an impossible one refuses.
 - **`list_exchange_rates_scoped`** [D+T] — List exchange rates in the store resolved from a session token. ADR #7.
