@@ -152,7 +152,11 @@ SCRIPT_RE = re.compile(r"^(?:verify|check|classify|census)-[A-Za-z0-9_-]+\.(?:py
 # command position: a step that pipes or redirects still calls the flag, and a
 # grep that misses those would report a false finding, which is the failure mode
 # that gets a gate muted.
-CALL_RE = re.compile(r"([A-Za-z0-9_-]+)\.(?:py|mjs|sh)\s+--self-test")
+# The flag must END there: without the boundary, a mistyped runner line
+# (--self-tests, --self-test-typo, --self-test=1) counted as wiring even
+# though no checker runs its self-test for that spelling -- the exact
+# silent rot this gate exists to catch, hidden by a one-character typo.
+CALL_RE = re.compile(r"([A-Za-z0-9_-]+)\.(?:py|mjs|sh)\s+--self-test(?![\w=-])")
 
 
 def checkers(base_root=ROOT) -> list[Path]:
@@ -523,6 +527,17 @@ def self_test() -> int:
     # gate pass on a checker that is still unwired.
     want("a comment mentioning the flag is not a caller",
          called("verify-x.py", "# python3 scripts/verify-x.py --self-test  (documented, uncalled)"), False)
+
+    # A mistyped flag is not a caller: --self-tests / --self-test-typo /
+    # --self-test=1 run no self-test in any checker, so counting them as
+    # wiring would hide the rot behind a one-character runner typo. A
+    # flag terminated by shell punctuation is still the same call.
+    want("a mistyped flag suffix is not a caller",
+         [called("verify-x.py", "python3 scripts/verify-x.py --self-tests"),
+          called("verify-x.py", "python3 scripts/verify-x.py --self-test-typo"),
+          called("verify-x.py", "python3 scripts/verify-x.py --self-test=1"),
+          called("verify-x.py", "python3 scripts/verify-x.py --self-test; echo done")],
+         [False, False, False, True])
 
     # ── the declaration predicate is comment-blind (round-95) ─────────────────
     want("a quoted flag on a live line declares a self-test",
