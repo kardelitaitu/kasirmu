@@ -2182,3 +2182,50 @@ fn classify_with_range_even_sum_threshold_is_the_exact_mean() {
         "margin 4 is below the median of 5"
     );
 }
+
+/// Mutation pin: `from_bounds` normalises a reversed pair, so the
+/// published interval always reads lower <= upper. The ceil is
+/// symmetric in the two bounds, so classification alone cannot see
+/// an inverted interval -- only `lower_upper` exposes it.
+#[test]
+fn margin_median_from_bounds_normalizes_a_reversed_pair() {
+    let median = MarginMedian::from_bounds(5, 4);
+    assert_eq!(median.lower_upper(), (4, 5));
+    assert_eq!(median.high_water_mark(), 5, "ceil of 4.5");
+    let negative = MarginMedian::from_bounds(-3, -10);
+    assert_eq!(negative.lower_upper(), (-10, -3));
+    assert_eq!(negative.high_water_mark(), -6, "ceil of -6.5");
+    assert_eq!(MarginMedian::from_bounds(7, 7).lower_upper(), (7, 7));
+}
+
+/// Mutation pin: the merge key carries the sale-time sku, so one
+/// product sold under two skus (a sku edit between eras) keeps one
+/// row per era instead of fusing both eras under whichever sku the
+/// merge saw first. Rows within one era still merge.
+#[test]
+fn merge_same_product_rows_keeps_sale_time_sku_eras_apart() {
+    let mut old_era = merge_probe_row(2, 300, 2_000);
+    old_era.sku = "SKU-OLD".to_string();
+    let mut old_era_more = merge_probe_row(1, 100, 500);
+    old_era_more.sku = "SKU-OLD".to_string();
+    let mut new_era = merge_probe_row(3, 900, 4_500);
+    new_era.sku = "SKU-NEW".to_string();
+
+    let merged = merge_same_product_rows(vec![old_era, new_era, old_era_more]).unwrap();
+    let rows: Vec<(&str, i64, i64, i64)> = merged
+        .iter()
+        .map(|r| {
+            (
+                r.sku.as_str(),
+                r.total_volume,
+                r.total_margin_minor,
+                r.total_revenue_minor,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![("SKU-NEW", 3, 900, 4_500), ("SKU-OLD", 3, 400, 2_500),],
+        "same product, same currency, two sale-time skus: two rows, revenue order"
+    );
+}
