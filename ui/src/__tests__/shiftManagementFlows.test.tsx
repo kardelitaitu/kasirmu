@@ -79,6 +79,16 @@ const closedShift = {
   notes: 'short by change',
 };
 
+// The shift the NEXT session (tok-2) has open. Its opening float differs
+// from shift-1's so a stale write landing on tok-2's screen is visible as
+// the wrong till's figures, not just a missing card.
+const otherSessionShift = {
+  ...activeShift,
+  id: 'shift-9',
+  userId: 'user-2',
+  openingBalanceMinor: 99000,
+};
+
 const reportPayload = {
   paymentBreakdown: [{ method: 'cash', count: 2, totalMinor: 100000 }],
   hourlyBreakdown: [{ hour: 9, saleCount: 1, totalMinor: 50000 }],
@@ -175,6 +185,147 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
 
     expect(screen.getByText('No active shift')).toBeTruthy();
     expect(screen.queryByText('Active Shift')).toBeNull();
+  });
+
+  // -- Stale write outcomes after a session switch -------------------
+  // The load above is sequence-guarded, but the three write handlers
+  // adopted their outcome unconditionally: a write started under tok-1
+  // that resolved after a hot-swap to tok-2 applied tok-1's result to
+  // tok-2's till. Same stale-write class usePosShifts guards with its
+  // session-identity ref; the write itself already happened server-side
+  // under tok-1, only its adoption by tok-2's screen is refused.
+
+  function switchSession(result: ReturnType<typeof renderScreen>) {
+    workspaceState.token = 'tok-2';
+    result.rerender(
+      withFluent(
+        <ToastProvider><ShiftManagementScreen /></ToastProvider>,
+        shiftsFtl,
+        sharedFtl,
+      ),
+    );
+  }
+
+  /** Reads answer per session: tok-1 sees shift-1, tok-2 sees shift-9
+   *  active with an empty history, so shift-9's float renders once. */
+  function readsPerSession() {
+    mockListShifts.mockImplementation(async (token: string) =>
+      token === 'tok-2' ? [] : [activeShift]);
+    mockGetActiveShift.mockImplementation(async (token: string) =>
+      token === 'tok-2' ? otherSessionShift : activeShift);
+  }
+
+  it('does not reload under the previous session when its open lands late', async () => {
+    // tok-2 has no open shift. If tok-1's late open success is adopted it
+    // calls the load captured under tok-1, which re-reads with tok-1 and
+    // installs tok-1's newly opened shift as tok-2's active till.
+    let tok1Opened = false;
+    mockListShifts.mockImplementation(async (token: string) =>
+      token === 'tok-2' ? [] : tok1Opened ? [activeShift] : []);
+    mockGetActiveShift.mockImplementation(async (token: string) =>
+      token === 'tok-2' ? null : tok1Opened ? activeShift : null);
+    let releaseOpen: ((v: unknown) => void) | undefined;
+    mockOpenShift.mockImplementation(
+      () => new Promise((resolve) => { releaseOpen = resolve; }),
+    );
+
+    const user = userEvent.setup();
+    const result = renderScreen();
+    await user.click(await screen.findByRole('button', { name: 'Open Shift' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Open shift' });
+    fireEvent.change(screen.getByLabelText('Opening balance'), { target: { value: '250000' } });
+    await user.click(within(dialog).getByRole('button', { name: 'Open Shift' }));
+    expect(mockOpenShift).toHaveBeenCalledWith(TOKEN, 250000);
+
+    switchSession(result);
+    expect(await screen.findByText('No active shift')).toBeTruthy();
+
+    tok1Opened = true;
+    await act(async () => { releaseOpen?.(activeShift); });
+
+    expect(screen.getByText('No active shift')).toBeTruthy();
+    expect(screen.queryByText('Active Shift')).toBeNull();
+    // The only tok-1 list read is the initial load: no stale reload.
+    expect(mockListShifts.mock.calls.filter(([t]) => t === TOKEN)).toHaveLength(1);
+  });
+
+  it('does not null the new session shift when the previous close lands late', async () => {
+    readsPerSession();
+    let releaseClose: ((v: unknown) => void) | undefined;
+    mockCloseShift.mockImplementation(
+      () => new Promise((resolve) => { releaseClose = resolve; }),
+    );
+
+    const user = userEvent.setup();
+    const result = renderScreen();
+    await user.click(await screen.findByLabelText('Close active shift'));
+    const dialog = await screen.findByRole('dialog', { name: 'Close shift' });
+    fireEvent.change(screen.getByLabelText('Closing balance'), { target: { value: '60000' } });
+    await user.click(within(dialog).getByRole('button', { name: 'Close Shift' }));
+    expect(mockCloseShift).toHaveBeenCalledWith(TOKEN, 'shift-1', 60000, null);
+
+    switchSession(result);
+    // tok-2's own till is on screen now, opening float and all.
+    expect(await screen.findByText(/Rp 99[.,]000/)).toBeTruthy();
+
+    await act(async () => { releaseClose?.(closedShift); });
+
+    // No summary for tok-1's close, and tok-2's shift was not nulled.
+    expect(screen.queryByRole('dialog', { name: 'Shift closed summary' })).toBeNull();
+    expect(screen.getByText('Active Shift')).toBeTruthy();
+    expect(screen.getByText(/Rp 99[.,]000/)).toBeTruthy();
+  });
+
+  it('does not reload under the previous session when its payout lands late', async () => {
+    readsPerSession();
+    let releasePayout: ((v: unknown) => void) | undefined;
+    mockCreateCashPayout.mockImplementation(
+      () => new Promise((resolve) => { releasePayout = resolve; }),
+    );
+
+    const user = userEvent.setup();
+    const result = renderScreen();
+    await user.click(await screen.findByLabelText('Record cash payout'));
+    const dialog = await screen.findByRole('dialog', { name: 'Record cash payout' });
+    fireEvent.change(screen.getByLabelText('Payout amount'), { target: { value: '20000' } });
+    await user.click(within(dialog).getByRole('button', { name: 'Record Payout' }));
+    expect(mockCreateCashPayout).toHaveBeenCalledWith(TOKEN, 'shift-1', 20000, 'safe drop');
+
+    switchSession(result);
+    expect(await screen.findByText(/Rp 99[.,]000/)).toBeTruthy();
+
+    await act(async () => { releasePayout?.(undefined); });
+
+    // tok-2's till stays on screen; the payout's captured tok-1 load
+    // never re-reads, so shift-1's figures cannot replace shift-9's.
+    expect(screen.getByText('Active Shift')).toBeTruthy();
+    expect(screen.getByText(/Rp 99[.,]000/)).toBeTruthy();
+    expect(mockListShifts.mock.calls.filter(([t]) => t === TOKEN)).toHaveLength(1);
+  });
+
+  it('does not surface the previous session payout refusal after a switch', async () => {
+    readsPerSession();
+    let rejectPayout: ((e: unknown) => void) | undefined;
+    mockCreateCashPayout.mockImplementation(
+      () => new Promise((_resolve, reject) => { rejectPayout = reject; }),
+    );
+
+    const user = userEvent.setup();
+    const result = renderScreen();
+    await user.click(await screen.findByLabelText('Record cash payout'));
+    const dialog = await screen.findByRole('dialog', { name: 'Record cash payout' });
+    fireEvent.change(screen.getByLabelText('Payout amount'), { target: { value: '20000' } });
+    await user.click(within(dialog).getByRole('button', { name: 'Record Payout' }));
+    expect(mockCreateCashPayout).toHaveBeenCalledWith(TOKEN, 'shift-1', 20000, 'safe drop');
+
+    switchSession(result);
+    expect(await screen.findByText(/Rp 99[.,]000/)).toBeTruthy();
+
+    await act(async () => { rejectPayout?.(new Error('db busy')); });
+
+    // tok-1's refusal must not banner tok-2's screen as its own failure.
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Active Shift')).toBeTruthy();
   });
 
   it('opens a shift with the typed float and re-reads the screen', async () => {
@@ -597,13 +748,13 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
   // 229 of the screen's 237 statements and every function are now executed by
   // this file plus its sibling. The eight that remain are unreachable guards,
   // not missing tests:
-  //   - ShiftManagementScreen.tsx:274 `if (!activeShift) return;` — the close
+  //   - ShiftManagementScreen.tsx:308 `if (!activeShift) return;` — the close
   //     handler is bound only inside a dialog rendered under `mClose && activeShift`.
-  //   - :278-279 the close handler's own balance validation — the confirm button
+  //   - :311-314 the close handler's own balance validation — the confirm button
   //     is disabled on exactly the same parse (`disabled={...parseBalanceInput...}`),
-  //     so a click cannot reach it. Same shape as the payout handler's :341-342.
-  //   - :337 `if (!activeShift) return;` in the payout handler — same gating as :274.
-  //   - :1066 and :1153 are `return null` after the JSX already tested the same
+  //     so a click cannot reach it. Same shape as the payout handler's :376-379.
+  //   - :373 `if (!activeShift) return;` in the payout handler — same gating as :308.
+  //   - :1112 and :1199 are `return null` after the JSX already tested the same
   //     state (`mClosedSum && closedShiftSummary`, `mDetail && showDetailModal`).
 
   // ── Payout wiring already covered elsewhere; keep the write valid ──

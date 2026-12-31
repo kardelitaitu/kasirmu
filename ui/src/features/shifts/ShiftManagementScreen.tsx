@@ -117,6 +117,24 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
   // the current load is still reading.
   const loadSeq = useRef(0);
 
+  // Identity of the session currently on screen, for the write handlers
+  // below -- same shape as usePosShifts' session-identity ref. The READ
+  // is sequence-guarded above, but a write started under session A that
+  // resolves after a hot-swap to session B used to apply A's outcome to
+  // B's till: a late open/payout called the load captured under A,
+  // re-reading with A's token and installing A's shift on B's screen; a
+  // late close nulled B's genuinely open shift and showed A's summary; a
+  // late refusal bannered B with A's error. The write itself already
+  // happened server-side under A; only its adoption by B's screen is
+  // refused. The pending/saving flags still clear in `finally` either
+  // way, so B's buttons re-arm.
+  const sessionTokenRef = useRef(sessionToken);
+  sessionTokenRef.current = sessionToken;
+  const writeSuperseded = useCallback(
+    (token: string) => sessionTokenRef.current !== token,
+    [],
+  );
+
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     const stale = () => loadSeq.current !== seq;
@@ -264,16 +282,18 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
     setError(null);
     try {
       await openShiftScoped(sessionToken, safeBalance);
+      if (writeSuperseded(sessionToken)) return;
       setShowOpenModal(false);
       setOpeningBalance('');
       await load();
     } catch (err) {
+      if (writeSuperseded(sessionToken)) return;
       setError(l10nErrorMessage(err, l10n, 'shift-open-error'));
     } finally {
       openShiftPendingRef.current = false;
       setSaving(false);
     }
-  }, [openingBalance, currency, sessionToken, load, l10n]);
+  }, [openingBalance, currency, sessionToken, writeSuperseded, load, l10n]);
 
   // ── Close shift ───────────────────────────────────────────────────
 
@@ -304,16 +324,18 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
         balance,
         shiftNotes.trim() || null,
       );
+      if (writeSuperseded(sessionToken)) return;
       setShowCloseModal(false);
       setClosedShiftSummary(closed);
       setActiveShift(null);
     } catch (err) {
+      if (writeSuperseded(sessionToken)) return;
       setError(l10nErrorMessage(err, l10n, 'shift-close-error'));
     } finally {
       closeShiftPendingRef.current = false;
       setSaving(false);
     }
-  }, [activeShift, closingBalance, currency, shiftNotes, sessionToken, l10n]);
+  }, [activeShift, closingBalance, currency, shiftNotes, sessionToken, writeSuperseded, l10n]);
 
 
   const dismissCloseSummary = useCallback(async () => {
@@ -363,11 +385,13 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
     setError(null);
     try {
       await createCashPayoutScoped(sessionToken, activeShift.id, amount, reason);
+      if (writeSuperseded(sessionToken)) return;
       setShowPayoutModal(false);
       setPayoutAmount('');
       setPayoutReason('');
       await load();
     } catch (err) {
+      if (writeSuperseded(sessionToken)) return;
       setError(l10nErrorMessage(err, l10n, 'shift-payout-error'));
     } finally {
       payoutPendingRef.current = false;
@@ -385,7 +409,7 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
     // re-measured in this pass — they name `crates/kasirmu-core/src/db/shifts.rs`,
     // `kasirmu-bridge/src/shifts.rs`, `db/cash_payouts.rs` and `cash_payout.rs`, which a
     // line-guard cannot check across the language boundary. They need a Rust-side audit.
-  }, [activeShift, payoutAmount, payoutReason, currency, load, l10n, sessionToken]);
+  }, [activeShift, payoutAmount, payoutReason, currency, load, l10n, sessionToken, writeSuperseded]);
 
   // ── Format time/date helpers ───────────────────────────────────────
 
