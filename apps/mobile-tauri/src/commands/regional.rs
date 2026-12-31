@@ -1,41 +1,36 @@
 //! Regional-configuration commands (slices 2–3 of the saas-2 design slice
-//! queue).
+//! queue) — tablet twin.
 //!
-//! Exposes the slice-1 core read model (`Store::regional_config_for_location`)
-//! over IPC: the effective locale/timezone/currency for one location with
-//! per-axis provenance — and, since slice 3, its transactional write
-//! counterpart (`Store::update_regional_config_for_location`). The tablet
-//! shell checks `settings:edit` on the session; the location-resource
-//! scoping that the desktop shell layers on top (ADR #47) has no tablet
-//! helper yet, matching this shell's other scoped write commands.
+//! All three doors delegate to `kasirmu_bridge::regional`, the same
+//! bodies the desktop shell delegates to: the reads gate
+//! `SETTINGS_READ` on the session; the write gates `SETTINGS_EDIT`
+//! plus the ADR #47 location-resource check on the named
+//! `location_id`, so a caller whose assignment covers a different
+//! location cannot rewrite this location's locale/timezone/currency.
+//!
+//! The write was the holdout: it gated on the session alone here
+//! while the bridge twin layered the ADR #47 check on top, so
+//! adopting the bridge body is a gating change and landed in its own
+//! commit (red-first: an out-of-assignment location write succeeded
+//! before, and is refused now). The two reads were statement- and
+//! gate-identical to their bridge twins, so delegating them in the
+//! same slice is pure extraction. The write payload lives with the
+//! bridge bodies and is re-exported so the command signatures and
+//! the sibling tests keep resolving it at this path.
 //!
 //! Wire contract: the core `RegionalConfig` is returned **as-is** — its
 //! fields are documented "serialized as snake_case so the IPC DTOs of later
 //! slices reuse these names verbatim" (`kasirmu_core::regional`), so there is no
 //! shell-side mirror DTO to drift. `ConfigScope` rides along with its
 //! serde names ("location", "legal_entity", "organization", "built_in").
-//!
-//! ADR #48 (87114abf6) settled the design's timezone-representation question:
-//! storage is an IANA zone name and offsets are derived at display/report
-//! time (`kasirmu_core::timezone::business_date_in_zone`). This read model is
-//! therefore a faithful pass-through of the **stored** string — it never
-//! re-derives or formats an offset on this side of the boundary, and the
-//! front-end must not either.
-//!
-//! Phase 3.3 T3: `SetRegionalConfig` is re-exported from the shared
-//! `kasirmu_bridge::regional` module (Agent 2's Wave A extraction), same as the
-//! desktop shell — single wire definition. Casing already agreed
-//! (snake_case both sides, matching the UI caller's
-//! `SetRegionalConfigArgs`), so this is pure dedup, no behavior change.
-//! The bodies stay tablet-native (native `resolve_scope` +
-//! `require_permission_for_session`; the desktop twin's extra ADR #47
-//! location-resource gate still has no tablet helper — see the module
-//! header above and the T2 seam notes in `void.rs`).
 
-use kasirmu_core::{Store, permissions};
 use tauri::State;
 
-use crate::commands::authz::require_permission_for_session;
+// Retained for the sibling test module, which reaches it through
+// `use super::*`; the command bodies no longer name it.
+#[allow(unused_imports)]
+use kasirmu_core::Store;
+
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -44,12 +39,12 @@ pub use kasirmu_bridge::regional::SetRegionalConfig;
 /// Read the effective regional configuration for one location of the
 /// session's store (regional slice 2, saas-2 design slice queue #2).
 ///
-/// Resolves the session's store database (ADR #7), checks `settings:read`
-/// inline, and walks Location → Legal Entity → Organization in core. The
-/// location id is explicit — the caller knows which location it is asking
-/// about (primary via `get_primary_location_scoped`, or the inspector's
-/// selection) — so a read can never silently answer for a different
-/// location than the caller meant. An unknown location is a typed
+/// Gates `settings:read` in the bridge body and walks Location →
+/// Legal Entity → Organization in core. The location id is explicit
+/// — the caller knows which location it is asking about (primary via
+/// `get_primary_location_scoped`, or the inspector's selection) — so
+/// a read can never silently answer for a different location than
+/// the caller meant. An unknown location is a typed
 /// `CoreErrorKind::NotFound` — the walk refuses to invent defaults for a
 /// typo'd id.
 #[tauri::command]
@@ -59,37 +54,27 @@ pub async fn get_regional_config_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::RegionalConfig, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
-    let conn = state.resolve_store(&session_token)?;
-    let conn = conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&conn);
-    let config = store.regional_config_for_location(&location_id)?;
-    Ok(config)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::regional::get_scoped(&ctx, &session_token, &location_id)
+        .await
+        .map_err(Into::into)
 }
 
 /// Write the regional configuration for one location of the session's
 /// store (regional slice 3).
 ///
-/// Resolves the session's store database (ADR #7) and checks `settings:edit`
-/// on the session (the tablet shell's scoped-write precedent; the desktop
-/// twin adds the ADR #47 location-resource gate on top). All validation
-/// happens in core — `Store::update_regional_config_for_location` enforces
-/// the ADR #48 timezone contract (the three Indonesian IANA presets or the
-/// legacy `UTC` sentinel), ISO-4217 currency shape, BCP-47 locale shape and
-/// ISO-3166 country shape, inside the same transaction that writes the row;
-/// this command adds no validation of its own and never touches a column
-/// directly. The payload reuses core serde names verbatim, mirroring the
-/// read command: field names are the axis names in `locations`/
-/// `legal_entities` (snake_case on the wire), and an empty string on any axis
-/// means "clear it, inherit from the scope above". The type itself lives in
-/// the shared bridge module (`kasirmu_bridge::regional::SetRegionalConfig`).
+/// Gates `settings:edit` plus the ADR #47 location-resource check on
+/// `location_id`, in the bridge body. All validation happens in
+/// core — `Store::update_regional_config_for_location` enforces the
+/// ADR #48 timezone contract (the three Indonesian IANA presets or
+/// the legacy `UTC` sentinel), ISO-4217 currency shape, BCP-47
+/// locale shape and ISO-3166 country shape, inside the same
+/// transaction that writes the row. An empty string on any axis
+/// means "clear it, inherit from the scope above".
 ///
-/// Returns the freshly resolved effective config (read-after-write on the
-/// same connection) so the card can re-render provenance without a second
-/// round-trip.
+/// Returns the freshly resolved effective config (read-after-write
+/// on the same connection) so the card can re-render provenance
+/// without a second round-trip.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_regional_config_scoped(
@@ -98,27 +83,16 @@ pub async fn set_regional_config_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::RegionalConfig, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    let conn = state.resolve_store(&session_token)?;
-    let conn = conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&conn);
-    let config = store.update_regional_config_for_location(
-        &location_id,
-        &config.locale,
-        &config.timezone,
-        &config.currency,
-        &config.country_code,
-    )?;
-    Ok(config)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::regional::set_scoped(&ctx, &session_token, &location_id, &config)
+        .await
+        .map_err(Into::into)
 }
 
 /// Load the compiled, locked market profile for one location.
 ///
-/// Resolves the session's store database (ADR #7), checks `settings:read`
-/// inline, and loads the active profile from core in a single read pass.
+/// Gates `settings:read` in the bridge body and loads the active
+/// profile from core in a single read pass.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_active_market_profile_scoped(
@@ -126,14 +100,10 @@ pub async fn get_active_market_profile_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::ActiveMarketProfile, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
-    let conn = state.resolve_store(&session_token)?;
-    let conn = conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let profile = kasirmu_core::load_active_market_profile(&conn, &location_id)?;
-    Ok(profile)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::regional::get_active_market_profile(&ctx, &session_token, &location_id)
+        .await
+        .map_err(Into::into)
 }
 
 #[cfg(test)]
