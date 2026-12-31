@@ -885,6 +885,78 @@ describe('TableManagementScreen', () => {
     expect(receiptArg.items).toHaveLength(1);
   });
 
+  it('latches Print Bill while a print is in flight and releases it after a failure', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-1',
+        label: 'Table 1',
+        item_count: 2,
+        total_minor: 50000,
+        currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ]);
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: JSON.stringify({
+        lines: [
+          { sku: 'SKU-1', name: 'Nasi Goreng', qty: 2, unit_price: { minor_units: 25000, currency: 'IDR' } },
+        ],
+      }),
+      item_count: 2,
+      total_minor: 50000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+    // The printer has not answered yet: the first print stays in flight
+    // across the second dispatch, which is the only arrangement that can
+    // queue a duplicate check.
+    let rejectPrint!: (err: Error) => void;
+    mockPrintSalesReceipt.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectPrint = reject;
+        }),
+    );
+
+    await openTableDetail(table);
+    await waitFor(() => expect(screen.getByTestId('tables-print-bill-btn')).toBeDefined());
+    const printBtn = screen.getByTestId('tables-print-bill-btn');
+
+    // Two dispatches with no await between them -- a double tap landing
+    // before React re-renders the button disabled. `printingBill` is state,
+    // so the second dispatch still reads the pre-print render; only a
+    // synchronous latch in the handler itself can refuse it (the same
+    // shape as the move/merge/reserve guards on this screen).
+    await act(async () => {
+      fireEvent.click(printBtn);
+      fireEvent.click(printBtn);
+    });
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalled());
+    expect(
+      mockPrintSalesReceipt.mock.calls.length,
+      'a second Print Bill tap printed a duplicate check while the first was in flight',
+    ).toBe(1);
+
+    // The latch is released when the print settles -- here by failing -- so
+    // a deliberate reprint after the failure still reaches the printer
+    // instead of being swallowed for the session.
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    await act(async () => {
+      rejectPrint(new Error('printer offline'));
+    });
+    await waitFor(() => expect(screen.getByTestId('tables-print-bill-btn')).not.toBeDisabled());
+    await userEvent.click(screen.getByTestId('tables-print-bill-btn'));
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(2));
+  });
+
   // ── The interim bill prints the rows its total was built from ─────────
   //
   // A tab's stored total is the payable figure (OPEN-BILL-TOTAL-PRE-DISCOUNT-01),

@@ -228,6 +228,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const tablesRef = useRef<Table[]>([]);
   tablesRef.current = tables;
   const [printingBill, setPrintingBill] = useState(false);
+  /** Synchronous mirror of `printingBill` -- see the re-entry guard on
+   *  Print Bill. State only disables the button once React re-renders, so a
+   *  double tap dispatched before that render queues a duplicate check. */
+  const printingBillRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -762,6 +766,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const handlePrintBillForTable = useCallback(async (t: Table) => {
     const activeBill = getTableBill(t.name);
     if (!activeBill || !sessionToken) return;
+    // Re-entry latch, taken AFTER the refusal above so an ordinary tap
+    // still reaches it, and released in `finally` so a failed print can be
+    // retried deliberately. The disabled button is not the guard: it only
+    // takes effect on the re-render `setPrintingBill(true)` schedules, and
+    // a second dispatch before that render still runs this handler.
+    if (printingBillRef.current) return;
+    printingBillRef.current = true;
     setPrintingBill(true);
     try {
       const full = await getHeldCartScoped(sessionToken, activeBill.id);
@@ -832,6 +843,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         type: 'error',
       });
     } finally {
+      printingBillRef.current = false;
       setPrintingBill(false);
     }
     // The printed date line reads the store offset and the operator locale.
