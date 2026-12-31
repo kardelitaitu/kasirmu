@@ -534,3 +534,100 @@ fn garbled_label_renewal_drops_label_but_keeps_lease_and_granted_ttl() {
         );
     }
 }
+
+#[test]
+fn unbelievable_acquire_stamp_is_refused_whole_and_table_stays_free() {
+    // NOW_MS is 2027-01-15T08:00:00Z. A parseable stamp far ahead of
+    // this clock (or before the 2000 floor) installs an epoch the
+    // holder's real-stamped renewal and release both lose against,
+    // wedging the table to TTL -- the desktop uplink arm refuses
+    // such stamps whole (300s skew tolerance); the replica must too.
+    // A stamp inside the tolerance is legitimate clock skew.
+    for acquired_at in ["9999-01-01T00:00:00Z", "1999-12-31T23:59:59Z"] {
+        let mut tracker = TableLeaseTracker::new();
+        let TableSyncEvent::LockAcquired(mut lock) = lock_event("terminal-a") else {
+            panic!("lock_event builds an acquire");
+        };
+        lock.acquired_at = acquired_at.to_string();
+        assert_eq!(
+            apply_table_lease_event(&mut tracker, &TableSyncEvent::LockAcquired(lock), NOW_MS),
+            None,
+            "acquire stamped {acquired_at} must not announce"
+        );
+        assert!(
+            tracker.active_leases(NOW_MS).is_empty(),
+            "acquire stamped {acquired_at} installs nothing"
+        );
+        assert!(matches!(
+            apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 1_000),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+    let mut tracker = TableLeaseTracker::new();
+    let TableSyncEvent::LockAcquired(mut lock) = lock_event("terminal-a") else {
+        panic!("lock_event builds an acquire");
+    };
+    lock.acquired_at = "2027-01-15T08:05:00Z".to_string();
+    assert!(
+        matches!(
+            apply_table_lease_event(&mut tracker, &TableSyncEvent::LockAcquired(lock), NOW_MS),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ),
+        "a stamp exactly at the 300s skew bound still acquires"
+    );
+}
+
+#[test]
+fn future_dated_release_does_not_clear_the_lease() {
+    // A release stamped far in the future never predates any epoch,
+    // so replayed after the holder re-claims it would clear the
+    // newer lease mid-edit. Refuse it whole; the holder's
+    // real-stamped release still clears.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let future_release = TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: "table-lease-1".to_string(),
+        terminal_id: "terminal-a".to_string(),
+        released_at: "9999-01-01T00:00:00Z".to_string(),
+    });
+    assert_eq!(
+        apply_table_lease_event(&mut tracker, &future_release, NOW_MS + 1_000),
+        None,
+        "a future-dated release must not announce"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 1_000).len(),
+        1,
+        "the lease survives a future-dated release"
+    );
+    assert!(matches!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("table-lease-1", "terminal-a"),
+            NOW_MS + 2_000,
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+}
+
+#[test]
+fn discovery_snapshot_refuses_future_dated_lease() {
+    // Same bound on the snapshot door: a future-stamped entry would
+    // install the wedged epoch at (re)connect and announce a holder
+    // whose real renewal/release then lose against it.
+    let mut future = discovered_lease("terminal-a", NOW_MS + 60_000);
+    future.acquired_at = "9999-01-01T00:00:00Z".to_string();
+    let mut tracker = TableLeaseTracker::new();
+    let announced = reconcile_discovered_leases(&mut tracker, &[future], NOW_MS);
+    assert!(
+        announced.is_empty(),
+        "future-stamped snapshot entry announces nothing"
+    );
+    assert!(
+        tracker.active_leases(NOW_MS).is_empty(),
+        "future-stamped snapshot entry installs nothing"
+    );
+}

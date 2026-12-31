@@ -48,6 +48,22 @@ fn clean_terminal_label(label: Option<String>) -> Option<String> {
     })
 }
 
+/// Whether a wire lease stamp may be believed against this clock.
+///
+/// The tracker orders epochs by stamp and fails open on a stamp it
+/// cannot parse, so a garbled stamp installs an epoch no ordering
+/// guard can judge. A parseable stamp must also be believable: one
+/// far ahead of this clock (or before the stamp floor) installs an
+/// epoch the holder's real-stamped renewal and release both lose
+/// against, wedging the table to TTL, and a future-dated release
+/// never predates any epoch, so replayed after a re-claim it would
+/// clear the newer lease. The bound is the desktop uplink arm's
+/// five-minute skew tolerance; unbelievable stamps refuse whole.
+fn stamp_believable(stamp: &str, now_ms: u64) -> bool {
+    chrono::DateTime::from_timestamp_millis(now_ms as i64)
+        .is_some_and(|now| foundation::timestamp::bounded_stamp_at(stamp, now, 300).is_ok())
+}
+
 /// Apply one replicated table-lease event to the lease tracker replica.
 ///
 /// Only a transition the tracker ACCEPTED is returned for announcement; a
@@ -60,6 +76,15 @@ pub(crate) fn apply_table_lease_event(
 ) -> Option<TableLeaseAnnouncement> {
     match event {
         TableSyncEvent::LockAcquired(lock) => {
+            if !stamp_believable(&lock.acquired_at, now_ms) {
+                tracing::warn!(
+                    table_id = %lock.table_id,
+                    terminal = %lock.terminal_id,
+                    acquired_at = %lock.acquired_at,
+                    "refusing a replicated table acquire with an unbelievable stamp"
+                );
+                return None;
+            }
             let mut lock = lock.clone();
             lock.terminal_label = clean_terminal_label(lock.terminal_label);
             match tracker.try_acquire(lock.clone(), now_ms) {
@@ -87,6 +112,15 @@ pub(crate) fn apply_table_lease_event(
             }
         }
         TableSyncEvent::LockReleased(rel) => {
+            if !stamp_believable(&rel.released_at, now_ms) {
+                tracing::warn!(
+                    table_id = %rel.table_id,
+                    terminal = %rel.terminal_id,
+                    released_at = %rel.released_at,
+                    "refusing a replicated table release with an unbelievable stamp"
+                );
+                return None;
+            }
             if let Some(released) = release_tracked_lease(tracker, rel, now_ms) {
                 Some(TableLeaseAnnouncement::Released(released))
             } else {
@@ -183,13 +217,15 @@ pub(crate) fn reconcile_discovered_leases(
     let mut announced = Vec::new();
     for lease in leases {
         // The snapshot is wire-supplied exactly like a live frame, so
-        // it carries the direct arms' gates: a garbled `acquired_at`
-        // would install a lease whose epoch both tracker ordering
-        // guards fail open against, and a present-but-blank/padded
+        // it carries the direct arms' gates: a garbled or
+        // unbelievable `acquired_at` would install a lease whose
+        // epoch both tracker ordering guards fail open against (or
+        // that real-stamped renewal/release lose against), and a
+        // present-but-blank/padded
         // `held_cart_id` (matched verbatim downstream) would squat
         // uncheckably with no cart-keyed release able to clear it.
         // Refuse such entries whole; an absent cart stays legitimate.
-        if foundation::timestamp::parse_stamp(&lease.acquired_at).is_none()
+        if !stamp_believable(&lease.acquired_at, now_ms)
             || foundation::identity::validate_optional_identity_exact(
                 "cart",
                 lease.held_cart_id.as_deref(),
@@ -200,7 +236,7 @@ pub(crate) fn reconcile_discovered_leases(
                 table_id = %lease.table_id,
                 terminal_id = %lease.terminal_id,
                 acquired_at = %lease.acquired_at,
-                "refusing a discovered table lease with a garbled stamp or held cart id"
+                "refusing a discovered table lease with an unbelievable stamp or held cart id"
             );
             continue;
         }
