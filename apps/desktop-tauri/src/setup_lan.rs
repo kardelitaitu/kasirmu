@@ -897,16 +897,28 @@ fn apply_uplink_table_lease(
             // mints a non-RFC-3339 stamp, so refusing whole loses
             // no legitimate claim; a garbled renewal likewise
             // leaves the live lease and its parseable epoch intact.
+            // A parseable stamp must also be believable: one far
+            // ahead of this clock (or before the stamp floor)
+            // installs an epoch the holder's real-stamped renewal
+            // and release both lose against, wedging the table to
+            // TTL while the announcement, re-broadcast, and
+            // discovery payload carry the future stamp -- the
+            // bound is the table-status family's five-minute skew
+            // tolerance, refused whole like the garbled stamp.
             // Likewise a present held_cart_id, matched verbatim
             // downstream, must name a tab: blank/padded/control
             // refuses whole instead of squatting uncheckably.
-            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none()
+            let stamp_believable = chrono::DateTime::from_timestamp_millis(now_ms as i64)
+                .is_some_and(|now| {
+                    foundation::timestamp::bounded_stamp_at(&lock.acquired_at, now, 300).is_ok()
+                });
+            if !stamp_believable
                 || validate_optional_identity_exact("cart", lock.held_cart_id.as_deref()).is_err()
             {
                 tracing::warn!(
                     table_id = %lock.table_id,
                     acquired_at = %lock.acquired_at,
-                    "refusing a replicated table acquire with a garbled stamp or held cart id"
+                    "refusing a replicated table acquire with an unbelievable stamp or held cart id"
                 );
                 return None;
             }

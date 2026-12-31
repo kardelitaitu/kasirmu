@@ -2337,3 +2337,90 @@ fn announced_lease_ttl_matches_the_granted_lease() {
         assert_eq!(held[0].expires_at_epoch_ms, now_ms + granted_ttl_ms);
     }
 }
+
+#[test]
+fn future_dated_acquire_stamp_is_refused_whole_and_wedges_nothing() {
+    // Sibling of the garbled-acquire gate: a parseable but far-future
+    // `acquired_at` installed a live lease whose epoch every later
+    // same-terminal frame loses against -- the holder's real-stamped
+    // renewal reads as a stale prior-epoch replay and its release
+    // predates the lease, so both are refused and the table stays
+    // wedged to TTL expiry while the announcement, the peer
+    // re-broadcast, and the discovery payload all carry the future
+    // stamp. A peer can mint this naming any terminal (the uplink
+    // identity is self-asserted), and a holder whose clock steps
+    // back after claiming hits the same wedge honestly. No producer
+    // stamps more than the table-status family's five-minute skew
+    // tolerance ahead of a receiver with a sane clock, so refuse
+    // the frame whole, like the garbled stamp: nothing installs,
+    // nothing is announced or re-broadcast, and the named holder's
+    // real claim and release still land. A stamp inside the skew
+    // tolerance still acquires.
+    let now_ms = 1_800_000_000_000;
+    let stamp_at = |offset_ms: i64| {
+        foundation::timestamp::render_stamp(
+            chrono::DateTime::from_timestamp_millis(now_ms as i64 + offset_ms)
+                .expect("test instant"),
+        )
+    };
+    for stamp in [stamp_at(3_600_000), "1999-12-31T23:59:59Z".to_string()] {
+        let tracker = lease_tracker();
+        let mut event = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+            lock.acquired_at = stamp.clone();
+        }
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &event, now_ms),
+            None,
+            "an acquire stamped {stamp:?} must not be announced"
+        );
+        assert!(
+            tracker.read().unwrap().active_leases(now_ms).is_empty(),
+            "an acquire stamped {stamp:?} must install nothing"
+        );
+        // The named holder is not wedged: its real-stamped claim
+        // lands and its release clears it.
+        let mut claim = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut claim {
+            lock.acquired_at = stamp_at(0);
+        }
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &claim, now_ms),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+        let mut release = table_release_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut release {
+            rel.released_at = stamp_at(60_000);
+        }
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &release, now_ms + 60_000),
+            Some(TableLeaseAnnouncement::Released(_))
+        ));
+    }
+
+    // Inside the skew tolerance the claim still acquires, and a
+    // future-dated renewal from the holder leaves the live lease
+    // epoch and cart untouched.
+    let tracker = lease_tracker();
+    let mut claim = cart_claim_event("table-lease-1", "cart-9", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut claim {
+        lock.acquired_at = stamp_at(240_000);
+    }
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &claim, now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut renewal = cart_claim_event("table-lease-1", "cart-replayed", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut renewal {
+        lock.acquired_at = stamp_at(3_600_000);
+    }
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &renewal, now_ms + 1_000),
+        None,
+        "a future-dated holder renewal must not be announced"
+    );
+    let leases = tracker.read().unwrap().active_leases(now_ms + 1_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].acquired_at, stamp_at(240_000));
+    assert_eq!(leases[0].held_cart_id.as_deref(), Some("cart-9"));
+}
