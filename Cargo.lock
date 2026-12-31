@@ -4737,6 +4737,7 @@ dependencies = [
  "chrono",
  "foundation",
  "kasirmu-core",
+ "platform-core",
  "platform-kernel",
  "rusqlite",
  "serde",

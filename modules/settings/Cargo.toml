@@ -19,6 +19,11 @@ foundation = { workspace = true }
 # kasirmu_core::db::namespaced, so core is a normal dependency (it was
 # dev-only while the repository used a bare &Connection).
 kasirmu-core = { workspace = true }
+# The table-capacity question (Settings::settings_capacity_refusal) is not
+# re-exported through kasirmu-core, and restating its caps here would be a
+# second definition; platform-core owns the one definition. Same edge
+# modules-currency / modules-staff / modules-topology already carry.
+platform-core = { workspace = true }
 rusqlite = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }

@@ -99,7 +99,12 @@ impl<'a> SettingsRepository<'a> {
     /// returns is what lands — a planted `currency.default`,
     /// negative `credit.max_limit`, unknown `tax.rounding_mode`, or
     /// out-of-bounds key/value refuses here exactly as there. The
-    /// synthetic terminal id names this door for the validation
+    /// table-capacity question is asked too, inside the write
+    /// transaction exactly as the tracked funnel asks it
+    /// (`Settings::settings_capacity_refusal`): a table at its key,
+    /// namespace, or total-bytes cap refuses growth here, while
+    /// overwriting an existing row still lands. The synthetic
+    /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write
     /// instant and the trimmed `sync_terminal_id`, exactly as
@@ -156,6 +161,27 @@ impl<'a> SettingsRepository<'a> {
         // which names only read:settings / write:settings, so the rebuild
         // grants nothing this repository did not already hold.
         let tx = self.ns.conn().unchecked_transaction()?;
+        // Capacity is asked inside the transaction, on the canonical
+        // value, exactly as `set_tracked_in_tx` asks it, and a
+        // refusal drops the transaction with nothing written. A scan
+        // failure is a storage failure and surfaces as one, never as a
+        // validation refusal.
+        match platform_core::settings::Settings::settings_capacity_refusal(&tx, key, &value) {
+            Ok(Some(message)) => {
+                return Err(SettingsError::validation("value", message));
+            }
+            Ok(None) => {}
+            Err(platform_core::PlatformError::Db(err)) => return Err(SettingsError::Db(err)),
+            Err(platform_core::PlatformError::Validation { field, message }) => {
+                return Err(SettingsError::validation(field, message));
+            }
+            Err(_) => {
+                return Err(SettingsError::validation(
+                    "value",
+                    "settings capacity check refused the write",
+                ));
+            }
+        }
         let ns = NamespacedStore::new(
             Store::new(&tx),
             OWNER,

@@ -958,3 +958,45 @@ fn set_degrade_fallback_surfaces_its_own_storage_failure() {
     repo.set("store.name", "Toko").unwrap();
     assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
 }
+
+/// The tracked funnel asks the table-capacity question
+/// (`Settings::settings_capacity_refusal`) after the typed/bounds gate:
+/// a table already holding the per-namespace cap refuses a NEW key in
+/// that namespace, while overwriting an existing row still lands
+/// (growth-only refusal). This mirror asked only the per-row gate, so
+/// it could grow the table past every cap the funnel enforces —
+/// 8192 keys, 2048 per namespace, 16 MiB total — one row at a time.
+#[test]
+fn set_asks_the_table_capacity_gate() {
+    let conn = fresh();
+    // Seed one namespace exactly at its cap through direct SQL (the
+    // rows a flooded table would already hold), bypassing every door.
+    conn.execute_batch(
+        "WITH RECURSIVE seq(n) AS ( \
+             SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 2047 \
+         ) \
+         INSERT INTO settings (key, value, updated_at) \
+         SELECT 'flood.k' || printf('%04d', n), 'v', '' FROM seq;",
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+
+    let err = repo
+        .set("flood.new", "v")
+        .expect_err("a new key past the namespace cap must refuse");
+    assert!(
+        matches!(err, SettingsError::Validation { field: "value", .. }),
+        "expected value-field capacity refusal, got {err:?}"
+    );
+    assert!(
+        repo.get("flood.new").unwrap().is_none(),
+        "the refused row must not land"
+    );
+
+    // Growth-only: overwriting a row already in the capped namespace
+    // still lands, and a new key in another namespace is unaffected.
+    repo.set("flood.k0000", "w").unwrap();
+    assert_eq!(repo.get("flood.k0000").unwrap().as_deref(), Some("w"));
+    repo.set("other.new", "v").unwrap();
+    assert_eq!(repo.get("other.new").unwrap().as_deref(), Some("v"));
+}
