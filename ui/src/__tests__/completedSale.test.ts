@@ -756,6 +756,28 @@ describe('buildReprintReceipt prints what the sale actually recorded', () => {
     expect(args.tendersUnavailableNote).toBe('Tenders not recorded');
   });
 
+  it('stamps a voided sale as voided and prints no tender as if it were still paid', () => {
+    // A voided sale keeps its recorded cash method and tendered amount, so the
+    // builder used to emit a normal paid receipt (tender row + change) carrying
+    // only the REPRINT stamp: paper that reads as proof of a payment the void
+    // reversed. The copy must name the status and assert no tender.
+    const args = buildReprintReceipt(makeSaleDetail({ status: 'voided' }), {
+      ...labels,
+      statusStamp: 'VOIDED',
+    });
+    expect(args.reprintStamp).toBe('*** REPRINT *** — VOIDED');
+    expect(args.payments).toEqual([]);
+    // The stamp explains the missing tender; the unavailable line would claim
+    // the tenders were merely unrecorded.
+    expect(args.tendersUnavailableNote).toBeUndefined();
+  });
+
+  it('prints no tender for a non-completed sale even without a status stamp label', () => {
+    const args = buildReprintReceipt(makeSaleDetail({ status: 'pending' }), labels);
+    expect(args.payments).toEqual([]);
+    expect(args.reprintStamp).toBe('*** REPRINT ***');
+  });
+
   it('degrades a legacy line with no prices to zero in the sale currency, and a detail with no subtotal to its total', () => {
     // Legacy rows predate columns the wire now always sends. The reprint must
     // print zeros in the SALE currency, never NaN and never a second currency.

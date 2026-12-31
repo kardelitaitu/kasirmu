@@ -613,6 +613,11 @@ export interface ReprintReceiptLabels {
   /** Line printed instead of tender rows when the breakdown is unprovable
    *  (`sales-history-reprint-tenders-unavailable`). */
   tendersUnavailableNote: string;
+  /** Localized sale status (`sales-history-status-*`) for a sale that is not
+   *  completed, appended to the reprint stamp. A voided sale keeps its
+   *  recorded tender, so without this the copy reads as proof of a payment
+   *  the void reversed. Omitted for a completed sale. */
+  statusStamp?: string;
 }
 
 /**
@@ -652,6 +657,14 @@ export function buildReprintReceipt(
   const reprintDiscountMinor = readBackDiscountMinor(detail, detail.total.minor_units);
   const method = detail.paymentMethod?.trim().toLowerCase() ?? '';
   const tendersUnprovable = method === '' || REPRINT_UNPROVABLE_METHODS.has(method);
+  // A sale that is not completed (voided, pending, active, or a status this
+  // build does not recognise) must not print a tender row: the recorded
+  // method/tendered amount survive a void, so the row would assert a payment
+  // that was reversed or never settled. The status stamp names why; the
+  // tenders-unavailable line stays off because the tenders are not merely
+  // unrecorded.
+  const notCompleted = detail.status !== 'completed';
+  const statusStamp = labels.statusStamp?.trim();
   return {
     date: detail.createdAt,
     // Phase 4: print the frozen hierarchy code, never the sale UUID.
@@ -685,7 +698,7 @@ export function buildReprintReceipt(
       ? { serviceCharge: { minorUnits: detail.serviceChargeMinor!, currency: detail.total.currency } }
       : {}),
     total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
-    payments: tendersUnprovable
+    payments: tendersUnprovable || notCompleted
       ? []
       : [
           {
@@ -696,8 +709,8 @@ export function buildReprintReceipt(
               : null,
           },
         ],
-    reprintStamp: labels.reprintStamp,
-    ...(tendersUnprovable ? { tendersUnavailableNote: labels.tendersUnavailableNote } : {}),
+    reprintStamp: statusStamp ? `${labels.reprintStamp} \u2014 ${statusStamp}` : labels.reprintStamp,
+    ...(tendersUnprovable && !notCompleted ? { tendersUnavailableNote: labels.tendersUnavailableNote } : {}),
     fakturPajak: detail.fakturPajak?.formatted ?? null,
     statutoryNumber: detail.statutoryNumber ?? null,
     isInvoice: Boolean(detail.statutoryNumber),

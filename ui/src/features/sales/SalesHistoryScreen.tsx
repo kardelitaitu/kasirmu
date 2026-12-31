@@ -722,6 +722,12 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       await printSalesReceipt(sessionToken!, buildReprintReceipt(detail, {
         reprintStamp: requiredLocalized(l10n, 'sales-history-reprint-stamp'),
         tendersUnavailableNote: requiredLocalized(l10n, 'sales-history-reprint-tenders-unavailable'),
+        // A non-completed sale (voided above all) must say so on the paper:
+        // its recorded tender survives the void, so an unstamped copy reads
+        // as proof of a reversed payment. See buildReprintReceipt.
+        ...(detail.status !== 'completed'
+          ? { statusStamp: requiredLocalized(l10n, statusFluentId(detail.status)) }
+          : {}),
       }));
       addToast({
         message: requiredLocalized(l10n, 'sales-history-reprint-success'),
