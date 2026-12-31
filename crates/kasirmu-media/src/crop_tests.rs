@@ -734,3 +734,36 @@ fn trim_borders_semi_transparent_pixels_are_content_not_background() {
     assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 0]);
     assert_eq!(cropped.to_rgba8().get_pixel(40, 40).0, [255, 0, 0, 255]);
 }
+
+#[test]
+fn trim_borders_keys_on_every_colour_channel() {
+    // Mutation survivors: dropping any single channel (R, G, or B)
+    // from the background equality passed, because every content
+    // fixture differed from its border in several channels at once.
+    // Content one step off the border in exactly one channel is a
+    // different colour and must survive the trim whole.
+    for centre in [
+        Rgb([101, 100, 100]),
+        Rgb([100, 101, 100]),
+        Rgb([100, 100, 101]),
+    ] {
+        let mut img = RgbImage::from_pixel(100, 100, Rgb([100, 100, 100]));
+        for x in 10..90 {
+            for y in 10..90 {
+                img.put_pixel(x, y, centre);
+            }
+        }
+        let cropped = auto_crop_img(
+            image::DynamicImage::ImageRgb8(img),
+            CropMode::TrimBorders,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (cropped.width(), cropped.height()),
+            (80, 80),
+            "centre {centre:?} must not trim as border"
+        );
+        assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0, centre.0);
+    }
+}
