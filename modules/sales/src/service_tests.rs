@@ -26,6 +26,16 @@ fn fresh_conn() -> rusqlite::Connection {
     kasirmu_core::migrations::fresh_db()
 }
 
+/// A sale the repository will persist: `from_cart_with_user` leaves
+/// the header subtotal zero for a settlement door to stamp, and the
+/// repository refuses header money that disagrees with the lines, so
+/// a directly-seeded sale stamps the line sum (2 x 350) itself.
+fn seedable_sale() -> Sale {
+    let mut sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    sale.subtotal.minor_units = 700;
+    sale
+}
+
 #[test]
 fn process_checkout_persists_completed_sale() {
     let mut conn = fresh_conn();
@@ -73,7 +83,7 @@ fn void_sale_marks_active_sale_voided() {
     // MSL-2 fix: only Active→Voided is legal. Seed an Active sale
     // directly through the repository (process_checkout emits Completed
     // sales, which must go through the refund flow, not void_sale).
-    let sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    let sale = seedable_sale();
     {
         let repo = SalesRepository::new(&conn);
         let tx = conn.unchecked_transaction().unwrap();
@@ -101,7 +111,7 @@ fn void_sale_not_found_errors() {
 #[test]
 fn void_sale_already_voided_errors() {
     let conn = fresh_conn();
-    let sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    let sale = seedable_sale();
     {
         let repo = SalesRepository::new(&conn);
         let tx = conn.unchecked_transaction().unwrap();
@@ -145,7 +155,7 @@ fn void_sale_completed_errors_routes_to_refund_flow() {
 // and never asserted no-state-change; Pending was untested.
 
 fn seed_sale_in_status(conn: &rusqlite::Connection, status: SaleStatus) -> String {
-    let sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    let sale = seedable_sale();
     {
         let repo = SalesRepository::new(conn);
         let tx = conn.unchecked_transaction().unwrap();

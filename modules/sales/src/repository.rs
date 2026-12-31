@@ -234,7 +234,15 @@ impl<'a> SalesRepository<'a> {
     /// ids/positions and non-positive positions are the same class:
     /// the UNIQUE constraints fire mid-insert, after the header and
     /// earlier lines have landed, and a position below 1 is not the
-    /// 1-indexed ordinal every reader orders by.
+    /// 1-indexed ordinal every reader orders by. Header money is the
+    /// money twin: `subtotal` is the sum of line totals and
+    /// `tax_total` the sum of line tax by the fields' own contract,
+    /// and `Sale::from_cart_with_user` leaves both zero until a
+    /// settlement door stamps them, so an unstamped or hand-built
+    /// sale persisted here stored subtotal 0 against real lines --
+    /// the discount residual and refund proration then read a gross
+    /// figure that never existed. Checked sums, refused pre-write,
+    /// after the per-line guards so their field errors win.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
             kasirmu_core::CoreError::Validation { field, message } => {
@@ -315,6 +323,42 @@ impl<'a> SalesRepository<'a> {
                     ));
                 }
             }
+        }
+        let line_subtotal = sale
+            .lines
+            .iter()
+            .try_fold(0_i64, |acc, line| {
+                acc.checked_add(line.line_total.minor_units)
+            })
+            .ok_or_else(|| {
+                SalesError::validation("subtotal", "sale subtotal overflows minor units")
+            })?;
+        if sale.subtotal.minor_units != line_subtotal {
+            return Err(SalesError::validation(
+                "subtotal",
+                format!(
+                    "subtotal {} disagrees with the sum of line totals {line_subtotal}",
+                    sale.subtotal.minor_units
+                ),
+            ));
+        }
+        let line_tax = sale
+            .lines
+            .iter()
+            .try_fold(0_i64, |acc, line| {
+                acc.checked_add(line.tax_amount.minor_units)
+            })
+            .ok_or_else(|| {
+                SalesError::validation("tax_total", "sale tax total overflows minor units")
+            })?;
+        if sale.tax_total.minor_units != line_tax {
+            return Err(SalesError::validation(
+                "tax_total",
+                format!(
+                    "tax_total {} disagrees with the sum of line tax {line_tax}",
+                    sale.tax_total.minor_units
+                ),
+            ));
         }
         Ok(())
     }
