@@ -34,7 +34,7 @@
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 221,
+   "lines": 222,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declare declares event fails foundation governance grant granted kernel kernelerror langganan lib lifecycle manifest modules namespace naming order path phase platform raw records runs src startup stop subscribe tests verify",
+   "keywords": "both calls contracts declare declares deterministic event fails foundation governance grant granted handler kernel kernelerror langganan lib lifecycle manifest missing modules namespace order path phase platform runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {

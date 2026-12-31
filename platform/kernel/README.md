@@ -29,6 +29,7 @@ talk through the event bus instead of calling each other.
   rather than starting in a half-wired state.
 - **Registration and capability declaration are boot-phase acts.** After `load_all` completes, `register` refuses a new module (`KernelError::Internal`; duplicate ids still answer `DuplicateModule`) and capability declarations are refused — `declare_capabilities` logs and ignores, leaving the verified declaration in force, `declare_from_manifest` returns `Internal` — until `stop_all` ends the cycle; a failed load blocks neither, so a missing dependency or ungranted requirement can be fixed and retried.
 - **Partial starts are tracked by instance.** Only started services receive `stop`, tracked by service **instance**, so a same-id duplicate that registered late or failed to start never receives `stop`; a service registered after `start_all` queues for the next cycle and is not stopped in this one.
+- **Dependency order is deterministic and shutdown is idempotent.** Among modules whose dependencies are satisfied the smallest id loads/starts first, and missing-dependency/circular errors name modules in id order. `stop_all` never re-stops an already-`Stopped` module (handlers still unsubscribed), and restarting a stopped module via `start_module` re-runs `on_load` and re-delivers the capability context through `on_context`.
 - **The event bus cannot deadlock on a reentrant handler.** The handler list is
   snapshotted under a short-lived read lock.
 - **A panicking handler does not take the process down** (`catch_unwind`), and
