@@ -89,18 +89,18 @@ below is the 2026-12-09 one.
 
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
 **thirteen** (fifteen since `print`/`warn` were added). The two missing ones are `rawequal` and `rawlen`, both in the removal array at
-`crates/kasirmu-lua/src/lib.rs:1009` and `:1010`, between `rawset` and `collectgarbage`. A reader
+`crates/kasirmu-lua/src/lib.rs:1021` and `:1022`, between `rawset` and `collectgarbage`. A reader
 auditing this sandbox from the page would have concluded that the raw-comparison and raw-length
 builtins were reachable from a merchant's script.
 
 **Re-verified, unchanged:** the `mlua` dependency is still 0.9 with `lua54` + `vendored` + `send`
 (`mlua` at `Cargo.toml:180`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
-`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:886`, applied via
-`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:988`; the instruction cap is still
-`INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:166`, applied through
-`lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:245`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1326`, and the signature table still matches the
-`apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:139`; the seven example
+`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:898`, applied via
+`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1000`; the instruction cap is still
+`INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:178`, applied through
+`lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:257`; the three hook names are still
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1338`, and the signature table still matches the
+`apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:151`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,
 `loyalty_bonus.lua`, `min_order.lua`, `tax_overrides.lua`, `validate_order.lua`) beside the nested
