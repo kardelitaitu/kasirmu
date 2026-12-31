@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -192,6 +196,106 @@ type SetFeatureGrantsResponse struct {
 	SignedPayload  string          `json:"signed_payload"`
 }
 
+// decodeSetFeatureGrantsRequest strictly decodes a feature-grants
+// body. Only the exact {"grants":{...}} spelling may mutate
+// entitlements: an unknown extra field (e.g. expires_at, which an
+// operator would believe time-limits the grant) used to be ignored
+// while the grant persisted permanently, a case-variant "Grants" key
+// matched only by encoding/json's case-insensitive fallback, a second
+// trailing JSON object was never read (so a trailing clear silently
+// did not happen), and duplicate keys resolved by decoder accident --
+// a duplicated "grants" merged into one map instead of either
+// instruction, and a duplicated feature key silently picked one of
+// two conflicting instructions. Presence and spelling are checked on
+// the raw object because the struct decode cannot see any of those,
+// and unmarshalling the whole body also refuses trailing data.
+// Mirrors the license-addons / set-region strict-field refusals.
+// Returns a non-empty errMsg naming the offending field when the body
+// must refuse 400. A missing or null grants field still decodes to a
+// nil map and is refused by the caller with its dedicated message.
+func decodeSetFeatureGrantsRequest(e *core.RequestEvent) (SetFeatureGrantsRequest, string) {
+	var req SetFeatureGrantsRequest
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+	raw, readErr := io.ReadAll(e.Request.Body)
+	if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+		return req, "invalid JSON body"
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return req, "invalid JSON body"
+	}
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if name != "grants" {
+			return req, "unknown field " + name + " in feature-grants body (use grants)"
+		}
+	}
+	if dup := duplicateJSONKey(raw); dup != "" {
+		return req, "duplicate field " + dup + " in feature-grants body"
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, "invalid JSON body"
+	}
+	return req, ""
+}
+
+// duplicateJSONKey returns the first object key that appears twice in
+// raw, at any nesting level, or "" if there is none. The body has
+// already unmarshalled successfully when this runs, so the token
+// walk cannot fail on shape; any token error simply ends the scan
+// and the struct decode that follows refuses the body.
+func duplicateJSONKey(raw []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dup, _ := scanJSONValueForDuplicateKey(dec)
+	return dup
+}
+
+func scanJSONValueForDuplicateKey(dec *json.Decoder) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return "", nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]bool)
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return "", err
+			}
+			key, _ := keyTok.(string)
+			if seen[key] {
+				return key, nil
+			}
+			seen[key] = true
+			if dup, err := scanJSONValueForDuplicateKey(dec); dup != "" || err != nil {
+				return dup, err
+			}
+		}
+		_, err := dec.Token()
+		return "", err
+	case '[':
+		for dec.More() {
+			if dup, err := scanJSONValueForDuplicateKey(dec); dup != "" || err != nil {
+				return dup, err
+			}
+		}
+		_, err := dec.Token()
+		return "", err
+	}
+	return "", nil
+}
+
 // handleAdminSetFeatureGrants returns the handler for POST
 // /api/v1/admin/subscriptions/{id}/feature-grants (Phase D2).
 //
@@ -225,10 +329,9 @@ func handleAdminSetFeatureGrants(app core.App) func(e *core.RequestEvent) error 
 		if e.Request.Body == nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "JSON body required"})
 		}
-		var req SetFeatureGrantsRequest
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		req, errMsg := decodeSetFeatureGrantsRequest(e)
+		if errMsg != "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": errMsg})
 		}
 
 		if req.Grants == nil {

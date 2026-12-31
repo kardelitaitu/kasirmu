@@ -890,3 +890,72 @@ func TestFeatureGrants_MissingOrNullGrantsRefusedNotClear(t *testing.T) {
 		t.Errorf("cleared reader grants = %v, want nil (no instruction)", got)
 	}
 }
+
+// Strict body shape: only the exact {"grants":{...}} spelling may
+// mutate entitlements. An unknown extra field (e.g. expires_at, which
+// an operator would believe time-limits the grant) used to be ignored
+// while the grant persisted permanently, a case-variant "Grants" key
+// matched only by encoding/json's case-insensitive fallback, a second
+// trailing JSON object was never read (so a trailing clear silently
+// did not happen), and duplicate keys resolved by decoder accident -- a
+// duplicated "grants" merged into one map instead of either
+// instruction, and a duplicated feature key silently picked one of
+// two conflicting instructions. Such bodies must refuse 400, name the
+// offending field, and write nothing. Mirrors the license-addons /
+// set-region strict-field refusals.
+func TestFeatureGrants_UnknownCaseVariantTrailingOrDuplicateFieldRefuses(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	subID := grantSubID(t, app, "fg-strict@test.com")
+	url := "/api/v1/admin/subscriptions/" + subID + "/feature-grants"
+
+	rec := doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key",
+		`{"grants":{"supports_analytics":true,"supports_cloud_sync":false}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seed grants: got %d: %s", rec.Code, rec.Body.String())
+	}
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	seededPayload := sub.GetString("signed_payload")
+
+	for _, tc := range []struct{ name, body, want string }{
+		{"unknown expiry field", `{"grants":{"supports_qris":true},"expires_at":"2027-01-01"}`, "expires_at"},
+		{"unknown tenant field", `{"grants":{"supports_qris":true},"tenant_id":"other"}`, "tenant_id"},
+		{"case-variant Grants", `{"Grants":{"supports_qris":true}}`, "Grants"},
+		{"case-variant GRANTS", `{"GRANTS":{"supports_qris":true}}`, "GRANTS"},
+		{"trailing clear object", `{"grants":{"supports_qris":true}} {"grants":{}}`, "invalid JSON body"},
+		{"trailing garbage", `{"grants":{"supports_qris":true}} garbage`, "invalid JSON body"},
+		{"duplicate grants clears", `{"grants":{"supports_qris":true},"grants":{}}`, "duplicate"},
+		{"duplicate feature key", `{"grants":{"supports_qris":true,"supports_qris":false}}`, "duplicate"},
+	} {
+		rec := doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key", tc.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d (%s), want 400 refusal, not a mutation on a misread body",
+				tc.name, rec.Code, rec.Body.String())
+		} else if !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s: refusal %s does not name %q", tc.name, rec.Body.String(), tc.want)
+		}
+		sub, err := app.FindRecordById("subscriptions", subID)
+		if err != nil {
+			t.Fatalf("find sub after %s: %v", tc.name, err)
+		}
+		raw, _ := json.Marshal(sub.Get("feature_grants"))
+		if !strings.Contains(string(raw), "supports_cloud_sync") ||
+			strings.Contains(string(raw), "supports_qris") {
+			t.Errorf("%s: stored grants = %s, want seeded grant+withhold untouched", tc.name, raw)
+		}
+		if sub.GetString("signed_payload") != seededPayload {
+			t.Errorf("%s: signed_payload changed by refused request", tc.name)
+		}
+	}
+
+	// The exact valid spelling still mutates.
+	rec = doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key",
+		`{"grants":{"supports_qris":true}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid body: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+}
