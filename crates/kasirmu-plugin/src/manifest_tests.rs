@@ -46,9 +46,15 @@ fn minimal_manifest_only_name_and_version() {
     assert!(manifest.plugin.description.is_none());
     assert!(manifest.plugin.author.is_none());
     assert!(manifest.plugin.license.is_none());
-    assert!(manifest.capabilities.scripts.is_empty());
-    assert!(manifest.capabilities.drivers.is_empty());
-    assert!(manifest.capabilities.hooks.is_empty());
+    assert_eq!(
+        manifest.capabilities.scripts,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        manifest.capabilities.drivers,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(manifest.capabilities.hooks, [] as [std::string::String; 0]);
     assert!(!manifest.permissions.allow_network);
     assert!(!manifest.permissions.allow_filesystem);
     assert!(!manifest.permissions.allow_http);
@@ -161,9 +167,15 @@ fn manifest_capabilities_default_to_empty() {
     let path = dir.path().join("plugin.toml");
     std::fs::write(&path, toml).unwrap();
     let manifest = PluginManifest::load(&path).unwrap();
-    assert!(manifest.capabilities.scripts.is_empty());
-    assert!(manifest.capabilities.drivers.is_empty());
-    assert!(manifest.capabilities.hooks.is_empty());
+    assert_eq!(
+        manifest.capabilities.scripts,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        manifest.capabilities.drivers,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(manifest.capabilities.hooks, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -682,7 +694,7 @@ fn permission_serde_spelling_is_the_canonical_name() {
 
 /// The declaration caps refuse one PAST the cap (pinned above); the
 /// boundary itself is legitimate for every capped list, including
-/// required_permissions. A cap tightened by one must not silently
+/// `required_permissions`. A cap tightened by one must not silently
 /// refuse a manifest the documented limits allow.
 #[test]
 fn manifest_declarations_at_exact_caps_are_accepted() {

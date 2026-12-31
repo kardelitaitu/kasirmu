@@ -614,14 +614,16 @@ impl Store<'_> {
                 RefundLedger::Explicit(tenders, returns_account_id, tender_accounts) => {
                     crate::ledger_store::post_refund_journal_in_tx(
                         &tx,
-                        tenant_id,
-                        &refund.id,
-                        &refund.sale_id,
-                        &cur_str,
-                        refund.total.minor_units,
-                        tenders,
-                        returns_account_id,
-                        tender_accounts,
+                        crate::ledger::RefundJournalParams {
+                            tenant_id,
+                            refund_id: &refund.id,
+                            sale_id: &refund.sale_id,
+                            currency: &cur_str,
+                            refund_total_minor: refund.total.minor_units,
+                            tenders,
+                            returns_account_id,
+                            tender_accounts,
+                        },
                     )
                 }
                 RefundLedger::Mapped(tenders) => {
@@ -632,7 +634,7 @@ impl Store<'_> {
                         &LedgerMappingKey::Returns,
                     )
                     .map_err(|error| CoreError::Validation {
-                        field: "ledger".into(),
+                        field: "ledger",
                         message: error.to_string(),
                     })?;
                     let mut tender_accounts = BTreeMap::new();
@@ -644,7 +646,7 @@ impl Store<'_> {
                             &LedgerMappingKey::Tender(tender.method.clone()),
                         )
                         .map_err(|error| CoreError::Validation {
-                            field: "ledger".into(),
+                            field: "ledger",
                             message: error.to_string(),
                         })?;
                         tender_accounts
@@ -652,19 +654,21 @@ impl Store<'_> {
                     }
                     crate::ledger_store::post_refund_journal_in_tx(
                         &tx,
-                        tenant_id,
-                        &refund.id,
-                        &refund.sale_id,
-                        &cur_str,
-                        refund.total.minor_units,
-                        tenders,
-                        &returns_account_id,
-                        &tender_accounts,
+                        crate::ledger::RefundJournalParams {
+                            tenant_id,
+                            refund_id: &refund.id,
+                            sale_id: &refund.sale_id,
+                            currency: &cur_str,
+                            refund_total_minor: refund.total.minor_units,
+                            tenders,
+                            returns_account_id: &returns_account_id,
+                            tender_accounts: &tender_accounts,
+                        },
                     )
                 }
             }
             .map_err(|error| CoreError::Validation {
-                field: "ledger".into(),
+                field: "ledger",
                 message: error.to_string(),
             })?;
         }

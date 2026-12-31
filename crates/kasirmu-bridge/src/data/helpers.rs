@@ -1,6 +1,7 @@
-//! Pure helpers the data-management commands share: path derivation and
-//! containment, size rendering, the exportable-settings projection, and the two
-//! import batch quota gates.
+//! Helpers the data-management commands share: path derivation and
+//! containment, size rendering, the exportable-settings projection, the two
+//! import batch quota gates, and the bounded `.kasirpkg` package read both
+//! import doors go through (with its unauthenticated-header warning).
 //!
 //! Split out of `data.rs` on 2026-09-27. Deliberately contains NO `pub async fn`
 //! and no `tx.execute(` call: `data_tests.rs` holds two source scans over
@@ -16,10 +17,24 @@
 //! call site keeps its old path and wire shape. What remains is the
 //! core-bound band: [`exportable_settings_rows`],
 //! [`gate_import_product_batch`] and [`gate_import_user_batch`].
+//!
+//! The package-read band (`read_package_file`, `open_package_file`,
+//! `read_opened_package_file`, `opened_package_len`, `read_package_reader`,
+//! `warn_if_header_unauthenticated`) split out of `data.rs` on 2026-12-27
+//! to bring that file back under the 1,000-line per-file budget; it carries
+//! the same scan-free property as the rest of this file (no `pub async fn`,
+//! no `tx.execute(`), so the two `data_tests.rs` source scans needed no
+//! widening. The open is `O_NONBLOCK` on unix and the regular-file verdict
+//! comes from the opened handle, so a FIFO swapped in after the caller's
+//! stat refuses by name instead of blocking in `open`.
+//!
+//! Main items: [`exportable_settings_rows`], [`gate_import_product_batch`],
+//! [`gate_import_user_batch`], and the `export_date_window` wrapper.
 
 use std::path::PathBuf;
 
 use kasirmu_core::db::Store;
+use kasirmu_core::kasirpkg::KasirpkgHeader;
 // `IngestPolicyKind` is the TRAIT that provides `admits()`; importing only the
 // `IngestPolicy` enum gives `E0599: no method named adm` — see the settings
 // split for the same trap.
@@ -245,4 +260,162 @@ pub fn gate_import_user_batch(
         )
         .map_err(BridgeError::from)?;
     Ok(new_users)
+}
+
+/// Read a `.kasirpkg` file through a bounded reader, refusing it
+/// BEFORE its body is materialised (H4).
+///
+/// `check_package_size` is the parser's own bound: the parser can
+/// only refuse a buffer it has already been given, so the bound has
+/// to be enforced here, at the read. The input must be a regular
+/// file (a directory, FIFO or device is refused by name), its
+/// metadata size is checked first, and the read itself is
+/// `take(cap + 1)` on the opened handle — re-statted after opening —
+/// so a file swapped or grown between the stat and the read still
+/// cannot pull more than one byte past the cap into memory. Both
+/// import doors (preview and import) go through this one helper so
+/// they cannot drift apart.
+pub(super) fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
+    if !metadata.is_file() {
+        return Err(BridgeError::Internal(format!(
+            "reading file: {path} is not a regular file"
+        )));
+    }
+    kasirmu_core::kasirpkg::check_package_size(metadata.len())?;
+
+    let file = open_package_file(path)?;
+    read_opened_package_file(path, file)
+}
+
+/// Open the package path read-only without ever blocking in `open`.
+/// Split out of [`read_package_file`] so the open itself is
+/// reachable in a test: the caller stats the path first, but the
+/// path may be swapped between that stat and this open, and the
+/// handle is what will actually be read — so the regular-file
+/// verdict is taken from the opened handle by
+/// [`read_opened_package_file`], not the earlier stat. The open is
+/// `O_NONBLOCK` on unix (mirroring the CLI kasirpkg import door and
+/// the plugin archive door): a plain `File::open` of a FIFO swapped
+/// in after the caller's stat blocks forever waiting for a writer,
+/// before the handle re-stat could refuse it. With `O_NONBLOCK`
+/// that open returns immediately and the re-stat refuses it by
+/// name; a directory or device swapped in refuses the same way, and
+/// regular files ignore the flag, so the normal read is unchanged.
+/// The flag value is spelled per-OS because this crate carries no
+/// `libc` dependency; unlisted Unixes fall back to a plain open and
+/// rely on the handle re-stat.
+pub(super) fn open_package_file(path: &str) -> Result<std::fs::File, BridgeError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NONBLOCK: i32 = 0x0004;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "linux",
+            target_os = "android"
+        )))]
+        const O_NONBLOCK: i32 = 0;
+        options.custom_flags(O_NONBLOCK);
+    }
+    options
+        .open(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
+}
+
+/// The opened-handle half of [`read_package_file`]: re-stat the handle
+/// itself (a path swapped for a directory between the first stat and
+/// the open is refused by name, not read), then the bounded read.
+/// Split out so the re-stat refusal is reachable in a test — the swap
+/// it guards against is a race no fixture can schedule.
+pub(super) fn read_opened_package_file(
+    path: &str,
+    file: std::fs::File,
+) -> Result<Vec<u8>, BridgeError> {
+    let len = opened_package_len(path, file.metadata())?;
+    read_package_reader(path, file, len)
+}
+
+/// The opened handle's verdict: its length when it is a regular
+/// file, a named refusal otherwise. Split from the opened-file door
+/// so the metadata fault arm is reachable in a test — `fstat` on a
+/// live handle cannot be made to fail by a fixture, but the
+/// decision over its result is pure, and swallowing the fault as
+/// length 0 would hand the bounded reader a capacity hint that
+/// lies about the package it is about to read.
+pub(super) fn opened_package_len(
+    path: &str,
+    metadata: std::io::Result<std::fs::Metadata>,
+) -> Result<u64, BridgeError> {
+    let metadata =
+        metadata.map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
+    if !metadata.is_file() {
+        return Err(BridgeError::Internal(format!(
+            "reading file: {path} is not a regular file"
+        )));
+    }
+    Ok(metadata.len())
+}
+
+/// The bounded read itself, over any reader: at most one byte past
+/// the cap is materialised, a mid-read fault refuses by name, and
+/// the size check runs on the bytes actually read — a file that
+/// grows between the stat and the read is refused here, not
+/// trusted from its earlier metadata. Split from the opened-file
+/// door so both faults are schedulable in a fixture.
+pub(super) fn read_package_reader(
+    path: &str,
+    reader: impl std::io::Read,
+    capacity_hint: u64,
+) -> Result<Vec<u8>, BridgeError> {
+    use std::io::Read;
+
+    let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
+    let mut data = Vec::with_capacity(capacity_hint.min(cap) as usize);
+    reader
+        .take(cap + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| BridgeError::Internal(format!("reading file '{path}': {e}")))?;
+    kasirmu_core::kasirpkg::check_package_size(data.len() as u64)?;
+    Ok(data)
+}
+
+/// M10b: report a package whose plaintext header is NOT authenticated.
+///
+/// A v1 `.kasirpkg` binds nothing but the payload into its AES-GCM tag, so
+/// the header — store name, app version, creation timestamp, data types — is
+/// merely readable, and anyone holding the file could have rewritten it
+/// before the import opened it. Decryption succeeding afterwards proves the
+/// PAYLOAD is intact; it proves nothing about the header, so this is never
+/// upgraded to "trusted" once the package opens. Both import doors call this
+/// helper so neither can go quiet about it.
+pub(super) fn warn_if_header_unauthenticated(file_path: &str, header: &KasirpkgHeader) {
+    if header.header_authenticated {
+        return;
+    }
+    tracing::warn!(
+        file_path = %file_path,
+        format_version = header.version,
+        "importing a v1 .kasirpkg whose plaintext header is UNAUTHENTICATED: the store \
+         name, app version, creation time and data-type list may have been altered, and \
+         nothing in the file can tell"
+    );
 }

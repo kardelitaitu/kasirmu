@@ -318,10 +318,34 @@ fn unreachable_pg_pool() -> deadpool_postgres::Pool {
         .expect("pool build")
 }
 
+const DEAD_PG_SECRET: &str = "dead-pg-plan-test-secret-32b-ok!";
+
 fn dead_pg_app() -> axum::Router {
     let mut state = AppState::test(kasirmu_core::migrations::fresh_db());
     state.pg = Some(unreachable_pg_pool());
+    state.api_secret = DEAD_PG_SECRET.to_string();
+    // Revocation is consulted on every authenticated request and fails
+    // closed when its store is unreadable. Pre-install the SQLite
+    // backend under this test's unique secret (first registration
+    // wins) so auth reads revocation from SQLite while the plan read
+    // still hits the dead PG pool -- the failure under test.
+    crate::revocation::install_backend(
+        DEAD_PG_SECRET,
+        crate::revocation::Backend::Sqlite(state.db.clone()),
+    );
     router(state)
+}
+
+fn authed_get_with_secret(uri: &str, tenant_id: Option<&str>, secret: &str) -> Request<Body> {
+    let token = crate::auth::create_token("test", Some(1), tenant_id, Some(secret))
+        .unwrap()
+        .token;
+    Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap()
 }
 
 /// A PG storage failure on the plan read must surface as a retryable
@@ -332,7 +356,11 @@ fn dead_pg_app() -> axum::Router {
 #[tokio::test]
 async fn get_my_plan_pg_storage_failure_is_500_not_free() {
     let resp = dead_pg_app()
-        .oneshot(authed_get("/api/v1/tenants/me/plan", Some("tenant-a")))
+        .oneshot(authed_get_with_secret(
+            "/api/v1/tenants/me/plan",
+            Some("tenant-a"),
+            DEAD_PG_SECRET,
+        ))
         .await
         .unwrap();
     assert_eq!(

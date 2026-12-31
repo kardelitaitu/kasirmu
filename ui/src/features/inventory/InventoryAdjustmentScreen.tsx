@@ -30,6 +30,221 @@ const ADJUSTMENT_REASONS = [
 
 // ── Component ───────────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function adjustmentSubmitDisabled(quantity: string, reason: string, customReason: string): boolean {
+  return !quantity || !Number.isInteger(Number(quantity)) || Number(quantity) <= 0 || !reason || (reason === 'other' && !customReason.trim());
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function InventoryAdjustmentForm({
+  selectedProduct,
+  adjustmentType,
+  setAdjustmentType,
+  quantity,
+  setQuantity,
+  reason,
+  setReason,
+  customReason,
+  setCustomReason,
+  error,
+  setError,
+  success,
+  saving,
+  handleClearSelection,
+  handleSubmit,
+}: {
+  selectedProduct: ProductDto;
+  adjustmentType: 'add' | 'remove';
+  setAdjustmentType: (value: 'add' | 'remove') => void;
+  quantity: string;
+  setQuantity: (value: string) => void;
+  reason: string;
+  setReason: (value: string) => void;
+  customReason: string;
+  setCustomReason: (value: string) => void;
+  error: string | null;
+  setError: (value: string | null) => void;
+  success: { name: string; delta: string; newQty: number } | null;
+  saving: boolean;
+  handleClearSelection: () => void;
+  handleSubmit: () => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    <Card shadow="sm" className="inv-adjust-section">
+      <h2 className="inv-adjust-section-title">
+        <Localized id="inv-step-adjustment-details">
+          <span>2. Adjustment Details</span>
+        </Localized>
+      </h2>
+
+      {/* Type toggle */}
+      <div className="inv-adjust-type-toggle" role="radiogroup" aria-label={l10n.getString('inv-type-aria')}>
+        <button
+          type="button"
+          className={`inv-adjust-type-btn ${adjustmentType === 'add' ? 'inv-adjust-type-btn--active inv-adjust-type-btn--add' : ''}`}
+          onClick={() => setAdjustmentType('add')}
+          role="radio"
+          aria-checked={adjustmentType === 'add'}
+          aria-label={l10n.getString('inv-type-add-aria')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          <Localized id="inv-type-add-label">
+            <span>Stock In (Restock)</span>
+          </Localized>
+        </button>
+        <button
+          type="button"
+          className={`inv-adjust-type-btn ${adjustmentType === 'remove' ? 'inv-adjust-type-btn--active inv-adjust-type-btn--remove' : ''}`}
+          onClick={() => setAdjustmentType('remove')}
+          role="radio"
+          aria-checked={adjustmentType === 'remove'}
+          aria-label={l10n.getString('inv-type-remove-aria')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18" aria-hidden="true">
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          <Localized id="inv-type-remove-label">
+            <span>Stock Out (Remove)</span>
+          </Localized>
+        </button>
+      </div>
+
+      {/* Quantity */}
+      <label className="inv-adjust-field" htmlFor="inv-field-qty" aria-label={l10n.getString('inv-qty-field-aria')}>
+        <span className="inv-adjust-label">
+          <Localized id="inv-qty-label">
+            <span>Quantity</span>
+          </Localized>
+        </span>
+        <Localized id="inv-qty-placeholder" attrs={{ placeholder: true }}>
+          <input
+            className="inv-adjust-input"
+            type="number"
+            id="inv-field-qty"
+            min="1"
+            value={quantity}
+            onChange={(e) => setQuantity(e.target.value)}
+            placeholder="e.g. 10"
+            aria-describedby="inv-qty-hint"
+          />
+        </Localized>
+        <span className="inv-adjust-hint-text" id="inv-qty-hint">
+          <Localized id="inv-qty-hint" vars={{ stock: selectedProduct.stock_qty != null ? String(selectedProduct.stock_qty) : 'N/A' }}>
+            <span>Current stock: {selectedProduct.stock_qty ?? 'N/A'}</span>
+          </Localized>
+        </span>
+      </label>
+
+      {/* Reason */}
+      <label className="inv-adjust-field" htmlFor="inv-field-reason">
+        <span className="inv-adjust-label">
+          <Localized id="inv-reason-label">
+            <span>Reason</span>
+          </Localized>
+        </span>
+        <select
+          className="inv-adjust-input inv-adjust-select"
+          id="inv-field-reason"
+          value={reason}
+          onChange={(e) => {
+            setReason(e.target.value);
+            setError(null);
+          }}
+        >
+          <option value="">
+            {l10n.getString('inv-reason-select')}
+          </option>
+          {ADJUSTMENT_REASONS.map((r) => (
+            <option key={r.value} value={r.value}>
+              {l10n.getString(r.id)}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {reason === 'other' && (
+        <label className="inv-adjust-field" htmlFor="inv-field-custom-reason" aria-label={l10n.getString('inv-reason-custom-field-aria')}>
+          <span className="inv-adjust-label">
+            <Localized id="inv-reason-custom-label">
+              <span>Describe the reason</span>
+            </Localized>
+          </span>
+          <Localized id="inv-reason-custom-placeholder" attrs={{ placeholder: true }}>
+            <input
+              className="inv-adjust-input"
+              type="text"
+              id="inv-field-custom-reason"
+              value={customReason}
+              onChange={(e) => {
+                setCustomReason(e.target.value);
+                setError(null);
+              }}
+              placeholder="Enter the reason for this adjustment…"
+            />
+          </Localized>
+        </label>
+      )}
+
+      {/* Error / Success */}
+      {error && (
+        <div className="inv-adjust-error" role="alert">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="15" y1="9" x2="9" y2="15" />
+            <line x1="9" y1="9" x2="15" y2="15" />
+          </svg>
+          <Localized id="inv-error" vars={{ message: error }}>
+            <span>{error}</span>
+          </Localized>
+        </div>
+      )}
+
+      {success && (
+        <div className="inv-adjust-success" role="status">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+            <polyline points="22 4 12 14.01 9 11.01" />
+          </svg>
+          <Localized id="inv-success-adjusted" vars={{ name: success.name, delta: success.delta, newQty: success.newQty }}>
+            <span>Adjusted &quot;{success.name}&quot; by {success.delta}. New stock: {success.newQty}</span>
+          </Localized>
+        </div>
+      )}
+
+      {/* Submit */}
+      <div className="inv-adjust-actions">
+        <Button variant="ghost" onClick={handleClearSelection}>
+          <Localized id="inv-cancel">
+            <span>Cancel</span>
+          </Localized>
+        </Button>
+        <Button
+          variant="primary"
+          onClick={handleSubmit}
+          loading={saving}
+          disabled={adjustmentSubmitDisabled(quantity, reason, customReason)}
+        >
+          {saving ? (
+            <Localized id="inv-adjusting">
+              <span>Adjusting…</span>
+            </Localized>
+          ) : (
+            <Localized id={adjustmentType === 'add' ? 'inv-apply-restock' : 'inv-apply-removal'}>
+              <span>Apply {adjustmentType === 'add' ? 'Restock' : 'Removal'}</span>
+            </Localized>
+          )}
+        </Button>
+      </div>
+    </Card>
+    </>
+  );
+}
+
 /** Inventory adjustment screen — search products, add or remove stock quantities, and record an adjustment reason. */
 export default function InventoryAdjustmentScreen() {
   const [products, setProducts] = useState<ProductDto[]>([]);
@@ -77,7 +292,7 @@ export default function InventoryAdjustmentScreen() {
     } finally {
       if (mountedRef.current) setLoading(false);
     }
-    // sessionToken is read at :67 (from useWorkspace() at :53). Because :84 is
+    // sessionToken is read at :282 (from useWorkspace() at :268). Because :301 is
     // `useEffect(..., [load])`, load's identity is what triggers a refetch -- with the token
     // missing, switching stores left this screen listing the previous store's products until a
     // manual reload.
@@ -193,7 +408,7 @@ export default function InventoryAdjustmentScreen() {
       submitPendingRef.current = false;
       setSaving(false);
     }
-    // sessionToken is read at :174 by adjustStockScoped -- a write that changes stock counts.
+    // sessionToken is read at :393 by adjustStockScoped -- a write that changes stock counts.
     // With the token missing from this array, an adjustment submitted after a cashier hot-swap
     // presented the destroyed session, so the write failed (or, if the old session were still
     // live, adjusted the wrong store's stock) while the form looked like any other retryable
@@ -361,175 +576,23 @@ export default function InventoryAdjustmentScreen() {
 
       {/* Step 2: Adjustment details (only when product selected) */}
       {selectedProduct && (
-        <Card shadow="sm" className="inv-adjust-section">
-          <h2 className="inv-adjust-section-title">
-            <Localized id="inv-step-adjustment-details">
-              <span>2. Adjustment Details</span>
-            </Localized>
-          </h2>
-
-          {/* Type toggle */}
-          <div className="inv-adjust-type-toggle" role="radiogroup" aria-label={l10n.getString('inv-type-aria')}>
-            <button
-              type="button"
-              className={`inv-adjust-type-btn ${adjustmentType === 'add' ? 'inv-adjust-type-btn--active inv-adjust-type-btn--add' : ''}`}
-              onClick={() => setAdjustmentType('add')}
-              role="radio"
-              aria-checked={adjustmentType === 'add'}
-              aria-label={l10n.getString('inv-type-add-aria')}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-              <Localized id="inv-type-add-label">
-                <span>Stock In (Restock)</span>
-              </Localized>
-            </button>
-            <button
-              type="button"
-              className={`inv-adjust-type-btn ${adjustmentType === 'remove' ? 'inv-adjust-type-btn--active inv-adjust-type-btn--remove' : ''}`}
-              onClick={() => setAdjustmentType('remove')}
-              role="radio"
-              aria-checked={adjustmentType === 'remove'}
-              aria-label={l10n.getString('inv-type-remove-aria')}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18" aria-hidden="true">
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-              <Localized id="inv-type-remove-label">
-                <span>Stock Out (Remove)</span>
-              </Localized>
-            </button>
-          </div>
-
-          {/* Quantity */}
-          <label className="inv-adjust-field" htmlFor="inv-field-qty" aria-label={l10n.getString('inv-qty-field-aria')}>
-            <span className="inv-adjust-label">
-              <Localized id="inv-qty-label">
-                <span>Quantity</span>
-              </Localized>
-            </span>
-            <Localized id="inv-qty-placeholder" attrs={{ placeholder: true }}>
-              <input
-                className="inv-adjust-input"
-                type="number"
-                id="inv-field-qty"
-                min="1"
-                value={quantity}
-                onChange={(e) => setQuantity(e.target.value)}
-                placeholder="e.g. 10"
-                aria-describedby="inv-qty-hint"
-              />
-            </Localized>
-            <span className="inv-adjust-hint-text" id="inv-qty-hint">
-              <Localized id="inv-qty-hint" vars={{ stock: selectedProduct.stock_qty != null ? String(selectedProduct.stock_qty) : 'N/A' }}>
-                <span>Current stock: {selectedProduct.stock_qty ?? 'N/A'}</span>
-              </Localized>
-            </span>
-          </label>
-
-          {/* Reason */}
-          <label className="inv-adjust-field" htmlFor="inv-field-reason">
-            <span className="inv-adjust-label">
-              <Localized id="inv-reason-label">
-                <span>Reason</span>
-              </Localized>
-            </span>
-            <select
-              className="inv-adjust-input inv-adjust-select"
-              id="inv-field-reason"
-              value={reason}
-              onChange={(e) => {
-                setReason(e.target.value);
-                setError(null);
-              }}
-            >
-              <option value="">
-                {l10n.getString('inv-reason-select')}
-              </option>
-              {ADJUSTMENT_REASONS.map((r) => (
-                <option key={r.value} value={r.value}>
-                  {l10n.getString(r.id)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {reason === 'other' && (
-            <label className="inv-adjust-field" htmlFor="inv-field-custom-reason" aria-label={l10n.getString('inv-reason-custom-field-aria')}>
-              <span className="inv-adjust-label">
-                <Localized id="inv-reason-custom-label">
-                  <span>Describe the reason</span>
-                </Localized>
-              </span>
-              <Localized id="inv-reason-custom-placeholder" attrs={{ placeholder: true }}>
-                <input
-                  className="inv-adjust-input"
-                  type="text"
-                  id="inv-field-custom-reason"
-                  value={customReason}
-                  onChange={(e) => {
-                    setCustomReason(e.target.value);
-                    setError(null);
-                  }}
-                  placeholder="Enter the reason for this adjustment…"
-                />
-              </Localized>
-            </label>
-          )}
-
-          {/* Error / Success */}
-          {error && (
-            <div className="inv-adjust-error" role="alert">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true">
-                <circle cx="12" cy="12" r="10" />
-                <line x1="15" y1="9" x2="9" y2="15" />
-                <line x1="9" y1="9" x2="15" y2="15" />
-              </svg>
-              <Localized id="inv-error" vars={{ message: error }}>
-                <span>{error}</span>
-              </Localized>
-            </div>
-          )}
-
-          {success && (
-            <div className="inv-adjust-success" role="status">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true">
-                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-                <polyline points="22 4 12 14.01 9 11.01" />
-              </svg>
-              <Localized id="inv-success-adjusted" vars={{ name: success.name, delta: success.delta, newQty: success.newQty }}>
-                <span>Adjusted &quot;{success.name}&quot; by {success.delta}. New stock: {success.newQty}</span>
-              </Localized>
-            </div>
-          )}
-
-          {/* Submit */}
-          <div className="inv-adjust-actions">
-            <Button variant="ghost" onClick={handleClearSelection}>
-              <Localized id="inv-cancel">
-                <span>Cancel</span>
-              </Localized>
-            </Button>
-            <Button
-              variant="primary"
-              onClick={handleSubmit}
-              loading={saving}
-              disabled={!quantity || !Number.isInteger(Number(quantity)) || Number(quantity) <= 0 || !reason || (reason === 'other' && !customReason.trim())}
-            >
-              {saving ? (
-                <Localized id="inv-adjusting">
-                  <span>Adjusting…</span>
-                </Localized>
-              ) : (
-                <Localized id={adjustmentType === 'add' ? 'inv-apply-restock' : 'inv-apply-removal'}>
-                  <span>Apply {adjustmentType === 'add' ? 'Restock' : 'Removal'}</span>
-                </Localized>
-              )}
-            </Button>
-          </div>
-        </Card>
+        <InventoryAdjustmentForm
+          selectedProduct={selectedProduct}
+          adjustmentType={adjustmentType}
+          setAdjustmentType={setAdjustmentType}
+          quantity={quantity}
+          setQuantity={setQuantity}
+          reason={reason}
+          setReason={setReason}
+          customReason={customReason}
+          setCustomReason={setCustomReason}
+          error={error}
+          setError={setError}
+          success={success}
+          saving={saving}
+          handleClearSelection={handleClearSelection}
+          handleSubmit={handleSubmit}
+        />
       )}
     </div>
   );

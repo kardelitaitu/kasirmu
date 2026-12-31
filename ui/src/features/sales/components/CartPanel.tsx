@@ -22,6 +22,7 @@ import { CartFooterTotals } from './CartFooterTotals';
 import { CartActionBar } from './CartActionBar';
 import { SplitBillModal } from './SplitBillModal';
 import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
+import type { RemovedLine } from '@/features/sales/hooks/usePosCartActions';
 
 /**
  * The order-type slider's glyph, as an inline MONOCHROME svg.
@@ -280,7 +281,7 @@ export interface CartPanelProps {
    * (`shouldRender`, `isExiting`) are read here — the entries are opened through
    * the Undo button, so the component never inspects a `RemovedLine`.
    */
-  animatedUndoStack: AnimatedUndoStack<{ line: CartLine; index: number }>;
+  animatedUndoStack: AnimatedUndoStack<RemovedLine>;
   handleUndoRemove: () => void;
   handleDismissUndo: () => void;
   subtotal: Money | null;

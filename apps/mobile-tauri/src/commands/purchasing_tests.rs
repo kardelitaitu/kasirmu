@@ -130,7 +130,10 @@ fn purchase_order_dto_serialize() {
     assert_eq!(json["po_number"], "PO-2025-002");
     assert_eq!(json["total_minor"], 110000);
     assert_eq!(json["supplier_name"], serde_json::Value::Null);
-    assert!(json["lines"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["lines"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── CreateSupplierArgs ──────────────────────────────────────────────

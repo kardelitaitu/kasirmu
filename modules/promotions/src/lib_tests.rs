@@ -192,7 +192,7 @@ fn db_error_converts_with_source_preserved() {
 /// kernel ordered it by.
 #[test]
 fn seeded_lifecycle_sequence_never_fails_or_mutates_identity() {
-    let mut module = PromotionsModule::default();
+    let mut module = PromotionsModule;
     let mut state: u64 = 0x0753_2026_1231;
     for step in 0..256 {
         // Numerical Recipes LCG constants; fixed seed, no entropy source.

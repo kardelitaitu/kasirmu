@@ -6,7 +6,7 @@
 //! minor-unit totals. Rows are ordered by account code, journal posting time,
 //! and line insertion, so repeated calls return deterministic output.
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use crate::ledger_store::LedgerStoreError;
 
@@ -620,6 +620,8 @@ pub fn cash_flow(
             .as_ref()
             .is_some_and(|item| item.journal_id != journal_id)
         {
+            // INVARIANT: the is_some_and guard above just proved current
+            // is Some, and nothing between the check and here takes it.
             rows.push(current.take().expect("checked current row"));
         }
         let item = current.get_or_insert_with(|| CashFlowRow {

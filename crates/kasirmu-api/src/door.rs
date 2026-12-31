@@ -359,54 +359,24 @@ async fn serve_loop(
                 // rather than spawn a task that parks mid-handshake.
                 // The connection permit drops with the shed, so a
                 // handshake flood holds neither ceiling's slots.
-                let handshake_permit = match transport {
-                    DoorTransport::Plain => None,
-                    DoorTransport::Tls { .. } => {
-                        match Arc::clone(&handshakes).try_acquire_owned() {
-                            Ok(permit) => Some(permit),
-                            Err(_saturated) => {
-                                tracing::warn!(%peer,
-                                    max_concurrent_tls_handshakes = limits.max_concurrent_tls_handshakes,
-                                    "TLS handshake ceiling reached; shedding connection");
-                                drop(stream);
-                                continue;
-                            }
+                let handshake_permit =
+                    match handshake_permit(&transport, &handshakes, peer, limits) {
+                        Ok(permit) => permit,
+                        Err(()) => {
+                            drop(stream);
+                            continue;
                         }
-                    }
+                    };
+                let connection = AcceptedConnection {
+                    stream,
+                    peer,
+                    app: app.clone(),
+                    limits,
+                    transport: transport.clone(),
+                    handshake_permit,
+                    conn_shutdown: shutdown_rx.clone(),
                 };
-                let app = app.clone();
-                let transport = transport.clone();
-                let mut conn_shutdown = shutdown_rx.clone();
-                in_flight.spawn(async move {
-                    // The permit covers the TLS handshake too: a
-                    // handshake flood is bounded by the same ceiling
-                    // as established connections (ADR-88 D6).
-                    let _permit = permit;
-                    match transport {
-                        DoorTransport::Plain => {
-                            serve_connection(stream, peer, app, limits, &mut conn_shutdown)
-                                .await;
-                        }
-                        DoorTransport::Tls {
-                            acceptor,
-                            handshake_timeout,
-                        } => {
-                            serve_tls_connection(
-                                stream,
-                                peer,
-                                app,
-                                limits,
-                                TlsHandshake {
-                                    acceptor: &acceptor,
-                                    timeout: handshake_timeout,
-                                    permit: handshake_permit,
-                                },
-                                &mut conn_shutdown,
-                            )
-                            .await;
-                        }
-                    }
-                });
+                in_flight.spawn(connection.run(permit));
             }
             _ = shutdown_rx_accept.changed() => break,
             // Reap finished connections so the set cannot grow without
@@ -415,6 +385,82 @@ async fn serve_loop(
         }
     }
 
+    drain_connections(in_flight, limits).await;
+    Ok(())
+}
+
+fn handshake_permit(
+    transport: &DoorTransport,
+    handshakes: &Arc<Semaphore>,
+    peer: SocketAddr,
+    limits: DoorLimits,
+) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ()> {
+    match transport {
+        DoorTransport::Plain => Ok(None),
+        DoorTransport::Tls { .. } => match Arc::clone(handshakes).try_acquire_owned() {
+            Ok(permit) => Ok(Some(permit)),
+            Err(_saturated) => {
+                tracing::warn!(%peer,
+                    max_concurrent_tls_handshakes = limits.max_concurrent_tls_handshakes,
+                    "TLS handshake ceiling reached; shedding connection");
+                Err(())
+            }
+        },
+    }
+}
+
+struct AcceptedConnection {
+    stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    app: Router,
+    limits: DoorLimits,
+    transport: DoorTransport,
+    handshake_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    conn_shutdown: watch::Receiver<bool>,
+}
+
+impl AcceptedConnection {
+    async fn run(self, permit: tokio::sync::OwnedSemaphorePermit) {
+        let Self {
+            stream,
+            peer,
+            app,
+            limits,
+            transport,
+            handshake_permit,
+            mut conn_shutdown,
+        } = self;
+        // The permit covers the TLS handshake too: a
+        // handshake flood is bounded by the same ceiling
+        // as established connections (ADR-88 D6).
+        let _permit = permit;
+        match transport {
+            DoorTransport::Plain => {
+                serve_connection(stream, peer, app, limits, &mut conn_shutdown).await;
+            }
+            DoorTransport::Tls {
+                acceptor,
+                handshake_timeout,
+            } => {
+                serve_tls_connection(
+                    stream,
+                    peer,
+                    app,
+                    limits,
+                    TlsHandshake {
+                        acceptor: &acceptor,
+                        timeout: handshake_timeout,
+                        permit: handshake_permit,
+                    },
+                    &mut conn_shutdown,
+                )
+                .await;
+            }
+        }
+    }
+}
+
+async fn drain_connections(mut in_flight: JoinSet<()>, limits: DoorLimits) {
     // Drain: connections observe the shutdown watch and gracefully
     // finish; anything still alive at the deadline is abandoned.
     let drain = async { while in_flight.join_next().await.is_some() {} };
@@ -428,7 +474,6 @@ async fn serve_loop(
         );
         in_flight.abort_all();
     }
-    Ok(())
 }
 
 /// One accepted TLS connection: handshake under its deadline, then

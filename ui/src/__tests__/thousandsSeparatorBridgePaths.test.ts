@@ -77,14 +77,32 @@ describe('every store-settings load writes the thousands-separator bridge', () =
   it('each write is protected by a stale() guard somewhere before it', () => {
     // Not "in the same if-block". The two shapes differ deliberately:
     //   · the scoped load's guard is INSIDE its handler, immediately above;
-    //   · the unscoped load's is one ENCLOSING `try` up, because that path takes its
-    //     value from a destructured `allSettled` result rather than its own handler.
+    //   · the unscoped load's write sits in the extracted applyLoadAllCore
+    //     helper (7700c33f9), which is DEFINED above its caller, so no stale
+    //     check textually precedes the write. Its guard is at the call site:
+    //     loadAll checks `if (stale()) return;` immediately before invoking
+    //     the helper, and the helper has exactly that one caller.
     //
     // Asserting the near-distance version was this file's first draft, and it failed on
     // the unscoped path — correctly, because it assumed the nesting instead of reading
     // it. What must hold for BOTH is that a superseding store switch cannot leave a
-    // write behind, i.e. a stale check appears before the write.
+    // write behind, i.e. a stale check executes before the write. For a write
+    // inside the helper that means pinning the guarded sole call site; a
+    // second, unguarded caller would reopen the stale write, so it fails here.
+    const helperStart = CONTEXT.indexOf('function applyLoadAllCore');
+    const helperEnd = CONTEXT.indexOf('function parsePreferences');
+    expect(helperStart, 'applyLoadAllCore must exist').toBeGreaterThan(-1);
+    expect(helperEnd, 'applyLoadAllCore must end before parsePreferences').toBeGreaterThan(helperStart);
+    const callSites = Array.from(CONTEXT.matchAll(/applyLoadAllCore\(results, setSettings\)/g));
+    expect(callSites.length, 'applyLoadAllCore must keep exactly one caller').toBe(1);
+    const beforeCall = CONTEXT.slice(0, callSites[0]!.index!);
+    expect(
+      beforeCall.slice(-400),
+      'the applyLoadAllCore call site must be immediately preceded by its stale() guard',
+    ).toMatch(/if \(stale\(\)\) return;/);
     for (const m of Array.from(CONTEXT.matchAll(/setThousandsSep\(/g))) {
+      const inHelper = m.index! > helperStart && m.index! < helperEnd;
+      if (inHelper) continue; // guarded at the sole call site, pinned above
       const before = CONTEXT.slice(0, m.index!);
       expect(
         before,

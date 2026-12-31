@@ -6,7 +6,7 @@
 // draft rows and priority is POSITIONAL: the row list order is the priority
 // order, and `toSavePayload` renumbers `priority` 1..n on save. Ranking is
 // priority-ascending — lower number = higher rank (see `KdsRoutingRule` in
-// crates/kasirmu-core/src/kds.rs).
+// foundation/src/kds.rs).
 //
 // TAG MATCHER HONESTY: a `tag` rule STORES and round-trips but NEVER MATCHES
 // — tags are not modeled in the catalog (`KdsRuleMatcher::Tag => false` in

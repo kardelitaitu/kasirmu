@@ -285,23 +285,23 @@ export const commands = {
 	 *  deferred because it is NOT additive there:
 	 * 
 	 *  * `Store::list_products(&self) -> Result<Vec<ProductWithDetails>, CoreError>`
-	 *    (`crates/kasirmu-core/src/db/products_crud.rs:47`) has no bound parameters,
+	 *    (`crates/kasirmu-core/src/db/products_crud.rs:41`) has no bound parameters,
 	 *    and it has ~40 call sites across `apps/`, `crates/`, `platform/` and
 	 *    `cli/` (plus core's own integration tests) — every one of which would need
-	 *    `None, None` threading. A new sibling `list_products_paged(limit, offset)`
-	 *    would be additive and safe; changing this signature is not.
+	 *    `None, None` threading. The sibling `list_products_bounded(limit, offset)`
+	 *    exists (`crates/kasirmu-core/src/db/products_crud.rs:54`); not adopted here yet.
 	 *  * The precedent for the sibling already exists in core and should be
 	 *    mirrored, not invented: `Store::list_sales_for_customer` does a real
-	 *    `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:432`) and
+	 *    `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:461`) and
 	 *    `Store::search_customers` clamps its page to `[1, 100]`
-	 *    (`crates/kasirmu-core/src/db/customers.rs:118-125`).
+	 *    (`crates/kasirmu-core/src/db/customers.rs:165`).
 	 * 
 	 *  Why the deferral is survivable for now: the catalog is entitlement-capped
 	 *  upstream — `SubscriptionTier::max_products()` returns `Some(10_000)` for
-	 *  Premium (`crates/kasirmu-core/src/subscription.rs:211`), and `None` for
-	 *  Enterprise (`:212`), i.e. **unlimited**. So 10k is the realistic ceiling on
+	 *  Premium (`crates/kasirmu-core/src/subscription/tier.rs:152`), and `None` for
+	 *  Enterprise (`:153`), i.e. **unlimited**. So 10k is the realistic ceiling on
 	 *  Premium and this deferral is honest there; on Enterprise the read is
-	 *  genuinely unbounded and the sibling method above is the fix that matters.
+	 *  genuinely unbounded and adopting the sibling above is the fix that matters.
 	 */
 	listProductsScoped: (sessionToken: string, limit: number | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ProductDto_Serialize[]>("list_products_scoped", { sessionToken, limit, offset }, options),
 	/**  Fetch warehouse-tracked products only (excludes services) resolved from a session token. ADR #7. */
@@ -1120,12 +1120,12 @@ export const commands = {
 	 *  Read the effective regional configuration for one location of the
 	 *  session's store (regional slice 2, saas-2 design slice queue #2).
 	 * 
-	 *  Gates `settings:read` in the bridge body and walks Location →
-	 *  Legal Entity → Organization in core. The location id is explicit
-	 *  — the caller knows which location it is asking about (primary via
-	 *  `get_primary_location_scoped`, or the inspector's selection) — so
-	 *  a read can never silently answer for a different location than
-	 *  the caller meant. An unknown location is a typed
+	 *  Resolves the session's store database (ADR #7), checks `settings:read`
+	 *  inline, and walks Location → Legal Entity → Organization in core. The
+	 *  location id is explicit — the caller knows which location it is asking
+	 *  about (primary via `get_primary_location_scoped`, or the inspector's
+	 *  selection) — so a read can never silently answer for a different
+	 *  location than the caller meant. An unknown location is a typed
 	 *  `CoreErrorKind::NotFound` — the walk refuses to invent defaults for a
 	 *  typo'd id.
 	 */
@@ -1134,25 +1134,30 @@ export const commands = {
 	 *  Write the regional configuration for one location of the session's
 	 *  store (regional slice 3).
 	 * 
-	 *  Gates `settings:edit` plus the ADR #47 location-resource check on
-	 *  `location_id`, in the bridge body. All validation happens in
-	 *  core — `Store::update_regional_config_for_location` enforces the
-	 *  ADR #48 timezone contract (the three Indonesian IANA presets or
-	 *  the legacy `UTC` sentinel), ISO-4217 currency shape, BCP-47
-	 *  locale shape and ISO-3166 country shape, inside the same
-	 *  transaction that writes the row. An empty string on any axis
-	 *  means "clear it, inherit from the scope above".
+	 *  Resolves the session's store database (ADR #7) and checks `settings:edit`
+	 *  on the session (the tablet shell's scoped-write precedent; the desktop
+	 *  twin adds the ADR #47 location-resource gate on top). All validation
+	 *  happens in core — `Store::update_regional_config_for_location` enforces
+	 *  the ADR #48 timezone contract (the three Indonesian IANA presets or the
+	 *  legacy `UTC` sentinel), ISO-4217 currency shape, BCP-47 locale shape and
+	 *  ISO-3166 country shape, inside the same transaction that writes the row;
+	 *  this command adds no validation of its own and never touches a column
+	 *  directly. The payload reuses core serde names verbatim, mirroring the
+	 *  read command: field names are the axis names in `locations`/
+	 *  `legal_entities` (snake_case on the wire), and an empty string on any axis
+	 *  means "clear it, inherit from the scope above". The type itself lives in
+	 *  the shared bridge module (`kasirmu_bridge::regional::SetRegionalConfig`).
 	 * 
-	 *  Returns the freshly resolved effective config (read-after-write
-	 *  on the same connection) so the card can re-render provenance
-	 *  without a second round-trip.
+	 *  Returns the freshly resolved effective config (read-after-write on the
+	 *  same connection) so the card can re-render provenance without a second
+	 *  round-trip.
 	 */
 	setRegionalConfigScoped: (locationId: string, config: SetRegionalConfig_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RegionalConfig_Serialize>("set_regional_config_scoped", { locationId, config, sessionToken }, options),
 	/**
 	 *  Load the compiled, locked market profile for one location.
 	 * 
-	 *  Gates `settings:read` in the bridge body and loads the active
-	 *  profile from core in a single read pass.
+	 *  Resolves the session's store database (ADR #7), checks `settings:read`
+	 *  inline, and loads the active profile from core in a single read pass.
 	 */
 	getActiveMarketProfileScoped: (locationId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ActiveMarketProfile>("get_active_market_profile_scoped", { locationId, sessionToken }, options),
 	/**
@@ -1912,7 +1917,7 @@ export const commands = {
 	 *  (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
 	 *  shell logs `"offline queue item deleted"` (line 444 here) where the bridge logs
 	 *  `"offline queue item deleted (scoped)"`
-	 *  (`crates/kasirmu-bridge/src/offline.rs:450`). §4 pins log text byte-identical, and
+	 *  (`crates/kasirmu-bridge/src/offline.rs:309`). §4 pins log text byte-identical, and
 	 *  the `resolve_boot_store` refusal set that precedent.
 	 * 
 	 *  This is a **decision rather than work**: reconcile the `(scoped)` suffix on
@@ -1929,7 +1934,7 @@ export const commands = {
 	 *  bridge's own helper — and the gate matches, so nothing but the log text
 	 *  differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 	 *  against `"dead-lettered remote item requeued (scoped)"` in the twin
-	 *  (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
+	 *  (`crates/kasirmu-bridge/src/offline.rs:331`). §4 pins log text byte-identical.
 	 */
 	requeueRemoteFailureScoped: (sessionToken: string, args: RequeueRemoteFailureArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { sessionToken, args }, options),
 	/**
@@ -8271,7 +8276,7 @@ export type MarkAuditReviewedArgs = {
  *  Display cadence served with the memo list. The backend is the single
  *  source of truth for the notification intervals — the UI schedules its polls
  *  from these values and never duplicates the literals (the spec's "coded as
- *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ *  2× the shared base interval" lives in `crate::memo`, not in TypeScript).
  */
 export type MemoCadenceDto = {
 	/**  Base notification interval in seconds (all non-KDS surfaces). */

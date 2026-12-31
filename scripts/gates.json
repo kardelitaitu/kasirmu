@@ -248,7 +248,10 @@
       "_note": "Was ci.yml#go. gofmt/go vet/go test -short ran in dev-ci.yml#static-gates from 0.0.37 until 2026-09-24, when they moved to dev-ci.yml#go-gate -- the job was split because `go test -short` measured 325s on two separate runs and was 51% of a job that also gated ~25 cheap Python/shell checks. Path-gated on the new `go` route output (`^apps/license-server/`), which did not exist before: `apps/license-server/**` matched no router bucket, and the Go steps were covered only because they sat in the ungated static-gates job. The pre-commit Go gate remains the only place Go is enforced on a commit. Coverage floors added 2026-12-29: the -short run now emits a coverprofile graded by scripts/verify/verify-go-coverage-floors.py against scripts/go-coverage-floors.json (per-file >=95%, total >=96%; measured -short total 98.79%, min file 96.63%). The router go rule also matches the verifier and floors file so weakening the gate exercises it. No new CI job or required context: the steps live inside the existing go-gate job. Pre-commit remains fmt+vet only -- coverage needs the suite, too heavy for a commit hook.",
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "go-gate"
+        "job": "go-gate",
+        "steps": [
+          "DeepSource coverage (Go, report-only)"
+        ]
       },
       "hooks": [
         {
@@ -1737,12 +1740,15 @@
       },
       "ci": {
         "workflow": "dev-ci.yml",
-        "job": "coverage-floors",
+        "job": "coverage-floors-gate",
         "steps": [
-          "Coverage report"
+          "Grade the shards",
+          "Merge shard coverage",
+          "Grade against the floors",
+          "DeepSource coverage (Rust, report-only)"
         ]
       },
-      "_note": "Added 2026-09-27 with P1-2. Coverage INSTRUMENTATION has existed for a long time (scripts/dev/coverage.sh, cargo-llvm-cov, HTML + lcov output) and coverage ENFORCEMENT did not: the script prints a percentage and exits 0 whatever the number is, and the `coverage` gate above has been `retired` since ci.yml was renamed to .bak. A report nobody reads cannot fire. This closes that, on the rule the checklist states for itself -- 'an unrecorded threshold is not a threshold' -- so the figure lives in scripts/coverage-floors.json rather than in prose. PER-CRATE, not a workspace average, because P1-2 says a global average 'hides the crates that matter' and the measurement bears it out: measured 2026-09-27, foundation 99.4%, kasirmu-core 83.8%, modules-inventory 78.4%, platform-sync 68.7%, workspace 73.9%. A single 70% floor would have passed with platform-sync -- the crate this checklist calls the highest-risk surface -- dropping a full point, because foundation's 99.4% carried it. Each floor sits 2 points BELOW its measured value: a ratchet that freezes the level reached and fires on regression, not a target that goes red on day one and teaches people to ignore it. The checker is unit-tested in both directions (`--self-test`, 13 cases, including that a 95% workspace average still fails a 60% crate and that summing cannot become averaging). Two constraints worth naming: cargo llvm-cov RUNS THE SUITE and aborts on any failing test (measured: an unrelated in-flight failure in kasirmu-bridge aborted a workspace run), so in check.sh a measurement failure is reported as 'could not measure' rather than 'coverage regressed' -- those are different problems; and the job needs the same system dependencies as cargo-nextest because it links the workspace. Re-baselined 2026-12-25: targets Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97; floors foundation 97.0, core 81.0, inventory 76.0, platform-sync 56.6, payment 57.9, qris-core 68.3, crypto 91.7, sales 89.7, tax 91.5, currency 94.3, notification 48.9, plugin 60.4; security/api/lua deliberately unfloored with reasons in coverage-floors.json. Update 2026-12-28: 39 floor entries in scripts/coverage-floors.json (5 exemptions); security/api/lua are now floored; a floor that is not a finite JSON number in [0, 100] refuses (exit 1) rather than coercing. Update 2026-12-31: 40 floor entries (4 exemptions); kasirmu-mobile 60.9 -> 72.7 from the all-targets reading 74.768% minus 2.0."
+      "_note": "Added 2026-09-27 with P1-2. Coverage INSTRUMENTATION has existed for a long time (scripts/dev/coverage.sh, cargo-llvm-cov, HTML + lcov output) and coverage ENFORCEMENT did not: the script prints a percentage and exits 0 whatever the number is, and the `coverage` gate above has been `retired` since ci.yml was renamed to .bak. A report nobody reads cannot fire. This closes that, on the rule the checklist states for itself -- 'an unrecorded threshold is not a threshold' -- so the figure lives in scripts/coverage-floors.json rather than in prose. PER-CRATE, not a workspace average, because P1-2 says a global average 'hides the crates that matter' and the measurement bears it out: measured 2026-09-27, foundation 99.4%, kasirmu-core 83.8%, modules-inventory 78.4%, platform-sync 68.7%, workspace 73.9%. A single 70% floor would have passed with platform-sync -- the crate this checklist calls the highest-risk surface -- dropping a full point, because foundation's 99.4% carried it. Each floor sits 2 points BELOW its measured value: a ratchet that freezes the level reached and fires on regression, not a target that goes red on day one and teaches people to ignore it. The checker is unit-tested in both directions (`--self-test`, 13 cases, including that a 95% workspace average still fails a 60% crate and that summing cannot become averaging). Two constraints worth naming: cargo llvm-cov RUNS THE SUITE and aborts on any failing test (measured: an unrelated in-flight failure in kasirmu-bridge aborted a workspace run), so in check.sh a measurement failure is reported as 'could not measure' rather than 'coverage regressed' -- those are different problems; and the job needs the same system dependencies as cargo-nextest because it links the workspace. Re-baselined 2026-12-25: targets Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97; floors foundation 97.0, core 81.0, inventory 76.0, platform-sync 56.6, payment 57.9, qris-core 68.3, crypto 91.7, sales 89.7, tax 91.5, currency 94.3, notification 48.9, plugin 60.4; security/api/lua deliberately unfloored with reasons in coverage-floors.json. Update 2026-12-28: 39 floor entries in scripts/coverage-floors.json (5 exemptions); security/api/lua are now floored; a floor that is not a finite JSON number in [0, 100] refuses (exit 1) rather than coercing. Update 2026-12-30: CI shards the instrumented run x6 (coverage-floors matrix partitions the suite, profraw uploaded per shard); this gate maps to coverage-floors-gate, which merges the shard profraw over rebuilt instrumented objects and grades the same floors under the required Coverage Floors context -- mapped to the gate job, not the shards, so the merge/grade steps stay census-claimed. Update 2026-12-31: 40 floor entries (4 exemptions); kasirmu-mobile 60.9 -> 72.7 from the all-targets reading 74.768% minus 2.0. Merge resolution 2026-12-31: with origin/main's promotion of modules-purchasing and modules-giftcards, the merged file carries 42 floor entries (2 exemptions); the kasirmu-mobile raise above is retained."
     },
     {
       "id": "flaky-quarantine",
@@ -3299,7 +3305,8 @@
         "job": "ui-test",
         "steps": [
           "UI coverage floors",
-          "UI coverage floors self-test"
+          "UI coverage floors self-test",
+          "DeepSource coverage (JavaScript, report-only)"
         ]
       }
     },
@@ -3677,6 +3684,20 @@
         ]
       },
       "self_test": "python3 scripts/verify/verify-qris-parser-parity.py --self-test"
+    },
+    {
+      "id": "stats-badge",
+      "label": "Stats badge publish",
+      "status": "required",
+      "_note": "Wired 2026-12-27 (PR #167): stats.yml regenerates the lines-of-code badge on push to main and publishes stats.json to the orphan stats-badge branch. Required because it is a publisher, not a merge gate -- no PR trigger, but a failed publish on main must stay red rather than silently leave a stale badge. The row exists so the stats.py CI invocation is recorded in the roster instead of invisible to gate-iterating checkers.",
+      "ci": {
+        "workflow": "stats.yml",
+        "job": "regenerate",
+        "steps": [
+          "Regenerate and publish to stats-badge branch"
+        ]
+      },
+      "budget_note": "net-new: no existing gate records the stats.py publish invocation; without a row the checker CI runs on every push to main is invisible to gate-iterating checkers (check-gate-runners flagged it on PR #167). Required rather than advisory because the job has no continue-on-error and a failed badge publish must stay red; it has no PR trigger, so it never blocks a merge."
     }
   ],
   "classified_check_sh_steps": {

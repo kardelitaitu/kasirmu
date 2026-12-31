@@ -66,39 +66,65 @@ export function canvasStateEqual(
 ): boolean {
   if (aNodes.length !== bNodes.length || aWires.length !== bWires.length) return false;
   for (let i = 0; i < aNodes.length; i++) {
-    const a = aNodes[i]!;
-    const b = bNodes[i]!;
-    if (a.id !== b.id || a.type !== b.type || a.name !== b.name
-      || (a.subtitle ?? '') !== (b.subtitle ?? '')
-      || a.x !== b.x || a.y !== b.y) return false;
-    if ((a.tierRequirement ?? null) !== (b.tierRequirement ?? null)) return false;
-    // metadata is typed with an index signature — bracket access required.
-    const am = a.metadata;
-    const bm = b.metadata;
-    if ((am?.['typeKey'] ?? null) !== (bm?.['typeKey'] ?? null)) return false;
-    if ((am?.['purposeKey'] ?? null) !== (bm?.['purposeKey'] ?? null)) return false;
-    if ((am?.['enabled'] ?? null) !== (bm?.['enabled'] ?? null)) return false;
-    if ((am?.['capacity'] ?? null) !== (bm?.['capacity'] ?? null)) return false;
-    if ((am?.['lowStockThreshold'] ?? null) !== (bm?.['lowStockThreshold'] ?? null)) return false;
-    if ((am?.['stock'] ?? null) !== (bm?.['stock'] ?? null)) return false;
+    if (!canvasNodeEqual(aNodes[i]!, bNodes[i]!)) return false;
   }
   for (let i = 0; i < aWires.length; i++) {
-    const a = aWires[i]!;
-    const b = bWires[i]!;
-    if (a.id !== b.id || a.fromNodeId !== b.fromNodeId || a.toNodeId !== b.toNodeId
-      || a.direction !== b.direction) return false;
-    if ((a.fromPort ?? null) !== (b.fromPort ?? null)) return false;
-    if ((a.toPort ?? null) !== (b.toPort ?? null)) return false;
-    if ((a.label ?? null) !== (b.label ?? null)) return false;
-    const ab = a.bends;
-    const bb = b.bends;
-    const aLen = ab?.length ?? 0;
-    const bLen = bb?.length ?? 0;
-    if (aLen !== bLen) return false;
-    if (aLen > 0 && ab && bb) {
-      for (let j = 0; j < aLen; j++) {
-        if (ab[j]!.x !== bb[j]!.x || ab[j]!.y !== bb[j]!.y) return false;
-      }
+    if (!canvasWireEqual(aWires[i]!, bWires[i]!)) return false;
+  }
+  return true;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function canvasNodeEqual(a: TopologyNodeData, b: TopologyNodeData): boolean {
+  if (a.id !== b.id || a.type !== b.type || a.name !== b.name
+    || (a.subtitle ?? '') !== (b.subtitle ?? '')
+    || a.x !== b.x || a.y !== b.y) return false;
+  if ((a.tierRequirement ?? null) !== (b.tierRequirement ?? null)) return false;
+  return canvasNodeMetadataEqual(a, b);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function canvasNodeMetadataEqual(a: TopologyNodeData, b: TopologyNodeData): boolean {
+  // metadata is typed with an index signature — bracket access required.
+  const am = a.metadata;
+  const bm = b.metadata;
+  return metadataKeyEqual(am, bm, 'typeKey')
+    && metadataKeyEqual(am, bm, 'purposeKey')
+    && metadataKeyEqual(am, bm, 'enabled')
+    && metadataKeyEqual(am, bm, 'capacity')
+    && metadataKeyEqual(am, bm, 'lowStockThreshold')
+    && metadataKeyEqual(am, bm, 'stock');
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function metadataKeyEqual(
+  am: TopologyNodeData['metadata'],
+  bm: TopologyNodeData['metadata'],
+  key: string,
+): boolean {
+  return (am?.[key] ?? null) === (bm?.[key] ?? null);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function canvasWireEqual(a: TopologyWireData, b: TopologyWireData): boolean {
+  if (a.id !== b.id || a.fromNodeId !== b.fromNodeId || a.toNodeId !== b.toNodeId
+    || a.direction !== b.direction) return false;
+  if ((a.fromPort ?? null) !== (b.fromPort ?? null)) return false;
+  if ((a.toPort ?? null) !== (b.toPort ?? null)) return false;
+  if ((a.label ?? null) !== (b.label ?? null)) return false;
+  return canvasWireBendsEqual(a, b);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function canvasWireBendsEqual(a: TopologyWireData, b: TopologyWireData): boolean {
+  const ab = a.bends;
+  const bb = b.bends;
+  const aLen = ab?.length ?? 0;
+  const bLen = bb?.length ?? 0;
+  if (aLen !== bLen) return false;
+  if (aLen > 0 && ab && bb) {
+    for (let j = 0; j < aLen; j++) {
+      if (ab[j]!.x !== bb[j]!.x || ab[j]!.y !== bb[j]!.y) return false;
     }
   }
   return true;
@@ -145,22 +171,8 @@ export function computeAlignmentGuides(
     for (const target of targets.values()) {
       const pAxesX = [target.x, target.x + NODE_WIDTH / 2, target.x + NODE_WIDTH];
       const pAxesY = [target.y, target.y + NODE_HEIGHT / 2, target.y + NODE_HEIGHT];
-      for (const pAxis of pAxesX) {
-        for (const rAxis of rAxesX) {
-          const dx = pAxis - rAxis;
-          if (Math.abs(dx) <= ALIGN_THRESHOLD && (!bestX || Math.abs(dx) < bestX.dist)) {
-            bestX = { target: rAxis, dist: dx };
-          }
-        }
-      }
-      for (const pAxis of pAxesY) {
-        for (const rAxis of rAxesY) {
-          const dy = pAxis - rAxis;
-          if (Math.abs(dy) <= ALIGN_THRESHOLD && (!bestY || Math.abs(dy) < bestY.dist)) {
-            bestY = { target: rAxis, dist: dy };
-          }
-        }
-      }
+      bestX = bestAlignmentOnAxis(pAxesX, rAxesX, bestX);
+      bestY = bestAlignmentOnAxis(pAxesY, rAxesY, bestY);
     }
   }
   return {
@@ -171,6 +183,24 @@ export function computeAlignmentGuides(
     alignedX: bestX !== null,
     alignedY: bestY !== null,
   };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function bestAlignmentOnAxis(
+  pAxes: number[],
+  rAxes: number[],
+  best: { target: number; dist: number } | null,
+): { target: number; dist: number } | null {
+  let result = best;
+  for (const pAxis of pAxes) {
+    for (const rAxis of rAxes) {
+      const d = pAxis - rAxis;
+      if (Math.abs(d) <= ALIGN_THRESHOLD && (!result || Math.abs(d) < result.dist)) {
+        result = { target: rAxis, dist: d };
+      }
+    }
+  }
+  return result;
 }
 
 /** True when the diagram's bounding box (plus zoomToFit's breathing room)

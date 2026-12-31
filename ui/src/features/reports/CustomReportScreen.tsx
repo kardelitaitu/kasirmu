@@ -68,6 +68,27 @@ export default function CustomReportScreen() {
   return <CustomReportScreenContent />;
 }
 
+
+/** Ordered column items: user order first, then any definition keys left over. */
+function buildColumnItems(
+  columns: Record<string, string>,
+  columnOrder: string[],
+  selectedCols: Set<string>,
+): ColumnItem[] {
+  const allKeys = new Set(Object.keys(columns));
+  const ordered: ColumnItem[] = [];
+  for (const key of columnOrder) {
+    if (allKeys.has(key)) {
+      ordered.push({ key, label: columns[key] ?? key, selected: selectedCols.has(key) });
+      allKeys.delete(key);
+    }
+  }
+  for (const key of allKeys) {
+    ordered.push({ key, label: columns[key] ?? key, selected: selectedCols.has(key) });
+  }
+  return ordered;
+}
+
 function CustomReportScreenContent() {
   const { l10n } = useLocalization();
   // R36-07: read the token through the useWorkspace() hook rather than the
@@ -125,25 +146,10 @@ const { sessionToken: rawToken } = useWorkspace();
   }, []);
 
   /** Build the ordered column items respecting selected state and current order. */
-  const columnItems = useMemo((): ColumnItem[] => {
-    // Start with all keys from the definition, in the user's chosen order
-    const allKeys = new Set(Object.keys(dsDef.columns));
-    const ordered: ColumnItem[] = [];
-
-    // Add keys from current order that exist in this dataset
-    for (const key of columnOrder) {
-      if (allKeys.has(key)) {
-        ordered.push({ key, label: dsDef.columns[key as keyof typeof dsDef.columns] ?? key, selected: selectedCols.has(key) });
-        allKeys.delete(key);
-      }
-    }
-    // Add any remaining keys not yet in the order (shouldn't happen normally)
-    for (const key of allKeys) {
-      ordered.push({ key, label: dsDef.columns[key as keyof typeof dsDef.columns] ?? key, selected: selectedCols.has(key) });
-    }
-
-    return ordered;
-  }, [dsDef, columnOrder, selectedCols]);
+  const columnItems = useMemo(
+    () => buildColumnItems(dsDef.columns, columnOrder, selectedCols),
+    [dsDef, columnOrder, selectedCols],
+  );
 
   /** Filter column items by search term. */
   const filteredItems = useMemo(() => {

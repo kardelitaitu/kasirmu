@@ -268,11 +268,20 @@ describe('RestaurantMenu', () => {
   });
 
   it('keeps card actions usable when menu persistence storage is unavailable', async () => {
-    // jsdom exposes localStorage's methods as OWN properties; a prototype spy
-    // would leave the real write in place and this case would pass vacuously.
-    const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+    // Spy on BOTH storage shapes, as useKdsOffline/topologyExport do: which
+    // one is live depends on the host. When localStorage is jsdom's Storage
+    // instance its methods live on the prototype and an instance spy is
+    // silently ignored (the write succeeds and this case passes vacuously);
+    // the plain-object memory store test-setup.ts installs on some Node
+    // versions is only reachable through the instance. Exactly one of the
+    // two spies intercepts, so their call counts add.
+    const fail = () => {
       throw new Error('QuotaExceededError');
-    });
+    };
+    const protoSpy = typeof Storage !== 'undefined' && localStorage instanceof Storage
+      ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(fail)
+      : null;
+    const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(fail);
     try {
       const onAddProduct = vi.fn();
       renderMenu({ onAddProduct });
@@ -284,8 +293,11 @@ describe('RestaurantMenu', () => {
 
       await userEvent.click(card);
       expect(onAddProduct).toHaveBeenCalledWith(expect.objectContaining({ sku: 'NASI-GORENG' }));
+      // The refusal really fired, rather than the writes merely succeeding.
+      expect(setItemSpy.mock.calls.length + (protoSpy?.mock.calls.length ?? 0)).toBeGreaterThan(0);
     } finally {
       setItemSpy.mockRestore();
+      protoSpy?.mockRestore();
     }
   });
 
@@ -1370,11 +1382,10 @@ describe('RestaurantMenu — menu-state edges (round 163)', () => {
 
     renderMenu();
     await waitFor(() => expect(getSetting).toHaveBeenCalledTimes(1));
-    // The initial load legitimately seeds the list once; count from there.
-    // Wait for that seed save itself: getSetting being CALLED does not mean
-    // its answer has landed, and capturing before the seed counts the seed
-    // as a re-poll write.
-    await waitFor(() => expect(setSetting.mock.calls.length).toBeGreaterThan(0));
+    // The initial load legitimately seeds the list once; wait for that save
+    // to land before counting from it, or a slow seed reads as a re-poll
+    // write (the CI flake this guards).
+    await waitFor(() => expect(setSetting).toHaveBeenCalledTimes(1));
     const savesAfterLoad = setSetting.mock.calls.length;
 
     // Same list: the set is unchanged, so the answered re-poll must not write
@@ -1397,9 +1408,7 @@ describe('RestaurantMenu — menu-state edges (round 163)', () => {
 
     renderMenu();
     await waitFor(() => expect(getSetting).toHaveBeenCalledTimes(1));
-    // As above: wait for the initial load's seed save before counting, or
-    // the seed lands after the capture and reads as a re-poll write.
-    await waitFor(() => expect(setSetting.mock.calls.length).toBeGreaterThan(0));
+    await waitFor(() => expect(setSetting).toHaveBeenCalledTimes(1));
     const savesAfterLoad = setSetting.mock.calls.length;
 
     // A SUCCESSFUL read that returns nothing is a real answer (:352-354): the
@@ -1463,18 +1472,32 @@ describe('RestaurantMenu — menu-state edges (round 163)', () => {
   // statements around this block (the campaign doc records the same artifact at rounds
   // 211 and 219), so the observable is "the grid rendered", not "line 442 ran".
   it('renders from the default layout when storage refuses every read', async () => {
-    const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+    // Spy on BOTH storage shapes (see the setItem case above): an
+    // instance-only spy is silently ignored when localStorage is jsdom's
+    // Storage instance -- measured on this host, a direct
+    // localStorage.getItem() after vi.spyOn(localStorage, 'getItem') neither
+    // threw nor recorded a call, which is how this case went red with 0
+    // calls against a component that plainly reads storage on mount. The
+    // plain-object memory store test-setup.ts installs on some Node
+    // versions is conversely only reachable through the instance. Exactly
+    // one spy intercepts, so their call counts add.
+    const refuse = () => {
       throw new Error('storage denied');
-    });
+    };
+    const protoSpy = typeof Storage !== 'undefined' && localStorage instanceof Storage
+      ? vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse)
+      : null;
+    const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(refuse);
     try {
       renderMenu();
       await waitFor(() =>
         expect(screen.getByRole('button', { name: /Nasi Goreng.*Add/i })).toBeInTheDocument(),
       );
       // The refusal was real and hit more than one read site.
-      expect(getItem.mock.calls.length).toBeGreaterThan(2);
+      expect(getItem.mock.calls.length + (protoSpy?.mock.calls.length ?? 0)).toBeGreaterThan(2);
     } finally {
       getItem.mockRestore();
+      protoSpy?.mockRestore();
     }
   });
 

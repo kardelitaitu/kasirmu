@@ -231,6 +231,12 @@ fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
 /// Shared with the bridge authorize gate, which must refuse the
 /// both-set combination with this exact message after its permission
 /// check — one definition, so the two refusal shapes cannot drift.
+///
+/// A garbled single id is refused FIRST, naming its own field:
+/// `TaxRateScope::classify` answers `None` for a blank id exactly as it
+/// does for the both-set combination, so classifying first reported a
+/// blank `location_id` as a `legal_entity_id` mutual-exclusion fault —
+/// a refusal that named the wrong field and the wrong mistake.
 pub fn scoped_scope(
     legal_entity_id: Option<&str>,
     location_id: Option<&str>,
@@ -241,18 +247,24 @@ pub fn scoped_scope(
     // blank location_id reported as a mutual-exclusion fault on
     // legal_entity_id sends the operator to a field they filled in
     // correctly — or never set — while the garbled field goes
-    // unnamed. The blank check therefore runs even when both
-    // targets are set; mutual exclusion is what remains once both
-    // spellings are well-formed.
+    // unnamed. The check therefore runs even when both targets are
+    // set; mutual exclusion is what remains once both spellings are
+    // well-formed. A non-blank but padded, interior-whitespace or
+    // control-bearing spelling is the garbled class
+    // `refuse_garbled_id` refuses for every other id at this
+    // boundary, with that same message.
     for (field, value) in [
         ("legal_entity_id", legal_entity_id),
         ("location_id", location_id),
     ] {
-        if value.is_some() && trimmed_identity_ref(value).is_none() {
-            return Err(CoreError::Validation {
-                field,
-                message: format!("{field} must not be empty; NULL means unscoped"),
-            });
+        if let Some(id) = value {
+            if trimmed_identity_ref(Some(id)).is_none() {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!("{field} must not be empty; NULL means unscoped"),
+                });
+            }
+            refuse_garbled_id(field, id)?;
         }
     }
     kasirmu_core::db::tax::TaxRateScope::classify(legal_entity_id, location_id).ok_or_else(|| {

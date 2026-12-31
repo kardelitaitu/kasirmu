@@ -23,7 +23,7 @@
  * Usage:  node scripts/checks/check-font-claims.mjs
  * Exit:   0 every covered row agreed | 1 at least one drifted | 2 a command could not run
  */
-import fs from 'node:fs';
+import fs from 'node:fs'; // skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -185,10 +185,10 @@ check('first-party @font-face rules under ui/src', cleanAbsence(faces, [0, 1]),
 const ch = run(['git', '--no-optional-locks', 'grep', '-nE', '[0-9](\\.[0-9]+)?ch([^0-9A-Za-z_]|$)', '--', ':(glob)ui/src/**/*.css']);
 if (!ch.ran) { console.error('the ch grep could not run (status ' + ch.status + ')'); process.exit(2); }
 const chLines = ch.out.trim().split('\n').filter(Boolean);
-check('ch sizing sites under ui/src', chLines.length === 8 && chLines.every((l) => l.includes('max-width')),
+check('ch sizing sites under ui/src', chLines.length === 9 && chLines.every((l) => l.includes('max-width')),
   `${chLines.length} line(s)${chLines.every((l) => l.includes('max-width')) ? ', all max-width' : ', NOT all max-width'}`,
-  // 3 -> 5 on 2026-09-30: screens-placeholder.css:15 `max-width: 68ch` arrived at 224482e4f (feat(ui): scaffold blank settings screens with localized placeholders, 2026-09-09) -- seven weeks BEFORE this literal was written at 3aa02090f (2026-09-16), so it was never a recount, it was a wrong baseline: the first run of this row would have said 5 and been told it agreed. The four originals are the 32ch/24ch caps in AppLayout.css, tablet.css, CartPanel.css and PosScreen.css, all from before 2026-07-06. The added one is a prose measure cap on a placeholder, same rule, so 5 is the honest count and the floor worth keeping is "all max-width", not the number. 5 -> 6 on 2026-10-07: TopologyScreen.css:174 `max-width: 44ch` arrived at d7c80facc. 6 -> 8 on 2026-12-16: DesktopUpdateCard.css:37 `max-width: 60ch` (025cb484f, the desktop updater surface) and RetailPosScreen.css:1705 `max-width: 24ch` (cff5033c3, the Store POS cart empty state) -- both prose measure caps, so the floor stays "all max-width".
-  'exactly 8, all max-width');
+  // 3 -> 5 on 2026-09-30: screens-placeholder.css:15 `max-width: 68ch` arrived at 224482e4f (feat(ui): scaffold blank settings screens with localized placeholders, 2026-09-09) -- seven weeks BEFORE this literal was written at 3aa02090f (2026-09-16), so it was never a recount, it was a wrong baseline: the first run of this row would have said 5 and been told it agreed. The four originals are the 32ch/24ch caps in AppLayout.css, tablet.css, CartPanel.css and PosScreen.css, all from before 2026-07-06. The added one is a prose measure cap on a placeholder, same rule, so 5 is the honest count and the floor worth keeping is "all max-width", not the number. 5 -> 6 on 2026-10-07: TopologyScreen.css:174 `max-width: 44ch` arrived at d7c80facc. 6 -> 8 on 2026-12-16: DesktopUpdateCard.css:37 `max-width: 60ch` (025cb484f, the desktop updater surface) and RetailPosScreen.css:1705 `max-width: 24ch` (cff5033c3, the Store POS cart empty state) -- both prose measure caps, so the floor stays "all max-width". 8 -> 9 on 2026-12-31: GeneralLedgerScreen.css:13 `max-width: 62ch` (85bd9e76e, the general-ledger settings screen intro) -- another prose measure cap, same rule, so 9 is the honest count and the floor stays "all max-width".
+  'exactly 9, all max-width');
 
 // ---- row: font binaries tracked in git -------------------------------------------
 const bins = run(['git', '--no-optional-locks', 'ls-files', '*.woff2', '*.woff', '*.ttf', '*.otf', '*.eot']);

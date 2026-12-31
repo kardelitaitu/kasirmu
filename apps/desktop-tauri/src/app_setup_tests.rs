@@ -96,7 +96,13 @@ fn hardware_profile_terminal_id_path_shaped_id_registers_no_profile() {
     // id interpolated unsanitised, so a separator-shaped id escapes
     // the profile directory and could register a planted profile's
     // printer. Minted ids never carry a separator; refuse the shape.
-    for id in ["../planted", "..\\planted", "/tmp/planted", "a/b", "a\\b"] {
+    for id in [
+        "../planted",
+        "..\\planted",
+        "/planted/profile",
+        "a/b",
+        "a\\b",
+    ] {
         assert_eq!(
             hardware_profile_terminal_id(Some(id.to_string())),
             None,
@@ -228,8 +234,13 @@ fn a_refused_request_is_left_in_place_for_the_operator() {
     let dir = restore_scratch("refused");
     let db_path = dir.path().join("kasir.db");
     std::fs::write(&db_path, b"").expect("create the live file");
+    // A traversing candidate escaping the scratch dir toward a system
+    // file: recovery must refuse it on the `..` segment alone, without
+    // ever following it. Built from the scratch dir so the fixture
+    // names no hardcoded temporary path.
+    let escaping = dir.path().join("..").join("etc").join("passwd");
     let request = serde_json::json!({
-        "candidate_path": "/tmp/../etc/passwd",
+        "candidate_path": escaping.display().to_string(),
         "requested_at": "2026-01-01T00:00:00.000Z",
         "verdict": "Acceptable",
         "candidate_schema": null,
@@ -443,7 +454,7 @@ fn the_boot_rehearsal_refuses_a_poisoned_restore_request_and_keeps_the_install()
         marker, "live",
         "a refused restore must not touch the install"
     );
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // A request that is not even JSON takes the same road.
     std::fs::write(&request_path, b"{ not json").expect("write the garbage request");

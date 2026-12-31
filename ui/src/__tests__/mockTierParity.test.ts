@@ -55,34 +55,10 @@ function tierPairs(): Array<{ rust: string; tier: MockTierKey }> {
   }));
 }
 
-/**
- * Extract one accessor's `match` arms, keyed by the variant each answers for.
- *
- * THREE shapes exist in `subscription.rs` and all must be handled:
- *
- *   1. a `match self { Self::A | Self::B => <expr>, ... }` block — the quota and
- *      most boolean accessors;
- *   2. a bare `matches!(self, Self::A | Self::B)` expression with no `match` at
- *      all — `supports_regional_zones`, `supports_loyalty`, `supports_analytics`;
- *   3. a bare `true`/`false` — `supports_qris`, which every tier grants.
- *
- * Missing shape 2 was a real bug: the forward scan for `match self {` sailed
- * past those accessors into the NEXT one and silently adopted its arms, so the
- * test compared the wrong rows while still reporting a pass.
- *
- * A `Self::Free | Self::OneTime` arm is recorded under BOTH names, because that
- * is what it means.
- */
-function extractArms(source: string, fnSignature: string): Map<string, string> {
-  const lines = source.split('\n');
-  const startIdx = lines.findIndex((l) => l.includes(fnSignature));
-  if (startIdx === -1) throw new Error(`accessor not found: ${fnSignature}`);
-
+/** Shape 3: a bare boolean body, recorded under every variant; null when the
+ *  body is not that shape. */
+function bareBooleanArms(afterSig: string[]): Map<string, string> | null {
   const arms = new Map<string, string>();
-  const afterSig = lines.slice(startIdx + 1);
-
-  // Shape 3: the body is a bare boolean literal (`supports_qris` is `true`
-  // for every tier). Record it under every variant, like shape 2.
   for (const probe of afterSig) {
     const trimmed = probe.trim();
     if (trimmed === '}') break;
@@ -92,36 +68,45 @@ function extractArms(source: string, fnSignature: string): Map<string, string> {
     }
     if (trimmed !== '' && !trimmed.startsWith('//')) break;
   }
+  return null;
+}
 
-  // Shape 2: the body is one `matches!(self, ...)`, which Rust may wrap across
-  // lines (`supports_daily_dashboard` puts `matches!(` alone and `self,` on the
-  // next). So find the `matches!(` line — the `self,` may not share it — then
-  // accumulate until the parens balance.
+/** Paren-depth change contributed by one line of a `matches!(...)` body. */
+function parenDelta(line: string): number {
+  let depth = 0;
+  for (const ch of line) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth -= 1;
+  }
+  return depth;
+}
+
+/** Shape 2: one `matches!(self, ...)` body, recorded under every variant;
+ *  null when the body is not that shape. */
+function matchesArms(afterSig: string[]): Map<string, string> | null {
   for (let i = 0; i < afterSig.length; i += 1) {
     const probe = afterSig[i] ?? '';
     if (probe.trim() === '}') break;
     if (!/^\s*matches!\(/.test(probe)) continue;
     const collected = [probe.replace(/^\s*matches!\(/, '')];
-    let depth = 1;
-    for (const ch of collected[0] ?? '') {
-      if (ch === '(') depth += 1;
-      if (ch === ')') depth -= 1;
-    }
+    let depth = 1 + parenDelta(collected[0] ?? '');
     while (depth > 0 && i + 1 < afterSig.length) {
       i += 1;
       const next = afterSig[i] ?? '';
       collected.push(next);
-      for (const ch of next) {
-        if (ch === '(') depth += 1;
-        if (ch === ')') depth -= 1;
-      }
+      depth += parenDelta(next);
     }
     const expr = `matches!(${collected.join(' ')}`.replace(/\s+/g, ' ').trim();
+    const arms = new Map<string, string>();
     for (const v of RUST_VARIANTS) arms.set(v, expr);
     return arms;
   }
+  return null;
+}
 
-  // Shape 1: a `match self { ... }` block.
+/** Shape 1: a `match self { ... }` block. */
+function matchBlockArms(lines: string[], startIdx: number, fnSignature: string): Map<string, string> {
+  const arms = new Map<string, string>();
   let sawMatch = false;
   for (let i = startIdx; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
@@ -146,6 +131,47 @@ function extractArms(source: string, fnSignature: string): Map<string, string> {
   }
   if (arms.size === 0) throw new Error(`no arms extracted for ${fnSignature}`);
   return arms;
+}
+
+/**
+ * Extract one accessor's `match` arms, keyed by the variant each answers for.
+ *
+ * THREE shapes exist in `subscription.rs` and all must be handled:
+ *
+ *   1. a `match self { Self::A | Self::B => <expr>, ... }` block — the quota and
+ *      most boolean accessors;
+ *   2. a bare `matches!(self, Self::A | Self::B)` expression with no `match` at
+ *      all — `supports_regional_zones`, `supports_loyalty`, `supports_analytics`;
+ *   3. a bare `true`/`false` — `supports_qris`, which every tier grants.
+ *
+ * Missing shape 2 was a real bug: the forward scan for `match self {` sailed
+ * past those accessors into the NEXT one and silently adopted its arms, so the
+ * test compared the wrong rows while still reporting a pass.
+ *
+ * A `Self::Free | Self::OneTime` arm is recorded under BOTH names, because that
+ * is what it means.
+ */
+function extractArms(source: string, fnSignature: string): Map<string, string> {
+  const lines = source.split('\n');
+  const startIdx = lines.findIndex((l) => l.includes(fnSignature));
+  if (startIdx === -1) throw new Error(`accessor not found: ${fnSignature}`);
+
+  const afterSig = lines.slice(startIdx + 1);
+
+  // Shape 3: the body is a bare boolean literal (`supports_qris` is `true`
+  // for every tier). Record it under every variant, like shape 2.
+  const bare = bareBooleanArms(afterSig);
+  if (bare) return bare;
+
+  // Shape 2: the body is one `matches!(self, ...)`, which Rust may wrap across
+  // lines (`supports_daily_dashboard` puts `matches!(` alone and `self,` on the
+  // next). So find the `matches!(` line — the `self,` may not share it — then
+  // accumulate until the parens balance.
+  const matches = matchesArms(afterSig);
+  if (matches) return matches;
+
+  // Shape 1: a `match self { ... }` block.
+  return matchBlockArms(lines, startIdx, fnSignature);
 }
 
 /** `Some(5)` -> 5, `None` -> null. Throws on an unrecognised shape. */

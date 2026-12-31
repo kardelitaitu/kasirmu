@@ -10,7 +10,7 @@
 //!   (the base document);
 //! - `"cloud"` — cloud-only (added by the cloud server's builder);
 //! - `"local"` — desktop-local-API-only (ADR-87 D3): merged into
-//!   [`local_spec`] only, absent from the base document, matching
+//!   [`local_spec`](crate::spec::local_spec) only, absent from the base document, matching
 //!   the router, which registers these routes only on the
 //!   single-tenant mount.
 //!
@@ -24,9 +24,9 @@
 //! (`x-auth-class`, `x-required-permissions`, `x-admin-key`,
 //! `x-legacy-full-access`, ADR-87 D6), generated from the gate maps
 //! in [`auth`] — see that module for the semantics. The base document
-//! stamps the cloud surface's behaviour; [`local_spec`] re-stamps
+//! stamps the cloud surface's behaviour; [`local_spec`](crate::spec::local_spec) re-stamps
 //! for loopback, where legacy writes and `kasir_` API keys exist;
-//! [`lan_spec`] subtracts everything a key cannot reach and
+//! [`lan_spec`](crate::spec::lan_spec) subtracts everything a key cannot reach and
 //! re-stamps keys-only (ADR-88 D4/D5).
 
 use serde_json::{Value, json};

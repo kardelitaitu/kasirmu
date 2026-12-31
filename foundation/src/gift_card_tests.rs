@@ -284,7 +284,7 @@ fn ledger_notes_never_embed_the_bearer_card_number() {
 fn list_query_shapes_and_escaping() {
     let empty = gift_card_list_query(&GiftCardFilter::default());
     assert!(!empty.sql.contains("WHERE"), "{}", empty.sql);
-    assert!(empty.params.is_empty());
+    assert_eq!(empty.params, []);
 
     let full = gift_card_list_query(&GiftCardFilter {
         search: Some("50%_\\".into()),

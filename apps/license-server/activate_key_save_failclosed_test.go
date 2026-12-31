@@ -11,9 +11,64 @@ package main
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
 )
+
+// postActivateForTest drives handleActivate directly against app (which may
+// be a fault-injecting wrapper) and returns the recorded response.
+func postActivateForTest(t *testing.T, app core.App, auth, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	e, rec := sliceMEvent(app, http.MethodPost, "/api/v1/license/activate", auth, body)
+	if err := handleActivate(app)(e); err != nil {
+		t.Fatalf("/activate returned handler error: %v", err)
+	}
+	return rec
+}
+
+// requireActivateStatus pins the status and, on refusal, that no signed
+// payload leaked into the error body.
+func requireActivateStatus(t *testing.T, rec *httptest.ResponseRecorder, want int, label string) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("%s /activate = %d, want %d: %s", label, rec.Code, want, rec.Body.String())
+	}
+	granted := strings.Contains(rec.Body.String(), "signed_payload")
+	if want != http.StatusOK && granted {
+		t.Errorf("%s /activate granted a signed subscription: %s", label, rec.Body.String())
+	}
+	if want == http.StatusOK && !granted {
+		t.Errorf("%s /activate missing signed_payload: %s", label, rec.Body.String())
+	}
+}
+
+func requireTenantSubCount(t *testing.T, app *tests.TestApp, tenantID string, want int, label string) {
+	t.Helper()
+	subs, err := app.FindRecordsByFilter("subscriptions",
+		"tenant_id = {:tenant_id}", "", 0, 0,
+		map[string]any{"tenant_id": tenantID})
+	if err != nil {
+		t.Fatalf("query subscriptions: %v", err)
+	}
+	if len(subs) != want {
+		t.Fatalf("%s subs = %d, want %d", label, len(subs), want)
+	}
+}
+
+func requireKeyStatus(t *testing.T, app *tests.TestApp, licenseKey, want, label string) {
+	t.Helper()
+	keyRec, err := app.FindFirstRecordByData("license_keys", "key", licenseKey)
+	if err != nil {
+		t.Fatalf("query key: %v", err)
+	}
+	if keyRec.GetString("status") != want {
+		t.Fatalf("%s key status = %q, want %q", label, keyRec.GetString("status"), want)
+	}
+}
 
 func TestActivate_KeyMarkSaveDBErrorFailsClosed(t *testing.T) {
 	resetRateLimiters()
@@ -29,71 +84,21 @@ func TestActivate_KeyMarkSaveDBErrorFailsClosed(t *testing.T) {
 	body := `{"key":"` + licenseKey + `","email":"` + tenantID + `@example.com","machine_id":"actkeyfailmach1"}`
 
 	faulty := &sliceMFaultApp{App: app, failSave: "license_keys"}
-	e, rec := sliceMEvent(faulty, http.MethodPost, "/api/v1/license/activate", "Bearer "+apiKey, body)
-	if err := handleActivate(faulty)(e); err != nil {
-		t.Fatalf("faulty /activate returned handler error: %v", err)
-	}
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("faulty /activate = %d, want 500: %s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "signed_payload") {
-		t.Errorf("faulty /activate granted a signed subscription: %s", rec.Body.String())
-	}
-	subs, err := app.FindRecordsByFilter("subscriptions",
-		"tenant_id = {:tenant_id}", "", 0, 0,
-		map[string]any{"tenant_id": tenantID})
-	if err != nil {
-		t.Fatalf("query subscriptions: %v", err)
-	}
-	if len(subs) != 0 {
-		t.Fatalf("after faulty /activate subs = %d, want 0 (rolled back)", len(subs))
-	}
-	keyRec, err := app.FindFirstRecordByData("license_keys", "key", licenseKey)
-	if err != nil {
-		t.Fatalf("query key: %v", err)
-	}
-	if keyRec.GetString("status") != "unused" {
-		t.Fatalf("after faulty /activate key status = %q, want unused for one healthy retry",
-			keyRec.GetString("status"))
-	}
+	rec := postActivateForTest(t, faulty, "Bearer "+apiKey, body)
+	requireActivateStatus(t, rec, http.StatusInternalServerError, "faulty")
+	requireTenantSubCount(t, app, tenantID, 0, "after faulty /activate (rolled back)")
+	requireKeyStatus(t, app, licenseKey, "unused", "after faulty /activate")
 
 	// Healthy retry with the same key succeeds exactly once.
-	e, rec = sliceMEvent(app, http.MethodPost, "/api/v1/license/activate", "Bearer "+apiKey, body)
-	if err := handleActivate(app)(e); err != nil {
-		t.Fatalf("healthy /activate: %v", err)
-	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("healthy /activate = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "signed_payload") {
-		t.Errorf("healthy /activate missing signed_payload: %s", rec.Body.String())
-	}
-	keyRec, err = app.FindFirstRecordByData("license_keys", "key", licenseKey)
-	if err != nil {
-		t.Fatalf("query key after healthy /activate: %v", err)
-	}
-	if keyRec.GetString("status") != "activated" {
-		t.Fatalf("after healthy /activate key status = %q, want activated", keyRec.GetString("status"))
-	}
+	rec = postActivateForTest(t, app, "Bearer "+apiKey, body)
+	requireActivateStatus(t, rec, http.StatusOK, "healthy")
+	requireKeyStatus(t, app, licenseKey, "activated", "after healthy /activate")
 
 	// Replay is a re-activation of the same subscription, never a
 	// second minted term.
-	e, rec = sliceMEvent(app, http.MethodPost, "/api/v1/license/activate", "Bearer "+apiKey, body)
-	if err := handleActivate(app)(e); err != nil {
-		t.Fatalf("replay /activate: %v", err)
-	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("replay /activate = %d, want 200 re-activation: %s", rec.Code, rec.Body.String())
-	}
-	subs, err = app.FindRecordsByFilter("subscriptions",
-		"tenant_id = {:tenant_id}", "", 0, 0,
-		map[string]any{"tenant_id": tenantID})
-	if err != nil {
-		t.Fatalf("query subscriptions after replay: %v", err)
-	}
-	if len(subs) != 1 {
-		t.Fatalf("after replay subs = %d, want exactly 1", len(subs))
-	}
+	rec = postActivateForTest(t, app, "Bearer "+apiKey, body)
+	requireActivateStatus(t, rec, http.StatusOK, "replay")
+	requireTenantSubCount(t, app, tenantID, 1, "after replay")
 }
 
 func TestActivate_WebhookKeyMarkSaveDBErrorFailsClosed(t *testing.T) {
@@ -119,46 +124,12 @@ func TestActivate_WebhookKeyMarkSaveDBErrorFailsClosed(t *testing.T) {
 	body := `{"key":"` + licenseKey + `","email":"` + tenantID + `@example.com","machine_id":"actwhkfailmach1"}`
 
 	faulty := &sliceMFaultApp{App: app, failSave: "license_keys"}
-	e, rec := sliceMEvent(faulty, http.MethodPost, "/api/v1/license/activate", "", body)
-	if err := handleActivate(faulty)(e); err != nil {
-		t.Fatalf("faulty webhook /activate returned handler error: %v", err)
-	}
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("faulty webhook /activate = %d, want 500: %s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "signed_payload") {
-		t.Errorf("faulty webhook /activate granted a signed subscription: %s", rec.Body.String())
-	}
-	keyRec, err = app.FindFirstRecordByData("license_keys", "key", licenseKey)
-	if err != nil {
-		t.Fatalf("query key: %v", err)
-	}
-	if keyRec.GetString("status") != "unused" {
-		t.Fatalf("after faulty webhook /activate key status = %q, want unused for one healthy retry",
-			keyRec.GetString("status"))
-	}
+	rec := postActivateForTest(t, faulty, "", body)
+	requireActivateStatus(t, rec, http.StatusInternalServerError, "faulty webhook")
+	requireKeyStatus(t, app, licenseKey, "unused", "after faulty webhook /activate")
 
-	e, rec = sliceMEvent(app, http.MethodPost, "/api/v1/license/activate", "", body)
-	if err := handleActivate(app)(e); err != nil {
-		t.Fatalf("healthy webhook /activate: %v", err)
-	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("healthy webhook /activate = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	keyRec, err = app.FindFirstRecordByData("license_keys", "key", licenseKey)
-	if err != nil {
-		t.Fatalf("query key after healthy webhook /activate: %v", err)
-	}
-	if keyRec.GetString("status") != "activated" {
-		t.Fatalf("after healthy webhook /activate key status = %q, want activated", keyRec.GetString("status"))
-	}
-	subs, err := app.FindRecordsByFilter("subscriptions",
-		"tenant_id = {:tenant_id}", "", 0, 0,
-		map[string]any{"tenant_id": tenantID})
-	if err != nil {
-		t.Fatalf("query subscriptions: %v", err)
-	}
-	if len(subs) != 1 {
-		t.Fatalf("webhook reuse subs = %d, want the original 1", len(subs))
-	}
+	rec = postActivateForTest(t, app, "", body)
+	requireActivateStatus(t, rec, http.StatusOK, "healthy webhook")
+	requireKeyStatus(t, app, licenseKey, "activated", "after healthy webhook /activate")
+	requireTenantSubCount(t, app, tenantID, 1, "webhook reuse (the original)")
 }

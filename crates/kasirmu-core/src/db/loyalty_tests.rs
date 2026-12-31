@@ -1877,9 +1877,11 @@ fn reversal_faults_leave_no_token_and_retry_applies() {
 }
 
 #[test]
-fn reversal_overflow_and_non_replay_constraint_are_refused() {
-    // Proportional share beyond i64: a Validation refusal naming the
-    // field, with balance and ledger unchanged.
+fn reversal_over_refund_caps_at_award_and_non_replay_constraint_is_refused() {
+    // Over-refund of a maximal award: the cumulative share caps at
+    // the sale total (foundation::loyalty_reversal_delta), so the
+    // reversal deducts exactly the award -- never a doubled or
+    // wrapped deduction -- and the balance floors at zero.
     {
         let conn = fresh();
         seed_earned_sale(&conn, 10000);
@@ -1893,12 +1895,12 @@ fn reversal_overflow_and_non_replay_constraint_are_refused() {
             [],
         )
         .unwrap();
-        assert!(matches!(
-            reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 20000, 10000),
-            Err(CoreError::Validation { field, .. }) if field == "proportional_points"
-        ));
-        assert_eq!(acct_state(&conn, "cust-1").0, 1000);
-        assert_eq!(wave2_txn_count(&conn, "refund_reversal"), 0);
+        let txn = reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 20000, 10000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(txn.points, -i64::MAX);
+        assert_eq!(acct_state(&conn, "cust-1").0, 0);
+        assert_eq!(wave2_txn_count(&conn, "refund_reversal"), 1);
     }
     // A constraint failure that is NOT this refund's replay token (the
     // earn row points at a vanished account) surfaces as Db, not as a

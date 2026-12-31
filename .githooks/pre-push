@@ -111,7 +111,10 @@ fi
 # run. Same defect class as the dev-ci.yml router fixed in fda1412ac, same fix:
 # write once, grep the file. Measured 2026-10-08: this branch is 700+ commits
 # ahead of origin/main, so its push diff is far past the buffer.
-CHANGED_FILE="$(git rev-parse --show-toplevel)/.git/kasirmu-prepush-changed.txt"
+# --absolute-git-dir, not $toplevel/.git: in a linked worktree .git is a
+# FILE, so the toplevel form cannot be written and every want() grep
+# failed, silently routing checks off (measured on the PR #183 push).
+CHANGED_FILE="$(git rev-parse --absolute-git-dir)/kasirmu-prepush-changed.txt"
 printf '%s\n' "$CHANGED" > "$CHANGED_FILE"
 RUST_FILES_FILE=""
 cleanup() { rm -f "$CHANGED_FILE" ${RUST_FILES_FILE:+"$RUST_FILES_FILE"}; }
@@ -133,7 +136,7 @@ else
     # broken. `|| true` because grep exits 1 when the push has no Rust file.
     if want '^crates/|^modules/|^platform/|^foundation/|^apps/(cloud-server|desktop-tauri|mobile-tauri)/|^tools/fuzz/|^scripts/updater-compat-check/|^Cargo\.(toml|lock)$|^\.cargo/|^rust-toolchain'; then
         FLAGS="$FLAGS --rust"
-        RUST_FILES_FILE="$(git rev-parse --show-toplevel)/.git/kasirmu-prepush-rust-files.txt"
+        RUST_FILES_FILE="$(git rev-parse --absolute-git-dir)/kasirmu-prepush-rust-files.txt"
         grep -E '\.rs$' "$CHANGED_FILE" > "$RUST_FILES_FILE" || true
         FLAGS="$FLAGS --rust-files $RUST_FILES_FILE"
     fi

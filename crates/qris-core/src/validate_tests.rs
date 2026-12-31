@@ -774,9 +774,10 @@ fn whitespace_only_known_fields_fail_validation_like_empty_ones() {
     assert!(validate(&p).is_err(), "whitespace-only postal code");
 
     let mut p = valid();
-    let mut ad = crate::AdditionalData::default();
-    ad.bill_number = Some("   ".to_string());
-    p.additional_data = Some(ad);
+    p.additional_data = Some(crate::AdditionalData {
+        bill_number: Some("   ".to_string()),
+        ..Default::default()
+    });
     assert!(validate(&p).is_err(), "whitespace-only bill number");
 
     let mut p = valid();

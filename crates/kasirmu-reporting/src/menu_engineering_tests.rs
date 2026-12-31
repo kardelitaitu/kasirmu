@@ -1289,7 +1289,7 @@ fn menu_engineering_does_not_multiply_a_line_whose_sku_exists_in_two_tenants() {
 }
 
 /// `MENU-ENGINEERING-REFUNDS-NOT-NETTED-01`: a refund never transitions its sale
-/// (`db/refunds.rs:75-76` keeps it `completed`), and this report never read the
+/// (`db/refunds.rs:185` keeps it `completed`), and this report never read the
 /// refund ledger — so refunded units and revenue still counted as sold with full
 /// margin. The revenue reports surface refunds (REP-04); the product matrix must at
 /// least stop counting them as sales.
@@ -1861,7 +1861,7 @@ fn menu_engineering_keeps_a_zero_volume_row_with_nonzero_net_margin() {
     );
 }
 
-/// Mutation pins: revenue ties break on sku, then product_id, then
+/// Mutation pins: revenue ties break on `sku`, then `product_id`, then
 /// currency — each key in turn, so equal-revenue rows for one sku
 /// (reused sku, two currencies) still print in data order.
 #[test]

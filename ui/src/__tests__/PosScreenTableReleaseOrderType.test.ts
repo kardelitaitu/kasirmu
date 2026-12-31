@@ -75,11 +75,21 @@ describe('PosScreen table release is dine-in only', () => {
       resolve(__dirname, '../features/sales/PaymentModal.tsx'),
       'utf-8',
     );
+    // Since the 7700c33f9 extraction both checkout paths share ONE claim
+    // helper (claimTableAndRunKds), so there is one guard, not two copies.
+    // The partial-application risk moved with it: a path that stops routing
+    // through the helper, or stops passing its orderType, reopens the claim.
+    // Pin both halves — the single guard AND both call sites.
     const claimGuards = claim.match(/if \(sessionToken && tableNumber[^)]*\)/g) ?? [];
-    expect(claimGuards.length, 'PaymentModal must carry both assignment guards').toBe(2);
+    expect(claimGuards.length, 'the shared claim helper must carry the assignment guard').toBe(1);
     for (const g of claimGuards) {
       expect(g, 'every claim guard must be dine-in only: ' + g).toContain("orderType === 'dine_in'");
     }
+    const claimCalls = claim.match(/await claimTableAndRunKds\(\{[^}]*orderType,/g) ?? [];
+    expect(
+      claimCalls.length,
+      'both checkout paths must route through the guarded claim helper with their orderType',
+    ).toBe(2);
   });
 
   it('lists orderType as a dependency of the completion callback', () => {

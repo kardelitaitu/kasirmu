@@ -250,7 +250,7 @@ async fn run_set_enabled(
         let lan_port = local_api::lan::read_lan_settings(&db)
             .map_err(AppError::Internal)?
             .port;
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         if let Some(msg) = crate::setup_local_api::loopback_port_collision(persisted, lan_port) {
             return Err(AppError::Invalid(msg));
         }

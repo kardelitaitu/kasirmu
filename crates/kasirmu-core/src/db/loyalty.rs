@@ -50,54 +50,10 @@ fn loyalty_account_on_conn(
         .optional()?)
 }
 
-/// Exact points computation (LOYALTY-01): `round_half_up(base ×
-/// multiplier_millionths / (100 × 1_000_000))` in i128 — no floats
-/// anywhere. The old `(base as f64)/100.0 × multiplier` mis-rounded every
-/// product landing on an exact .5 boundary (a $22.50 sale at
-/// `points_per_unit=1` with a 1.4× tier earned 31 where decimal gives 32).
-/// Half-up is defined toward +∞, the house convention shared with
-/// `refunds.rs` (CRM-06). Inputs are non-negative in practice (sale
-/// totals × positive `points_per_unit`); the floor-division normalization
-/// keeps the rule uniform for any sign.
-///
-/// SATURATION is deliberate, and `compute_points_extremes_do_not_overflow`
-/// (`loyalty_tests.rs`) pins it: an out-of-range result becomes the largest
-/// possible award rather than wrapping. Saturating is the right choice for a
-/// LADDER -- wrapping would hand a customer a top tier after an enormous
-/// purchase, which is the same wrong answer by a different route.
-///
-/// What the saturation inherits, though, is the trustworthiness of `base`.
-/// That is not always a server-computed total: it arrives as
-/// `total_minor.saturating_mul(points_per_unit)` at `earn_points_with_conn`
-/// (:677), and that `total_minor` is the earn basis chosen at
-/// `sales_lifecycle.rs:58` as `base_total_minor.unwrap_or(total)` -- where
-/// `base_total_minor` is CLIENT-SUPPLIED (pos/checkout.rs:427) and re-derived
-/// by no server read. A client claiming a `base_total_minor` near `i64::MAX`
-/// therefore saturates at the multiplication AND at the narrowing.
-///
-/// So the saturation is correct and the INPUT is the open question, and
-/// bounding the input needs a real sale ceiling that is defined nowhere --
-/// so it is not guessed here. The sibling consumer of the same value behaves
-/// differently by design rather than by weakness:
-/// `accrue_lifetime_spend_in_tx` (customers.rs) is a plain SQL
-/// `total_spent_minor + ?1`, so SQLite RAISES on overflow and
-/// `sales_lifecycle.rs` logs it non-fatally. Points saturate, spend refuses.
-pub(crate) fn compute_points(base: i64, multiplier_millionths: i64) -> i64 {
-    const DEN: i128 = 100 * 1_000_000;
-    let num = i128::from(base) * i128::from(multiplier_millionths);
-    let mut q = num / DEN;
-    let mut r = num % DEN;
-    if r < 0 {
-        q -= 1;
-        r += DEN;
-    }
-    if r * 2 >= DEN {
-        q += 1;
-    }
-    // Saturation keeps the sign: a hugely negative product must not
-    // wrap into the largest possible award.
-    i64::try_from(q).unwrap_or(if q < 0 { i64::MIN } else { i64::MAX })
-}
+/// Points computation lives in `foundation::loyalty` (pure fixed-point
+/// math, no store access); re-exported so the earn path and its tests
+/// keep naming it here.
+pub(crate) use foundation::loyalty::compute_points;
 
 pub(super) fn validate_tier_config(
     name: &str,

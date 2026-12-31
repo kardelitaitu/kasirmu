@@ -59,6 +59,7 @@ import { crmHandlers } from './handlers/crm';
 import { bundlesHandlers } from './handlers/bundles';
 import { syncHandlers } from './handlers/sync';
 import { kdsDeviceHandlers } from './handlers/kds-devices';
+import { ledgerHandlers } from './handlers/ledger';
 
 // The mock's public surface is the three names the app actually imports through
 // the vite alias on `@tauri-apps/api/core`. They are defined by the dispatcher
@@ -285,6 +286,9 @@ registerHandlers(systemHandlers);
 registerHandlers(staffHandlers);
 registerHandlers(floorplanHandlers);
 registerHandlers(crmHandlers);
+// General-ledger commands (handlers/ledger.ts): scoped-only, no unscoped
+// twin for the alias rule to reach, so they register under their real names.
+registerHandlers(ledgerHandlers);
 
 // ── Scoped aliases (ADR #7) ──────────────────────────────────────
 // The API layer calls the *_scoped variant for nearly every command, but most were only

@@ -65,6 +65,7 @@ function params(over: Record<string, unknown> = {}) {
     changeQty: vi.fn(),
     updateLinePrice: vi.fn(() => true),
     removeLine: noop,
+    lines: [],
     setLines: vi.fn(),
     setDiscount: vi.fn(),
     discountInput: '',
@@ -373,13 +374,48 @@ describe('usePosCartActions — undo puts a line back where it was', () => {
           ? (updater as (prev: CartLine[]) => CartLine[])(lines)
           : (updater as CartLine[]);
     });
-    const p = params({ setLines });
+    const p = params({ setLines, lines });
     const { result } = await renderHookInAct(() => usePosCartActions(p));
 
     act(() => result.current.handleRemoveLine(lines[1]!));
     expect(lines.map((l) => l.id)).toEqual(['a', 'c']);
 
     act(() => result.current.handleUndoRemove());
+
+    expect(lines.map((l) => l.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  // REGRESSION (flaky under pre-push load, 1/16965): the removed index used
+  // to be captured by a side effect INSIDE the setLines updater and read
+  // immediately after the setLines call. That only works when React runs
+  // the updater eagerly during dispatch, which it does solely when no
+  // update is already pending for that state. With any update queued --
+  // routine under load -- the updater runs later, the index is still -1,
+  // it clamps to 0, and Undo restores the line to the TOP. This case models
+  // React's deferred path directly: setLines queues updaters without
+  // running them, exactly as a non-eager dispatch behaves.
+  it('restores the original index even when the setLines updater runs deferred', async () => {
+    let lines = [line('a'), line('b'), line('c')];
+    const queue: ((prev: CartLine[]) => CartLine[])[] = [];
+    const setLines = vi.fn((updater: unknown) => {
+      queue.push(
+        typeof updater === 'function'
+          ? (updater as (prev: CartLine[]) => CartLine[])
+          : () => updater as CartLine[],
+      );
+    });
+    const flush = () => {
+      for (const updater of queue.splice(0)) lines = updater(lines);
+    };
+    const p = params({ setLines, lines });
+    const { result } = await renderHookInAct(() => usePosCartActions(p));
+
+    act(() => result.current.handleRemoveLine(lines[1]!));
+    flush();
+    expect(lines.map((l) => l.id)).toEqual(['a', 'c']);
+
+    act(() => result.current.handleUndoRemove());
+    flush();
 
     expect(lines.map((l) => l.id)).toEqual(['a', 'b', 'c']);
   });

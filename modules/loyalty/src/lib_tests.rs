@@ -46,7 +46,7 @@ fn loyalty_module_default_matches_new() {
     // Mutation pin: Default is a second construction path (kernel and
     // startup code may use either); a Default that diverged from new()
     // passed every test because nothing constructed through it.
-    let module = LoyaltyModule::default();
+    let module: LoyaltyModule = Default::default();
     assert_eq!(module.id(), LoyaltyModule::new().id());
     assert_eq!(module.dependencies(), LoyaltyModule::new().dependencies());
     assert_eq!(

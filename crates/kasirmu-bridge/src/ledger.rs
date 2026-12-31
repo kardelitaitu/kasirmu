@@ -163,9 +163,9 @@ fn mapping_key(purpose: &str, method: Option<&str>) -> Result<LedgerMappingKey, 
         "receivable" if method.is_empty() => Ok(LedgerMappingKey::ReceivableAccount),
         "payable" if method.is_empty() => Ok(LedgerMappingKey::PayableAccount),
         "tender" if !method.is_empty() => Ok(LedgerMappingKey::Tender(method)),
-        "revenue" | "returns" | "expense" | "cash" | "receivable" | "payable" => Err(BridgeError::Invalid(
-            "this purpose does not take a tender method".into(),
-        )),
+        "revenue" | "returns" | "expense" | "cash" | "receivable" | "payable" => Err(
+            BridgeError::Invalid("this purpose does not take a tender method".into()),
+        ),
         "tender" => Err(BridgeError::Invalid(
             "a tender mapping requires a payment method".into(),
         )),
@@ -333,6 +333,8 @@ impl LedgerBalanceSheetDto {
 fn day_start(date: &str) -> Result<chrono::DateTime<Utc>, BridgeError> {
     let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
         .map_err(|_| BridgeError::Invalid(format!("invalid date {date:?}: expected YYYY-MM-DD")))?;
+    // INVARIANT: 00:00:00 is a valid time on every NaiveDate, so
+    // and_hms_opt(0, 0, 0) cannot return None for a parsed date.
     Ok(Utc.from_utc_datetime(&parsed.and_hms_opt(0, 0, 0).expect("midnight is valid")))
 }
 

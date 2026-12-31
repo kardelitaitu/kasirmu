@@ -55,123 +55,9 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 			})
 		}
 
-		// ── Parse request body ─────────────────────────────────
-		var req GenerateCodeRequest
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		raw, readErr := io.ReadAll(e.Request.Body)
-		if readErr != nil {
-			// Oversized/unreadable JSON must not silently mint a
-			// code the operator never described.
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "invalid JSON body",
-			})
-		}
-		if trimmed := strings.TrimSpace(string(raw)); trimmed != "" {
-			// An empty body, {} or an explicit empty custom_code is
-			// the deliberate all-optional shape: mint a random code.
-			// A body carrying an instruction the struct cannot see
-			// must refuse instead of decoding to the zero value and
-			// minting anyway: a misspelled custom_code used to mint
-			// a random code instead of the agreed one, a null or
-			// whitespace-only email/prospect_name dropped the
-			// tracking attribution, an unknown field (e.g. days)
-			// was ignored while the operator believed the code
-			// constrained, and a null body minted a random code.
-			// Each code is a bearer credential for a 30-day
-			// Enterprise trial, so an unintended mint is a live
-			// entitlement. Presence is checked on the raw object
-			// because null and absent decode identically.
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-			}
-			names := make([]string, 0, len(fields))
-			for name := range fields {
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			for _, name := range names {
-				switch name {
-				case "email", "prospect_name", "custom_code":
-				default:
-					return e.JSON(http.StatusBadRequest, map[string]any{
-						"error": "unknown field " + name + " in enterprise code body (use email, prospect_name or custom_code)",
-					})
-				}
-				if string(fields[name]) == "null" {
-					return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
-				}
-			}
-			dec := json.NewDecoder(strings.NewReader(string(raw)))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&req); err != nil {
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-			}
-			for _, field := range []struct{ name, value string }{
-				{"email", req.Email},
-				{"prospect_name", req.ProspectName},
-				{"custom_code", req.CustomCode},
-			} {
-				if field.value != "" && strings.TrimSpace(field.value) == "" {
-					return e.JSON(http.StatusBadRequest, map[string]any{"error": field.name + " must not be blank"})
-				}
-			}
-		}
-
-		// ── Generate or validate code ──────────────────────────
-		code := strings.ToUpper(strings.TrimSpace(req.CustomCode))
-		if code == "" {
-			code = generateApprovalCode()
-		}
-		if len(code) < 8 {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "custom_code must be at least 8 characters",
-			})
-		}
-
-		// B42: mirror the schema's field caps (ensureEnterpriseApprovals:
-		// code Max:64, email Max:254, prospect_name Max:256). PocketBase
-		// validates by RUNE count ("casted to []rune to count multi-byte
-		// chars as one"), so the pre-check must too — otherwise oversized
-		// input sails past the handler and fails at Save, surfacing a 500
-		// for plainly bad client data (same class as B30's unknown
-		// tier_key).
-		if utf8.RuneCountInString(code) > 64 {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "custom_code must be at most 64 characters",
-			})
-		}
-		// Custom codes are bearer-shaped and logged (masked): keep them
-		// to the generated alphabet so a code cannot carry CR/LF or
-		// other log-forging / URL-breaking characters.
-		for _, c := range code {
-			if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
-				return e.JSON(http.StatusBadRequest, map[string]any{
-					"error": "custom_code must contain only A-Z, 0-9 and '-'",
-				})
-			}
-		}
-		email := strings.ToLower(strings.TrimSpace(req.Email))
-		if email != "" && !isValidEmail(email) {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "email is not a valid address",
-			})
-		}
-		if utf8.RuneCountInString(email) > 254 {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "email must be at most 254 characters",
-			})
-		}
-		prospect := strings.TrimSpace(req.ProspectName)
-		if strings.ContainsFunc(prospect, unicode.IsControl) {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "prospect_name must not contain control characters",
-			})
-		}
-		if utf8.RuneCountInString(prospect) > 256 {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "prospect_name must be at most 256 characters",
-			})
+		code, email, prospect, handled, err := parseGenerateCodeRequest(e)
+		if handled {
+			return err
 		}
 
 		// Check for uniqueness. A missing row is `sql.ErrNoRows`; any OTHER
@@ -228,6 +114,136 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 			CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 		})
 	}
+}
+
+// parseGenerateCodeRequest decodes and validates the enterprise
+// code request. When handled is true the refusal response has
+// already been written and err is that write's result.
+func parseGenerateCodeRequest(e *core.RequestEvent) (code, email, prospect string, handled bool, err error) {
+	// ── Parse request body ─────────────────────────────────
+	var req GenerateCodeRequest
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+	raw, readErr := io.ReadAll(e.Request.Body)
+	if readErr != nil {
+		// Oversized/unreadable JSON must not silently mint a
+		// code the operator never described.
+		return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "invalid JSON body",
+		})
+	}
+	if trimmed := strings.TrimSpace(string(raw)); trimmed != "" {
+		// An empty body, {} or an explicit empty custom_code is
+		// the deliberate all-optional shape: mint a random code.
+		// A body carrying an instruction the struct cannot see
+		// must refuse instead of decoding to the zero value and
+		// minting anyway: a misspelled custom_code used to mint
+		// a random code instead of the agreed one, a null or
+		// whitespace-only email/prospect_name dropped the
+		// tracking attribution, an unknown field (e.g. days)
+		// was ignored while the operator believed the code
+		// constrained, and a null body minted a random code.
+		// Each code is a bearer credential for a 30-day
+		// Enterprise trial, so an unintended mint is a live
+		// entitlement. Presence is checked on the raw object
+		// because null and absent decode identically.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			switch name {
+			case "email", "prospect_name", "custom_code":
+			default:
+				return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "unknown field " + name + " in enterprise code body (use email, prospect_name or custom_code)",
+				})
+			}
+			if string(fields[name]) == "null" {
+				return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		for _, field := range []struct{ name, value string }{
+			{"email", req.Email},
+			{"prospect_name", req.ProspectName},
+			{"custom_code", req.CustomCode},
+		} {
+			if field.value != "" && strings.TrimSpace(field.value) == "" {
+				return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": field.name + " must not be blank"})
+			}
+		}
+	}
+
+	// ── Generate or validate code ──────────────────────────
+	code = strings.ToUpper(strings.TrimSpace(req.CustomCode))
+	if code == "" {
+		code = generateApprovalCode()
+	}
+	if msg := validateCustomCode(code); msg != "" {
+		return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": msg})
+	}
+	email = strings.ToLower(strings.TrimSpace(req.Email))
+	prospect = strings.TrimSpace(req.ProspectName)
+	if msg := validateCodeContact(email, prospect); msg != "" {
+		return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": msg})
+	}
+
+	return code, email, prospect, false, nil
+}
+
+// validateCustomCode checks a custom approval code's length and
+// alphabet, returning the refusal message or "" when valid.
+func validateCustomCode(code string) string {
+	if len(code) < 8 {
+		return "custom_code must be at least 8 characters"
+	}
+
+	// B42: mirror the schema's field caps (ensureEnterpriseApprovals:
+	// code Max:64, email Max:254, prospect_name Max:256). PocketBase
+	// validates by RUNE count ("casted to []rune to count multi-byte
+	// chars as one"), so the pre-check must too — otherwise oversized
+	// input sails past the handler and fails at Save, surfacing a 500
+	// for plainly bad client data (same class as B30's unknown
+	// tier_key).
+	if utf8.RuneCountInString(code) > 64 {
+		return "custom_code must be at most 64 characters"
+	}
+	// Custom codes are bearer-shaped and logged (masked): keep them
+	// to the generated alphabet so a code cannot carry CR/LF or
+	// other log-forging / URL-breaking characters.
+	for _, c := range code {
+		if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			return "custom_code must contain only A-Z, 0-9 and '-'"
+		}
+	}
+	return ""
+}
+
+// validateCodeContact checks the optional email/prospect fields
+// against the schema caps, returning the refusal message or "".
+func validateCodeContact(email, prospect string) string {
+	if email != "" && !isValidEmail(email) {
+		return "email is not a valid address"
+	}
+	if utf8.RuneCountInString(email) > 254 {
+		return "email must be at most 254 characters"
+	}
+	if strings.ContainsFunc(prospect, unicode.IsControl) {
+		return "prospect_name must not contain control characters"
+	}
+	if utf8.RuneCountInString(prospect) > 256 {
+		return "prospect_name must be at most 256 characters"
+	}
+	return ""
 }
 
 // handleListEnterpriseCodes returns a list of all enterprise approval codes

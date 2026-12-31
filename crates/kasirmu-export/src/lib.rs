@@ -25,6 +25,8 @@ pub mod email_report;
 /// Shared email scheduling & sending logic.
 pub mod email_sender;
 mod error;
+/// Encrypted `.kasirpkg` data export/import format.
+pub mod kasirpkg;
 /// Analytics report row types (re-exported by kasirmu-core's db layer).
 pub mod rows;
 
@@ -521,9 +523,8 @@ pub fn write_analytics_bundle_csv(
     #[cfg(unix)]
     let dest_permissions = match fs::metadata(root) {
         Ok(md) => {
-            use std::os::unix::fs::PermissionsExt;
             let permissions = md.permissions();
-            let staging_permissions = fs::Permissions::from_mode(permissions.mode() | 0o200);
+            let staging_permissions = with_owner_write(&permissions);
             if let Err(e) = fs::set_permissions(&staging, staging_permissions) {
                 let _ = remove_bundle_dir_all(&staging);
                 return Err(ExportError::Internal(format!(
@@ -619,14 +620,8 @@ fn swap_staged_bundle(
     // needs owner-write on it even when the destination directory
     // mode was read-only.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(md) = fs::metadata(&aside) {
-            let _ = fs::set_permissions(
-                &aside,
-                fs::Permissions::from_mode(md.permissions().mode() | 0o200),
-            );
-        }
+    if let Ok(md) = fs::metadata(&aside) {
+        let _ = fs::set_permissions(&aside, with_owner_write(&md.permissions()));
     }
     let preserved = |detail: String| {
         ExportError::Internal(format!(
@@ -773,6 +768,9 @@ fn create_unique_bundle_dir(
     base: &str,
     kind: &str,
 ) -> std::io::Result<std::path::PathBuf> {
+    // create_dir, not create_dir_all: AlreadyExists is the
+    // uniqueness check that makes allocation atomic, and both
+    // callers have already created the parent directory.
     for _ in 0..16 {
         let candidate = unique_bundle_path(parent, base, kind);
         match std::fs::create_dir(&candidate) {
@@ -787,20 +785,30 @@ fn create_unique_bundle_dir(
     ))
 }
 
+/// The given permissions with only the owner-write bit added; every
+/// other bit (group/other, setuid/setgid/sticky) is preserved
+/// exactly, so a read-only destination directory can be carried
+/// through the swap and restored to its exact mode afterwards.
+/// `Permissions::set_readonly(false)` is not a substitute: on Unix
+/// it adds write for group and other as well (`0o222`), which would
+/// widen the destination directory's mode.
+#[cfg(unix)]
+fn with_owner_write(permissions: &std::fs::Permissions) -> std::fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut permissions = permissions.clone();
+    permissions.set_mode(permissions.mode() | 0o200); // skipcq: RS-E1013 -- existing mode plus the octal owner-write bit only
+    permissions
+}
+
 /// Remove a staging/aside directory tree. The top directory may
 /// carry a read-only destination mode, so owner-write is restored
 /// first (unix); nested entries are bundle files or carried-over
 /// entries' remains, never followed symlinks.
 fn remove_bundle_dir_all(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(md) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(
-                path,
-                std::fs::Permissions::from_mode(md.permissions().mode() | 0o200),
-            );
-        }
+    if let Ok(md) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(path, with_owner_write(&md.permissions()));
     }
     std::fs::remove_dir_all(path)
 }

@@ -460,42 +460,44 @@ impl Store<'_> {
         // Pre-image for the empty-diff check and the stored parent
         // (the UPDATE never moves a variant between parents, so the
         // caller's parent_sku is not evidence of where it lives).
-        let stored: Option<(
-            String,
-            String,
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-        )> = self
+        struct StoredVariant {
+            parent_sku: String,
+            name: String,
+            price_minor: Option<i64>,
+            currency: Option<String>,
+            barcode: Option<String>,
+            sort_order: i64,
+            is_active: i64,
+        }
+        let stored: Option<StoredVariant> = self
             .conn
             .query_row(
                 "SELECT parent_sku, name, price_minor, currency, barcode, sort_order, is_active \
                  FROM product_variants WHERE sku = ?1",
                 params![variant.sku],
                 |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
+                    Ok(StoredVariant {
+                        parent_sku: row.get(0)?,
+                        name: row.get(1)?,
+                        price_minor: row.get(2)?,
+                        currency: row.get(3)?,
+                        barcode: row.get(4)?,
+                        sort_order: row.get(5)?,
+                        is_active: row.get(6)?,
+                    })
                 },
             )
             .optional()?;
         let variant_changed = stored.as_ref().is_some_and(|stored| {
-            stored.1 != variant.name
-                || stored.2 != price_minor
-                || stored.3.as_deref() != currency_str.as_deref()
-                || stored.4.as_deref() != variant.barcode.as_ref().map(foundation::Barcode::as_str)
-                || stored.5 != variant.sort_order
-                || stored.6 != i64::from(variant.is_active)
+            stored.name != variant.name
+                || stored.price_minor != price_minor
+                || stored.currency.as_deref() != currency_str.as_deref()
+                || stored.barcode.as_deref()
+                    != variant.barcode.as_ref().map(foundation::Barcode::as_str)
+                || stored.sort_order != variant.sort_order
+                || stored.is_active != i64::from(variant.is_active)
         });
-        let parent_sku = stored.map(|stored| stored.0);
+        let parent_sku = stored.map(|stored| stored.parent_sku);
 
         // C18 P1.13: join-or-own, same shape and same tenant caution as
         // `create_product_variant` above.
