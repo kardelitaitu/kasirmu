@@ -156,6 +156,59 @@ func TestFeatureGrants_IdempotentRePost_SameSignedPayload(t *testing.T) {
 	}
 }
 
+// TestFeatureGrants_IdempotentRePost_AcrossSecondBoundary pins the
+// re-POST idempotence deterministically: the stored payload is re-signed
+// with an issued_at far in the past (as if the first POST landed in an
+// earlier second), so a re-POST of the same grants must return that
+// exact payload instead of minting a fresh issued_at. The plain
+// back-to-back re-POST above only straddles a second boundary by luck.
+func TestFeatureGrants_IdempotentRePost_AcrossSecondBoundary(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	subID := grantSubID(t, app, "fg-idem-boundary@test.com")
+	body := `{"grants":{"supports_qris":true}}`
+
+	first := doJSON(mux, http.MethodPost,
+		"/api/v1/admin/subscriptions/"+subID+"/feature-grants", "Bearer secret-admin-key", body)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first expected 200, got %d: %s", first.Code, first.Body.String())
+	}
+
+	// Backdate the stored signed payload (re-signed, so payload and
+	// signature stay a consistent pair) to simulate the first POST
+	// having landed in an earlier second.
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	var stored SubscriptionPayload
+	if err := json.Unmarshal([]byte(sub.GetString("signed_payload")), &stored); err != nil {
+		t.Fatalf("unmarshal stored payload: %v", err)
+	}
+	stored.IssuedAt = "2020-01-01T00:00:00Z"
+	backdated, signature, err := signSubscription(stored)
+	if err != nil {
+		t.Fatalf("re-sign backdated payload: %v", err)
+	}
+	sub.Set("signed_payload", backdated)
+	sub.Set("signature", signature)
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("save backdated sub: %v", err)
+	}
+
+	second := doJSON(mux, http.MethodPost,
+		"/api/v1/admin/subscriptions/"+subID+"/feature-grants", "Bearer secret-admin-key", body)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second expected 200, got %d: %s", second.Code, second.Body.String())
+	}
+	var b2 map[string]any
+	_ = json.Unmarshal(second.Body.Bytes(), &b2)
+	if b2["signed_payload"] != backdated {
+		t.Fatalf("re-POST across a second boundary changed signed_payload (not idempotent):\n%v\n%v", backdated, b2["signed_payload"])
+	}
+}
+
 func TestFeatureGrants_SubscriptionNotFound(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()

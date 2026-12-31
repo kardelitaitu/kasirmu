@@ -353,6 +353,12 @@ func resignSubscriptionWithGrants(app core.App, sub *core.Record, grants map[str
 	// exactly these values, keep it (and its signature) instead of
 	// minting a fresh issued_at -- otherwise a re-POST straddling a
 	// second boundary changes the payload it claims is unchanged.
+	// The comparison must run on the normalized (signed) form: the
+	// stored payload passed through signSubscription, which mirrors
+	// max_locations into max_stores, while this build site leaves
+	// MaxStores unset -- comparing the raw form never matches and
+	// the guard silently never fires.
+	payload.normalizeForSigning()
 	if existing := sub.GetString("signed_payload"); existing != "" && sub.GetString("signature") != "" {
 		var stored, fresh map[string]any
 		freshJSON, marshalErr := json.Marshal(payload)
