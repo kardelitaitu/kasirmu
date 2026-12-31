@@ -327,7 +327,10 @@ impl<'a> CurrencyRepository<'a> {
     ///
     /// `rate_millionths` is the fixed-point exchange rate at a 6-decimal
     /// scale (e.g. `0.92` → `920_000`). Strictly positive — zero and
-    /// negative rates are rejected at this layer.
+    /// negative rates are rejected at this layer. A second rate for the
+    /// same `(from, to, effective_date)` is refused as `Validation`
+    /// naming `effective_date` (use [`Self::upsert_exchange_rate`] to
+    /// replace one deliberately).
     pub fn create_exchange_rate(
         &self,
         from_currency: &str,
@@ -406,10 +409,29 @@ impl<'a> CurrencyRepository<'a> {
         // transaction so the returned row is a consistent snapshot of
         // exactly what was committed (never write outside a transaction).
         let tx = self.conn.unchecked_transaction()?;
+        // A duplicate (pair, effective_date) is a caller error, not a
+        // storage fault: map SQLITE_CONSTRAINT_UNIQUE (2067) to the
+        // Validation the caller can act on, mirroring the PG twin's
+        // unique-violation -> 409 and the unknown-currency check above
+        // (MSL-49). Only the unique code maps — an FK/CHECK failure
+        // stays a Db error. The transaction drops uncommitted, so the
+        // original row is untouched.
         tx.execute(
             "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![id, from_currency, to_currency, rate_millionths, source, effective_date],
-        )?;
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::SqliteFailure(ref err, _) if err.extended_code == 2067 => {
+                CurrencyError::validation(
+                    "effective_date",
+                    format!(
+                        "an exchange rate for {from_currency}->{to_currency} already \
+                         exists on {effective_date}; delete it or upsert to replace it"
+                    ),
+                )
+            }
+            other => other.into(),
+        })?;
         let row = {
             let mut stmt = tx.prepare(
                 "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at FROM exchange_rates WHERE id = ?1"

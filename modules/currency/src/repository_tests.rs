@@ -672,19 +672,44 @@ fn all_currency_format_settings_are_independent() {
 #[test]
 fn get_latest_unique_pair_date_constraint_prevents_duplicate_rows() {
     // The schema has UNIQUE (from_currency, to_currency, effective_date),
-    // so creating a second rate for the same pair+date must fail with a
-    // constraint violation — the created_at tie-break in the query is
-    // defensive, not reachable through the repository API.
+    // so creating a second rate for the same pair+date must be refused —
+    // the created_at tie-break in the query is defensive, not reachable
+    // through the repository API. The refusal is a caller error, not a
+    // storage fault: like the unknown-currency check (MSL-49) and the
+    // PG twin (unique violation -> 409), it must surface as Validation
+    // naming effective_date, never a raw Db constraint error that the
+    // IPC layer reports as an internal failure. A non-padded spelling
+    // of the same date collides with its canonical twin, and the
+    // original rate survives both refused writes untouched.
     let conn = fresh();
     seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
     seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
     let repo = CurrencyRepository::new(&conn);
-    repo.create_exchange_rate("USD", "EUR", 900_000, "manual", "2026-07-01")
+    let original = repo
+        .create_exchange_rate("USD", "EUR", 900_000, "manual", "2026-07-01")
         .unwrap();
-    let result = repo.create_exchange_rate("USD", "EUR", 920_000, "manual", "2026-07-01");
-    assert!(
-        result.is_err(),
-        "duplicate (from,to,effective_date) must be rejected by the UNIQUE constraint"
+    for duplicate_date in ["2026-07-01", "2026-7-1"] {
+        let err = repo
+            .create_exchange_rate("USD", "EUR", 920_000, "manual", duplicate_date)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "effective_date",
+                    ..
+                }
+            ),
+            "duplicate (from,to,effective_date) via {duplicate_date:?} must be \
+             Validation naming effective_date, got {err:?}"
+        );
+    }
+    let rows = repo.list_exchange_rates_for_pair("USD", "EUR").unwrap();
+    assert_eq!(rows.len(), 1, "refused duplicates must write no row");
+    assert_eq!(rows[0].id, original.id);
+    assert_eq!(
+        rows[0].rate_millionths, 900_000,
+        "a refused duplicate must not replace the original rate"
     );
 }
 
