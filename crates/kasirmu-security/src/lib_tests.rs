@@ -850,3 +850,18 @@ fn in_memory_rotate_does_not_archive_blank_over_prev() {
         "a blank current value must not clobber the archived key"
     );
 }
+
+/// The in-memory `key_created_at` override reads the companion entry
+/// directly, so it must apply the same blank-as-absent rule the trait
+/// default gets from `get_secret`: a legacy blank timestamp is
+/// unconfigured, never `Some(blank)` for a presence-keyed reader to
+/// parse or compare.
+#[test]
+fn in_memory_key_created_at_blank_companion_reads_as_absent() {
+    let k = InMemoryKeyring::new();
+    k.secrets
+        .lock()
+        .unwrap()
+        .insert("enc-key-created-at".into(), "   ".into());
+    assert_eq!(k.key_created_at("enc-key").unwrap(), None);
+}

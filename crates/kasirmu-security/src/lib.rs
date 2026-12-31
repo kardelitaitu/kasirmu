@@ -444,7 +444,11 @@ impl Keyring for InMemoryKeyring {
             .secrets
             .lock()
             .map_err(|e| SecurityError::KeyUnavailable(format!("lock poisoned: {e}")))?;
-        Ok(map.get(&format!("{name}-created-at")).cloned())
+        // Blank-as-absent, matching the trait default's route through
+        // `get_secret`: a legacy blank companion is unconfigured.
+        Ok(blank_secret_as_absent(
+            map.get(&format!("{name}-created-at")).cloned(),
+        ))
     }
 
     /// Explicitly NOT durable, and stated rather than left to the trait default.
