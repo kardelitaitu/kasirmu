@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -119,14 +120,29 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 		// before any side effect below. Unknown fields stay
 		// tolerated for forward compatibility.
 		var statusBodyParsed bool
-		dec := json.NewDecoder(e.Request.Body)
-		if err := dec.Decode(&statusReq); err != nil {
-			if !errors.Is(err, io.EOF) {
+		rawBody, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "invalid JSON body",
+			})
+		}
+		if strings.TrimSpace(string(rawBody)) != "" {
+			// Duplicate keys are two instructions ({"revoke":false,
+			// "revoke":true} resolved last-wins and revoked); refuse
+			// before any side effect. Unknown fields stay tolerated
+			// above for forward compatibility — a duplicate is never
+			// a forward-compatible shape.
+			if duplicateJSONKey(rawBody) != "" {
 				return e.JSON(http.StatusBadRequest, map[string]any{
 					"error": "invalid JSON body",
 				})
 			}
-		} else {
+			dec := json.NewDecoder(bytes.NewReader(rawBody))
+			if err := dec.Decode(&statusReq); err != nil {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "invalid JSON body",
+				})
+			}
 			// Exactly one JSON value: trailing data after the
 			// status object is not a status report.
 			var trailing any

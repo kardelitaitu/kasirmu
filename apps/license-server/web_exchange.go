@@ -20,7 +20,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -389,7 +388,7 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		var req exchangeConsumeRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "code") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		code := strings.TrimSpace(req.Code)

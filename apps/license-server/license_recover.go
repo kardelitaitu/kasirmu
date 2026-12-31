@@ -29,7 +29,6 @@ package main
 // a key brute-forced through /recover is throttled identically.
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -124,7 +123,7 @@ func handleLicenseRecover(app core.App) func(e *core.RequestEvent) error {
 			Email string `json:"email"`
 			Key   string `json:"key"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&body); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &body, "email", "key") {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
 			})

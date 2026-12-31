@@ -107,7 +107,7 @@ func handleTrial(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 16*1024)
 		var req trialClaimRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "hardware_fingerprint", "platform", "app_version", "trial_vertical", "email") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "malformed JSON"})
 		}
 		fp := normalizeHardwareFingerprint(req.HardwareFingerprint)

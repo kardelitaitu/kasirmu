@@ -22,7 +22,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -789,7 +788,7 @@ func handleRequestOTP(app core.App) func(e *core.RequestEvent) error {
 		var req struct {
 			Email string `json:"email"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "email") {
 			// Still consume the IP budget so malformed-body probing
 			// cannot bypass the limiter via repeated 400s.
 			otpIPLimiter.allow(clientIP)
@@ -1000,7 +999,7 @@ func handleVerifyOTP(app core.App) func(e *core.RequestEvent) error {
 			Email string `json:"email"`
 			Code  string `json:"code"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "email", "code") {
 			otpIPLimiter.allow(clientIP)
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
