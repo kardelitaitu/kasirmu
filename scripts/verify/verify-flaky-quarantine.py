@@ -17,6 +17,7 @@ Usage:
   python3 scripts/verify/verify-flaky-quarantine.py --report   # print count, still gate
   python3 scripts/verify/verify-flaky-quarantine.py --self-test  # the strict-argument cases, pure
   python3 scripts/verify/verify-flaky-quarantine.py --anything-else  # REFUSED, exit 2, names the flag
+  python3 scripts/verify/verify-flaky-quarantine.py --self-test --bogus  # REFUSED likewise: no companions
 
 STRICT ARGUMENTS
 ================
@@ -25,6 +26,13 @@ A dashed argument this gate does not read is refused, not ignored. It used to be
 `--self-test` fell through to the normal manifest check and printed its usual PASS at exit 0 --
 the caller asked for a self test, nothing self-tested, and the green named a different surface
 than the one that was requested. The whole-tree check still runs, unchanged, on a bare call.
+
+  The only accepted shapes are a bare call, `--report` alone, and `--self-test` alone.
+  `--self-test` used to be searched for anywhere in argv before the unknown-flag check, so a
+  companion rode along silently -- `--self-test --bogus` ran the self-test and exited 0, and a
+  bare positional (say a manifest path the caller expected graded) printed the ordinary PASS
+  for the real manifest. Both are refused with exit 2 naming the companion, before any
+  self-testing or grading; ladder rung 15 pins every malformed shape.
 
   Changed 2026-09-29: `--self-test` is now IMPLEMENTED rather than refused, because the strict-
   argument rule above meant the one piece of this file with a documented history of silent
@@ -145,7 +153,8 @@ KNOWN_FLAGS = ("--report", "--self-test")
 def unknown_flag(argv: list[str]) -> str | None:
     """The first dashed argument missing from KNOWN_FLAGS, or None when all of them are known.
 
-    Only dashed arguments are judged; a positional has never been read here and still is not.
+    Only dashed arguments are judged here; main() refuses positionals and companion
+    shapes around the known flags, so this helper staying dashed-only is not a hole.
     """
     for arg in argv:
         if arg.startswith("-") and arg not in KNOWN_FLAGS:
@@ -161,10 +170,10 @@ def reject_unknown_flag(flag: str) -> int:
     the usage line.
     """
     print(f"verify-flaky-quarantine: REFUSED -- unrecognised argument {flag}. This gate "
-          "implements no such flag; validating the manifest is not the surface that was asked "
-          "for, and exiting 0 over it is a green for a check nobody ran.")
+          "implements no such argument in this position; validating the manifest is not the "
+          "surface that was asked for, and exiting 0 over it is a green for a check nobody ran.")
     print("  usage : python3 scripts/verify/verify-flaky-quarantine.py"
-          + "".join(f" [{f}]" for f in KNOWN_FLAGS))
+          " [" + " | ".join(KNOWN_FLAGS) + "]")
     print(f"  flags this script implements: {', '.join(KNOWN_FLAGS)}")
     return 2
 
@@ -201,8 +210,9 @@ def self_test() -> int:
     want("--self-test is no longer refused", unknown_flag(["--self-test"]), None)
     want("--report is still known", unknown_flag(["--report"]), None)
     want("all known flags together are fine", unknown_flag(["--report"]), None)
-    # A positional has never been judged here and still is not.
-    want("a positional is not judged", unknown_flag(["manifest.json"]), None)
+    # unknown_flag itself judges dashed arguments only; main() refusing a
+    # positional outright is ladder rung 15, through argv.
+    want("unknown_flag leaves positionals to main", unknown_flag(["manifest.json"]), None)
     # The FIRST unknown is named, so the usage line points at the real problem.
     want("the first unknown flag is named",
          unknown_flag(["--self-test", "--report", "--bogus", "--worse"]), "--bogus")
@@ -470,7 +480,40 @@ def _shell_ladder_body() -> int:
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-    print("LADDER OK (%d rungs: expired-kill, clean-pass, report-info, missing-field, bad-issue, unparseable-json, empty-corpus, manifest-less, unknown-flag, nested-selftest, missing-entries, non-integer-version, calendar-invalid-date, non-string-fields)" % shell)
+        # rung 15 -- strict argv shapes through main(): only a bare call,
+        # --report alone, and --self-test alone are surfaces this gate has.
+        # "--self-test" used to be searched for anywhere in argv BEFORE the
+        # unknown-flag check, so "--self-test --bogus" ran the self-test and
+        # exited 0 (the pure unknown_flag case above named --bogus, but main
+        # never reached it), and a bare positional printed the ordinary PASS
+        # for a manifest path nobody graded. Every malformed shape must
+        # refuse rc 2 naming the companion, before self-testing or grading:
+        # the manifest here is clean, so a PASS or SELF-TEST OK in the output
+        # is the regression, not a verdict. If main regresses to running the
+        # nested self-test, the ladder re-entry guard keeps it to the pure
+        # cases and this rung sees rc 0 / SELF-TEST OK and fails cleanly.
+        shell += 1
+        put([entry()])
+        for bad_argv, offender in (
+            (["--self-test", "--bogus"], "--bogus"),
+            (["--bogus", "--self-test"], "--bogus"),
+            (["--self-test", "--report"], "--report"),
+            (["--report", "--self-test"], "--self-test"),
+            (["--self-test", "--self-test"], "--self-test"),
+            (["--report", "--report"], "--report"),
+            (["manifest.json"], "manifest.json"),
+            (["--report", "manifest.json"], "manifest.json"),
+            (["--self-test", "manifest.json"], "manifest.json"),
+        ):
+            rc, text = run(*bad_argv, root=base)
+            if (rc != 2 or ("unrecognised argument " + offender) not in text
+                    or "PASS" in text or "SELF-TEST OK" in text):
+                print("  x rung 15: argv %r must refuse rc 2 naming %r "
+                      "(rc=%r text=%r)" % (bad_argv, offender, rc, text[-120:]),
+                      file=sys.stderr)
+                return 1
+
+    print("LADDER OK (%d rungs: expired-kill, clean-pass, report-info, missing-field, bad-issue, unparseable-json, empty-corpus, manifest-less, unknown-flag, nested-selftest, missing-entries, non-integer-version, calendar-invalid-date, non-string-fields, strict-companion-argv)" % shell)
     return 0
 
 
@@ -481,12 +524,24 @@ def main(argv=None, root=None) -> int:
     is not evidence that a repository is there."""
     if argv is None:
         argv = sys.argv[1:]
-    if "--self-test" in argv:
+    argv = list(argv)
+    if argv == ["--self-test"]:
         return self_test()
-    flag = unknown_flag(argv)
-    if flag is not None:
-        return reject_unknown_flag(flag)
-    report_only = "--report" in argv
+    # Strict argv shapes, never ignored: a bare call grades, --report alone
+    # grades with the INFO line, --self-test alone self-tests. Anything else
+    # -- an unknown flag, a known flag with a companion, a repeat, or a
+    # positional this gate never reads -- is refused rc 2 naming the
+    # offender, before any grading. Searching argv for "--self-test"
+    # anywhere let "--self-test --bogus" exit 0, and a positional manifest
+    # path printed PASS for the real manifest instead of the named one.
+    if argv not in ([], ["--report"]):
+        flag = unknown_flag(argv)
+        if flag is not None:
+            return reject_unknown_flag(flag)
+        offender = next((a for a in argv if not a.startswith("-")),
+                        argv[1] if len(argv) > 1 else argv[0])
+        return reject_unknown_flag(offender)
+    report_only = argv == ["--report"]
 
     if root is None:
         cand_root, root_source, probed = resolve_root()
