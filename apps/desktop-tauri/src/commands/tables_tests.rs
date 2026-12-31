@@ -801,3 +801,158 @@ async fn lease_doors_normalise_cached_terminal_identity() {
         "a blank cached identity is absent, so the fallback identity must publish"
     );
 }
+
+/// Desktop twin of the mobile ambiguous-release fix (ca75d38c0): the
+/// release door resolved `tab_id` by FIRST tracker match on table-or-cart
+/// with no holder check, then published `LockReleased` unconditionally.
+/// One cart held against two tables therefore freed an arbitrary table
+/// (hash order) and announced a release while the other lease still
+/// refused the next holder; and a release naming a FOREIGN lease's cart
+/// resolved to that table and broadcast a release for it under this
+/// terminal's id, clearing peers' conflict warnings while the foreign
+/// lease stayed live. Resolution must name exactly one lease held by
+/// THIS terminal; ambiguous or foreign matches clear and publish
+/// nothing (the leases linger to a table-keyed release or TTL, the
+/// safe side).
+struct LeaseEventCapture(std::sync::Arc<std::sync::Mutex<Vec<kasirmu_lan::TableSyncEvent>>>);
+
+impl foundation::contracts::EventHandler<kasirmu_lan::TableSyncEvent> for LeaseEventCapture {
+    fn handle(&self, event: &kasirmu_lan::TableSyncEvent) -> foundation::contracts::ModuleResult {
+        self.0.lock().unwrap().push(event.clone());
+        Ok(())
+    }
+}
+
+async fn lease_app_with_capture() -> (
+    tauri::App<tauri::test::MockRuntime>,
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<kasirmu_lan::TableSyncEvent>>>,
+) {
+    let (state, token) = state_with_owner();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    state
+        .kernel
+        .lock()
+        .await
+        .event_bus()
+        .subscribe("table.sync", Box::new(LeaseEventCapture(captured.clone())));
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            claim_table_lease_scoped,
+            release_table_lease_scoped
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    (app, token, captured)
+}
+
+fn seed_lease(state: &AppState, table_id: &str, terminal_id: &str, cart: &str) {
+    state
+        .table_lease_tracker
+        .write()
+        .unwrap()
+        .try_acquire(
+            kasirmu_lan::TableLockAcquired {
+                table_id: table_id.into(),
+                terminal_id: terminal_id.into(),
+                terminal_label: None,
+                held_cart_id: Some(cart.into()),
+                lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+                acquired_at: chrono::Utc::now().to_rfc3339(),
+            },
+            now_epoch_ms(),
+        )
+        .unwrap();
+}
+
+fn released_table_ids(
+    captured: &std::sync::Arc<std::sync::Mutex<Vec<kasirmu_lan::TableSyncEvent>>>,
+) -> Vec<String> {
+    captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            kasirmu_lan::TableSyncEvent::LockReleased(released) => Some(released.table_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn lease_holder(state: &AppState, table: &str) -> Option<String> {
+    state
+        .table_lease_tracker
+        .read()
+        .unwrap()
+        .get_lease(table, now_epoch_ms())
+        .map(|lease| lease.terminal_id.clone())
+}
+
+#[tokio::test]
+async fn ambiguous_cart_release_clears_and_publishes_nothing() {
+    let (app, token, captured) = lease_app_with_capture().await;
+    let state = app.state::<AppState>();
+    // This terminal holds the same cart against two tables (claimed
+    // again under a second table key without releasing the first).
+    seed_lease(state.inner(), "table-7", "local-terminal", "sale-42");
+    seed_lease(state.inner(), "table-8", "local-terminal", "sale-42");
+
+    release_table_lease_scoped(token.clone(), "sale-42".into(), state.clone())
+        .await
+        .expect("ambiguous release must not error");
+    assert_eq!(
+        lease_holder(state.inner(), "table-7").as_deref(),
+        Some("local-terminal"),
+        "an ambiguous cart release must not free an arbitrary table"
+    );
+    assert_eq!(
+        lease_holder(state.inner(), "table-8").as_deref(),
+        Some("local-terminal"),
+        "an ambiguous cart release clears neither lease"
+    );
+    assert!(
+        released_table_ids(&captured).is_empty(),
+        "an ambiguous cart release must not be announced to peers"
+    );
+
+    // Naming one table exactly still releases that lease alone
+    // (space-free ids: tab_id validation refuses whitespace).
+    release_table_lease_scoped(token, "table-7".into(), state.clone())
+        .await
+        .expect("table-keyed release");
+    assert_eq!(lease_holder(state.inner(), "table-7"), None);
+    assert_eq!(
+        lease_holder(state.inner(), "table-8").as_deref(),
+        Some("local-terminal")
+    );
+    assert_eq!(released_table_ids(&captured), vec!["table-7".to_string()]);
+}
+
+#[tokio::test]
+async fn release_naming_a_foreign_cart_publishes_no_foreign_release() {
+    let (app, token, captured) = lease_app_with_capture().await;
+    let state = app.state::<AppState>();
+    seed_lease(state.inner(), "Table 9", "terminal-ipad-waiter", "sale-99");
+    seed_lease(state.inner(), "Table 7", "local-terminal", "sale-42");
+
+    release_table_lease_scoped(token.clone(), "sale-99".into(), state.clone())
+        .await
+        .expect("foreign release attempt must not error");
+    assert_eq!(
+        lease_holder(state.inner(), "Table 9").as_deref(),
+        Some("terminal-ipad-waiter"),
+        "a foreign lease must survive this terminal's release"
+    );
+    assert!(
+        released_table_ids(&captured).is_empty(),
+        "no LockReleased may be broadcast for a foreign table"
+    );
+
+    // This terminal's own cart still releases and announces its table.
+    release_table_lease_scoped(token, "sale-42".into(), state.clone())
+        .await
+        .expect("own release");
+    assert_eq!(lease_holder(state.inner(), "Table 7"), None);
+    assert_eq!(released_table_ids(&captured), vec!["Table 7".to_string()]);
+}

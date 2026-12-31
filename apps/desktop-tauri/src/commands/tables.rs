@@ -308,15 +308,38 @@ pub async fn release_table_lease_scoped(
     // Recover a poisoned guard here too: falling back to the cart id as
     // the key published a LockReleased no peer could match to the table,
     // and skipping the write below left the lease in place until TTL.
-    let held_table_id = state
+    // Resolution must name exactly one lease held by THIS terminal (the
+    // mobile twin, ca75d38c0): first-match over every holder freed an
+    // arbitrary table when one cart was held against two, and a release
+    // naming a foreign lease's cart broadcast LockReleased for that
+    // foreign table under this terminal's id. Ambiguous or foreign
+    // matches clear and publish nothing; the leases linger to a
+    // table-keyed release or TTL expiry, the safe side. No match at all
+    // still publishes the cart key: peers may hold the replica of a
+    // lease this tracker lost (restart/expiry) and resolve it there.
+    let active = state
         .table_lease_tracker
         .read()
         .unwrap_or_else(|p| p.into_inner())
-        .active_leases(now_epoch_ms())
-        .into_iter()
-        .find(|l| l.table_id == tab_id || l.held_cart_id.as_deref() == Some(tab_id.as_str()))
-        .map(|l| l.table_id)
-        .unwrap_or_else(|| tab_id.clone());
+        .active_leases(now_epoch_ms());
+    let matches_tab = |l: &kasirmu_lan::TableLease| {
+        l.table_id == tab_id || l.held_cart_id.as_deref() == Some(tab_id.as_str())
+    };
+    let mut own = active
+        .iter()
+        .filter(|l| l.terminal_id == terminal_id && matches_tab(l));
+    let held_table_id = match (own.next(), own.next()) {
+        (Some(lease), None) => lease.table_id.clone(),
+        (None, _) if !active.iter().any(matches_tab) => tab_id.clone(),
+        _ => {
+            tracing::warn!(
+                tab_id = %tab_id,
+                terminal = %terminal_id,
+                "refusing an ambiguous or foreign cart-keyed table lease release"
+            );
+            return Ok(());
+        }
+    };
     let released = kasirmu_lan::TableLockReleased {
         table_id: held_table_id,
         terminal_id: terminal_id.clone(),
