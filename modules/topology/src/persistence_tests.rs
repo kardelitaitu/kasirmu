@@ -403,3 +403,100 @@ fn warehouse_capacity_gate_applies_only_to_capacity_aware_tiers() {
     ];
     assert!(validate_warehouse_capacity(&bare, &[], &SubscriptionTier::Premium, &[]).is_ok());
 }
+
+#[test]
+fn warehouse_negative_stock_metadata_refuses_on_every_tier() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    // The editor inputs refuse negative stock/capacity/threshold
+    // (whole numbers >= 0), but a direct IPC caller bypasses the
+    // editor: negative stock fabricates room (a route is admitted
+    // into a warehouse whose real stock is unknown), a negative
+    // capacity paired with a more-negative stock does the same, and
+    // a negative low-stock threshold silently disables the low-stock
+    // warning. Present numeric metadata must therefore be finite and
+    // non-negative at this backend door, on every tier and even when
+    // only one of the fields is carried; routing enforcement itself
+    // stays Pro+.
+    let route = vec![route_wire("wire-1", "w1", "stock-in", "stock-routing")];
+    let invalid = [
+        // Negative stock fabricates room under a real capacity.
+        capacity_warehouse("w1", -1.0, 10.0),
+        // Both negative: stock < capacity reads as "has room".
+        capacity_warehouse("w1", -10.0, -5.0),
+        // Negative capacity alone is an impossible warehouse.
+        capacity_warehouse("w1", 5.0, -10.0),
+        // A single carried field is still validated on its own.
+        serde_json::json!({"id": "w1", "type": "warehouse", "metadata": {"stock": -1}}),
+        serde_json::json!({"id": "w1", "type": "warehouse", "metadata": {"capacity": -1}}),
+        // Negative threshold disables the low-stock warning.
+        serde_json::json!({
+            "id": "w1", "type": "warehouse",
+            "metadata": {"stock": 5, "capacity": 10, "lowStockThreshold": -1},
+        }),
+    ];
+    for node in &invalid {
+        for tier in [SubscriptionTier::Free, SubscriptionTier::Premium] {
+            let err = validate_warehouse_capacity(std::slice::from_ref(node), &route, &tier, &[])
+                .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    TopologyError::TopologyValidation {
+                        ref code,
+                        ref node_id,
+                        ..
+                    } if code == "warehouse-invalid-capacity-metadata"
+                        && node_id.as_deref() == Some("w1")
+                ),
+                "{node} on {tier:?}: {err:?}"
+            );
+        }
+    }
+
+    // Zero is a legitimate value, not an invalid one: an empty
+    // warehouse with room routes fine, a zero-capacity warehouse is
+    // simply full, and a zero threshold is a real setting.
+    let empty = vec![serde_json::json!({
+        "id": "w1", "type": "warehouse",
+        "metadata": {"stock": 0, "capacity": 10, "lowStockThreshold": 0},
+    })];
+    assert!(validate_warehouse_capacity(&empty, &route, &SubscriptionTier::Premium, &[]).is_ok());
+    let zero_capacity = vec![capacity_warehouse("w1", 0.0, 0.0)];
+    let err = capacity_err(&zero_capacity, &route);
+    assert!(
+        matches!(
+            err,
+            TopologyError::TopologyValidation { ref code, .. }
+                if code == "warehouse-at-capacity"
+        ),
+        "{err:?}"
+    );
+    assert!(
+        validate_warehouse_capacity(&zero_capacity, &[], &SubscriptionTier::Premium, &[]).is_ok()
+    );
+
+    // Non-warehouse metadata is arbitrary and stays outside the gate.
+    let store = vec![serde_json::json!({
+        "id": "s1", "type": "store",
+        "metadata": {"stock": -1, "capacity": -1},
+    })];
+    assert!(validate_warehouse_capacity(&store, &route, &SubscriptionTier::Premium, &[]).is_ok());
+
+    // Non-finite numbers have no JSON spelling: an overflowing
+    // exponent either refuses at parse or must refuse at this gate,
+    // never read as room. (A JS Infinity arrives as null, which is
+    // the deliberate non-numeric skip pinned at the bridge door.)
+    let raw = r#"{"id":"w1","type":"warehouse","metadata":{"stock":1e999,"capacity":10}}"#;
+    if let Ok(node) = serde_json::from_str::<Value>(raw) {
+        let err = validate_warehouse_capacity(&[node], &route, &SubscriptionTier::Premium, &[])
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TopologyError::TopologyValidation { ref code, .. }
+                    if code == "warehouse-invalid-capacity-metadata"
+            ),
+            "{err:?}"
+        );
+    }
+}

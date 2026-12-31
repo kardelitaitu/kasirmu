@@ -724,12 +724,46 @@ pub fn validate_warehouse_quota(
 /// Enforce the backend-owned warehouse capacity invariant for tiers that
 /// expose capacity-aware routing. UI validation remains useful feedback, but
 /// a direct IPC caller must not be able to route stock into a full warehouse.
+///
+/// Present numeric stock metadata (`stock`, `capacity`,
+/// `lowStockThreshold`) must additionally be finite and non-negative on
+/// EVERY tier: the editor inputs refuse negative values, so a negative
+/// reaching this door came from a caller bypassing the editor, and it
+/// poisons the routing arms below (negative stock fabricates room, a
+/// negative threshold silently disables the low-stock warning). Absent
+/// or non-numeric fields stay outside the gate, as before.
 pub fn validate_warehouse_capacity(
     nodes: &[Value],
     wires: &[Value],
     tier: &kasirmu_core::subscription::SubscriptionTier,
     resolved_issue_keys: &[String],
 ) -> Result<(), TopologyError> {
+    for warehouse in nodes
+        .iter()
+        .filter(|node| semantic_node_type(node) == Some("warehouse"))
+    {
+        let Some(metadata) = warehouse.get("metadata") else {
+            continue;
+        };
+        for field in ["stock", "capacity", "lowStockThreshold"] {
+            if let Some(value) = metadata.get(field).and_then(Value::as_f64)
+                && (!value.is_finite() || value < 0.0)
+            {
+                let warehouse_id = value_string(warehouse, "id");
+                return Err(topology_validation(
+                    "warehouse-invalid-capacity-metadata",
+                    warehouse_id,
+                    None,
+                    None,
+                    format!(
+                        "warehouse {} has invalid {field} metadata ({value}): \
+                         stock metadata must be finite and non-negative",
+                        warehouse_id.unwrap_or("<unknown>")
+                    ),
+                ));
+            }
+        }
+    }
     if !matches!(
         tier,
         kasirmu_core::subscription::SubscriptionTier::Pro
