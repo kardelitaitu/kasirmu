@@ -28,6 +28,7 @@ EXIT CODES
     0  every closing commit has its section; every section names a defined entry
     1  at least one mismatch (printed with the action needed)
     2  the checker's own cases failed -- do not trust the report below
+       or an unrecognised argument was passed (refused, nothing graded)
 
 WHY THERE IS A SELF-TEST
 ------------------------
@@ -501,7 +502,8 @@ def _shell_ladder_body() -> int:
     five report arms (table, dead refs, missing sections, unknown sections,
     gutted bodies) each get a rung that fires exactly that arm; rung 7 is the
     missing-journal refusal; rung 8 drives the --self-test dispatch through
-    argv itself.
+    argv itself; rung 9 is strict argv (unknown flag, typo, positional and
+    companions refuse rc 2 naming the offender, grading nothing).
     """
     import contextlib
     import io
@@ -629,6 +631,31 @@ def _shell_ladder_body() -> int:
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
+        # rung 9 -- strict argv: --self-test stands alone and nothing else is
+        # accepted. An unknown flag, a typo (--self-tset, which used to fall
+        # through to a normal grade exiting 0 on a clean tree -- the
+        # self-test silently never ran), a positional and companions must
+        # each refuse rc 2 naming the offender without grading or
+        # self-testing; rungs 2 and 8 are the positive controls for the
+        # accepted shapes. The empty fixture root distinguishes refusal
+        # from fall-through, which would report the journal not found.
+        root = mkrepo(tmp)
+        for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                         ("some-positional",),
+                         ("--self-test", "--bogus-flag"),
+                         ("--self-test", "--self-test")):
+            rc, said = run(root, *bad_argv)
+            unknown = [a for a in bad_argv if a != "--self-test"]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if (rc != 2 or "unrecognised argument" not in said
+                    or offender not in said
+                    or "not found" in said
+                    or "SELF-TEST OK" in said):
+                print("  x rung 9: argv %r must refuse rc 2 naming %r "
+                      "without grading (rc=%r said=%r)"
+                      % (bad_argv, offender, rc, said[-240:]), file=sys.stderr)
+                return 1
+        shell += 1
 
     print("DEBT-LEDGER SHELL LADDER OK (%d cases through argv and root, no repository file touched)" % shell)
     return 0
@@ -641,8 +668,24 @@ def main(argv=None, root=None) -> int:
     # grade, flowing into git() and the dead-ref walker as parameters. The
     # self-test already patched the REPO global for the same reason.
     args = sys.argv[1:] if argv is None else list(argv)
-    if "--self-test" in args:
+    # Strict argv, never ignored: --self-test is the only flag and it stands
+    # alone. Searching argv for it anywhere let an unknown flag and a typo
+    # (--self-tset) fall through to a normal grade that exited 0 on a clean
+    # tree -- a self-test that silently never ran -- and let companions
+    # ride along with --self-test. Refuse rc 2 naming the offender (the
+    # first unrecognised argument, or the companion when every argument is
+    # the known flag) before grading or self-testing.
+    if args == ["--self-test"]:
         return self_test(run_ladder=True)
+    if args:
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        print("check-debt-ledger: REFUSED -- unrecognised argument "
+              "%r. This gate implements no such argument." % offender,
+              file=sys.stderr)
+        print("  usage: python3 scripts/checks/check-debt-ledger.py "
+              "[--self-test]", file=sys.stderr)
+        return 2
     # Grade the four predicates BEFORE grading the journal. Each of them has been wrong
     # once already; a rule that stops matching reports a clean ledger over a dead scan.
     rc = self_test()
