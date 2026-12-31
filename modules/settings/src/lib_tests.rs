@@ -119,3 +119,17 @@ fn settings_module_default_constructs_the_same_module() {
     kernel.stop_all().unwrap();
     assert!(!kernel.is_loaded());
 }
+
+/// Mutation (2026-12-31): dropping the `SettingsRepository` or
+/// `SettingsError` re-export survived — internal tests reach both
+/// through their defining modules, and the doctest names only the
+/// other three. The re-exports are the crate's public surface
+/// (lib.rs "Re-exports"), so name every one through the crate root.
+#[test]
+fn crate_root_reexports_the_public_surface() {
+    let _ = std::any::type_name::<crate::SettingsModule>();
+    let _ = std::any::type_name::<crate::SettingsService>();
+    let _ = std::any::type_name::<crate::SettingsRepository<'_>>();
+    let _ = std::any::type_name::<crate::SettingsError>();
+    let _ = std::any::type_name::<crate::SettingItem>();
+}

@@ -11,6 +11,10 @@ fn setting_item_debug_never_prints_the_value() {
     );
     assert!(debug.contains("store.name"), "key stays visible: {debug}");
     assert!(
+        debug.starts_with("SettingItem {"),
+        "Debug names the type: {debug}"
+    );
+    assert!(
         debug.contains("[redacted]"),
         "value renders as the redaction marker: {debug}"
     );
@@ -64,4 +68,22 @@ fn setting_item_serde_round_trip_carries_every_field() {
     let mut restamped = item.clone();
     restamped.updated_at = "2026-12-30T11:00:00.000Z".into();
     assert_ne!(restamped, item, "a different stamp is a different record");
+}
+
+/// Mutation (2026-12-31): `#[serde(default)]` on `updated_at` survived
+/// — the round-trip fixture always carried every field. A wire record
+/// missing a field is malformed, not a record with a fabricated empty
+/// stamp/value/key: deserialisation must refuse each omission.
+#[test]
+fn setting_item_wire_refuses_missing_fields() {
+    for wire in [
+        serde_json::json!({ "value": "Toko", "updated_at": "2026-12-31T00:00:00.000Z" }),
+        serde_json::json!({ "key": "store.name", "updated_at": "2026-12-31T00:00:00.000Z" }),
+        serde_json::json!({ "key": "store.name", "value": "Toko" }),
+    ] {
+        assert!(
+            serde_json::from_value::<SettingItem>(wire.clone()).is_err(),
+            "missing-field wire record must refuse: {wire}"
+        );
+    }
 }
