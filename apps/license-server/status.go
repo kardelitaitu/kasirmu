@@ -48,11 +48,10 @@ func revokeStatusMachineIfRequested(app core.App, machine *core.Record, tenantID
 			// revoke or observes it already persisted.
 			log.Printf("/status: revoke failed for machine %q: %v", statusReq.MachineID, err)
 			return deviceRevoked, revokePerformed, errors.New("machine revoke failed")
-		} else {
-			deviceRevoked = true
-			revokePerformed = true
-			log.Printf("/status: machine %q revoked for tenant %q", statusReq.MachineID, tenantID)
 		}
+		deviceRevoked = true
+		revokePerformed = true
+		log.Printf("/status: machine %q revoked for tenant %q", statusReq.MachineID, tenantID)
 	}
 	return deviceRevoked, revokePerformed, nil
 }

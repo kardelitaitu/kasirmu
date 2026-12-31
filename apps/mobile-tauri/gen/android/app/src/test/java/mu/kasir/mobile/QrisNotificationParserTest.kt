@@ -5,6 +5,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+private const val SENDER_NAME = "BUDI SANTOSO"
+
 class QrisNotificationParserTest {
 
     @Test
@@ -12,7 +14,7 @@ class QrisNotificationParserTest {
         val result = QrisNotificationParser.parse(
             packageName = "com.bca",
             title = "BCA mobile",
-            content = "Transfer Masuk Rp 50.000 dari BUDI SANTOSO"
+            content = "Transfer Masuk Rp 50.000 dari $SENDER_NAME"
         )
         assertNotNull(result)
         assertEquals("BCA", result!!.provider)
@@ -312,8 +314,8 @@ class QrisNotificationParserTest {
         // different sender identity and could confirm twice.
         assertEquals("BUDI", QrisNotificationParser.extractSenderName(
             "QRIS masuk Rp 50.000 dari\u00A0BUDI"))
-        assertEquals("BUDI SANTOSO", QrisNotificationParser.extractSenderName(
-            "QRIS masuk Rp 50.000 dari\u0085BUDI SANTOSO"))
+        assertEquals(SENDER_NAME, QrisNotificationParser.extractSenderName(
+            "QRIS masuk Rp 50.000 dari\u0085$SENDER_NAME"))
         assertEquals("BUDI\u00A0SANTOSO",
             QrisNotificationParser.extractSenderName(
                 "Transfer masuk Rp 50.000 dari BUDI\u00A0SANTOSO " +
@@ -395,7 +397,7 @@ class QrisNotificationParserTest {
         // transfer auto-confirming a pending sale of the same amount is
         // goods released against money that left, not arrived.
         for (text in listOf(
-            "Anda berhasil mengirim Rp 50.000 ke BUDI SANTOSO",
+            "Anda berhasil mengirim Rp 50.000 ke $SENDER_NAME",
             "Kamu berhasil kirim Rp 50.000 ke BUDI",
             "Kamu berhasil membayar Rp 50.000 ke TOKO MAJU",
             "QRIS: kamu telah mengirim Rp 50.000 ke BUDI",
@@ -983,7 +985,7 @@ class QrisNotificationParserTest {
     @Test
     fun outgoingKeDirectionNeverParsesAsPayment() {
         for ((pkg, text) in listOf(
-            "com.bca" to "Transfer Rp 50.000 ke BUDI SANTOSO berhasil",
+            "com.bca" to "Transfer Rp 50.000 ke $SENDER_NAME berhasil",
             "id.dana" to "Pembayaran QRIS Rp 50.000 ke TOKO MAJU berhasil",
             "com.bca" to "Transfer ke BUDI sebesar Rp 50.000 berhasil",
             "id.dana" to "Kirim uang Rp 50.000 ke BUDI berhasil",
@@ -1170,7 +1172,7 @@ class QrisNotificationParserTest {
         val settled = QrisNotificationParser.parse(
             packageName = "com.bca",
             title = null,
-            content = "Transfer\u00A0masuk Rp 50.000 dari BUDI SANTOSO",
+            content = "Transfer\u00A0masuk Rp 50.000 dari $SENDER_NAME",
             postTime = 1726400000000L
         )
         assertNotNull(settled)
@@ -1377,7 +1379,7 @@ class QrisNotificationParserTest {
     fun passiveOutgoingKeDirectionNeverParsesAsPayment() {
         for ((pkg, text) in listOf(
             "com.bca" to
-                "Dana Rp 50.000 berhasil dikirim ke BUDI SANTOSO, " +
+                "Dana Rp 50.000 berhasil dikirim ke $SENDER_NAME, " +
                 "transaksi berhasil",
             "id.dana" to
                 "Rp 50.000 berhasil dibayar ke TOKO MAJU, " +

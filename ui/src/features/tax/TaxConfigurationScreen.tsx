@@ -84,6 +84,239 @@ export interface TaxConfigurationScreenProps {
 }
 
 /** Tax configuration screen — CRUD for tax rates, inclusive/exclusive toggle, and per-category tax rate assignment. */
+
+type L10n = ReturnType<typeof useLocalization>['l10n'];
+
+interface TaxRatesTableProps {
+  l10n: L10n;
+  rates: TaxRateDto[];
+  roundingModes: Record<string, RoundingModeKey | null>;
+  preferenceMode: string;
+  deleting: string | null;
+  onCreate: () => void;
+  onEdit: (rate: TaxRateDto) => void;
+  onDelete: (rate: TaxRateDto) => void;
+}
+
+/** The rates table (or its empty state), split from the screen for complexity. */
+function TaxRatesTable({ l10n, rates, roundingModes, preferenceMode, deleting, onCreate, onEdit, onDelete }: TaxRatesTableProps) {
+  const openCreate = onCreate;
+  const openEdit = onEdit;
+  const requestDelete = onDelete;
+  return (
+    <>
+{/* ── Tax Rates Table ────────────────────────────────────── */}
+{rates.length === 0 ? (
+  <Card shadow="sm">
+    <div className="tax-config-empty">
+      <Localized id="tax-config-empty">
+        <p>No tax rates configured</p>
+      </Localized>
+      <Localized id="tax-config-add">
+        <Button variant="secondary" onClick={openCreate}>Add Tax Rate</Button>
+      </Localized>
+    </div>
+  </Card>
+) : (
+  <div className="tax-config-table-wrap">
+    <table className="tax-config-table" aria-label={l10n.getString('tax-config-table-aria')}>
+      <thead>
+        <tr>
+          <Localized id="tax-config-col-name"><th>Name</th></Localized>
+          <Localized id="tax-config-col-rate"><th>Rate (%)</th></Localized>
+          <Localized id="tax-config-col-type"><th>Type</th></Localized>
+          <Localized id="tax-config-col-default"><th>Default</th></Localized>
+          <Localized id="tax-config-col-actions" attrs={{ "aria-label": true }}>
+            <th> </th>
+          </Localized>
+        </tr>
+      </thead>
+      <tbody>{rates.map((r) => (
+          <tr key={r.id}>
+            <td>
+              {r.name}
+              {r.is_default && (
+                <Badge variant="info" size="sm" style={{ marginLeft: 'var(--space-2)' }}>
+                  <Localized id="tax-config-default-badge">
+                    <span>Default</span>
+                  </Localized>
+                </Badge>
+              )}
+              {(() => {
+                // F1: provenance from the Option-B side-channel join.
+                // A null scope entry is the tenant-global tier — the
+                // resolver walk Location → Legal entity → Global ends
+                // there, and unconfigured = no tax is a legitimate
+                // state (the global tier is deliberately unguarded).
+                const s = r.scope?.scope;
+                const label = s === 'location'
+                  ? l10n.getString('tax-config-scope-location', { id: r.scope?.locationId ?? '' })
+                  : s === 'legal_entity'
+                    ? l10n.getString('tax-config-scope-legal-entity', { id: r.scope?.legalEntityId ?? '' })
+                    : l10n.getString('tax-config-scope-global');
+                return (
+                  <Badge variant="default" size="sm" style={{ marginLeft: 'var(--space-2)' }}>
+                    {label}
+                  </Badge>
+                );
+              })()}
+              {(() => {
+                // E1-8: effective rounding provenance. A statutory
+                // directive (half_up/truncate) shows as its own badge;
+                // null = the preference applies, and the badge states
+                // WHICH preference value is in effect instead of
+                // inventing a per-row directive that was never stored.
+                const mode = roundingModes[r.id] ?? null;
+                const label = mode
+                  ? l10n.getString('tax-config-rounding-statutory', { mode })
+                  : l10n.getString('tax-config-rounding-preference', { mode: preferenceMode });
+                return (
+                  <Badge variant="default" size="sm" style={{ marginLeft: 'var(--space-2)' }}>
+                    {label}
+                  </Badge>
+                );
+              })()}
+            </td>
+            <td>{r.display_rate}</td>
+            <td>
+              <span className={`tax-config-type-badge ${r.is_inclusive ? 'tax-config-type--inclusive' : 'tax-config-type--exclusive'}`}>
+                <Localized id={r.is_inclusive ? 'tax-config-type-inclusive' : 'tax-config-type-exclusive'}>
+                  <span>{r.is_inclusive ? 'Inclusive' : 'Exclusive'}</span>
+                </Localized>
+              </span>
+            </td>
+            <td>{r.is_default ? l10n.getString('tax-config-yes') : '\u2014'}</td>
+            <td className="tax-config-cell-actions">
+              <Localized id="tax-config-edit-aria" attrs={{ "aria-label": true }} vars={{ name: r.name }}>
+              <button
+                type="button"
+                className="tax-config-action-btn"
+                onClick={() => openEdit(r)}
+              >
+                <Localized id="tax-config-edit">
+                  <span>Edit</span>
+                </Localized>
+              </button>
+              </Localized>
+              <Localized id="tax-config-delete-aria" attrs={{ "aria-label": true }} vars={{ name: r.name }}>
+              <button
+                type="button"
+                className="tax-config-action-btn tax-config-action-btn--danger"
+                onClick={() => requestDelete(r)}
+                disabled={deleting === r.id}
+              >
+                <Localized id="tax-config-btn-delete">
+                  <span>Delete</span>
+                </Localized>
+              </button>
+              </Localized>
+            </td>
+          </tr>
+        ))}</tbody>
+    </table>
+  </div>
+)}
+
+    </>
+  );
+}
+
+interface CategoryTaxSectionProps {
+  l10n: L10n;
+  categories: CategoryDto[];
+  catTaxRates: Map<string, string[]>;
+  rates: TaxRateDto[];
+  onEdit: (category: CategoryDto) => void;
+}
+
+/** Category-to-rate assignments, split from the screen for complexity. */
+function CategoryTaxSection({ l10n, categories, catTaxRates, rates, onEdit }: CategoryTaxSectionProps) {
+  const openCatEdit = onEdit;
+  return (
+    <>
+{/* ── Category Tax Rates Section ──────────────────────────── */}
+<div className="tax-config-section">
+  <Localized id="tax-config-cat-title">
+    <h2 className="tax-config-section-title">Category Tax Rates</h2>
+  </Localized>
+  <Localized id="tax-config-cat-desc">
+    <p className="tax-config-section-desc">
+      Assign default tax rates to product categories. Products inherit their
+      category&rsquo;s tax rates unless overridden at the product level.
+    </p>
+  </Localized>
+
+  {categories.length === 0 ? (
+    <Localized id="tax-config-no-categories">
+      <p className="tax-config-loading">No categories available.</p>
+    </Localized>
+  ) : (
+    <div className="tax-config-table-wrap">
+    <table className="tax-config-table" aria-label={l10n.getString('tax-config-cat-table-aria')}>
+        <thead>
+          <tr>
+            <Localized id="tax-config-col-category"><th>Category</th></Localized>
+            <Localized id="tax-config-col-assigned"><th>Assigned Tax Rates</th></Localized>
+            <Localized id="tax-config-col-actions" attrs={{ "aria-label": true }}>
+              <th> </th>
+            </Localized>
+          </tr>
+        </thead>
+        <tbody>{categories.map((cat) => {
+            const assignedIds = catTaxRates.get(cat.id) ?? [];
+            const assignedNames = assignedIds
+              .map((id) => rates.find((r) => r.id === id))
+              .filter(Boolean)
+              .map((r) => r!.name);
+            return (
+              <tr key={cat.id}>
+                <td>
+                  <span className="tax-config-cat-name">
+                    <span
+                      className="tax-config-cat-swatch"
+                      style={{ background: cat.colour }}
+                      aria-hidden="true"
+                    />
+                    {cat.name}
+                  </span>
+                </td>
+                <td>
+                  {assignedNames.length > 0 ? (
+                    <span className="tax-config-cat-badges">
+                      {assignedNames.map((n) => (
+                        <Badge key={n} variant="default" size="sm">{n}</Badge>
+                      ))}
+                    </span>
+                  ) : (
+                    <Localized id="tax-config-no-rates-assigned">
+                      <span className="tax-config-muted">No rates assigned</span>
+                    </Localized>
+                  )}
+                </td>
+                <td className="tax-config-cell-actions">
+                  <Localized id="tax-config-cat-edit-aria" attrs={{ "aria-label": true }} vars={{ name: cat.name }}>
+                  <button
+                    type="button"
+                    className="tax-config-action-btn"
+                    onClick={() => openCatEdit(cat)}
+                  >
+                    <Localized id="tax-config-edit">
+                      <span>Edit</span>
+                    </Localized>
+                  </button>
+                  </Localized>
+                </td>
+              </tr>
+            );
+          })}</tbody>
+    </table>
+    </div>
+  )}
+</div>
+    </>
+  );
+}
+
 export default function TaxConfigurationScreen({ embedded = false }: TaxConfigurationScreenProps = {}) {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
@@ -584,197 +817,23 @@ export default function TaxConfigurationScreen({ embedded = false }: TaxConfigur
         </div>
       ) : (
         <>
-          {/* ── Tax Rates Table ────────────────────────────────────── */}
-          {rates.length === 0 ? (
-            <Card shadow="sm">
-              <div className="tax-config-empty">
-                <Localized id="tax-config-empty">
-                  <p>No tax rates configured</p>
-                </Localized>
-                <Localized id="tax-config-add">
-                  <Button variant="secondary" onClick={openCreate}>Add Tax Rate</Button>
-                </Localized>
-              </div>
-            </Card>
-          ) : (
-            <div className="tax-config-table-wrap">
-              <table className="tax-config-table" aria-label={l10n.getString('tax-config-table-aria')}>
-                <thead>
-                  <tr>
-                    <Localized id="tax-config-col-name"><th>Name</th></Localized>
-                    <Localized id="tax-config-col-rate"><th>Rate (%)</th></Localized>
-                    <Localized id="tax-config-col-type"><th>Type</th></Localized>
-                    <Localized id="tax-config-col-default"><th>Default</th></Localized>
-                    <Localized id="tax-config-col-actions" attrs={{ "aria-label": true }}>
-                      <th> </th>
-                    </Localized>
-                  </tr>
-                </thead>
-                <tbody>{rates.map((r) => (
-                    <tr key={r.id}>
-                      <td>
-                        {r.name}
-                        {r.is_default && (
-                          <Badge variant="info" size="sm" style={{ marginLeft: 'var(--space-2)' }}>
-                            <Localized id="tax-config-default-badge">
-                              <span>Default</span>
-                            </Localized>
-                          </Badge>
-                        )}
-                        {(() => {
-                          // F1: provenance from the Option-B side-channel join.
-                          // A null scope entry is the tenant-global tier — the
-                          // resolver walk Location → Legal entity → Global ends
-                          // there, and unconfigured = no tax is a legitimate
-                          // state (the global tier is deliberately unguarded).
-                          const s = r.scope?.scope;
-                          const label = s === 'location'
-                            ? l10n.getString('tax-config-scope-location', { id: r.scope?.locationId ?? '' })
-                            : s === 'legal_entity'
-                              ? l10n.getString('tax-config-scope-legal-entity', { id: r.scope?.legalEntityId ?? '' })
-                              : l10n.getString('tax-config-scope-global');
-                          return (
-                            <Badge variant="default" size="sm" style={{ marginLeft: 'var(--space-2)' }}>
-                              {label}
-                            </Badge>
-                          );
-                        })()}
-                        {(() => {
-                          // E1-8: effective rounding provenance. A statutory
-                          // directive (half_up/truncate) shows as its own badge;
-                          // null = the preference applies, and the badge states
-                          // WHICH preference value is in effect instead of
-                          // inventing a per-row directive that was never stored.
-                          const mode = roundingModes[r.id] ?? null;
-                          const label = mode
-                            ? l10n.getString('tax-config-rounding-statutory', { mode })
-                            : l10n.getString('tax-config-rounding-preference', { mode: preferenceMode });
-                          return (
-                            <Badge variant="default" size="sm" style={{ marginLeft: 'var(--space-2)' }}>
-                              {label}
-                            </Badge>
-                          );
-                        })()}
-                      </td>
-                      <td>{r.display_rate}</td>
-                      <td>
-                        <span className={`tax-config-type-badge ${r.is_inclusive ? 'tax-config-type--inclusive' : 'tax-config-type--exclusive'}`}>
-                          <Localized id={r.is_inclusive ? 'tax-config-type-inclusive' : 'tax-config-type-exclusive'}>
-                            <span>{r.is_inclusive ? 'Inclusive' : 'Exclusive'}</span>
-                          </Localized>
-                        </span>
-                      </td>
-                      <td>{r.is_default ? l10n.getString('tax-config-yes') : '\u2014'}</td>
-                      <td className="tax-config-cell-actions">
-                        <Localized id="tax-config-edit-aria" attrs={{ "aria-label": true }} vars={{ name: r.name }}>
-                        <button
-                          type="button"
-                          className="tax-config-action-btn"
-                          onClick={() => openEdit(r)}
-                        >
-                          <Localized id="tax-config-edit">
-                            <span>Edit</span>
-                          </Localized>
-                        </button>
-                        </Localized>
-                        <Localized id="tax-config-delete-aria" attrs={{ "aria-label": true }} vars={{ name: r.name }}>
-                        <button
-                          type="button"
-                          className="tax-config-action-btn tax-config-action-btn--danger"
-                          onClick={() => requestDelete(r)}
-                          disabled={deleting === r.id}
-                        >
-                          <Localized id="tax-config-btn-delete">
-                            <span>Delete</span>
-                          </Localized>
-                        </button>
-                        </Localized>
-                      </td>
-                    </tr>
-                  ))}</tbody>
-              </table>
-            </div>
-          )}
-
-          {/* ── Category Tax Rates Section ──────────────────────────── */}
-          <div className="tax-config-section">
-            <Localized id="tax-config-cat-title">
-              <h2 className="tax-config-section-title">Category Tax Rates</h2>
-            </Localized>
-            <Localized id="tax-config-cat-desc">
-              <p className="tax-config-section-desc">
-                Assign default tax rates to product categories. Products inherit their
-                category&rsquo;s tax rates unless overridden at the product level.
-              </p>
-            </Localized>
-
-            {categories.length === 0 ? (
-              <Localized id="tax-config-no-categories">
-                <p className="tax-config-loading">No categories available.</p>
-              </Localized>
-            ) : (
-              <div className="tax-config-table-wrap">
-              <table className="tax-config-table" aria-label={l10n.getString('tax-config-cat-table-aria')}>
-                  <thead>
-                    <tr>
-                      <Localized id="tax-config-col-category"><th>Category</th></Localized>
-                      <Localized id="tax-config-col-assigned"><th>Assigned Tax Rates</th></Localized>
-                      <Localized id="tax-config-col-actions" attrs={{ "aria-label": true }}>
-                        <th> </th>
-                      </Localized>
-                    </tr>
-                  </thead>
-                  <tbody>{categories.map((cat) => {
-                      const assignedIds = catTaxRates.get(cat.id) ?? [];
-                      const assignedNames = assignedIds
-                        .map((id) => rates.find((r) => r.id === id))
-                        .filter(Boolean)
-                        .map((r) => r!.name);
-                      return (
-                        <tr key={cat.id}>
-                          <td>
-                            <span className="tax-config-cat-name">
-                              <span
-                                className="tax-config-cat-swatch"
-                                style={{ background: cat.colour }}
-                                aria-hidden="true"
-                              />
-                              {cat.name}
-                            </span>
-                          </td>
-                          <td>
-                            {assignedNames.length > 0 ? (
-                              <span className="tax-config-cat-badges">
-                                {assignedNames.map((n) => (
-                                  <Badge key={n} variant="default" size="sm">{n}</Badge>
-                                ))}
-                              </span>
-                            ) : (
-                              <Localized id="tax-config-no-rates-assigned">
-                                <span className="tax-config-muted">No rates assigned</span>
-                              </Localized>
-                            )}
-                          </td>
-                          <td className="tax-config-cell-actions">
-                            <Localized id="tax-config-cat-edit-aria" attrs={{ "aria-label": true }} vars={{ name: cat.name }}>
-                            <button
-                              type="button"
-                              className="tax-config-action-btn"
-                              onClick={() => openCatEdit(cat)}
-                            >
-                              <Localized id="tax-config-edit">
-                                <span>Edit</span>
-                              </Localized>
-                            </button>
-                            </Localized>
-                          </td>
-                        </tr>
-                      );
-                    })}</tbody>
-              </table>
-              </div>
-            )}
-          </div>
+          <TaxRatesTable
+            l10n={l10n}
+            rates={rates}
+            roundingModes={roundingModes}
+            preferenceMode={preferenceMode}
+            deleting={deleting}
+            onCreate={openCreate}
+            onEdit={openEdit}
+            onDelete={requestDelete}
+          />
+          <CategoryTaxSection
+            l10n={l10n}
+            categories={categories}
+            catTaxRates={catTaxRates}
+            rates={rates}
+            onEdit={openCatEdit}
+          />
         </>
       )}
 

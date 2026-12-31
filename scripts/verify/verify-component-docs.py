@@ -343,28 +343,23 @@ def check_map_fresh(root: Path) -> list[str]:
     return []
 
 
-def self_test() -> int:
-    """Prove both findings bite, over synthetic workspaces; read no repository file."""
-    failures: list[str] = []
+def _fixture_workspace(text_members: str, files: dict[str, str]) -> Path:
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "Cargo.toml").write_text(
+        "[workspace]\nmembers = [\n" + text_members + "]\n", encoding="utf-8"
+    )
+    for rel, body in files.items():
+        path = tmp / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    return tmp
 
-    def tree(build) -> Path:
-        tmp = Path(tempfile.mkdtemp())
-        build(tmp)
-        return tmp
 
-    def workspace(text_members: str, files: dict[str, str]) -> Path:
-        def build(tmp: Path) -> None:
-            (tmp / "Cargo.toml").write_text(
-                "[workspace]\nmembers = [\n" + text_members + "]\n", encoding="utf-8"
-            )
-            for rel, body in files.items():
-                p = tmp / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(body, encoding="utf-8")
-        return tree(build)
+_MANIFEST = '[package]\nname = "%s"\ndescription = "%s"\n\n[dependencies]\nother = { workspace = true }\n'
 
-    manifest = '[package]\nname = "%s"\ndescription = "%s"\n\n[dependencies]\nother = { workspace = true }\n'
 
+def _self_test_allowlist_cases(failures: list[str]) -> None:
+    workspace, manifest = _fixture_workspace, _MANIFEST
     clean = workspace('    "crates/*",\n',
                       {"crates/a/Cargo.toml": manifest % ("a", "first"),
                        "crates/a/README.md": "# a\n"})
@@ -390,6 +385,9 @@ def self_test() -> int:
     if not any("allowlist entry names no component: crates/a" in f for f in check(absent, waiver)):
         failures.append("an allowlist entry naming no component was not flagged")
 
+
+def _self_test_graph_cases(failures: list[str]) -> None:
+    workspace, manifest = _fixture_workspace, _MANIFEST
     # Tiers come from the path, so a new tier directory needs no name table.
     tiers = {r["path"]: r["tier"] for r in components(
         workspace('    "crates/*",\n    "platform/*",\n',
@@ -415,6 +413,12 @@ def self_test() -> int:
     if edge != ["b"]:
         failures.append(f"a member-to-member edge was dropped: {edge}")
 
+
+def self_test() -> int:
+    """Prove both findings bite, over synthetic workspaces; read no repository file."""
+    failures: list[str] = []
+    _self_test_allowlist_cases(failures)
+    _self_test_graph_cases(failures)
     if failures:
         print("self-test FAILED:")
         for failure in failures:
@@ -577,6 +581,33 @@ def _shell_ladder_body() -> int:
     return 0
 
 
+
+def _refuse_bad_argv(argv: list[str]) -> bool:
+    """True when argv is not exactly one known flag (or empty): refuse rc 2
+    naming the offender before grading, mapping, writing or self-testing."""
+    known_flags = ("--map", "--write", "--check", "--strict", "--self-test")
+    if not argv or (len(argv) == 1 and argv[0] in known_flags):
+        return False
+    unknown = [a for a in argv if a not in known_flags]
+    offender = unknown[0] if unknown else argv[1]
+    print(f"verify-component-docs: REFUSED -- unrecognised argument "
+          f"{offender!r}. This gate implements no such argument.",
+          file=sys.stderr)
+    print("  usage: python3 scripts/verify/verify-component-docs.py "
+          "[--map | --write | --check | --strict | --self-test]",
+          file=sys.stderr)
+    return True
+
+
+def _report_findings(findings: list[str]) -> int:
+    if not findings:
+        return 0
+    print(f"verify-component-docs: {len(findings)} finding(s):")
+    for finding in findings:
+        print(f"  - {finding}")
+    return 1
+
+
 def main(argv: list[str] | None = None, root: str | Path | None = None,
          allowlist: dict[str, str] | None = None) -> int:
     """argv, root and allowlist parameterized (the r166 contract), so a fixture is
@@ -590,16 +621,7 @@ def main(argv: list[str] | None = None, root: str | Path | None = None,
     # companion ran the self-test and exited 0. Refuse rc 2 naming the
     # offender (the first unrecognised argument, or the companion/repeat
     # when every argument is a known flag) before doing any work.
-    known_flags = ("--map", "--write", "--check", "--strict", "--self-test")
-    if argv and not (len(argv) == 1 and argv[0] in known_flags):
-        unknown = [a for a in argv if a not in known_flags]
-        offender = unknown[0] if unknown else argv[1]
-        print(f"verify-component-docs: REFUSED -- unrecognised argument "
-              f"{offender!r}. This gate implements no such argument.",
-              file=sys.stderr)
-        print("  usage: python3 scripts/verify/verify-component-docs.py "
-              "[--map | --write | --check | --strict | --self-test]",
-              file=sys.stderr)
+    if _refuse_bad_argv(argv):
         return 2
     if argv == ["--self-test"]:
         return self_test()
@@ -612,11 +634,7 @@ def main(argv: list[str] | None = None, root: str | Path | None = None,
         return 0
 
     if argv == ["--check"]:
-        findings = check_map_fresh(base)
-        if findings:
-            print(f"verify-component-docs: {len(findings)} finding(s):")
-            for finding in findings:
-                print(f"  - {finding}")
+        if _report_findings(check_map_fresh(base)):
             return 1
         print(f"verify-component-docs: {MAP_PATH.as_posix()} is fresh")
         return 0
@@ -638,11 +656,7 @@ def main(argv: list[str] | None = None, root: str | Path | None = None,
         return 2
 
     strict = argv == ["--strict"]
-    findings = check(base, {} if strict else allowlist)
-    if findings:
-        print(f"verify-component-docs: {len(findings)} finding(s):")
-        for finding in findings:
-            print(f"  - {finding}")
+    if _report_findings(check(base, {} if strict else allowlist)):
         return 1
     rows = components(base)
     owed = sum(1 for row in rows if not row["readme"])
