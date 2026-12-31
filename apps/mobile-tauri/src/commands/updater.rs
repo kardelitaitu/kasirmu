@@ -1202,8 +1202,10 @@ fn existing_snapshot_is_reusable(candidate: &Path) -> bool {
 ///
 /// `written` is `Some` only when the snapshot was created by this call.
 /// When it is `None`, an existing file at `backup_target` is reused only if
-/// `existing_snapshot_is_reusable` accepts it; every other failure goes
-/// through `require_pre_update_backup`, which fails closed.
+/// `existing_snapshot_is_reusable` accepts it; every other outcome goes
+/// through `require_pre_update_backup`, which fails closed -- including a
+/// missing snapshot with no writer error to report, which must never be
+/// read as "the backup exists".
 fn backup_path_for_attempt(
     written: Option<String>,
     backup_target: &Path,
@@ -1218,10 +1220,13 @@ fn backup_path_for_attempt(
         );
         Some(backup_target.to_string_lossy().to_string())
     } else {
-        if let Some(error) = backup_error {
-            tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
-        }
-        require_pre_update_backup(backup_error)?;
+        // `require_pre_update_backup(None)` means "the backup exists", so a
+        // missing snapshot must never reach it without an error: synthesize
+        // one when the writer reported none, rather than reporting ready
+        // with no recovery point.
+        let error = backup_error.unwrap_or("no snapshot was written or found reusable");
+        tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
+        require_pre_update_backup(Some(error))?;
         None
     };
     // ADR-87 D5: this snapshot is a database copy in the cache

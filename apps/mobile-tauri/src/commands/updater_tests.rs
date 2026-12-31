@@ -700,6 +700,32 @@ fn an_existing_snapshot_is_reused_only_when_it_still_validates() {
     );
 }
 
+/// No snapshot and no writer error is still no recovery point. The caller
+/// derives the error from the same `VACUUM INTO` result that decides
+/// `written`, so this pairing should be unreachable today -- but the helper
+/// is the fail-closed door, and it must not report `ready` with
+/// `backup_path: None` (leaving the previous-version marker naming whatever
+/// stale backup path an earlier attempt left) if that derivation ever drifts.
+#[test]
+fn an_attempt_with_no_snapshot_and_no_writer_error_still_refuses() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let missing = dir.path().join("pre_update_0.0.42_20260101_120000.db");
+    let refused = backup_path_for_attempt(None, &missing, None)
+        .expect_err("no written or reusable snapshot must refuse, error string or not");
+    let message = refused.to_string();
+    assert!(
+        message.contains("safety backup") && message.contains("recovery point"),
+        "the refusal must name the missing safety backup, got: {message}"
+    );
+
+    // Same door, invalid file at the target: not reusable, still refused.
+    std::fs::write(&missing, b"not a sqlite database").expect("seed garbage");
+    assert!(
+        backup_path_for_attempt(None, &missing, None).is_err(),
+        "an invalid snapshot with no writer error must not be reported ready"
+    );
+}
+
 /// The decision is only used if prepare_and_launch_update actually calls it,
 /// and the reused path must be the only non-written success. The command needs
 /// a live AppHandle/session/database, so pin the call site.
