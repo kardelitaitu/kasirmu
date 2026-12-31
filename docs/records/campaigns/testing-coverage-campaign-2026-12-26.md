@@ -20673,3 +20673,63 @@ takes 593 s, and its first coverage attempt died on a flake —
 `recovery::tests::a_candidate_swapped_after_prepare_is_refused_at_boot` ran past
 60 s under instrumentation and failed the run. The retry is with
 `--no-fail-fast`. The baseline number lands in the next round.
+
+## Round 446 — the tablet baseline: 76.88 %, and it is not a wall (2026-12-31)
+
+First `kasirmu-mobile` lib coverage sweep of the campaign
+(`/Volumes/External/kasirmu-tmp/mob445b.json`): **8051 / 10472 = 76.88 % over 84
+files**, suite 1328 passed / 1 ignored. The 43.5 % figure that justified the
+"move the campaign" argument was a WORKSPACE-sweep reading and is not comparable
+to a lib-only sweep; any floor change for this crate must still come from a
+workspace pair.
+
+### Ranked dark, tablet shell
+
+| file | covered | total | % | dark lines | statements dark |
+|---|---|---|---|---|---|
+| updater.rs | 433 | 713 | 60.7 | 280 | 164 |
+| setup_lan.rs | 72 | 294 | 24.5 | 222 | 160 |
+| products.rs | 494 | 617 | 80.1 | 123 | 53 |
+| sync.rs | 42 | 134 | 31.3 | 92 | 24 |
+| fiscal.rs | 0 | 92 | 0.0 | 92 | 26 |
+| settings.rs | 201 | 274 | 73.4 | 73 | 15 |
+| health.rs | 85 | 158 | 53.8 | 73 | 29 |
+| bundles.rs | 0 | 71 | 0.0 | 71 | 18 |
+| exchange_rates.rs | 10 | 79 | 12.7 | 69 | 21 |
+| local_payment.rs | 32 | 89 | 36.0 | 57 | 16 |
+| state.rs | 301 | 356 | 84.6 | 55 | 33 |
+| terminals.rs | 385 | 438 | 87.9 | 53 | 6 |
+
+### Why this is reachable work, not another wall
+
+Every entry in the top six has a SHAPE we have already solved on the desktop
+shell: `fiscal`, `bundles`, `exchange_rates`, `local_payment`, `sync` and
+`health` are the same door-plus-gate pattern (resolve session, require
+permission, delegate to `kasirmu-bridge`, map errors). The desktop suites for
+`exchange_rates` (74/79), `local_payment` (83/89) and `fiscal` (85/92) can be
+used as the reference, not re-derived.
+
+All ten audited files in this table DO have mounted sibling suites —
+`bundles`, `fiscal` and `exchange_rates` at 0-13 % are mounted-but-shallow, not
+the round-43 "committed but unmounted" bug. That was checked, because that bug
+has bitten this campaign twice.
+
+`updater.rs` (280 dark) is the one entry that is genuinely AppHandle-bound — the
+download and launch doors take a concrete handle, the same boundary recorded for
+round 36.
+
+### The order of work
+
+1. `exchange_rates` (10/79) — port the desktop suite.
+2. `local_payment` (32/89) — port the desktop suite.
+3. `fiscal` (0/92) and `bundles` (0/71) — drive the doors directly.
+4. `sync` (42/134) and `health` (85/158).
+5. `setup_lan` (72/294) last: it is the tablet LAN boot, the same shape as the
+   desktop one but with the image-download cycle attached.
+
+### A flake found on the way
+
+`recovery::tests::a_candidate_swapped_after_prepare_is_refused_at_boot` ran past
+60 s under instrumentation and failed the first coverage attempt; the plain
+suite passes (1328/1328) and the retry with `--no-fail-fast` passed. Watch it:
+it is the tablet twin of the desktop boot-lock test and it is timing-sensitive.
