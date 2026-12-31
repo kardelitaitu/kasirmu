@@ -695,3 +695,7 @@ pub async fn reverse_ledger_journal_scoped(
         reverse_journal(&db, &args.journal_id, args.reason.as_deref()).map_err(ledger_error)?;
     Ok(matches!(status, PostStatus::Posted))
 }
+
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod ledger_tests;
