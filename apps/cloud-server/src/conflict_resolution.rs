@@ -282,8 +282,13 @@ pub fn overlapping_fields(local: &Value, remote: &Value) -> Vec<String> {
 }
 
 /// Whether two payloads can be merged field-wise without either losing data.
+///
+/// Both bodies must be objects. A non-object payload has no field set, so
+/// an empty intersection proves nothing about it — the same fail-closed
+/// direction as a missing payload in [`classify`], rather than concluding
+/// two unreadable bodies cannot lose each other's data.
 pub fn fields_are_disjoint(local: &Value, remote: &Value) -> bool {
-    overlapping_fields(local, remote).is_empty()
+    local.is_object() && remote.is_object() && overlapping_fields(local, remote).is_empty()
 }
 
 /// Payload field carrying the sender's version vector.
@@ -335,10 +340,18 @@ pub fn entity_id_of(payload: &str, fallback: &str) -> String {
     let Ok(value) = serde_json::from_str::<Value>(payload) else {
         return fallback.to_string();
     };
-    value
-        .get("entity_id")
-        .or_else(|| value.get("id"))
-        .and_then(|v| v.as_str())
+    // The first NON-EMPTY string identity wins. An empty or non-string
+    // `entity_id` names no entity: returning it would conflate every such
+    // mutation under one conflict key, and letting it shadow a valid `id`
+    // would discard the identity the payload actually carries.
+    ["entity_id", "id"]
+        .iter()
+        .find_map(|field| {
+            value
+                .get(field)
+                .and_then(|v| v.as_str())
+                .filter(|id| foundation::identity::classify_identity(id).is_ok())
+        })
         .unwrap_or(fallback)
         .to_string()
 }
