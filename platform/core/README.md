@@ -17,6 +17,7 @@ store all live here so that no crate has to re-invent them.
 | Module | Contents |
 |---|---|
 | `database` | Migration runner and connection pool; `StoreDatabaseManager` is the per-store handle. |
+| `file_hardening` | Owner-only modes for data files, secure delete (refuses symlinks/non-regular files), one-time legacy DB migration that removes the legacy file and its `-wal`/`-shm`/`-journal` sidecars. |
 | `auth` | PIN hashing and verification (Argon2id), login session types. |
 | `rbac` | `Role`, `Permission` and the permission resolver. |
 | `permission_registry` | Code-resident registry of 83 permission keys, with write-time grant validation (ADR #35 D3 / spec 0046). |
