@@ -791,7 +791,6 @@ fn spawn_writer(
 ) {
     let failures = Arc::new(AtomicU64::new(0));
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    LIVE_AUDIT_WRITERS.fetch_add(1, Ordering::AcqRel);
     let handle = tokio::spawn(run_audit_writer(
         rx,
         target,
@@ -799,6 +798,7 @@ fn spawn_writer(
         Arc::new(AtomicU64::new(0)),
         Arc::clone(&shutdown),
         weak,
+        LiveWriterGuard::new(),
     ));
     (handle, failures, shutdown)
 }
@@ -878,6 +878,43 @@ async fn writer_waiting_on_an_empty_queue_exits_when_the_sender_drops() {
     assert!(
         shutdown.load(Ordering::Acquire),
         "the exit is a drained exit, flagged as such"
+    );
+}
+
+/// THE PIN: aborting the writer task (what a test runtime shutting down
+/// does to a writer whose sink outlived it) must still balance the
+/// live-writer counter. The decrement used to sit at the end of
+/// `run_audit_writer`, so an aborted writer leaked its count forever and
+/// `await_audit_writers` yield-spun on it for the life of the process —
+/// the full-suite hang where one test spins while every other test has
+/// finished. The counter is process-global, so sibling writers may hold
+/// it above the baseline briefly; they drain, a leak never does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aborted_writer_still_balances_the_live_writer_counter() {
+    let baseline = LIVE_AUDIT_WRITERS.load(Ordering::Acquire);
+    let (tx, rx) = mpsc::channel::<AuditMsg>(4);
+    let weak = tx.downgrade();
+    let target = RecordingTarget::default();
+    let (writer, _failures, _shutdown) = spawn_writer(rx, weak, target);
+    // Let the writer reach its wait on the empty queue, then abort it the
+    // way runtime shutdown does. The sender stays alive throughout, so
+    // only the abort can end the writer.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    writer.abort();
+    let _ = writer.await;
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let balanced = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while LIVE_AUDIT_WRITERS.load(Ordering::Acquire) > baseline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        balanced.is_ok(),
+        "an aborted writer must not leak its live-writer count: baseline {baseline}, now {}",
+        LIVE_AUDIT_WRITERS.load(Ordering::Acquire)
     );
 }
 
