@@ -670,7 +670,7 @@ fn notes_format_major_units_via_card_currency() {
     let conn = fresh();
     seed_user(&conn, "staff-1");
     // USD (exp 2): raw minor units must render as a decimal, not a raw int.
-    store(&conn)
+    let issued = store(&conn)
         .issue_gift_card(IssueGiftCardInput {
             card_number: "GC-12001".into(),
             initial_amount_minor: 50000,
@@ -680,6 +680,10 @@ fn notes_format_major_units_via_card_currency() {
             expiry_date: None,
         })
         .unwrap();
+    // The bearer card number must not be copied into the new note,
+    // in the returned transaction or the stored row.
+    assert_eq!(issued.transactions[0].notes, "Issued gift card with 500.00");
+    assert!(!issued.transactions[0].notes.contains("GC-12001"));
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
@@ -710,7 +714,7 @@ fn notes_format_major_units_via_card_currency() {
         .iter()
         .find(|t| t.txn_type == "topup")
         .unwrap();
-    assert_eq!(topup.notes, "Top-up of 100.00 on card GC-12001");
+    assert_eq!(topup.notes, "Top-up of 100.00");
 }
 
 #[test]

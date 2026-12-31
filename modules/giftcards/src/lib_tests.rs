@@ -638,21 +638,21 @@ fn ledger_notes_carry_amount_and_currency_fallback() {
     assert_eq!(models::parse_currency_or_usd("garbage!").to_string(), "USD");
     assert_eq!(models::parse_currency_or_usd("").to_string(), "USD");
 
-    let issue = models::issue_ledger_note(" GC-1 ", 5_000, "IDR");
-    assert!(issue.starts_with("Issued gift card GC-1 with "), "{issue}");
+    let issue = models::issue_ledger_note(5_000, "IDR");
+    assert!(issue.starts_with("Issued gift card with "), "{issue}");
     assert_ne!(
         issue,
-        models::issue_ledger_note(" GC-1 ", 6_000, "IDR"),
+        models::issue_ledger_note(6_000, "IDR"),
         "note must carry the issued amount"
     );
     let redeem = models::redeem_ledger_note(5_000, "IDR", "sale-1");
     assert!(redeem.starts_with("Redeemed "), "{redeem}");
     assert!(redeem.ends_with(" on sale sale-1"), "{redeem}");
     assert_ne!(redeem, models::redeem_ledger_note(6_000, "IDR", "sale-1"));
-    let top_up = models::top_up_ledger_note(5_000, "IDR", "GC-1");
+    let top_up = models::top_up_ledger_note(5_000, "IDR");
     assert!(top_up.starts_with("Top-up of "), "{top_up}");
-    assert!(top_up.ends_with(" on card GC-1"), "{top_up}");
-    assert_ne!(top_up, models::top_up_ledger_note(6_000, "IDR", "GC-1"));
+    assert_eq!(top_up, "Top-up of 5000");
+    assert_ne!(top_up, models::top_up_ledger_note(6_000, "IDR"));
 }
 
 #[test]
