@@ -150,7 +150,7 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   replaces. A release is refused only when its `released_at` predates
   `acquired_at` by more than 2 seconds — within that tolerance the
   release clears the lease, absorbing stamp truncation and modest clock
-  jitter. An unparseable stamp proves no ordering and blocks neither.
+  jitter. An unparseable stamp proves no ordering and blocks neither *at the tracker*; both shells' receive arms refuse such frames whole before the tracker sees them (ADR-85).
 - **Dropping the last `LanClientHandle` clone ends the client.** Handle
   drop without `stop()` is a shutdown, not a leak: the client task exits
   whether it is connected or sleeping in reconnect backoff, instead of
