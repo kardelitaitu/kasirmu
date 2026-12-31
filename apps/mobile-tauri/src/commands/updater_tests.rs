@@ -2892,3 +2892,60 @@ mod doors {
         ensure_storage_for_download(&absent, 1024).expect("1 KiB fits any runner");
     }
 }
+
+#[test]
+fn the_download_door_claims_the_single_download_slot_before_touching_files() {
+    // Two concurrent calls for the same version share one `.part` path:
+    // both read its length, both append/truncate it, and either can rename
+    // or delete the other's partial mid-stream. A call for a DIFFERENT
+    // version is no safer -- its success prune deletes every other owned
+    // APK and `.part`, including the one still being written. The door
+    // must therefore claim the single download slot before it creates,
+    // reads, truncates, renames or prunes anything in the updates dir.
+    // Behavioural session tests are impractical here (AppHandle + network),
+    // so the wiring is source-pinned, as elsewhere in this file; the claim
+    // itself is behaviour-tested below.
+    let src = include_str!("updater.rs");
+    let live = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let start = live
+        .find("pub async fn start_apk_download(")
+        .expect("download door must exist");
+    let end = live[start..]
+        .find("const PRE_UPDATE_BACKUP_PREFIX")
+        .map(|offset| start + offset)
+        .expect("download door end must exist");
+    let door = &live[start..end];
+    let claim = door
+        .find("claim_apk_download()")
+        .expect("start_apk_download must claim the single download slot");
+    let first_touch = door
+        .find("tokio::fs::create_dir_all")
+        .expect("the updates-dir creation must exist");
+    assert!(
+        claim < first_touch,
+        "the download claim must be taken before the updates directory is touched"
+    );
+}
+
+#[test]
+fn a_second_apk_download_cannot_claim_the_slot_until_the_first_releases_it() {
+    // The claim is the whole concurrency fix, so pin its contract directly:
+    // exactly one holder at a time, and dropping the holder (every exit
+    // path of the door, cancellation included) frees the slot -- a claim
+    // that never released would brick the updater until restart, and one
+    // that admitted two holders would reopen the shared-`.part` race.
+    let first = claim_apk_download().expect("the first download claims the slot");
+    assert!(
+        claim_apk_download().is_none(),
+        "a second concurrent download must be refused, not share the .part file"
+    );
+    drop(first);
+    assert!(
+        claim_apk_download().is_some(),
+        "releasing the claim must let the next download start"
+    );
+}

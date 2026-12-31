@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use foundation::identity::trimmed_identity_ref;
@@ -893,6 +894,38 @@ async fn part_is_complete(part: &Path, offset: u64, size: u64, sha: &str) -> boo
             .is_ok_and(|d| d.eq_ignore_ascii_case(sha))
 }
 
+/// Whether an APK download currently owns the updates directory.
+///
+/// Every download stages into `<name>.apk.part` and prunes every other
+/// owned APK on success, so two concurrent calls are never independent:
+/// the same version shares one `.part` both calls read, append to,
+/// truncate, rename and delete under each other, and a different version's
+/// prune deletes the partial still being written. One claim for the whole
+/// directory is the honest granularity; a second call is refused rather
+/// than queued, so the operator sees why nothing started and can retry
+/// once the running download finishes. The claim is process state, not a
+/// lock file, so a crash cannot leave a stale claim behind -- the `.part`
+/// it was writing stays resumable by the next attempt, as before.
+static APK_DOWNLOAD_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+/// RAII release for [`APK_DOWNLOAD_CLAIMED`]: dropping it, on any exit
+/// path including cancellation, frees the slot for the next attempt.
+struct ApkDownloadClaim;
+
+impl Drop for ApkDownloadClaim {
+    fn drop(&mut self) {
+        APK_DOWNLOAD_CLAIMED.store(false, Ordering::Release);
+    }
+}
+
+/// Claim the single APK-download slot, or `None` when one is running.
+fn claim_apk_download() -> Option<ApkDownloadClaim> {
+    APK_DOWNLOAD_CLAIMED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        .then_some(ApkDownloadClaim)
+}
+
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
 #[specta::specta]
@@ -909,6 +942,15 @@ pub async fn start_apk_download(
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     validate_update_url(&url, "APK download")?;
     validate_expected_sha256(&expected_sha256)?;
+
+    // Held for the whole call: see APK_DOWNLOAD_CLAIMED. Taken before the
+    // updates directory is touched, so a refused second call cannot create,
+    // truncate, rename or prune anything the running download owns.
+    let _download_claim = claim_apk_download().ok_or_else(|| {
+        AppError::Invalid(
+            "An APK download is already in progress; wait for it to finish".to_string(),
+        )
+    })?;
 
     let cache_dir = resolve_updater_cache_dir(app.path().app_cache_dir())?;
 
