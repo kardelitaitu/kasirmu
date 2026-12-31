@@ -137,12 +137,21 @@ pub const IDEMPOTENCY_KEY_MAX_LEN: usize = 200;
 /// the string, which is why an all-whitespace key becomes unguarded
 /// instead of a stored key.
 ///
+/// The field arriving more than once is likewise an `Err`: reading
+/// only the first value would book unguarded when that value is
+/// blank and the real key follows, or guard under a key the client
+/// may not replay with. Refusing here covers every mount of this
+/// handler, not only mounts that add their own duplicate check.
+///
 /// A present value that is not visible ASCII is an `Err`, never `None`:
 /// header bytes outside that range (e.g. a UTF-8 key) fail `to_str`, and
 /// treating that failure as "absent" would book the sale unguarded while
 /// the client believes a replay is protected — the exact silent-ignore
 /// `guard_key_reject` exists to refuse for every other unstorable key.
 fn guard_key(headers: &HeaderMap) -> Result<Option<&str>, String> {
+    if headers.get_all(IDEMPOTENCY_KEY_HEADER).iter().count() > 1 {
+        return Err("idempotency key must be sent at most once".to_string());
+    }
     let Some(value) = headers.get(IDEMPOTENCY_KEY_HEADER) else {
         return Ok(None);
     };
