@@ -1095,6 +1095,10 @@ binding, see the envelope note above), and
 HMAC-SHA256 over `"<t>.<raw body>"` with the endpoint secret,
 re-signed per attempt. Verify in constant time over the **raw**
 body — never re-serialised JSON — and reject `t` outside ±300 s.
+The header carries exactly one `t` and one `v1`: reject a header
+with a duplicate of either key, even if the copies agree —
+collapsing duplicates last-wins would let a stale first copy hide
+behind a fresh second one.
 Delivery is **at-least-once** and ordering is **not guaranteed**
 (a delivery in backoff does not block newer ones, so `sale.voided`
 can arrive before `sale.completed`). Dedupe splits by class:
@@ -1165,7 +1169,10 @@ SECRET = os.environ["WEBHOOK_SECRET"]  # whsec_… shown once at creation
 seen = set()  # persist: money dedupes on (type, entity_id), v1.1/ping on event id
 
 def verify(raw_body, header):
-    parts = dict(p.split("=", 1) for p in header.split(","))
+    pairs = [p.split("=", 1) for p in header.split(",")]
+    if sum(k == "t" for k, _ in pairs) != 1 or sum(k == "v1" for k, _ in pairs) != 1:
+        return False
+    parts = dict(pairs)
     t, v1 = parts.get("t", ""), parts.get("v1", "")
     if abs(time.time() - int(t)) > 300:
         return False
@@ -1200,8 +1207,10 @@ const SECRET = process.env.WEBHOOK_SECRET; // whsec_… shown once
 const seen = new Set(); // persist: money (type, entity_id), v1.1/ping event id
 
 function verify(rawBody, header) {
-  const parts = Object.fromEntries(
-    header.split(",").map((p) => p.split(/=(.*)/s).slice(0, 2)));
+  const pairs = header.split(",").map((p) => p.split(/=(.*)/s).slice(0, 2));
+  if (pairs.filter(([k]) => k === "t").length !== 1 ||
+      pairs.filter(([k]) => k === "v1").length !== 1) return false;
+  const parts = Object.fromEntries(pairs);
   if (Math.abs(Date.now() / 1000 - Number(parts.t)) > 300) return false;
   const expected = createHmac("sha256", SECRET)
     .update(`${parts.t}.`).update(rawBody).digest("hex");
