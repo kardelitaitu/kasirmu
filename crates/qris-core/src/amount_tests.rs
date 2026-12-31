@@ -286,3 +286,93 @@ fn wire_percent_fraction_must_be_digits_and_int_part_must_fit() {
     assert!(is_valid_wire_percent("2.50"));
     assert!(is_valid_wire_percent("000100.0000"));
 }
+
+/// Property: the percentage fee is the exact ceiling of the rational
+/// `base * percent / 100` -- never a rupiah under (the merchant would
+/// absorb fee the payer agreed to) and never a rupiah over (the payer
+/// would be charged past the stated percentage). Example values pin
+/// a handful of points; this sweeps generated base/percent pairs and
+/// checks the defining inequalities directly, plus the split
+/// consequence a POS relies on when one sale is tendered in parts:
+/// fees on the parts sum to the whole-sale fee or one rupiah more
+/// (ceiling subadditivity), never less.
+#[test]
+fn percentage_fee_is_the_exact_ceiling_and_split_conserves_it() {
+    // Deterministic LCG: generated cases without a proptest harness
+    // in this crate, identical on every run.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state >> 11
+    };
+    // Percent scaled by 10^4 (the parser's precision ceiling):
+    // 7_000 == "0.7000" == 0.7% MDR. Denominator for the exact
+    // rational fee is therefore 100 * 10^4.
+    const DENOM: u128 = 1_000_000;
+    let percent_str = |scaled: u64| format!("{}.{:04}", scaled / 10_000, scaled % 10_000);
+
+    for case in 0..2_000 {
+        // Bases from a single rupiah to beyond any real basket;
+        // percents from 0.0001% through 100%, with the standard
+        // MDR rates forced regularly.
+        let base = match case % 4 {
+            0 => next() % 1_000,
+            1 => next() % 10_000_000,
+            2 => next() % 1_000_000_000_000,
+            _ => u64::MAX - next() % 1_000_000,
+        };
+        let scaled = match case % 5 {
+            0 => 3_000,
+            1 => 7_000,
+            2 => next() % 10_000,
+            3 => next() % 1_000_001,
+            _ => 1_000_000,
+        };
+        let fee = calculate_percentage_fee(base, &percent_str(scaled)).unwrap();
+        let exact_numer = base as u128 * scaled as u128;
+        if exact_numer == 0 {
+            assert_eq!(fee, 0, "zero base or percent must fee zero");
+        } else {
+            assert!(
+                fee as u128 * DENOM >= exact_numer,
+                "fee {fee} under-collects base {base} at scaled {scaled}"
+            );
+            assert!(
+                (fee as u128 - 1) * DENOM < exact_numer,
+                "fee {fee} over-collects base {base} at scaled {scaled}"
+            );
+        }
+        // Equivalent spellings of the same percent price identically:
+        // trailing fraction zeros carry no value.
+        let trimmed = percent_str(scaled);
+        let trimmed = trimmed.trim_end_matches('0').trim_end_matches('.');
+        assert_eq!(
+            calculate_percentage_fee(base, trimmed).unwrap(),
+            fee,
+            "spelling {trimmed:?} must price like scaled {scaled}"
+        );
+        // Monotone in the base: a larger sale never fees less.
+        if base < u64::MAX {
+            let bigger = calculate_percentage_fee(base + 1, &percent_str(scaled)).unwrap();
+            assert!(bigger >= fee, "fee fell as base grew past {base}");
+        }
+    }
+
+    // Split conservation at realistic magnitudes: tendering one
+    // sale as two parts fees the whole amount or one rupiah more.
+    for _ in 0..2_000 {
+        let a = next() % 500_000_000_000;
+        let b = next() % 500_000_000_000;
+        let scaled = next() % 1_000_001;
+        let pct = percent_str(scaled);
+        let whole = calculate_percentage_fee(a + b, &pct).unwrap();
+        let parts =
+            calculate_percentage_fee(a, &pct).unwrap() + calculate_percentage_fee(b, &pct).unwrap();
+        assert!(
+            parts == whole || parts == whole + 1,
+            "split {a}+{b} at {pct}% fees {parts}, whole fees {whole}"
+        );
+    }
+}
