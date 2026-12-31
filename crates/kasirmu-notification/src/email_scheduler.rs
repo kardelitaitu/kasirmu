@@ -228,13 +228,17 @@ fn filter_undelivered(
 /// next recipient is attempted.
 ///
 /// This ordering is the dedup guarantee: record-after-send, per
-/// recipient, immediately. A send failure aborts with the earlier
-/// deliveries already recorded; a record failure also aborts, because
-/// continuing would deliver reports the ledger cannot prove were
-/// delivered. Either way the next poll re-sends only to recipients
-/// with no ledger row. (A crash between SMTP accept and the record
-/// can still duplicate that one recipient — at-least-once, documented
-/// on the ledger in `kasirmu_core::export::email_sender`.)
+/// recipient, immediately. A send failure does NOT abort the list:
+/// it is per-recipient (a dead mailbox, a typo'd domain), and
+/// aborting starved every later recipient on every poll, period
+/// after period, for as long as the bad address stayed configured.
+/// The first send failure is remembered and returned after the list
+/// is exhausted, so the period stays open and the next poll retries
+/// only the recipients with no ledger row. A record failure DOES
+/// abort, because continuing would deliver reports the ledger
+/// cannot prove were delivered. (A crash between SMTP accept and
+/// the record can still duplicate that one recipient — at-least-once,
+/// documented on the ledger in `kasirmu_core::export::email_sender`.)
 ///
 /// Errors name the recipient position, never the address (PII).
 async fn deliver_recipients<Send, SendFut, Record, RecordFut>(
@@ -249,18 +253,27 @@ where
     RecordFut: std::future::Future<Output = Result<(), String>>,
 {
     let mut sent = 0;
+    let mut first_send_error: Option<String> = None;
     for (idx, mailbox) in recipients.into_iter().enumerate() {
         let email = mailbox.email.to_string();
-        send_one(mailbox)
-            .await
-            .map_err(|e| format!("SMTP send to recipient #{}: {e}", idx + 1))?;
+        if let Err(e) = send_one(mailbox).await {
+            // Per-recipient failure: remember the first and keep going
+            // so one permanently rejected address cannot starve the
+            // rest of the list (see the doc comment above).
+            first_send_error
+                .get_or_insert_with(|| format!("SMTP send to recipient #{}: {e}", idx + 1));
+            continue;
+        }
         record_one(email)
             .await
             .map_err(|e| format!("Record delivery for recipient #{}: {e}", idx + 1))?;
         sent += 1;
         info!("Scheduled report sent to recipient #{}", idx + 1);
     }
-    Ok(sent)
+    match first_send_error {
+        Some(e) => Err(e),
+        None => Ok(sent),
+    }
 }
 
 /// Send a single email report via SMTP using the shared transport builder.
