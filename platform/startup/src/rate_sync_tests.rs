@@ -148,6 +148,47 @@ async fn daemon_double_start_is_noop() {
     assert!(!daemon.is_running().await);
 }
 
+/// The shells start this daemon through `init_rate_sync_at`, which
+/// discards the returned handle: nothing in production keeps it alive.
+/// Dropping the handle must therefore not stop the worker — when the
+/// only watch sender lived in the handle, the drop read as shutdown
+/// (`changed()` Err) and the daemon exited after its first tick, so
+/// rates never refreshed again and enabling the toggle after boot did
+/// nothing until restart. The sync daemons survive this because their
+/// worker holds its own sender clone; this pins the same contract.
+/// `stop()` through a kept handle is pinned by `daemon_start_and_stop`.
+#[tokio::test]
+async fn dropping_the_daemon_handle_does_not_stop_the_worker() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let daemon = RateSyncDaemon::new();
+    daemon.start(db).await;
+    assert!(daemon.is_running().await);
+    let status = Arc::clone(&daemon.status);
+    drop(daemon); // skipcq: RS-E1011 -- the drop under test
+
+    // Wait for the first (disabled) tick to land, then hold a bounded
+    // window open: a worker that reads the handle drop as shutdown
+    // flips `running` false inside it, a surviving worker never does.
+    for _ in 0..200 {
+        if !status.read().await.base_currency.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !status.read().await.base_currency.is_empty(),
+        "the first tick never landed"
+    );
+    for _ in 0..50 {
+        assert!(
+            status.read().await.running,
+            "dropping the handle stopped the rate-sync worker"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn frankfurter_response_deserialization() {
     let json = r#"{
