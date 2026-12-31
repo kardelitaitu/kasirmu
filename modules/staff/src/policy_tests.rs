@@ -684,7 +684,9 @@ fn role_dto_counts_grants_holders_and_references_separately() {
     let conn = seeded();
     conn.execute_batch(
         "INSERT INTO role_workspace_types (role_id, type_key) VALUES ('role-lite', 'retail-pos');
-         INSERT INTO role_workspaces (role_id, workspace_key) VALUES ('role-lite', 'retail-pos');",
+         INSERT INTO role_workspaces (role_id, workspace_key) VALUES ('role-lite', 'retail-pos');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-cashier-2', 'cashier2', 'hash', 'Cashier Two', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
     )
     .unwrap();
     let store = Store::new(&conn);
@@ -692,12 +694,14 @@ fn role_dto_counts_grants_holders_and_references_separately() {
     let dto = role_dto(&store, lite).unwrap();
     assert_eq!(dto.permissions, vec!["sales:view".to_string()]);
     assert!(!dto.is_builtin);
-    // users (cashier) + role_workspace_types + role_workspaces.
-    assert_eq!(dto.reference_count, 3);
+    // Two users + role_workspace_types + role_workspaces: the sum of
+    // per-table counts (4), not the number of referring tables (3) —
+    // a second holder in one table must move the total.
+    assert_eq!(dto.reference_count, 4);
     // Only the two workspace grant rows are grants.
     assert_eq!(dto.grant_count, 2);
-    // Only the cashier account holds the role.
-    assert_eq!(dto.holder_count, 1);
+    // Both cashier accounts hold the role.
+    assert_eq!(dto.holder_count, 2);
 
     let owner = store.get_role("role-owner").unwrap().unwrap();
     assert!(role_dto(&store, owner).unwrap().is_builtin);
