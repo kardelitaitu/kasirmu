@@ -165,6 +165,25 @@ impl<'a> CrmRepository<'a> {
                 Ok(None)
             } else if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
                 let instant = parsed.with_timezone(&chrono::Utc);
+                // The canonical form must stay inside the stamp space
+                // every other door writes: an offset can push the UTC
+                // instant into an expanded year (10000, or before 0000)
+                // whose spelling sorts before every digit-year stamp and
+                // cannot be re-supplied to this door, and a leap second
+                // canonicalises to `:60`, which downstream readers such
+                // as JS `Date` reject. Refuse both by field name.
+                use chrono::Datelike;
+                if !(0..=9999).contains(&instant.year())
+                    || instant.timestamp_subsec_nanos() >= 1_000_000_000
+                {
+                    return Err(CrmError::validation(
+                        field,
+                        format!(
+                            "customer {} carries {field} {raw:?} outside the canonical UTC timestamp range",
+                            customer.id
+                        ),
+                    ));
+                }
                 Ok(Some((
                     instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                     instant,
