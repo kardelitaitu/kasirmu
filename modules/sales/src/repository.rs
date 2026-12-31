@@ -242,7 +242,14 @@ impl<'a> SalesRepository<'a> {
     /// sale persisted here stored subtotal 0 against real lines --
     /// the discount residual and refund proration then read a gross
     /// figure that never existed. Checked sums, refused pre-write,
-    /// after the per-line guards so their field errors win.
+    /// after the per-line guards so their field errors win. The
+    /// total is bounded by the same identity the sync money block
+    /// re-derives (`total == subtotal + tax - discount + tip +
+    /// service`, discount non-negative): a total above subtotal +
+    /// tax + tip + service is a negative discount -- an overcharge
+    /// no field explains -- while at or below that sum stays
+    /// legitimate (zero discount with exclusive tax at the bound;
+    /// a discount residual and/or inclusive tax below it).
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
             kasirmu_core::CoreError::Validation { field, message } => {
@@ -357,6 +364,23 @@ impl<'a> SalesRepository<'a> {
                 format!(
                     "tax_total {} disagrees with the sum of line tax {line_tax}",
                     sale.tax_total.minor_units
+                ),
+            ));
+        }
+        // i128: each part is ceiling-bounded by validate_sale_charges,
+        // but their sum need not fit the total's own i64 range, and a
+        // sum past i64::MAX explains any total the ceiling admits.
+        let explainable = i128::from(sale.subtotal.minor_units)
+            + i128::from(sale.tax_total.minor_units)
+            + i128::from(sale.tip_minor)
+            + i128::from(sale.service_charge_minor);
+        if i128::from(sale.total.minor_units) > explainable {
+            return Err(SalesError::validation(
+                "total",
+                format!(
+                    "total {} exceeds subtotal + tax + tip + service ({explainable}): \
+                     no non-negative discount explains it",
+                    sale.total.minor_units
                 ),
             ));
         }

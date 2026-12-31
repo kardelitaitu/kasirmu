@@ -1337,8 +1337,12 @@ fn create_sale_tx_refuses_money_the_core_twin_refuses() {
 
     // Boundary control: the ceiling itself and a 100% discount are
     // legitimate, so the guard must not refuse at-or-inside values.
+    // The ceiling total is carried coherently (lines and subtotal
+    // scaled to it), so only the ceiling is under test here.
     let mut conn = fresh();
     let mut sale = sample_sale();
+    sale.lines[0].line_total.minor_units = foundation::money::MAX_MINOR_UNITS - 500;
+    sale.subtotal.minor_units = foundation::money::MAX_MINOR_UNITS;
     sale.total.minor_units = foundation::money::MAX_MINOR_UNITS;
     sale.discount_percent = 100;
     let tx = conn.transaction().unwrap();
@@ -1467,5 +1471,71 @@ fn get_sale_refuses_line_currency_that_disagrees_with_header() {
         assert_eq!(line.unit_price.currency, usd());
         assert_eq!(line.line_total.currency, usd());
         assert_eq!(line.tax_amount.currency, usd());
+    }
+}
+
+/// The header total must be explainable by the sale's own parts:
+/// `total == subtotal + tax_total - discount + tip + service` with a
+/// non-negative discount (the identity the sync money block
+/// re-derives, foundation `Sale::complete_sale_sync_payload`).
+/// Subtotal and tax now agree with the lines, but nothing bounded
+/// the total itself, so this door persisted a total above every
+/// part that could explain it -- a negative discount, i.e. an
+/// overcharge no field accounts for, which then degrades the sync
+/// payload to the thin shape and poisons refund proration keyed on
+/// the header. One minor unit above the explainable sum must
+/// refuse pre-write; exactly at the sum (zero discount, exclusive
+/// tax) and below it (discount and/or inclusive tax) stay
+/// legitimate.
+#[test]
+fn create_sale_tx_refuses_total_above_its_explainable_parts() {
+    // Coherent parts: subtotal 700 + 500, line tax 35 + 50, tip 33,
+    // service 44 -- the explainable ceiling is 1_362.
+    let coherent = |sale: &mut Sale| {
+        sale.subtotal.minor_units = 1_200;
+        sale.lines[0].tax_amount.minor_units = 35;
+        sale.lines[1].tax_amount.minor_units = 50;
+        sale.tax_total.minor_units = 85;
+        sale.tip_minor = 33;
+        sale.service_charge_minor = 44;
+    };
+
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    coherent(&mut sale);
+    sale.total.minor_units = 1_363;
+    let tx = conn.transaction().unwrap();
+    let err = SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect_err("a total above subtotal + tax + tip + service must be refused");
+    tx.commit().unwrap();
+    assert!(
+        matches!(&err, SalesError::Validation { field: "total", .. }),
+        "expected a Validation error on `total`, got {err:?}"
+    );
+    assert_eq!(count_rows(&conn, "sales"), 0, "header written");
+    assert_eq!(count_rows(&conn, "sale_lines"), 0, "lines written");
+
+    // Controls: exactly at the explainable sum, and below it by a
+    // discount residual, both persist and read back.
+    for total in [1_362, 1_200] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        coherent(&mut sale);
+        sale.total.minor_units = total;
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("total {total} at/below its parts must persist: {e:?}"));
+        tx.commit().unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.total.minor_units, total);
+        assert_eq!(fetched.subtotal.minor_units, 1_200);
+        assert_eq!(fetched.tax_total.minor_units, 85);
+        assert_eq!(fetched.tip_minor, 33);
+        assert_eq!(fetched.service_charge_minor, 44);
     }
 }
