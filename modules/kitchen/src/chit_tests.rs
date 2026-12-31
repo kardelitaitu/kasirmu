@@ -62,3 +62,109 @@ async fn no_printer_skips_without_callback() {
     assert!(!print_kds_chit_for_order(&order("order-1"), &registry, None).await);
     try_auto_print_kds_chits(&[], &registry, None).await;
 }
+
+#[tokio::test]
+async fn kitchen_printer_preferred_and_default_is_fallback() {
+    // Mutation pin: dropping the "default" fallback survived.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let fallback = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("default", fallback.clone()).await;
+    let printed: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, target: Option<&str>| {
+        printed
+            .lock()
+            .unwrap()
+            .push((order.id.clone(), target.map(str::to_owned)));
+    };
+    assert!(print_kds_chit_for_order(&order("order-1"), &registry, Some(&callback)).await);
+    assert_eq!(fallback.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(
+        printed.into_inner().unwrap(),
+        vec![("order-1".into(), None)],
+        "legacy fallback reports no target instance"
+    );
+
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    let fallback = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    registry.register_printer("default", fallback.clone()).await;
+    assert!(print_kds_chit_for_order(&order("order-2"), &registry, None).await);
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(fallback.printed_raw.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn routed_job_accepts_printer_alias_and_never_falls_back() {
+    // Mutation pin: dropping the printer:<id> alias survived.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let aliased = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry
+        .register_printer("printer:grill-1", aliased.clone())
+        .await;
+    let job = KdsChitJob {
+        order_id: "order-1".into(),
+        kds_instance_id: "kds-main".into(),
+        hardware_instance_id: "grill-1".into(),
+    };
+    let printed: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, target: Option<&str>| {
+        printed
+            .lock()
+            .unwrap()
+            .push((order.id.clone(), target.map(str::to_owned)));
+    };
+    assert!(print_kds_chit_job(&job, &order("order-1"), &registry, Some(&callback)).await);
+    assert_eq!(aliased.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(
+        printed.into_inner().unwrap(),
+        vec![("order-1".into(), Some("grill-1".into()))]
+    );
+
+    // Topology selected this endpoint: an unregistered hardware id
+    // must skip, never reroute to kitchen/default.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    assert!(!print_kds_chit_job(&job, &order("order-1"), &registry, None).await);
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn failing_printer_returns_false_without_callback() {
+    // Mutation pin: reporting success on print failure survived.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    kitchen.set_next_error(kasirmu_hal::HalError::Disconnected);
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    let printed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, _target: Option<&str>| {
+        printed.lock().unwrap().push(order.id.clone());
+    };
+    assert!(!print_kds_chit_for_order(&order("order-1"), &registry, Some(&callback)).await);
+    assert!(printed.into_inner().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn model_58_printer_gets_narrow_chit() {
+    // Mutation pin: changing the "58" model check survived — the
+    // separator rule is exactly paper-width characters wide.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let narrow = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::with_info(
+        kasirmu_hal::DeviceInfo::new("mock", "Thermal58", "0000"),
+    ));
+    registry.register_printer("kitchen", narrow.clone()).await;
+    assert!(print_kds_chit_for_order(&order("order-1"), &registry, None).await);
+    let raw = narrow.printed_raw.lock().unwrap()[0].clone();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.contains(&"─".repeat(32)), "narrow separator: {text}");
+    assert!(!text.contains(&"─".repeat(33)), "not standard width");
+
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let standard = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", standard.clone()).await;
+    assert!(print_kds_chit_for_order(&order("order-1"), &registry, None).await);
+    let raw = standard.printed_raw.lock().unwrap()[0].clone();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.contains(&"─".repeat(48)), "standard separator");
+}

@@ -216,3 +216,34 @@ fn error_variants_carry_exact_fields() {
     assert!(matches!(err, KitchenError::Db(_)));
     assert!(std::error::Error::source(&err).is_some());
 }
+
+#[test]
+fn error_displays_are_exact() {
+    // Mutation pin: swapping field/message in the Validation
+    // display survived substring assertions.
+    assert_eq!(
+        KitchenError::validation("station_id", "unknown station").to_string(),
+        "validation error on station_id: unknown station"
+    );
+    assert_eq!(
+        KitchenError::NotFound {
+            entity: "ticket",
+            id: "ticket-42".into(),
+        }
+        .to_string(),
+        "not found: ticket ticket-42"
+    );
+    assert_eq!(
+        KitchenError::Internal("plan broke".into()).to_string(),
+        "plan broke"
+    );
+    assert_eq!(
+        KitchenError::OrderNotFound("order-9".into()).to_string(),
+        "KDS order not found: order-9"
+    );
+    assert!(
+        KitchenError::from(rusqlite::Error::QueryReturnedNoRows)
+            .to_string()
+            .starts_with("database error: ")
+    );
+}
