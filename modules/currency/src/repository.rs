@@ -80,6 +80,33 @@ fn canonical_effective_date(raw: &str) -> Result<String, CurrencyError> {
     Ok(format!("{year:04}-{month:02}-{day:02}"))
 }
 
+/// SQL predicate for a stored exchange-rate row a converter may use.
+///
+/// Writes refuse a non-positive rate, a same-currency pair, and any
+/// effective date that is not a real zero-padded `YYYY-MM-DD` date,
+/// but the schema carries no CHECK on any of them, so a
+/// legacy/foreign writer can leave such rows behind. Returning one
+/// converts money wrongly: a zero/negative rate zeroes or inverts
+/// the amount, a USD->USD row at 2.0 doubles it where the identity
+/// rate belongs, and every ordering here is lexicographic on the
+/// stored date string, so a non-padded (`2026-8-1`), month-13, or
+/// garbage date sorts after the real current rate and shadows it as
+/// "latest" forever. Unusable stored rows therefore read as absent
+/// on every read path, falling back to the newest usable rate. A
+/// padded impossible day (`2026-02-30`) still passes: it sorts
+/// between its real neighbours, so it can only take effect a day
+/// late, never shadow a newer rate.
+fn usable_stored_rate(alias: &str) -> String {
+    format!(
+        "{alias}rate_millionths > 0 \
+         AND {alias}from_currency <> {alias}to_currency \
+         AND {alias}effective_date GLOB \
+             '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \
+         AND substr({alias}effective_date, 6, 2) BETWEEN '01' AND '12' \
+         AND substr({alias}effective_date, 9, 2) BETWEEN '01' AND '31'"
+    )
+}
+
 /// Database access repository for currency and exchange-rate data.
 pub struct CurrencyRepository<'a> {
     conn: &'a Connection,
@@ -130,23 +157,22 @@ impl<'a> CurrencyRepository<'a> {
     /// Prevents unbounded memory growth when long-lived stores accumulate
     /// thousands of daily rate changes. Ordered newest first.
     ///
-    /// Non-positive stored rows are treated as absent on every read
-    /// path in this repository: writes refuse `rate_millionths <= 0`,
-    /// but the schema column defaults to 0 with no CHECK, so a
-    /// legacy/foreign row can hold one -- returning it would hand a
-    /// converter a zero or negative rate and convert money wrongly.
+    /// Unusable stored rows (non-positive rate, same-currency pair,
+    /// non-canonical effective date) are treated as absent on every
+    /// read path in this repository -- see `usable_stored_rate`.
     pub fn list_exchange_rates_bounded(
         &self,
         limit: u32,
     ) -> Result<Vec<ExchangeRateRow>, CurrencyError> {
         let limit = limit.clamp(1, 1000);
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
-             WHERE rate_millionths > 0
+             WHERE {usable}
              ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC
              LIMIT ?1",
-        )?;
+            usable = usable_stored_rate("")
+        ))?;
         let rows = stmt.query_map([limit], |row| {
             Ok(ExchangeRateRow {
                 id: row.get(0)?,
@@ -176,7 +202,7 @@ impl<'a> CurrencyRepository<'a> {
     /// `UNIQUE(from, to, effective_date)` makes ties impossible, so the
     /// `created_at`/`rowid` tail of the ordering is defence in depth.
     pub fn list_latest_exchange_rates(&self) -> Result<Vec<ExchangeRateRow>, CurrencyError> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT er.id, er.from_currency, er.to_currency, er.rate_millionths,
                     er.source, er.effective_date, er.created_at
              FROM exchange_rates er
@@ -184,12 +210,13 @@ impl<'a> CurrencyRepository<'a> {
                  SELECT e2.id FROM exchange_rates e2
                  WHERE e2.from_currency = er.from_currency
                    AND e2.to_currency = er.to_currency
-                   AND e2.rate_millionths > 0
+                   AND {usable}
                  ORDER BY e2.effective_date DESC, e2.created_at DESC, e2.rowid DESC
                  LIMIT 1
              )
              ORDER BY er.from_currency, er.to_currency",
-        )?;
+            usable = usable_stored_rate("e2.")
+        ))?;
         let rows = stmt.query_map([], |row| {
             Ok(ExchangeRateRow {
                 id: row.get(0)?,
@@ -220,12 +247,13 @@ impl<'a> CurrencyRepository<'a> {
     ) -> Result<Vec<ExchangeRateRow>, CurrencyError> {
         let from_currency = normalize_currency_code(from_currency);
         let to_currency = normalize_currency_code(to_currency);
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
-             WHERE from_currency = ?1 AND to_currency = ?2 AND rate_millionths > 0
+             WHERE from_currency = ?1 AND to_currency = ?2 AND {usable}
              ORDER BY effective_date DESC, created_at DESC",
-        )?;
+            usable = usable_stored_rate("")
+        ))?;
         let rows = stmt.query_map(rusqlite::params![from_currency, to_currency], |row| {
             Ok(ExchangeRateRow {
                 id: row.get(0)?,
@@ -262,12 +290,15 @@ impl<'a> CurrencyRepository<'a> {
         let as_of_date = canonical_effective_date(as_of_date)?;
         // 1. Most recent rate effective on or before the requested date.
         let on_or_before = self.conn.query_row(
-            "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
-             FROM exchange_rates
-             WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date <= ?3
-               AND rate_millionths > 0
-             ORDER BY effective_date DESC, created_at DESC
-             LIMIT 1",
+            &format!(
+                "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
+                 FROM exchange_rates
+                 WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date <= ?3
+                   AND {usable}
+                 ORDER BY effective_date DESC, created_at DESC
+                 LIMIT 1",
+                usable = usable_stored_rate("")
+            ),
             rusqlite::params![from_currency, to_currency, as_of_date],
             |row| {
                 Ok(ExchangeRateRow {
@@ -289,12 +320,15 @@ impl<'a> CurrencyRepository<'a> {
 
         // 2. Earliest forward-looking rate (rate added with a future date).
         let forward = self.conn.query_row(
-            "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
-             FROM exchange_rates
-             WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date > ?3
-               AND rate_millionths > 0
-             ORDER BY effective_date ASC, created_at ASC
-             LIMIT 1",
+            &format!(
+                "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
+                 FROM exchange_rates
+                 WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date > ?3
+                   AND {usable}
+                 ORDER BY effective_date ASC, created_at ASC
+                 LIMIT 1",
+                usable = usable_stored_rate("")
+            ),
             rusqlite::params![from_currency, to_currency, as_of_date],
             |row| {
                 Ok(ExchangeRateRow {
