@@ -580,3 +580,45 @@ fn dependency_stop_failure_still_stops_purchasing_and_recovers() {
     );
     kernel.stop_all().expect("final stop_all");
 }
+
+/// Assertion strength: variant-field pins cannot see the Display
+/// template, and the substring pin cannot tell field from message, so
+/// swapping the slots (or dropping the id) in a `#[error(...)]` string
+/// survived mutation. Operators read these strings in logs when a
+/// supplier/PO lookup or validation fails, so each field must render
+/// in its own slot, and the Db variant must keep the wrapped rusqlite
+/// error rather than a bare prefix.
+#[test]
+fn error_display_puts_each_field_in_its_own_slot() {
+    assert_eq!(
+        PurchasingError::validation("supplier_id", "must not be empty").to_string(),
+        "validation error on supplier_id: must not be empty"
+    );
+    assert_eq!(
+        PurchasingError::NotFound {
+            entity: "purchase_order",
+            id: "po-42".to_string(),
+        }
+        .to_string(),
+        "not found: purchase_order po-42"
+    );
+    let db: PurchasingError = rusqlite::Error::QueryReturnedNoRows.into();
+    assert_eq!(
+        db.to_string(),
+        format!("database error: {}", rusqlite::Error::QueryReturnedNoRows)
+    );
+}
+
+/// `Default` is part of the public construction surface (the derive on
+/// the unit struct); removing it compiled clean because every in-crate
+/// caller uses `new()`. Pin that a default-constructed module is the
+/// same module: same id, same dependency edge, hooks Ok.
+#[test]
+fn default_construction_matches_new() {
+    let mut module = PurchasingModule::default();
+    assert_eq!(module.id(), PurchasingModule::new().id());
+    assert_eq!(module.dependencies(), &["inventory"]);
+    assert!(module.on_load().is_ok());
+    assert!(module.on_start().is_ok());
+    assert!(module.on_stop().is_ok());
+}
