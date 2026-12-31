@@ -520,6 +520,35 @@ async fn an_unresolvable_duplicate_reports_the_duplicate() {
     assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
 }
 
+#[tokio::test]
+async fn a_duplicate_authorize_for_a_different_amount_stays_a_duplicate() {
+    // Same order id, different amount (key reuse / sanitisation
+    // collision): the landed transaction is not this authorize.
+    // sale() already refuses to resolve this shape; authorize()
+    // resolved it via capture() with no amount cross-check, so a
+    // settled Rp99,999 order reported Confirmed success for a
+    // Rp50,000 request and booked the wrong amount.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-12","order_id":"QRIS-qr-authorize-mismatch","transaction_status":"settlement","gross_amount":"99999.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let request = PaymentRequest {
+        amount: Money {
+            minor_units: 50_000,
+            currency: Currency(*b"IDR"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some("qr-authorize-mismatch".to_string()),
+    };
+    let err = processor
+        .authorize(&request)
+        .await
+        .expect_err("amount-mismatched duplicate must not resolve as success");
+    assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
+}
+
 fn sale_request(key: &str) -> PaymentRequest {
     PaymentRequest {
         amount: Money {

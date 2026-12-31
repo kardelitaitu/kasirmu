@@ -920,8 +920,22 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 // transaction and return its real state; if the resolve fails too,
                 // the original duplicate is the honest answer.
                 return match self.capture(&order_id).await {
-                    Ok(resolved) => Ok(resolved),
-                    Err(_) => Err(duplicate),
+                    // The landed transaction must be THIS authorize:
+                    // same order id with a different amount (key
+                    // reuse / sanitisation collision) resolved as
+                    // Confirmed success booking the landed amount,
+                    // while sale()'s duplicate arm already refuses
+                    // that shape. Currency is IDR on both sides
+                    // (charge_qris refuses non-IDR before posting),
+                    // but check it anyway so the cross-check is
+                    // complete if that guard ever moves.
+                    Ok(resolved)
+                        if resolved.amount_charged.minor_units == request.amount.minor_units
+                            && resolved.amount_charged.currency == request.amount.currency =>
+                    {
+                        Ok(resolved)
+                    }
+                    Ok(_) | Err(_) => Err(duplicate),
                 };
             }
             Err(other) => return Err(other),
