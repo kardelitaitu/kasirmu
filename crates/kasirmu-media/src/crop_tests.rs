@@ -654,3 +654,27 @@ fn over_tall_source_refused_before_decode() {
     let result = auto_crop(&buf, CropMode::TrimBorders, None);
     assert!(matches!(result, Err(MediaError::InvalidDimensions(_))));
 }
+
+#[test]
+fn centre_crop_window_side_rounds_to_nearest_not_up() {
+    // Mutation survivors: ceil() in either window-side branch passed,
+    // because every pinned fractional side was .5 or above (66.67,
+    // 50.5), where round and ceil agree. A .25 fraction separates
+    // them: 103x200 cropped to 4:3 is 103x77.25, which rounds to a
+    // 77px height (ceil would keep 78), centred at row 62.
+    let img = image::DynamicImage::ImageRgb8(row_colour_image(103, 200));
+    let cropped =
+        auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(4, 3))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (103, 77));
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 62);
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 76).0[0], 138);
+
+    // Mirror width branch: 200x103 cropped to 3:4 is 77.25x103,
+    // rounding to a 77px width starting at column 61.
+    let img = image::DynamicImage::ImageRgb8(col_colour_image(200, 103));
+    let cropped =
+        auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(3, 4))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (77, 103));
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 61);
+    assert_eq!(cropped.to_rgb8().get_pixel(76, 0).0[0], 137);
+}
