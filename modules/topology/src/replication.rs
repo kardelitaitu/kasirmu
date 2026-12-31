@@ -7,7 +7,8 @@
 //! - **I1 (Offline Autonomy):** Replication is strictly network-optional. When cloud transport is
 //!   unreachable, the till operates without disruption on its last known good revision.
 //! - **I2 (Atomic Apply):** Revision application executes within a single SQLite transaction, updating
-//!   both the diagram setting and the immutable `topology_revisions` log.
+//!   the diagram setting, its compiled runtime plan, and the immutable
+//!   `topology_revisions` log.
 //! - **I3 (Reject, Never Half-Apply):** Invalid, malformed, or untrusted revisions are rejected whole.
 //! - **I4 (Monotonic Ordering & Idempotency):** Duplicate or replayed revisions are ignored idempotently;
 //!   gaps in the monotonic revision sequence trigger an immediate refusal.
@@ -28,7 +29,10 @@ use kasirmu_core::error::CoreError;
 use kasirmu_core::topology::{semantic_branch_profile_id, validate_semantic_json};
 
 use crate::error::TopologyError;
-use crate::persistence::topology_setting_key;
+use crate::persistence::{
+    compile_topology_runtime_plan, serialize_json, topology_runtime_setting_key,
+    topology_setting_key,
+};
 use crate::revisions::{
     TopologyRevisionContext, TopologyRevisionGraph, canonical_topology_revision_payload,
     insert_topology_revision_scoped, normalize_topology_change_note,
@@ -811,9 +815,19 @@ pub fn apply_single_replicated_revision(
     // 3. Begin atomic transaction on terminal SQLite
     let tx = conn.transaction()?;
 
-    // 4. Update live settings table for runtime offline boot (I1)
+    // 4. Update live settings table for runtime offline boot (I1).
+    // The compiled runtime plan is part of the same live state: the
+    // local save writes diagram + plan + revision row in one
+    // transaction, and the KDS / stock-routing consumers read only
+    // the plan. Writing the diagram alone would leave a stale (or
+    // missing) plan routing sales by the previous topology while
+    // the diagram claims the new one.
     let setting_key = topology_setting_key(Some(&item.branch_id))?;
     kasirmu_core::Settings::set(&tx, &setting_key, diagram_str)?;
+    let runtime_key = topology_runtime_setting_key(&setting_key)?;
+    let runtime_plan = compile_topology_runtime_plan(&nodes, &wires, Some(item.branch_id.clone()));
+    let runtime_json = serialize_json(&runtime_plan, "topology runtime plan")?;
+    kasirmu_core::Settings::set(&tx, &runtime_key, &runtime_json)?;
 
     // 5. Append immutable revision row in topology_revisions
     let rev_ctx = TopologyRevisionContext::new(

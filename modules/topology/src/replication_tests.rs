@@ -1744,3 +1744,82 @@ fn watermark_clamps_a_negative_stored_revision_to_zero() {
         0
     );
 }
+
+#[test]
+fn replicated_apply_replaces_the_runtime_plan_with_the_new_diagram() {
+    // Twin asymmetry: the local save writes diagram + compiled
+    // runtime plan + revision row in one transaction, and the KDS /
+    // stock-routing consumers read ONLY the runtime plan. A
+    // replicated apply that writes the diagram and revision row but
+    // leaves a stale (or missing) runtime plan routes sales by the
+    // previous topology while the diagram claims the new one.
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+    let runtime_key = crate::persistence::topology_runtime_setting_key(&setting_key).unwrap();
+    kasirmu_core::Settings::set(
+        &conn,
+        &runtime_key,
+        r#"{"schema_version":1,"branch_id":"branch-main","routes":[{"wire_id":"stale","source_instance_id":"pos-1","target_instance_id":"old-kds","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic","target_node_kind":"workspace"}]}"#,
+    )
+    .unwrap();
+
+    let envelope = json!({
+        "schema_version": 1,
+        "revision": 1,
+        "nodes": [
+            {"id": "branch", "type": "branch-location", "name": "Main Branch",
+             "store_profile_id": "branch-main"},
+            {"id": "pos-1", "type": "workspace", "name": "Register 1",
+             "metadata": {"typeKey": "restaurant-pos"}},
+            {"id": "kds-1", "type": "workspace", "name": "Kitchen",
+             "metadata": {"typeKey": "kds"}}
+        ],
+        "wires": [
+            {"id": "wire-loc", "from_node_id": "branch", "to_node_id": "pos-1",
+             "direction": "one-way", "from_port_id": "location-out",
+             "to_port_id": "location-in", "relationship_type": "location"},
+            {"id": "wire-op", "from_node_id": "pos-1", "to_node_id": "kds-1",
+             "direction": "one-way", "from_port_id": "operation-out",
+             "to_port_id": "operation-in", "relationship_type": "generic"}
+        ]
+    });
+    let diagram = serde_json::to_string(&envelope).unwrap();
+    let mut rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    rev1.signature = Some(sign_topology_revision_payload(
+        TEST_KEY,
+        &canonical_topology_revision_payload(
+            "tenant-1",
+            "org-hq",
+            "branch-main",
+            1,
+            None,
+            &diagram,
+        ),
+    ));
+    rev1.diagram = Some(diagram);
+    rev1.node_count = 3;
+    rev1.wire_count = 2;
+
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config).unwrap();
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+
+    let plan_raw = kasirmu_core::Settings::get(&conn, &runtime_key)
+        .unwrap()
+        .expect("runtime plan must exist after replicated apply");
+    let plan: Value = serde_json::from_str(&plan_raw).unwrap();
+    assert_eq!(plan["branch_id"], "branch-main");
+    let routes = plan["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 1, "stale route must be replaced: {plan}");
+    assert_eq!(routes[0]["wire_id"], "wire-op");
+    assert_eq!(routes[0]["source_instance_id"], "pos-1");
+    assert_eq!(routes[0]["target_instance_id"], "kds-1");
+}
