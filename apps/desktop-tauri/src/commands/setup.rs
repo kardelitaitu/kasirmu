@@ -9,8 +9,6 @@
 //! thin shims that build a `BridgeCtx` and map `BridgeError` back to
 //! `AppError` (wire shape unchanged).
 
-#[allow(unused_imports)] // sibling setup_tests.rs depends on it
-use kasirmu_core::{FeatureRegistry, Settings, Store, features};
 use tauri::State;
 
 use crate::error::AppError;

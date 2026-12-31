@@ -27,18 +27,8 @@
 //! moved with the bodies and are re-exported here so `use super::*;` in
 //! `memo_tests.rs` keeps resolving them.
 
-#[allow(unused_imports)] // sibling memo_tests.rs depends on it
-use chrono::Utc;
-#[allow(unused_imports)] // sibling memo_tests.rs depends on it
-use kasirmu_core::memo::{
-    ActiveMemo, Memo, NOTIFICATION_BASE_INTERVAL_SECS, NewMemo, kds_notification_interval_secs,
-};
-#[allow(unused_imports)] // sibling memo_tests.rs depends on it
-use kasirmu_core::{Store, permissions};
 use tauri::State;
 
-#[allow(unused_imports)] // sibling memo_tests.rs depends on it
-use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
 

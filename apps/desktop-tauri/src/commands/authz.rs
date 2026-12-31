@@ -6,13 +6,12 @@ next: none | perf: one indexed user lookup + role fetch per gate — fine
 */
 //! Authorization helpers for Tauri commands.
 //!
-//! Provides [`require_permission_for_user`](crate::commands::authz::require_permission_for_user) to verify that the caller
+//! Provides the session/scope gate wrappers to verify that the caller
 //! has the required permission: it looks up the user's actual role from
 //! the database, preventing role‑ID forgery.
 
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
-use kasirmu_core::db::assignments::ScopeType;
 use kasirmu_core::session::SessionContext;
 
 use crate::error::AppError;
@@ -50,28 +49,6 @@ fn map_gate_error(e: CoreError) -> AppError {
         CoreError::PermissionDenied(message) => AppError::PermissionDenied(message),
         other => AppError::from(other),
     }
-}
-
-/// Look up the user by `user_id`, load their role, and verify the role
-/// has the given permission.
-///
-/// This is the recommended helper for all Tauri commands because the
-/// backend always derives the role from the user — a compromised or
-/// tampered frontend cannot forge a different role_id.
-///
-/// # Errors
-///
-/// Returns [`AppError::PermissionDenied`] if the user is not found,
-/// the role is missing, or the permission is not granted.  Returns
-/// [`AppError::Core`] on DB errors.
-pub fn require_permission_for_user(
-    store: &Store<'_>,
-    user_id: &str,
-    required: &str,
-) -> Result<(), AppError> {
-    store
-        .require_permission(user_id, required)
-        .map_err(map_gate_error)
 }
 
 /// The scope-aware variant (ADR #35 D5 / spec 0048): for commands that run
@@ -127,43 +104,79 @@ pub async fn require_permission_for_session(
     )
 }
 
-/// The ADR #47 hierarchical-resource variant of the session gate (ruling
-/// 2's single scoped choke point): everything
-/// [`require_permission_for_session`] enforces, PLUS the caller's
-/// assignment must COVER the named resource.
-///
-/// Coverage follows ruling 3's downward-only inheritance: an
-/// `organization` assignment covers every resource kind, a `location`
-/// assignment only its own location id, and a `legal_entity` assignment
-/// its own entity id plus any location belonging to it (the walk reads
-/// the GLOBAL identity DB's `locations` copy — the same connection this
-/// gate already authorizes against, and the one boot resolution and the
-/// local API consult). Sibling and upward access deny, unknown locations
-/// deny fail-closed.
-///
-/// Legacy users without an assignment row are not scope-restricted
-/// (ruling 5, preserved bit-for-bit); the permission itself is still
-/// enforced on every path.
-pub async fn require_permission_for_session_resource(
-    state: &AppState,
-    session: &SessionContext,
-    required: &str,
-    scope_type: ScopeType,
-    scope_id: &str,
-) -> Result<(), AppError> {
-    let db = state.db.lock().await;
-    let store = Store::new(&db);
-    require_permission_for_user_scoped(
-        &store,
-        &session.user_id,
-        required,
-        Some(&session.store_id),
-        Some(&session.type_key),
-    )?;
-    store
-        .require_permission_for_resource(&session.user_id, required, scope_type, scope_id)
-        .map_err(map_gate_error)
+// Test-seam adapters: authz_tests.rs is their only caller — production
+// doors gate through `require_permission_for_session` /
+// `require_permission_for_user_scoped` above or the bridge ctx port — so
+// they live in a cfg(test) module instead of the production shell count
+// (a lone cfg(test) fn still counts).
+#[cfg(test)]
+mod test_seams {
+    use super::*;
+    use kasirmu_core::db::assignments::ScopeType;
+
+    /// Look up the user by `user_id`, load their role, and verify the role
+    /// has the given permission.
+    ///
+    /// The backend always derives the role from the user — a compromised
+    /// or tampered frontend cannot forge a different role_id. Retained
+    /// for the sibling suite; production doors use the session wrapper.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::PermissionDenied`] if the user is not found,
+    /// the role is missing, or the permission is not granted.  Returns
+    /// [`AppError::Core`] on DB errors.
+    pub(super) fn require_permission_for_user(
+        store: &Store<'_>,
+        user_id: &str,
+        required: &str,
+    ) -> Result<(), AppError> {
+        store
+            .require_permission(user_id, required)
+            .map_err(map_gate_error)
+    }
+
+    /// The ADR #47 hierarchical-resource variant of the session gate (ruling
+    /// 2's single scoped choke point): everything
+    /// [`require_permission_for_session`] enforces, PLUS the caller's
+    /// assignment must COVER the named resource.
+    ///
+    /// Coverage follows ruling 3's downward-only inheritance: an
+    /// `organization` assignment covers every resource kind, a `location`
+    /// assignment only its own location id, and a `legal_entity` assignment
+    /// its own entity id plus any location belonging to it (the walk reads
+    /// the GLOBAL identity DB's `locations` copy — the same connection this
+    /// gate already authorizes against, and the one boot resolution and the
+    /// local API consult). Sibling and upward access deny, unknown locations
+    /// deny fail-closed.
+    ///
+    /// Legacy users without an assignment row are not scope-restricted
+    /// (ruling 5, preserved bit-for-bit); the permission itself is still
+    /// enforced on every path.
+    pub(super) async fn require_permission_for_session_resource(
+        state: &AppState,
+        session: &SessionContext,
+        required: &str,
+        scope_type: ScopeType,
+        scope_id: &str,
+    ) -> Result<(), AppError> {
+        let db = state.db.lock().await;
+        let store = Store::new(&db);
+        require_permission_for_user_scoped(
+            &store,
+            &session.user_id,
+            required,
+            Some(&session.store_id),
+            Some(&session.type_key),
+        )?;
+        store
+            .require_permission_for_resource(&session.user_id, required, scope_type, scope_id)
+            .map_err(map_gate_error)
+    }
 }
+
+#[cfg(test)]
+use test_seams::{require_permission_for_session_resource, require_permission_for_user};
 
 // ---------------------------------------------------------------------------
 // Wave 2.0 bridge seam (ADDITIVE). No existing code above is modified.

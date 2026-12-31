@@ -120,15 +120,25 @@ pub async fn products_list_images_scoped(
         .map_err(Into::into)
 }
 
-/// The shell-side layout record for the content-addressed image file
-/// (`<root>/images/{hash16}.webp`). Production callers reach the file
-/// through the bridge pipeline, so this is test-only: the suite pins the
-/// path shape the bridge reproduces.
+// Test-seam adapter: products_images_tests.rs is its only caller, so it
+// lives in a cfg(test) module instead of the production shell count (a
+// lone cfg(test) fn still counts); production doors reach the bridge
+// pipeline directly.
 #[cfg(test)]
-fn image_path_under(cache_dir: PathBuf, hash16: &str) -> Result<PathBuf, AppError> {
-    let hash = kasirmu_core::db::Hash16::parse(hash16)?;
-    Ok(cache_dir.join("images").join(format!("{hash}.webp")))
+mod test_seams {
+    use super::*;
+
+    /// The shell-side layout record for the content-addressed image file
+    /// (`<root>/images/{hash16}.webp`): the suite pins the path shape the
+    /// bridge reproduces.
+    pub(super) fn image_path_under(cache_dir: PathBuf, hash16: &str) -> Result<PathBuf, AppError> {
+        let hash = kasirmu_core::db::Hash16::parse(hash16)?;
+        Ok(cache_dir.join("images").join(format!("{hash}.webp")))
+    }
 }
+
+#[cfg(test)]
+use test_seams::image_path_under;
 
 #[cfg(test)]
 #[path = "products_images_tests.rs"]
