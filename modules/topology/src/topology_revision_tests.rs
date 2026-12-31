@@ -1550,3 +1550,36 @@ fn canonical_payload_spells_absent_base_revision_as_none() {
     // The envelope is hashed, never embedded verbatim.
     assert!(!payload.contains("{}"));
 }
+
+#[test]
+fn revision_actor_falls_back_to_publisher_and_explicit_actor_wins() {
+    // Manual-mutant survivor (2026-12-31, Agent #3): falling back
+    // to "" instead of `published_by` for a missing actor passed
+    // the suite, leaving history rows with blank attribution.
+    let conn = fresh_conn();
+    let context = ctx("first", "user-rina");
+    save(&conn, vec![store_node("store-1")], Some(0), Some(&context)).unwrap();
+    let (actor, org): (String, String) = conn
+        .query_row(
+            "SELECT actor, org_id FROM topology_revisions WHERE revision = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(actor, "user-rina");
+    assert_eq!(org, "default");
+
+    let mut explicit = ctx("second", "user-rina");
+    explicit.actor = Some("user-bimo");
+    explicit.org_id = Some("org-hq");
+    save(&conn, vec![store_node("store-1")], Some(1), Some(&explicit)).unwrap();
+    let (actor, org): (String, String) = conn
+        .query_row(
+            "SELECT actor, org_id FROM topology_revisions WHERE revision = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(actor, "user-bimo");
+    assert_eq!(org, "org-hq");
+}
