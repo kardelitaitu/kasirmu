@@ -258,6 +258,28 @@ async fn run_set_port(
     }
     let _op = state.local_api_op.lock().await;
 
+    // Collision refusal before any persist (and before the
+    // serving-port no-op): 9180 is the terminal channel's port,
+    // bound unconditionally, and the configured LAN port stays
+    // reserved even while LAN is off -- the LAN save validates
+    // the pair either way. The LAN save holds this same op lock.
+    if port == crate::setup_local_api::TERMINAL_CHANNEL_PORT {
+        return Err(AppError::Invalid(format!(
+            "port {port} refused: it is the terminal channel's port; \
+             the loopback API needs its own port"
+        )));
+    }
+    let lan_port = local_api::lan::read_lan_settings(&*state.db.lock().await)
+        .map_err(AppError::Internal)?
+        .port;
+    if port == lan_port {
+        return Err(AppError::Invalid(format!(
+            "port {port} refused: it is the configured LAN API port; \
+             change the LAN port in Settings first, or choose another \
+             loopback port"
+        )));
+    }
+
     // Already serving the requested port: persist (aligning a
     // diverged stored value for the next boot) and report status,
     // without preflight, stop, or restart — a no-change save must

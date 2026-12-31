@@ -416,6 +416,123 @@ async fn set_port_to_taken_port_rolls_back_to_running_server() {
 }
 
 #[tokio::test]
+async fn set_port_refuses_terminal_channel_port_without_touching_running_server() {
+    // 9180 is the terminal channel's port: the LAN event forwarder
+    // binds it unconditionally (127.0.0.1 by default), so the
+    // loopback API must never be moved onto it -- the LAN surface
+    // already refuses it outright, and a persisted 9180 would fail
+    // every boot bind (or steal the channel's socket by binding
+    // first). The refusal must leave the running server and the
+    // persisted port exactly as they were.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    assert_ne!(old_port, crate::setup_local_api::TERMINAL_CHANNEL_PORT);
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+
+    let err = run_set_port(
+        &state,
+        image_dir.clone(),
+        crate::setup_local_api::TERMINAL_CHANNEL_PORT,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("9180"),
+        "error must name the refused port: {err}"
+    );
+    assert!(
+        err.to_string().contains("terminal"),
+        "error must name the terminal channel: {err}"
+    );
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "refusal must not stop the running server");
+    assert_eq!(s.port, old_port);
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must keep answering"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(old_port.to_string()),
+        "refusal must not persist the colliding port"
+    );
+}
+
+#[tokio::test]
+async fn set_port_refuses_configured_lan_port_even_while_lan_disabled() {
+    // Mirror of the LAN save rule: shape is validated even while a
+    // surface is off, because a colliding pair persisted now is
+    // inherited the moment LAN is switched on (its save then
+    // refuses the LAN port for colliding with loopback). The
+    // refusal follows the CONFIGURED LAN port, not a hard-coded
+    // number: moving the LAN port away frees the number again.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    assert_ne!(old_port, local_api::DEFAULT_LAN_PORT);
+
+    // Nothing configured: the default LAN port is already reserved.
+    let err = run_set_port(&state, image_dir.clone(), local_api::DEFAULT_LAN_PORT)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("LAN"),
+        "error must name the LAN surface: {err}"
+    );
+
+    // A custom configured LAN port, LAN still disabled, is refused.
+    let lan_port = loop {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let candidate = probe.local_addr().unwrap().port();
+        drop(probe);
+        if candidate != old_port
+            && candidate != local_api::DEFAULT_LAN_PORT
+            && candidate != crate::setup_local_api::TERMINAL_CHANNEL_PORT
+        {
+            break candidate;
+        }
+    };
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::lan::SETTINGS_LAN_PORT,
+            &lan_port.to_string(),
+        )
+        .unwrap();
+    }
+    let err = run_set_port(&state, image_dir.clone(), lan_port)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    let s = build_status(&state).await.unwrap();
+    assert!(!s.running);
+    assert_eq!(s.port, old_port, "refusal must not persist the LAN port");
+
+    // The remedy the error names: move the LAN port elsewhere and
+    // the same number becomes a legitimate loopback port.
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::lan::SETTINGS_LAN_PORT,
+            &local_api::DEFAULT_LAN_PORT.to_string(),
+        )
+        .unwrap();
+    }
+    let s = run_set_port(&state, image_dir.clone(), lan_port)
+        .await
+        .unwrap();
+    assert!(!s.running);
+    assert_eq!(s.port, lan_port);
+}
+
+#[tokio::test]
 async fn rotate_secret_swaps_key_and_keeps_server_up() {
     let (state, image_dir, port, _scratch) = lifecycle_state();
     run_set_enabled(&state, image_dir.clone(), true)
