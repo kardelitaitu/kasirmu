@@ -58,7 +58,8 @@ wired at the bottom of each production file. Property tests are the
   alphabetic code refuse at serialise time rather than writing money that
   reads back as a different currency or not at all.
 - **Loyalty/lifetime-spend reversals never over-reverse.** Both reversal deltas are cumulative-target based and floored at zero; a negative prior cumulative refund or prior reversal (corrupt rows) reads as zero already reversed — including the lifetime-spend legacy branch for a non-positive sale total, where the delta is `max(cumulative - max(prior, 0), 0)` and never exceeds the cumulative refund itself.
-- **Gift-card numbers never print.** `GiftCard` and `IssueGiftCardInput` carry hand-written `Debug` impls that render `card_number` as `<redacted>` — the number is the sole bearer credential for the balance since the PIN was removed — while id, balances and status stay visible for diagnostics. Serialisation is unchanged; only `{:?}` output is affected.
+- **Contact values are header/terminal-safe.** `Email` refuses whitespace or control characters anywhere after end-trimming; `Phone` refuses control characters (spaces and punctuation stay valid). Both refusals apply on deserialize too, so a stored or wire value carrying CR/LF/ESC/NUL never reads back as a validated contact.
+- **Gift-card numbers never print.** `GiftCard` and `IssueGiftCardInput` carry hand-written `Debug` impls that render `card_number` as `<redacted>` — the number is the sole bearer credential for the balance since the PIN was removed — while the remaining fields (id, balances and status on `GiftCard`) stay visible for diagnostics. Serialisation is unchanged; only `{:?}` output is affected.
 - **Cart totals conserve.** `subtotal == total + discount_amount`; a persisted
   negative fixed discount reads as no fixed discount in both `total` and
   `discount_amount`, and the fixed-discount cap is floored at zero so it can
