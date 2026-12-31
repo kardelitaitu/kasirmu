@@ -901,6 +901,61 @@ fn a_status_change_for_an_unknown_table_announces_nothing() {
 }
 
 #[test]
+fn a_status_change_with_a_garbled_stamp_neither_applies_nor_wedges_the_table() {
+    use kasirmu_lan::TableStatusChanged;
+
+    // The core freshness rule falls back to text order when a stamp
+    // does not parse, so a garbled `occurred_at` that sorts after the
+    // stored stamp ("zzzz..." beats every RFC-3339 year) applied,
+    // stored itself as `updated_at`, and then beat every later
+    // legitimate transition the same way -- the floor plan wedged on
+    // whatever status the garbled frame named. No producer mints a
+    // non-RFC-3339 stamp, so the arm refuses it whole, like the
+    // lease and claim doors refuse theirs.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::db::Store::new(&db)
+            .create_table(&lan_table("T1", "Table 1"))
+            .expect("create the table");
+    }
+    let frame = |status: &str, occurred_at: String| {
+        let mut remote = lan_table("T1", "Table 1");
+        remote.status = status.to_string();
+        serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: remote,
+            occurred_at,
+        }))
+        .expect("wire form")
+    };
+    probe.run(&frame("reserved", "zzzz-not-a-stamp".to_string()));
+    assert!(
+        probe.emit_names().is_empty(),
+        "a garbled stamp must announce nothing, got {:?}",
+        probe.emit_names()
+    );
+    // And the table is not wedged: a legitimate later transition
+    // still lands.
+    let occurred_at = (chrono::Utc::now() + chrono::Duration::seconds(60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    probe.run(&frame("cleaning", occurred_at));
+    assert_eq!(
+        probe.emit_names(),
+        vec![
+            "tables:status-changed".to_string(),
+            "tabs:changed".to_string()
+        ]
+    );
+    let db = conn.lock().expect("lock the store");
+    let row = kasirmu_core::db::Store::new(&db)
+        .get_table("T1")
+        .expect("read back")
+        .expect("the row exists");
+    assert_eq!(row.status, "cleaning");
+}
+
+#[test]
 fn a_status_change_for_a_table_two_stores_claim_applies_to_neither() {
     use kasirmu_lan::TableStatusChanged;
 

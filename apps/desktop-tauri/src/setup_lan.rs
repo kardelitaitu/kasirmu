@@ -572,6 +572,26 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                     // duplicated id -- an ambiguous id moves neither row.
                     // A store that cannot be read withholds only itself,
                     // matching discovery's partial-union rule.
+                    // The stamp must parse: core's freshness rule
+                    // falls back to text order for an unparseable
+                    // stamp, so one that sorts after the stored
+                    // stamp ("zzzz..." beats every RFC-3339 year)
+                    // applied, stored itself as `updated_at`, and
+                    // beat every later legitimate transition the
+                    // same way, wedging the floor plan on the
+                    // garbled frame's status. No producer mints a
+                    // non-RFC-3339 stamp. A parseable stamp keeps
+                    // core's rule whole, including its five-minute
+                    // future clamp, so only parseability gates here.
+                    let stamp_parseable =
+                        foundation::timestamp::parse_stamp(&change.occurred_at).is_some();
+                    if !stamp_parseable {
+                        tracing::warn!(
+                            table_id = %change.table.id,
+                            occurred_at = %change.occurred_at,
+                            "refusing a replicated table status transition with a garbled stamp"
+                        );
+                    }
                     let mut holders = Vec::new();
                     for store_id in ctx.db_manager.open_store_ids() {
                         let holder = ctx.db_manager.open_store(&store_id).ok().and_then(|conn| {
@@ -604,7 +624,8 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                             "refusing a replicated table status transition: the table id is claimed by two stores and the frame names no store"
                         );
                         outcomes.push(TableStatusStoreOutcome::NotApplied);
-                    } else if let Some(store_id) = holders.first()
+                    } else if stamp_parseable
+                        && let Some(store_id) = holders.first()
                         && let Ok(conn) = ctx.db_manager.open_store(store_id)
                         && let Ok(db) = conn.lock()
                     {
