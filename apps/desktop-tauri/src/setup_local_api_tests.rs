@@ -188,6 +188,71 @@ async fn webhook_tick_dedupes_the_caller_supplied_own_ports() {
 }
 
 #[tokio::test]
+async fn webhook_tick_refuses_the_terminal_channel_port() {
+    // The daemon's own-ports set must carry the terminal channel
+    // (127.0.0.1:9180 by default, always running) alongside the
+    // configured API ports: the sender revalidates every
+    // destination against this set, so a missing 9180 lets a
+    // private-class endpoint deliver into the register itself.
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-webhook-daemon-terminal");
+    let global_path = scratch.path().join("global.db");
+    let mut global = rusqlite::Connection::open(&global_path).unwrap();
+    kasirmu_core::migrations::run(&mut global).unwrap();
+    global
+        .execute_batch(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+                ('store-1', 'One', '', '', 'USD', 'UTC', 1, 'x', 'x');",
+        )
+        .unwrap();
+    let db_manager = platform_core::StoreDatabaseManager::new(
+        scratch.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    let sender = Arc::new(RecordingSender::default());
+    webhook_doors::create_webhook(
+        &global,
+        "store-1",
+        "hook",
+        "https://example.com/hook",
+        "public_https",
+        vec!["sale.completed".into()],
+        "user-owner",
+        &[3099, 3100],
+        Some(5),
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    drop(global);
+    {
+        let (store_conn, _path) =
+            crate::local_api::open_store_connection(&db_manager, "store-1").unwrap();
+        let now = chrono::Utc::now()
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+        store_conn
+            .execute(
+                "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+                 VALUES ('evt-1', 'sale.completed', 'sale-1', NULL, 'store-1', ?1, '{\"id\":\"evt-1\"}')",
+                [&now],
+            )
+            .unwrap();
+    }
+    let reports = webhook_daemon_tick(&global_path, &db_manager, Arc::clone(&sender), vec![])
+        .await
+        .unwrap()
+        .expect("an endpoint exists: the tick drains");
+    assert_eq!(reports.len(), 1);
+    let requests = sender.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "the seeded event delivers once");
+    assert_eq!(
+        requests[0].own_ports.iter().filter(|p| **p == 9180).count(),
+        1,
+        "the send must carry the terminal channel port in its refusal set: {:?}",
+        requests[0].own_ports
+    );
+}
+
+#[tokio::test]
 async fn webhook_tick_skips_an_unopenable_store_and_drains_the_rest() {
     // One registered store whose DB cannot be opened must log + skip; the
     // healthy store still drains in the same tick (never an all-or-nothing

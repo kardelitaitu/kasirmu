@@ -27,6 +27,29 @@ use tauri::Manager;
 /// is bounded by this interval; missed ticks skip, never burst.
 pub(crate) const WEBHOOK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The terminal channel's port: the LAN event forwarder binds
+/// `127.0.0.1:9180` by default and runs whether or not either
+/// local-API surface is enabled, so it is a third own listener a
+/// webhook must never target. The number is also spelled in
+/// `setup_lan::resolve_lan_bind_addr` and refused as a LAN-API
+/// port in `kasirmu_local_api::lan`; no crate exports it yet.
+pub(crate) const TERMINAL_CHANNEL_PORT: u16 = 9180;
+
+/// Assemble the own-ports refusal set: order-preserving, each
+/// port once. A configured port can collide with another entry
+/// (loopback set onto the LAN or terminal-channel port), and
+/// both running handles can share a port number on different
+/// bind addresses, so every construction dedupes through here.
+pub(crate) fn merge_own_ports(ports: impl IntoIterator<Item = u16>) -> Vec<u16> {
+    let mut merged: Vec<u16> = Vec::new();
+    for port in ports {
+        if !merged.contains(&port) {
+            merged.push(port);
+        }
+    }
+    merged
+}
+
 /// One webhook daemon tick, drivable without Tauri. Opens a
 /// dedicated global connection (never the shell's `state.db`
 /// lock, which must not be held across a network send), cheap-
@@ -47,17 +70,17 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
         return Ok(None);
     }
     let store_ids = webhook_doors::registered_store_ids(&global).map_err(|e| e.to_string())?;
-    let mut own_ports = vec![
-        crate::local_api::resolve_port(&global).unwrap_or(crate::local_api::DEFAULT_PORT),
-        crate::local_api::lan::read_lan_settings(&global)
-            .map(|s| s.port)
-            .unwrap_or(crate::local_api::DEFAULT_LAN_PORT),
-    ];
-    for port in extra_own_ports {
-        if !own_ports.contains(&port) {
-            own_ports.push(port);
-        }
-    }
+    let own_ports = merge_own_ports(
+        [
+            crate::local_api::resolve_port(&global).unwrap_or(crate::local_api::DEFAULT_PORT),
+            crate::local_api::lan::read_lan_settings(&global)
+                .map(|s| s.port)
+                .unwrap_or(crate::local_api::DEFAULT_LAN_PORT),
+            TERMINAL_CHANNEL_PORT,
+        ]
+        .into_iter()
+        .chain(extra_own_ports),
+    );
     let ent_state = {
         let store = kasirmu_core::db::Store::new(&global);
         kasirmu_core::entitlements::build_entitlements(
@@ -92,8 +115,8 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
 ///
 /// They join the configured own-ports refusal set: a handle bound to a
 /// port the persisted setting does not name (port 0 or a restart race
-/// divergence) is still OUR server, so a webhook aimed at it must not be
-/// refused as an SSRF attempt. Split from the spawn so the projection can
+/// divergence) is still OUR server, so a webhook aimed at it must be
+/// refused as a self-loop. Split from the spawn so the projection can
 /// be driven without a real listener.
 async fn webhook_running_ports(state: &AppState) -> Vec<u16> {
     let mut ports = Vec::new();
