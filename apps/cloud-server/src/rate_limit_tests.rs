@@ -706,3 +706,28 @@ async fn cleanup_task_leaves_a_small_bucket_map_alone() {
     }
     assert_eq!(limiter.bucket_count().await, 10);
 }
+
+#[tokio::test]
+async fn time_until_token_scales_inversely_with_refill_rate() {
+    // The existing pin uses refill 1.0/sec, where deficit/refill and
+    // deficit*refill agree. A slower refill must wait LONGER, a faster
+    // one sooner: Retry-After is what a throttled terminal obeys.
+    let mut slow = TokenBucket::new(1, 0.5);
+    assert!(slow.try_consume());
+    let wait = slow.time_until_token();
+    assert!(
+        wait > 1.9 && wait < 2.1,
+        "0.5/sec refill waits ~2s, got {wait}"
+    );
+
+    let mut fast = TokenBucket::new(1, 4.0);
+    assert!(fast.try_consume());
+    let wait = fast.time_until_token();
+    assert!(
+        wait > 0.2 && wait < 0.3,
+        "4/sec refill waits ~0.25s, got {wait}"
+    );
+
+    // A bucket holding a token owes no wait at all.
+    assert_eq!(TokenBucket::new(1, 0.5).time_until_token(), 0.0);
+}
