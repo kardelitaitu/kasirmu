@@ -497,7 +497,18 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                     if let Some(TableLeaseAnnouncement::Acquired(lock)) =
                         apply_uplink_table_lease(ctx.table_leases, &event, now_ms)
                     {
-                        (ctx.broadcast)(raw_msg.to_string());
+                        // Re-broadcast the grant that landed, not the
+                        // raw wire frame: the wire ttl may be the
+                        // unclamped value try_acquire refused to
+                        // install and its label the garbled one
+                        // cleaned above, so forwarding it verbatim
+                        // told peers a lease this terminal does not
+                        // hold. Same landed value the UI emit carries.
+                        if let Ok(frame) = serde_json::to_string(
+                            &crate::lan_server::TableSyncEvent::LockAcquired(lock.clone()),
+                        ) {
+                            (ctx.broadcast)(frame);
+                        }
                         (ctx.emit)(
                             "tables:lock-acquired",
                             serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null),
@@ -508,7 +519,19 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                     if let Some(TableLeaseAnnouncement::Released(rel)) =
                         apply_uplink_table_lease(ctx.table_leases, &event, now_ms)
                     {
-                        (ctx.broadcast)(raw_msg.to_string());
+                        // Re-broadcast the release that landed, not
+                        // the raw wire frame: a cart-keyed release
+                        // resolved to its table here, and a peer
+                        // re-judging the cart key could refuse it
+                        // (same cart on two tables in its replica,
+                        // or no held-cart mapping), leaving the
+                        // lease live there to TTL. Same resolved
+                        // value the UI emit carries.
+                        if let Ok(frame) = serde_json::to_string(
+                            &crate::lan_server::TableSyncEvent::LockReleased(rel.clone()),
+                        ) {
+                            (ctx.broadcast)(frame);
+                        }
                         (ctx.emit)(
                             "tables:lock-released",
                             serde_json::to_value(&rel).unwrap_or(serde_json::Value::Null),

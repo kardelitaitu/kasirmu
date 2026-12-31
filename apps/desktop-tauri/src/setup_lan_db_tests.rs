@@ -1718,3 +1718,66 @@ async fn a_contended_terminal_id_lock_falls_back_loudly_to_an_empty_identity() {
     let id = discovery_terminal_id(&slot, 10, std::time::Duration::from_millis(2));
     assert_eq!(id, "", "the fallback must be the empty identity");
 }
+
+#[test]
+fn a_lease_rebroadcast_carries_what_landed_not_the_wire_frame() {
+    use kasirmu_lan::{TableLockAcquired, TableLockReleased};
+
+    // The UI announcement already names the grant that landed (granted
+    // ttl, cleaned label, resolved table), but the peer re-broadcast
+    // still forwarded the raw wire frame: a peer re-judging it could
+    // refuse a cart-keyed release this terminal resolved uniquely
+    // (its replica may hold the same cart against two tables, or no
+    // held-cart mapping at all), leaving the lease live there to TTL
+    // while this terminal and its UI read the table free. The
+    // re-broadcast must carry the landed transition, like the emit.
+    let probe = UplinkProbe::new();
+    let acquire = TableSyncEvent::LockAcquired(TableLockAcquired {
+        table_id: "T9".to_string(),
+        terminal_id: "term-remote".to_string(),
+        terminal_label: Some("  \nForged holder".to_string()),
+        held_cart_id: Some("cart-1".to_string()),
+        lease_ttl_ms: u64::MAX,
+        acquired_at: now(),
+    });
+    probe.run(&serde_json::to_string(&acquire).expect("wire form"));
+
+    let broadcasts = probe.broadcasts.lock().unwrap().clone();
+    assert_eq!(broadcasts.len(), 1);
+    match serde_json::from_str::<TableSyncEvent>(&broadcasts[0]).expect("rebroadcast parses") {
+        TableSyncEvent::LockAcquired(lock) => {
+            assert_eq!(
+                lock.lease_ttl_ms, 600_000,
+                "re-broadcast must carry the granted (clamped) ttl, not the wire ttl"
+            );
+            assert_eq!(
+                lock.terminal_label, None,
+                "re-broadcast must not forward a garbled holder label"
+            );
+            assert_eq!(lock.held_cart_id.as_deref(), Some("cart-1"));
+        }
+        other => panic!("expected a lock-acquired re-broadcast, got {other:?}"),
+    }
+
+    // A cart-keyed holder release resolves to T9 here; peers must
+    // receive the resolved table, not the cart key they may be
+    // unable to resolve the same way.
+    let release = TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: "cart-1".to_string(),
+        terminal_id: "term-remote".to_string(),
+        released_at: now(),
+    });
+    probe.run(&serde_json::to_string(&release).expect("wire form"));
+
+    let broadcasts = probe.broadcasts.lock().unwrap().clone();
+    assert_eq!(broadcasts.len(), 2);
+    match serde_json::from_str::<TableSyncEvent>(&broadcasts[1]).expect("rebroadcast parses") {
+        TableSyncEvent::LockReleased(rel) => {
+            assert_eq!(
+                rel.table_id, "T9",
+                "re-broadcast must name the table that actually freed"
+            );
+        }
+        other => panic!("expected a lock-released re-broadcast, got {other:?}"),
+    }
+}
