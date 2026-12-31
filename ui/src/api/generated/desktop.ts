@@ -1556,7 +1556,14 @@ export const commands = {
 	listKdsOrdersScoped: (sessionToken: string, status: string | null, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize[]>("list_kds_orders_scoped", { sessionToken, status }, options),
 	/**  Get the kitchen queue for the store resolved from a session token. ADR #7. */
 	getKdsQueueScoped: (sessionToken: string, kdsZone: string | null, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize[]>("get_kds_queue_scoped", { sessionToken, kdsZone }, options),
-	/**  Update the items on a KDS order in the store resolved from a session token. ADR #7. */
+	/**
+	 *  Update the items on a KDS order in the store resolved from a session token. ADR #7.
+	 * 
+	 *  kds-sync: the replacement refreshes the queue cache with this order
+	 *  dirty, like every other committed kitchen transition here — without
+	 *  it a reconnecting peer was served the pre-replacement summary, count
+	 *  and line rows until some later transition happened to refresh.
+	 */
 	updateKdsOrderItemsScoped: (sessionToken: string, args: UpdateKdsOrderItemsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize>("update_kds_order_items_scoped", { sessionToken, args }, options),
 	/**
 	 *  Update a KDS order's status in the store resolved from a session token. ADR #7.
@@ -8744,7 +8751,7 @@ export type MarkAuditReviewedArgs = {
  *  Display cadence served with the memo list. The backend is the single
  *  source of truth for the notification intervals — the UI schedules its polls
  *  from these values and never duplicates the literals (the spec's "coded as
- *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ *  2× the shared base interval" lives in `crate::memo`, not in TypeScript).
  */
 export type MemoCadenceDto = {
 	/**  Base notification interval in seconds (all non-KDS surfaces). */

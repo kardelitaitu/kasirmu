@@ -400,6 +400,18 @@ func TestExchangeStorePeek_SnapshotExpiryAwareAndNonConsuming(t *testing.T) {
 		t.Fatalf("mint: code %q err %v", code, err)
 	}
 
+	assertExchangePeekSnapshotCopy(t, s, code)
+	if s.peek(strings.Repeat("b", 48)) != nil {
+		t.Error("peek of an unknown code must report absent")
+	}
+	assertExchangePeekExpiredAbsent(t, s, code, now)
+	assertExchangePeekLiveConsumesOnce(t, s, now)
+}
+
+// assertExchangePeekSnapshotCopy pins that peek returns the live
+// entry as a copy: mutating the snapshot cannot corrupt the store.
+func assertExchangePeekSnapshotCopy(t *testing.T, s *exchangeStore, code string) {
+	t.Helper()
 	snapshot := s.peek(code)
 	if snapshot == nil || snapshot.tenantID != "t-peek" || snapshot.originTokenHash != "origin-hash" {
 		t.Fatalf("peek must return the live entry, got %+v", snapshot)
@@ -408,12 +420,12 @@ func TestExchangeStorePeek_SnapshotExpiryAwareAndNonConsuming(t *testing.T) {
 	if again := s.peek(code); again == nil || again.tenantID != "t-peek" {
 		t.Errorf("peek must return a snapshot copy; store mutated to %+v", again)
 	}
-	if s.peek(strings.Repeat("b", 48)) != nil {
-		t.Error("peek of an unknown code must report absent")
-	}
+}
 
-	// Expired codes peek as absent but are left for the sweep:
-	// peek never mutates the store.
+// assertExchangePeekExpiredAbsent pins that an expired code peeks
+// as absent but is left for the sweep: peek never mutates the store.
+func assertExchangePeekExpiredAbsent(t *testing.T, s *exchangeStore, code string, now time.Time) {
+	t.Helper()
 	s.mu.Lock()
 	s.entries[hashExchangeCode(code)].expiresAt = now.Add(-time.Second)
 	s.mu.Unlock()
@@ -426,8 +438,12 @@ func TestExchangeStorePeek_SnapshotExpiryAwareAndNonConsuming(t *testing.T) {
 	if !stillStored {
 		t.Error("peek must not delete the expired entry it refused")
 	}
+}
 
-	// A live code survives peeking and still consumes exactly once.
+// assertExchangePeekLiveConsumesOnce pins that a live code survives
+// peeking and still consumes exactly once.
+func assertExchangePeekLiveConsumesOnce(t *testing.T, s *exchangeStore, now time.Time) {
+	t.Helper()
 	live, err := s.mint("t-peek-live", "", now, now.Add(time.Hour))
 	if err != nil || live == "" {
 		t.Fatalf("mint live: code %q err %v", live, err)

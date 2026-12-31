@@ -34,10 +34,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // is not found (e.g. headless/CI), this is a no-op.
     bring_main_window_to_front(app.handle());
 
-    setup_cloud::configure(app)?;
-    setup_daemons::configure(app)?;
-    setup_lan::configure(app)?;
-    setup_local_api::configure(app)?;
+    setup_cloud::configure(app);
+    setup_daemons::configure(app);
+    setup_lan::configure(app);
+    setup_local_api::configure(app);
 
     Ok(())
 }

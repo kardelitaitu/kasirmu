@@ -356,7 +356,7 @@ fn create_table_with_empty_id_generates_uuid() {
     let conn = fresh();
     let s = store(&conn);
     let t = s.create_table(&dummy_table("")).unwrap();
-    assert!(!t.id.is_empty());
+    assert_ne!(t.id, "");
     assert_ne!(t.id, "");
 }
 

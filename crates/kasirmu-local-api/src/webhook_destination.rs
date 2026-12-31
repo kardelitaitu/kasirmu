@@ -173,6 +173,28 @@ pub fn validate_destination_shape(
     class: DestinationClass,
     own_ports: &[u16],
 ) -> Result<ValidatedDestination, DestinationError> {
+    let parsed = parse_destination_url(raw, class)?;
+    let scheme = parsed.scheme();
+    let (host, literal) = destination_host(&parsed)?;
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+
+    check_not_own_listener(&host, literal, port, own_ports)?;
+    check_address_class(&host, literal, scheme, class)?;
+
+    Ok(ValidatedDestination {
+        url: parsed.to_string(),
+        host,
+        port,
+        class,
+    })
+}
+
+/// Raw-input refusals, then parse, then the per-class scheme and the
+/// userinfo/fragment refusals: everything decidable from the URL
+/// spelling alone, before its host is judged.
+fn parse_destination_url(raw: &str, class: DestinationClass) -> Result<url::Url, DestinationError> {
     if raw.len() > MAX_URL_LEN {
         return Err(DestinationError::TooLong);
     }
@@ -203,52 +225,66 @@ pub fn validate_destination_shape(
     if parsed.fragment().is_some() {
         return Err(DestinationError::FragmentPresent);
     }
+    Ok(parsed)
+}
 
-    let (host, literal) = match parsed.host() {
-        Some(url::Host::Domain(domain)) if !domain.is_empty() => (domain.to_owned(), None),
-        Some(url::Host::Ipv4(v4)) => (v4.to_string(), Some(IpAddr::V4(v4))),
-        Some(url::Host::Ipv6(v6)) => (v6.to_string(), Some(IpAddr::V6(v6))),
-        _ => return Err(DestinationError::MissingHost),
-    };
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+/// The normalised host spelling, plus the literal address when the
+/// host is one (a domain carries `None`: it is not resolved here).
+fn destination_host(parsed: &url::Url) -> Result<(String, Option<IpAddr>), DestinationError> {
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) if !domain.is_empty() => Ok((domain.to_owned(), None)),
+        Some(url::Host::Ipv4(v4)) => Ok((v4.to_string(), Some(IpAddr::V4(v4)))),
+        Some(url::Host::Ipv6(v6)) => Ok((v6.to_string(), Some(IpAddr::V6(v6)))),
+        _ => Err(DestinationError::MissingHost),
+    }
+}
 
-    // The register must not be its own webhook receiver, in either
-    // class, under any loopback spelling.
+/// The register must not be its own webhook receiver, in either
+/// class, under any loopback spelling.
+fn check_not_own_listener(
+    host: &str,
+    literal: Option<IpAddr>,
+    port: u16,
+    own_ports: &[u16],
+) -> Result<(), DestinationError> {
     let loopback_host = match literal {
         Some(ip) => is_loopback_ip(ip),
-        None => is_localhost_name(&host),
+        None => is_localhost_name(host),
     };
     if loopback_host && own_ports.contains(&port) {
         return Err(DestinationError::OwnListenerPort);
     }
+    Ok(())
+}
 
+/// Literal addresses are classified against the class; a domain is
+/// admitted on shape alone, except plain `http` in the private class
+/// needs a local host shape (a public hostname over `http` is refused
+/// even if it currently resolves privately).
+fn check_address_class(
+    host: &str,
+    literal: Option<IpAddr>,
+    scheme: &str,
+    class: DestinationClass,
+) -> Result<(), DestinationError> {
     match literal {
         Some(ip) => match classify_ip(ip) {
-            IpClass::AlwaysBlocked => return Err(DestinationError::AddressNotAllowed),
+            IpClass::AlwaysBlocked => Err(DestinationError::AddressNotAllowed),
             IpClass::PrivateOrLoopback if class == DestinationClass::PublicHttps => {
-                return Err(DestinationError::AddressNotAllowed);
+                Err(DestinationError::AddressNotAllowed)
             }
             IpClass::Public if class == DestinationClass::Private && scheme == "http" => {
-                return Err(DestinationError::HttpHostNotAllowed);
+                Err(DestinationError::HttpHostNotAllowed)
             }
-            IpClass::Public | IpClass::PrivateOrLoopback => {}
+            IpClass::Public | IpClass::PrivateOrLoopback => Ok(()),
         },
         None => {
-            if class == DestinationClass::Private && scheme == "http" && !is_local_http_name(&host)
-            {
+            if class == DestinationClass::Private && scheme == "http" && !is_local_http_name(host) {
                 return Err(DestinationError::HttpHostNotAllowed);
             }
+            Ok(())
         }
     }
-
-    Ok(ValidatedDestination {
-        url: parsed.to_string(),
-        host,
-        port,
-        class,
-    })
 }
 
 /// True when the raw authority (between `://` and the first `/`, `?` or

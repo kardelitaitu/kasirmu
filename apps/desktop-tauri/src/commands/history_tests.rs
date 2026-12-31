@@ -595,7 +595,7 @@ async fn export_eod_report_scoped_requires_reports_export() {
 /// the desktop bridge path (crates/kasirmu-bridge/src/history.rs:203) which
 /// feeds the same daily rows into total_sales and total_revenue at
 /// crates/kasirmu-reporting/src/eod.rs:244-245. `void_sale`
-/// (crates/kasirmu-core/src/db/sales_lifecycle.rs:1177) sets status to
+/// (crates/kasirmu-core/src/db/sales_lifecycle.rs:1254) sets status to
 /// voided and never touches total_minor, so cancelled money stays in.
 ///
 /// The contamination is status `voided` plus anything still open: `active`
@@ -736,7 +736,7 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
 /// `chrono::Utc::now()`, and a now-created row satisfies the offset predicate
 /// and the bare predicate at once because both sides of each shift together:
 /// structurally blind, in whichever door runs it. The second blindness is
-/// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:87 to :105), which
+/// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:61 to :79), which
 /// reads the offset from the `locations` table of whichever database it is
 /// handed and falls back to `+00:00` for anything unparseable — a name neither
 /// an `±HH:MM` offset nor a zone `crate::timezone` knows, which excludes the

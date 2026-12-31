@@ -99,7 +99,7 @@
    "path": "docs/architecture/module-namespace-firewall.md",
    "class": "claims",
    "title": "Module namespace firewall — completion criteria",
-   "lines": 214,
+   "lines": 217,
    "headings": [
     "Module namespace firewall — completion criteria",
     "1. One table, one owner",
@@ -111,7 +111,7 @@
     "7. What is NOT yet true",
     "8. Gate index"
    ],
-   "keywords": "above baseline bridge buffer check crates dependency file foreign gates grant growth inventory json kasirmu kernel lines live manifest map measured modules named opname ownership raise ratchet scripts shell size src stock stok verify write",
+   "keywords": "above baseline bridge buffer check crates dependency file foreign gates grant growth inventory json kasirmu kernel lines manifest map measured modules namespaced opname ownership platform raise ratchet scripts shell size src stock stok verify write",
    "audited": "2026-10-19"
   },
   {
@@ -2795,7 +2795,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 394,
+   "lines": 395,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -4032,7 +4032,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 583,
+   "lines": 584,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -4048,7 +4048,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android apps audit bak bindings block blocking build cargo checker cli comment commit coverage deploy desktop dev dispatch dmg docker drift every fails file floors fmt github guard ipc json key kuota list live main manifest migration needs never nextest nightly nothing opname parity path push quota read records release required retired row run rust scan self sideload sideloading specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added adr advisory android apps audit bak bindings block blocking build cargo checker cli comment commit coverage deploy desktop dev dispatch dmg docker drift every fails file floors fmt github guard ipc json key kuota list live main manifest migration never nextest nightly nothing opname parity path push quota read records release required retired row run rust self shell sideload sideloading specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -4221,7 +4221,7 @@
    "path": "docs/operations/pilot-merchant-onboarding.md",
    "class": "claims",
    "title": "Pilot Merchant Onboarding & Verification Playbook",
-   "lines": 132,
+   "lines": 133,
    "headings": [
     "Pilot Merchant Onboarding & Verification Playbook",
     "1. Executive Summary & Goals",
@@ -18037,7 +18037,7 @@
    "path": "docs/records/journal/JOURNAL-part-13.md",
    "class": "records",
    "title": "Engineering Journal - part 13",
-   "lines": 1862,
+   "lines": 1885,
    "headings": [
     "Engineering Journal - part 13",
     "2026-12-26 — Journal rotation: part 12 frozen, part 13 opened",
@@ -18240,7 +18240,10 @@
     "2026-12-28 — Coverage rotation 14:05 WIB (desktop/mobile/UI, 3 parallel slices)",
     "2026-12-28 — Doc stewardship sweep (scheduled, 14:16 WIB)",
     "2026-12-28 — Coverage rotation 14:20 WIB: desktop/mobile/Kotlin cache-dir and QRIS amount refusals",
-    "2026-12-28 — Coverage rotation 14:30 WIB (desktop/mobile/Go, 3 parallel slices)"
+    "2026-12-28 — Coverage rotation 14:30 WIB (desktop/mobile/Go, 3 parallel slices)",
+    "2026-12-27 — PR #160 shard-2 RLS red was a stale test fixture, not the CI schema",
+    "2026-12-27 — PR #161 round 3: bridge size ceiling cleared by extracting the WebP pipeline to kasirmu-media",
+    "2026-12-27 — PR #161 shell-size repair: memo/offline wire DTOs extracted to foundation"
    ],
    "keywords": "amplop bindings check counts dmg envelope graded green karyawan kuota lanjutkan licence lines lisensi lokasi opname pembayaran penjualan plan produk refund resume retur sinkronisasi specta still stok suite v0 v1 v2 v258 v3 v6 v7"
   },
@@ -18248,11 +18251,12 @@
    "path": "docs/records/journal/JOURNAL-part-14.md",
    "class": "records",
    "title": "Engineering Journal - part 14",
-   "lines": 1889,
+   "lines": 1897,
    "headings": [
     "Engineering Journal - part 14",
     "2026-12-28 — Journal rotation: part 13 frozen, part 14 opened",
     "2026-12-28 — Doc stewardship sweep (scheduled, 14:46 WIB)",
+    "2026-12-28 — Merge reconciliation: origin/main into 0.0.44 (next PR)",
     "2026-12-28 — Combined preset grant repair migration",
     "2026-12-28 — Coverage rotation 14:37 WIB (desktop/mobile/scripts, 3 parallel slices)",
     "2026-12-28 — Doc stewardship sweep (scheduled, 15:16 WIB)",
@@ -18479,7 +18483,7 @@
     "2026-12-29 23:16 WIB — Coding Agent #1 rotation (desktop pairing-poll twin / mobile pairing-start validation / UI locale subtag)",
     "2026-12-29 23:25 WIB — Docs audit: range 10487c82b..6de2f13fb, journal rotation"
    ],
-   "keywords": "amplop both cabang cadangan clean count jeda karyawan kategori kuota lanjutkan lisensi loyalitas next opname outlet pajak pelanggan pembayaran pencabutan penjualan printing quota retur row scoped shell sinkronisasi specta still stok toko v1 v2 v4"
+   "keywords": "amplop both cabang cadangan clean count jeda karyawan kategori kuota lanjutkan lines lisensi loyalitas opname outlet pajak pelanggan pembayaran pencabutan penjualan printing quota retur row scoped shell sinkronisasi specta still stok toko v1 v2 v4"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-15.md",

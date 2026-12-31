@@ -160,7 +160,8 @@ def check_dockerfile(name: str, members: list[str], root=None,
             # The dummy printf must carry the current workspace version and
             # edition so a bump cannot silently leave a stale cache stage.
             dummy_line = next(
-                (l for l in dockerfile.splitlines() if f"> {member}/Cargo.toml" in l),
+                (line for line in dockerfile.splitlines()
+                 if f"> {member}/Cargo.toml" in line),
                 None,
             )
             if dummy_line is None:
@@ -433,11 +434,159 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _rung_ok(number, description, rc, text, ok) -> bool:
+    """One ladder rung's verdict: print the failure line, return `ok`."""
+    if ok:
+        return True
+    print("  x rung %d: %s (rc=%r text=%r)"
+          % (number, description, rc, text[-90:]), file=sys.stderr)
+    return False
+
+
+# rung 1 -- the KILLING rung: a forgotten member must fail as DOCKER-09 drift
+def _ladder_rung_1(ctx) -> bool:
+    ctx.write_tree(cover_all=False)
+    rc, text = ctx.run()
+    return _rung_ok(1, "a forgotten member must fail as DOCKER-09 drift",
+                    rc, text,
+                    rc == 1 and "missing 'COPY crates/beta/Cargo.toml'" in text)
+
+
+# rung 2 -- a fully covered fixture must read OK over 4 members
+def _ladder_rung_2(ctx) -> bool:
+    ctx.write_tree()
+    rc, text = ctx.run()
+    return _rung_ok(2, "a fully covered fixture must read OK over 4 members",
+                    rc, text,
+                    rc == 0 and "OK: all 4 workspace members" in text)
+
+
+# rung 3 -- a stale dummy version must fail naming the bump
+def _ladder_rung_3(ctx) -> bool:
+    ctx.write_tree(dummy_version="0.0.34")
+    rc, text = ctx.run()
+    return _rung_ok(3, "a stale dummy version must fail naming the bump",
+                    rc, text,
+                    rc == 1 and "inline dummy version must be '0.0.41'" in text)
+
+
+# rung 4 -- a missing dummy src must fail
+def _ladder_rung_4(ctx) -> bool:
+    ctx.write_tree(with_main=False)
+    rc, text = ctx.run()
+    return _rung_ok(4, "a missing dummy src must fail",
+                    rc, text,
+                    rc == 1 and "expected inline dummy src" in text)
+
+
+# rung 5 -- an apt asymmetry must fail naming the package
+def _ladder_rung_5(ctx) -> bool:
+    ctx.write_tree()
+    (ctx.base / "ops" / "docker" / "Dockerfile.server").write_text(
+        ctx.make_df(extra_apt=("ripgrep",)), encoding="utf-8")
+    rc, text = ctx.run()
+    return _rung_ok(5, "an apt asymmetry must fail naming the package",
+                    rc, text,
+                    rc == 1 and "DOCKER-10 drift" in text and "ripgrep" in text)
+
+
+# rung 6 -- an exempted asymmetry must read OK with a NOTE
+def _ladder_rung_6(ctx) -> bool:
+    ctx.write_tree()
+    (ctx.base / "ops" / "docker" / "Dockerfile.server").write_text(
+        ctx.make_df(extra_apt=("libudev-dev",)), encoding="utf-8")
+    rc, text = ctx.run()
+    return _rung_ok(6, "an exempted asymmetry must read OK with a NOTE",
+                    rc, text,
+                    rc == 0 and "deliberate apt asymmetry" in text)
+
+
+# rung 7 -- a missing Dockerfile must fail rc 1
+def _ladder_rung_7(ctx) -> bool:
+    ctx.write_tree()
+    (ctx.base / "ops" / "docker" / "Dockerfile.server").unlink()
+    rc, text = ctx.run()
+    return _rung_ok(7, "a missing Dockerfile must fail rc 1",
+                    rc, text,
+                    rc == 1 and "Dockerfile not found" in text)
+
+
+# rung 8 -- a commented-out COPY (and dummy src) primes nothing and
+# must fail exactly like a forgotten member
+def _ladder_rung_8(ctx) -> bool:
+    ctx.write_tree()
+    server = ctx.base / "ops" / "docker" / "Dockerfile.server"
+    server.write_text(
+        server.read_text(encoding="utf-8")
+        .replace("COPY crates/beta/Cargo.toml crates/beta/",
+                 "# COPY crates/beta/Cargo.toml crates/beta/")
+        .replace("RUN mkdir -p crates/beta/src",
+                 "# RUN mkdir -p crates/beta/src"),
+        encoding="utf-8")
+    rc, text = ctx.run()
+    return _rung_ok(8, "a commented-out COPY must fail as DOCKER-09 drift",
+                    rc, text,
+                    rc == 1 and "missing 'COPY crates/beta/Cargo.toml'" in text)
+
+
+# rung 9 -- near-miss tokens copy/create different paths and must fail:
+# Cargo.toml.bak is not the manifest, src-old is not the dummy src dir
+def _ladder_rung_9(ctx) -> bool:
+    ctx.write_tree()
+    server = ctx.base / "ops" / "docker" / "Dockerfile.server"
+    server.write_text(
+        server.read_text(encoding="utf-8")
+        .replace("COPY crates/beta/Cargo.toml crates/beta/",
+                 "COPY crates/beta/Cargo.toml.bak crates/beta/")
+        .replace("RUN mkdir -p crates/beta/src",
+                 "RUN mkdir -p crates/beta/src-old"),
+        encoding="utf-8")
+    rc, text = ctx.run()
+    return _rung_ok(9, "Cargo.toml.bak / src-old near misses must fail",
+                    rc, text,
+                    rc == 1 and "missing 'COPY crates/beta/Cargo.toml'" in text
+                    and "missing dummy src dir 'crates/beta/src'" in text)
+
+
+# rung 10 -- commented-out inline dummy lines synthesize nothing
+def _ladder_rung_10(ctx) -> bool:
+    ctx.write_tree()
+    server = ctx.base / "ops" / "docker" / "Dockerfile.server"
+    server.write_text(
+        server.read_text(encoding="utf-8")
+        .replace("RUN printf 'fn main() {}' > apps/desktop-tauri/src/main.rs",
+                 "# RUN printf 'fn main() {}' > apps/desktop-tauri/src/main.rs")
+        .replace("RUN printf '[package]",
+                 "# RUN printf '[package]"),
+        encoding="utf-8")
+    rc, text = ctx.run()
+    return _rung_ok(10, "a commented-out dummy must fail",
+                    rc, text,
+                    rc == 1 and "expected inline dummy src" in text)
+
+
+# rung 11 -- nested --self-test passes through argv under re-entry guard
+def _ladder_rung_11(ctx) -> bool:
+    rc, text = ctx.run("--self-test")
+    return _rung_ok(
+        11, "nested --self-test must exit 0 without running duplicate ladder",
+        rc, text,
+        rc == 0 and "SELF-TEST OK" in text and "LADDER OK" not in text)
+
+
+_LADDER_RUNGS = (
+    _ladder_rung_1, _ladder_rung_2, _ladder_rung_3, _ladder_rung_4,
+    _ladder_rung_5, _ladder_rung_6, _ladder_rung_7, _ladder_rung_8,
+    _ladder_rung_9, _ladder_rung_10, _ladder_rung_11,
+)
+
+
 def _shell_ladder_body() -> int:
     """Grade main()'s shell on fixture trees outside this repository."""
     import contextlib as _ctx
     import io as _io
     import tempfile as _tempfile
+    from types import SimpleNamespace
 
     shell = 0
     NL = chr(10)
@@ -495,133 +644,12 @@ def _shell_ladder_body() -> int:
                 return se.code, out.getvalue() + err.getvalue()
             return rc, out.getvalue() + err.getvalue()
 
-        # rung 1 -- the KILLING rung: a forgotten member must fail as DOCKER-09 drift
-        shell += 1
-        write_tree(cover_all=False)
-        rc, text = run()
-        if rc != 1 or "missing 'COPY crates/beta/Cargo.toml'" not in text:
-            print("  x rung 1: a forgotten member must fail as DOCKER-09 drift (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 2 -- a fully covered fixture must read OK over 4 members
-        shell += 1
-        write_tree()
-        rc, text = run()
-        if rc != 0 or "OK: all 4 workspace members" not in text:
-            print("  x rung 2: a fully covered fixture must read OK over 4 members (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 3 -- a stale dummy version must fail naming the bump
-        shell += 1
-        write_tree(dummy_version="0.0.34")
-        rc, text = run()
-        if rc != 1 or "inline dummy version must be '0.0.41'" not in text:
-            print("  x rung 3: a stale dummy version must fail naming the bump (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 4 -- a missing dummy src must fail
-        shell += 1
-        write_tree(with_main=False)
-        rc, text = run()
-        if rc != 1 or "expected inline dummy src" not in text:
-            print("  x rung 4: a missing dummy src must fail (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 5 -- an apt asymmetry must fail naming the package
-        shell += 1
-        write_tree()
-        (base / "ops" / "docker" / "Dockerfile.server").write_text(
-            make_df(extra_apt=("ripgrep",)), encoding="utf-8")
-        rc, text = run()
-        if rc != 1 or "DOCKER-10 drift" not in text or "ripgrep" not in text:
-            print("  x rung 5: an apt asymmetry must fail naming the package (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 6 -- an exempted asymmetry must read OK with a NOTE
-        shell += 1
-        write_tree()
-        (base / "ops" / "docker" / "Dockerfile.server").write_text(
-            make_df(extra_apt=("libudev-dev",)), encoding="utf-8")
-        rc, text = run()
-        if rc != 0 or "deliberate apt asymmetry" not in text:
-            print("  x rung 6: an exempted asymmetry must read OK with a NOTE (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 7 -- a missing Dockerfile must fail rc 1
-        shell += 1
-        write_tree()
-        (base / "ops" / "docker" / "Dockerfile.server").unlink()
-        rc, text = run()
-        if rc != 1 or "Dockerfile not found" not in text:
-            print("  x rung 7: a missing Dockerfile must fail rc 1 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 8 -- a commented-out COPY (and dummy src) primes nothing and
-        # must fail exactly like a forgotten member
-        shell += 1
-        write_tree()
-        server = base / "ops" / "docker" / "Dockerfile.server"
-        server.write_text(
-            server.read_text(encoding="utf-8")
-            .replace("COPY crates/beta/Cargo.toml crates/beta/",
-                     "# COPY crates/beta/Cargo.toml crates/beta/")
-            .replace("RUN mkdir -p crates/beta/src",
-                     "# RUN mkdir -p crates/beta/src"),
-            encoding="utf-8")
-        rc, text = run()
-        if rc != 1 or "missing 'COPY crates/beta/Cargo.toml'" not in text:
-            print("  x rung 8: a commented-out COPY must fail as DOCKER-09 drift (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 9 -- near-miss tokens copy/create different paths and must fail:
-        # Cargo.toml.bak is not the manifest, src-old is not the dummy src dir
-        shell += 1
-        write_tree()
-        server.write_text(
-            server.read_text(encoding="utf-8")
-            .replace("COPY crates/beta/Cargo.toml crates/beta/",
-                     "COPY crates/beta/Cargo.toml.bak crates/beta/")
-            .replace("RUN mkdir -p crates/beta/src",
-                     "RUN mkdir -p crates/beta/src-old"),
-            encoding="utf-8")
-        rc, text = run()
-        if (rc != 1 or "missing 'COPY crates/beta/Cargo.toml'" not in text
-                or "missing dummy src dir 'crates/beta/src'" not in text):
-            print("  x rung 9: Cargo.toml.bak / src-old near misses must fail (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 10 -- commented-out inline dummy lines synthesize nothing
-        shell += 1
-        write_tree()
-        server.write_text(
-            server.read_text(encoding="utf-8")
-            .replace("RUN printf 'fn main() {}' > apps/desktop-tauri/src/main.rs",
-                     "# RUN printf 'fn main() {}' > apps/desktop-tauri/src/main.rs")
-            .replace("RUN printf '[package]",
-                     "# RUN printf '[package]"),
-            encoding="utf-8")
-        rc, text = run()
-        if rc != 1 or "expected inline dummy src" not in text:
-            print("  x rung 10: a commented-out dummy must fail (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 11 -- nested --self-test passes through argv under re-entry guard
-        shell += 1
-        rc, text = run("--self-test")
-        if rc != 0 or "SELF-TEST OK" not in text or "LADDER OK" in text:
-            print("  x rung 11: nested --self-test must exit 0 without running duplicate ladder (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
+        ctx = SimpleNamespace(base=base, make_df=make_df,
+                              write_tree=write_tree, run=run)
+        for rung in _LADDER_RUNGS:
+            shell += 1
+            if not rung(ctx):
+                return 1
 
         # rung 12 -- strict argv. An unrecognised argument must REFUSE (rc 2)
         # before any grading or self-testing: a mistyped --self-tset used to

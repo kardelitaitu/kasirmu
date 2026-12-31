@@ -25,13 +25,16 @@ not a default). A hand-edit of the generated file is caught by the required gate
 
 ## 2. Every module statement is checked at runtime
 
-`NamespacedStore<'a>` (`crates/kasirmu-core/src/db/namespaced.rs:212`) borrows the shared
+`NamespacedStore<'a>` (`crates/kasirmu-core/src/db/namespaced.rs:25`) borrows the shared
 connection and validates every statement against the ownership map before it runs.
-`check_statement` (`crates/kasirmu-core/src/db/namespaced.rs:421`) is the pure check: it
+`check_statement` (`crates/kasirmu-core/src/db/namespaced.rs:222`) is the core wrapper:
+it supplies this crate's generated ownership map to the pure check
+`check_statement_with_owner` (`platform/core/src/database/namespaced.rs:236`), which
 names the tables a statement touches and refuses a table outside the module’s own
 namespace unless a `Grants` entry permits it. `Posture`
-(`crates/kasirmu-core/src/db/namespaced.rs:282`) separates `ReadWrite` (own namespace)
-from `ReadOnly` (foreign namespace); `Grants` has **no write field by construction**, so
+(`platform/core/src/database/namespaced.rs:217`) separates `ReadWrite` (own namespace)
+from `ReadOnly` (foreign namespace); `Grants`
+(`platform/core/src/database/namespaced.rs:52`) has **no write field by construction**, so
 there is no cross-namespace write path to open.
 
 Evidence that this is load-bearing, not decorative:
@@ -41,7 +44,7 @@ Evidence that this is load-bearing, not decorative:
 - All eight wrapped verticals carry a boundary test in
   `modules/<id>/src/repository_tests.rs` asserting a foreign read is refused with
   `NamespaceError::Foreign { table, owner, self_owner }` (the error names the table AND
-  its owner, `crates/kasirmu-core/src/db/namespaced.rs:149`).
+  its owner, `platform/core/src/database/namespaced.rs:148-157`).
 
 ## 3. Reporting reads go through a typed facade
 

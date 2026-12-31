@@ -99,6 +99,8 @@ const STRINGS: Record<string, string> = {
   'settings-local-api-copy-url': 'Copy URL',
   'permission-denied-title': 'Access Denied',
   'settings-retry': 'Retry',
+  'pos-toast-auth-required': 'Please sign in again to continue',
+  'settings-local-api-port-invalid': 'Port must be between 1024 and 65535.',
 };
 
 const testL10n = {

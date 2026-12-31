@@ -146,12 +146,14 @@ pub struct WebhookEndpointDto {
     pub consecutive_dead_letters: i64,
 }
 
+/// Manual `Debug`: `url` may carry a tokenised query and
+/// `secret_prefix` is secret material (the first characters of the
+/// signing secret), so neither may reach a log line through a
+/// stray `{:?}` (the secret-debug gate, Wave 5 precedent). `host`
+/// stays: it is the log-safe, audit-safe destination handle the
+/// DTO already carries for display.
 impl fmt::Debug for WebhookEndpointDto {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Manual: `url` may carry a tokenised query and
-        // `secret_prefix` is secret material — neither may reach a
-        // log line through a stray `{:?}`. `host` stays: it is the
-        // log-safe destination handle.
         f.debug_struct("WebhookEndpointDto")
             .field("id", &self.id)
             .field("store_id", &self.store_id)

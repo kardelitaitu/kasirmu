@@ -111,7 +111,7 @@ fn consistent_row_is_excluded_by_default_and_zero_at_min_zero() {
     seed_summary(&conn, &item, loc, 3);
 
     let store = store(&conn);
-    assert!(store.stock_variance_report(1, 50).unwrap().is_empty());
+    assert_eq!(store.stock_variance_report(1, 50).unwrap(), []);
 
     let rows = store.stock_variance_report(0, 50).unwrap();
     assert_eq!(rows.len(), 1);

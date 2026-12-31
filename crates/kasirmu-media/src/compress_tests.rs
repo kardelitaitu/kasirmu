@@ -26,7 +26,7 @@ fn source_image() -> Vec<u8> {
 fn jpeg_compress_produces_valid_output() {
     let src = source_image();
     let out = compress(&src, ImageFormat::Jpeg, Quality::Medium).unwrap();
-    assert!(!out.is_empty());
+    assert_ne!(out, [] as [u8; 0]);
     // Output must be a decodable JPEG.
     let decoded = image::load_from_memory(&out).unwrap();
     assert!(decoded.width() > 0);

@@ -160,7 +160,7 @@ pub fn upsert_ledger_account_mapping(
             purpose,
             method,
             mapping.account_id,
-            mapping.active as i64,
+            i64::from(mapping.active),
         ],
     )?;
     tx.commit()?;

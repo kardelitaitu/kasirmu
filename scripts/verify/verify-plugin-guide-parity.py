@@ -155,7 +155,21 @@ def self_test() -> int:
     tempdir, never a repo file.
     """
     bad: list[str] = []
+    _parser_cases(bad)
+    _shell_cases(bad)
+    if bad:
+        print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
+        return 2
+    print("SELF-TEST OK (6 parser cases + 6 shell cases, no repo files touched)")
+    # r279: the ladder must be CALLED, not merely defined. r263 found a ladder
+    # that existed, satisfied the census TEXT match, and never ran -- measured,
+    # --self-test printed this very line and no ladder line at all. The cases
+    # above are the case count; this is where the shell cases become rungs.
+    return shell_ladder()
 
+
+def _parser_cases(bad: list[str]) -> None:
+    """The four pure regex cases plus the live floor (see self_test)."""
     def want(name: str, got, expect) -> None:
         if got != expect:
             bad.append(f"{name}: expected {expect!r}, got {got!r}")
@@ -180,17 +194,26 @@ def self_test() -> int:
     if not documented_bindings():
         bad.append("live floor: documented_bindings() found nothing in the guide")
 
-    # r178: main()'s shell -- argv and root graded against a tempdir fixture
-    # carrying all five evidence sources, the r166..r177 pattern. main's exit
-    # mapping (0 / 1 / 2 and --report-only) is what the parser cases above
-    # never reach. r279: the fixtures nest under fixture_root() and the ladder
-    # below grades the same shell from its own tree, so a parser whose root seam
-    # is broken fails in two places rather than passing quietly.
+
+def _shell_cases(bad: list[str]) -> None:
+    """main()'s shell -- argv and root graded against tempdir fixtures.
+
+    r178: each fixture carries all five evidence sources, the r166..r177
+    pattern. main's exit mapping (0 / 1 / 2 and --report-only) is what the
+    parser cases never reach. r279: the fixtures nest under fixture_root()
+    and the ladder grades the same shell from its own tree, so a parser
+    whose root seam is broken fails in two places rather than passing
+    quietly. Names are SYNTHETIC throughout: a fixture that mirrors the
+    real bindings would survive a root-dropping mutant, which would find
+    the same names in the real tree. The corpus must contain nothing the
+    real tree has.
+    """
     import contextlib as _ctxlib
     import io as _io
     import tempfile as _tempfile
+
     def _shell(files, argv=None):
-        with _tempfile.TemporaryDirectory() as td:
+        with _tempfile.TemporaryDirectory(dir=fixture_root()) as td:
             base = Path(td)
             for rel, content in files.items():
                 dst = base / rel
@@ -200,63 +223,55 @@ def self_test() -> int:
             with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
                 rc = main(argv=[] if argv is None else argv, root=base)
             return rc, out.getvalue() + err.getvalue()
-    GUIDE_REL = str(Path("docs") / "guides" / "developer" / "plugin-guide.md")
-    MANAGER_REL = str(Path("crates") / "kasirmu-plugin" / "src" / "manager.rs")
-    LUA_REL = str(Path("crates") / "kasirmu-lua" / "src" / "lib.rs")
-    CLI_REL = str(Path("crates") / "kasirmu-cli" / "src" / "cli.rs")
-    README_REL = str(Path("crates") / "kasirmu-cli" / "README.md")
-    # SYNTHETIC names throughout: a fixture that mirrors the real bindings
-    # would survive a root-dropping mutant, which would find the same names
-    # in the real tree. The corpus must contain nothing the real tree has.
-    FULL = {
-        GUIDE_REL: "oz.fixture_binding is documented.\n"
-                   "fixture_legacy_hook runs on checkout.\n"
-                   "cargo run -p kasirmu-cli -- fixture-cmd\n",
-        MANAGER_REL: 'oz.set("fixture_binding", "k");\n',
-        LUA_REL: 'const LEGACY_HOOK_NAMES: &[&str] = &["fixture_legacy_hook"];\n',
-        CLI_REL: "enum Command {\n    FixtureCmd,\n}\n",
-        README_REL: "| kasir fixture-cmd | run it |\n",
-    }
-    rc, text = _shell(FULL)
-    if rc != 0 or "0 drift item(s)" not in text:
-        bad.append(f"full parity must exit 0 (rc={rc} text={text[-120:]!r})")
-    rc, text = _shell({**FULL, GUIDE_REL: FULL[GUIDE_REL] + "oz.never_impl\n"})
-    if rc != 1 or "MISSING" not in text or "oz.never_impl" not in text:
-        bad.append(f"a documented-but-missing binding must exit 1 naming it (rc={rc} text={text[-120:]!r})")
-    rc, text = _shell({**FULL, GUIDE_REL: FULL[GUIDE_REL] + "cargo run -p kasirmu-cli -- run-script\n"})
-    if rc != 1 or "PHANTOM" not in text:
-        bad.append(f"a phantom command must exit 1 (rc={rc} text={text[-120:]!r})")
-    with _tempfile.TemporaryDirectory() as td:
-        out, err = _io.StringIO(), _io.StringIO()
-        with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
-            rc = main(argv=[], root=td)
-        if rc != 2 or "guide not found" not in (out.getvalue() + err.getvalue()):
-            bad.append(f"a missing guide must refuse with exit 2 (rc={rc})")
-    # A sub-action variant is not a subcommand. FixtureSub exists only in
-    # a sibling enum, so documenting `fixture-sub` as a top-level command
-    # must fail MISSING CLI; reading every Capitalized line in cli.rs
-    # accepted it (and 13 such names on the real tree, 2026-12-30). The
-    # count anchor pins that the sibling enum contributes nothing.
-    rc, text = _shell({**FULL,
-                       GUIDE_REL: FULL[GUIDE_REL] + "cargo run -p kasirmu-cli -- fixture-sub\n",
-                       CLI_REL: FULL[CLI_REL] + "enum FixtureAction {\n    FixtureSub,\n}\n"})
-    if rc != 1 or "MISSING CLI" not in text or "kasirmu-cli fixture-sub" not in text \
-            or "source defines 1 subcommand(s)" not in text:
-        bad.append(f"a sub-action variant documented as a command must exit 1 naming it (rc={rc} text={text[-160:]!r})")
-    rc, text = _shell({**FULL, GUIDE_REL: FULL[GUIDE_REL] + "oz.never_impl\n"},
-                      argv=["--report-only"])
-    if rc != 0 or "1 drift item(s)" not in text:
-        bad.append(f"--report-only must report drift yet exit 0 (rc={rc} text={text[-120:]!r})")
 
-    if bad:
-        print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
-        return 2
-    print("SELF-TEST OK (6 parser cases + 6 shell cases, no repo files touched)")
-    # r279: the ladder must be CALLED, not merely defined. r263 found a ladder
-    # that existed, satisfied the census TEXT match, and never ran -- measured,
-    # --self-test printed this very line and no ladder line at all. The cases
-    # above are the case count; this is where the shell cases become rungs.
-    return shell_ladder()
+    guide = str(Path("docs") / "guides" / "developer" / "plugin-guide.md")
+    manager = str(Path("crates") / "kasirmu-plugin" / "src" / "manager.rs")
+    lua = str(Path("crates") / "kasirmu-lua" / "src" / "lib.rs")
+    cli = str(Path("crates") / "kasirmu-cli" / "src" / "cli.rs")
+    readme = str(Path("crates") / "kasirmu-cli" / "README.md")
+    full = {
+        guide: "oz.fixture_binding is documented.\n"
+               "fixture_legacy_hook runs on checkout.\n"
+               "cargo run -p kasirmu-cli -- fixture-cmd\n",
+        manager: 'oz.set("fixture_binding", "k");\n',
+        lua: 'const LEGACY_HOOK_NAMES: &[&str] = &["fixture_legacy_hook"];\n',
+        cli: "enum Command {\n    FixtureCmd,\n}\n",
+        readme: "| kasir fixture-cmd | run it |\n",
+    }
+    # (label, files, argv, want_rc, needles that must all appear)
+    cases = [
+        ("full parity must exit 0", full, None, 0, ("0 drift item(s)",)),
+        ("a documented-but-missing binding must exit 1 naming it",
+         {**full, guide: full[guide] + "oz.never_impl\n"}, None, 1,
+         ("MISSING", "oz.never_impl")),
+        ("a phantom command must exit 1",
+         {**full, guide: full[guide] + "cargo run -p kasirmu-cli -- run-script\n"},
+         None, 1, ("PHANTOM",)),
+        ("a missing guide must refuse with exit 2", {}, None, 2,
+         ("guide not found",)),
+        # A sub-action variant is not a subcommand. FixtureSub exists only
+        # in a sibling enum, so documenting `fixture-sub` as a top-level
+        # command must fail MISSING CLI; reading every Capitalized line in
+        # cli.rs accepted it (and 13 such names on the real tree,
+        # 2026-12-30). The count anchor pins that the sibling enum
+        # contributes nothing.
+        ("a sub-action variant documented as a command must exit 1 naming it",
+         {**full,
+          guide: full[guide] + "cargo run -p kasirmu-cli -- fixture-sub\n",
+          cli: full[cli] + "enum FixtureAction {\n    FixtureSub,\n}\n"},
+         None, 1,
+         ("MISSING CLI", "kasirmu-cli fixture-sub",
+          "source defines 1 subcommand(s)")),
+        ("--report-only must report drift yet exit 0",
+         {**full, guide: full[guide] + "oz.never_impl\n"},
+         ["--report-only"], 0, ("1 drift item(s)",)),
+    ]
+    for label, files, argv, want_rc, needles in cases:
+        rc, text = _shell(files, argv=argv)
+        missing = [n for n in needles if n not in text]
+        if rc != want_rc or missing:
+            bad.append(f"{label} (rc={rc} missing={missing!r} "
+                       f"text={text[-160:]!r})")
 
 
 #: The re-entry guard (the r228 pattern): rung 5 drives a nested --self-test
@@ -275,6 +290,22 @@ def shell_ladder() -> int:
         return _shell_ladder_body()
     finally:
         _LADDER_RUNNING = False
+
+
+def _rung_failed(label, rc, said, want_rc, needles=(), absent=()) -> bool:
+    """One ladder rung's verdict: rc plus required/forbidden anchors.
+
+    Prints the rung's failure line and returns True when the rung failed,
+    so each rung in _shell_ladder_body is build + grade + this check
+    instead of a hand-rolled boolean chain per rung.
+    """
+    missing = [n for n in needles if n not in said]
+    present = [n for n in absent if n in said]
+    if rc == want_rc and not missing and not present:
+        return False
+    print("  x %s (rc=%r missing=%r present=%r said=%r)"
+          % (label, rc, missing, present, said[-400:]), file=sys.stderr)
+    return True
 
 
 def _shell_ladder_body() -> int:
@@ -354,13 +385,13 @@ def _shell_ladder_body() -> int:
         root = base / "one"
         build(root, {**FULL, GUIDE: FULL[GUIDE] + "oz.probe_missing_binding" + NL})
         rc, said = grade(root)
-        if (rc != 1
-                or "MISSING (documented but not implemented) — 1:" not in said
-                or "    oz.probe_missing_binding" not in said
-                or "0 drift item(s)" in said):
-            print("  x rung 1: a fixture guide naming an unregistered binding must be "
-                  "VERDICTED rc 1 with MISSING naming oz.probe_missing_binding "
-                  "(rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        if _rung_failed(
+                "rung 1: a fixture guide naming an unregistered binding must "
+                "be VERDICTED rc 1 with MISSING naming oz.probe_missing_binding",
+                rc, said, 1,
+                needles=("MISSING (documented but not implemented) — 1:",
+                         "    oz.probe_missing_binding"),
+                absent=("0 drift item(s)",)):
             return 1
         shell += 1
 
@@ -374,12 +405,12 @@ def _shell_ladder_body() -> int:
                      LUA: 'const LEGACY_HOOK_NAMES: &[&str] = &["legacy_hook_alpha", '
                           '"legacy_hook_zeta"];' + NL})
         rc, said = grade(root)
-        if (rc != 0
-                or "note: 1 binding(s) implemented but not mentioned" not in said
-                or "    oz.legacy_hook_zeta" not in said
-                or "0 drift item(s)" not in said):
-            print("  x rung 2: an undocumented implemented hook must be a NOTE and "
-                  "exit 0, not drift (rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        if _rung_failed(
+                "rung 2: an undocumented implemented hook must be a NOTE "
+                "and exit 0, not drift",
+                rc, said, 0,
+                needles=("note: 1 binding(s) implemented but not mentioned",
+                         "    oz.legacy_hook_zeta", "0 drift item(s)")):
             return 1
         shell += 1
 
@@ -390,11 +421,12 @@ def _shell_ladder_body() -> int:
         root = base / "three"
         build(root, {**GUIDE_CLEAN, README: "| kasir obsolete-cmd | gone |" + NL})
         rc, said = grade(root)
-        if (rc != 1
-                or "MISSING CLI (documented but not implemented) — 1:" not in said
-                or "kasirmu-cli obsolete-cmd" not in said):
-            print("  x rung 3: a README row naming an undefined subcommand must exit 1 "
-                  "under MISSING CLI (rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        if _rung_failed(
+                "rung 3: a README row naming an undefined subcommand must "
+                "exit 1 under MISSING CLI",
+                rc, said, 1,
+                needles=("MISSING CLI (documented but not implemented) — 1:",
+                         "kasirmu-cli obsolete-cmd")):
             return 1
         shell += 1
 
@@ -402,9 +434,9 @@ def _shell_ladder_body() -> int:
         # command must be reported and the exit must still be 0. rung 3 proves the
         # drift is really there, so this arm grades the mapping and nothing else.
         rc, said = grade(root, ("--report-only",))
-        if rc != 0 or "kasirmu-cli obsolete-cmd" not in said:
-            print("  x rung 4: --report-only must report the same drift yet exit 0 "
-                  "(rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        if _rung_failed(
+                "rung 4: --report-only must report the same drift yet exit 0",
+                rc, said, 0, needles=("kasirmu-cli obsolete-cmd",)):
             return 1
         shell += 1
 
@@ -417,20 +449,19 @@ def _shell_ladder_body() -> int:
         build(root, {**FULL,
                      GUIDE: FULL[GUIDE] + "cargo run -p kasirmu-cli -- run-script" + NL})
         rc, said = grade(root, ("--self-test",))
-        if (rc != 0
-                or "SELF-TEST OK" not in said
-                or "SELF-TEST WRONG" in said
-                or "Traceback" in said):
-            print("  x rung 5: a nested --self-test through argv must pass with the "
-                  "re-entry guard active (rc=%r said=%r)" % (rc, said[-400:]),
-                  file=sys.stderr)
+        if _rung_failed(
+                "rung 5: a nested --self-test through argv must pass with "
+                "the re-entry guard active",
+                rc, said, 0, needles=("SELF-TEST OK",),
+                absent=("SELF-TEST WRONG", "Traceback")):
             return 1
         rc, said = grade(root)
-        if (rc != 1
-                or "PHANTOM CLI (documented but must never exist) — 1:" not in said
-                or "kasirmu-cli run-script" not in said):
-            print("  x rung 5: a documented phantom command must exit 1 under PHANTOM "
-                  "CLI (rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        if _rung_failed(
+                "rung 5: a documented phantom command must exit 1 under "
+                "PHANTOM CLI",
+                rc, said, 1,
+                needles=("PHANTOM CLI (documented but must never exist) — 1:",
+                         "kasirmu-cli run-script")):
             return 1
         shell += 1
 
@@ -441,10 +472,10 @@ def _shell_ladder_body() -> int:
         root = base / "six"
         build(root, {k: v for k, v in FULL.items() if k != GUIDE})
         rc, said = grade(root)
-        if rc != 2 or "guide not found" not in said or str(root) not in said:
-            print("  x rung 6: a fixture with no guide must refuse rc 2 naming the "
-                  "FIXTURE's path, not this checkout's (rc=%r said=%r)"
-                  % (rc, said[-400:]), file=sys.stderr)
+        if _rung_failed(
+                "rung 6: a fixture with no guide must refuse rc 2 naming "
+                "the FIXTURE's path, not this checkout's",
+                rc, said, 2, needles=("guide not found", str(root))):
             return 1
         shell += 1
 

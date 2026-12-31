@@ -633,8 +633,6 @@ const GUARD_MARKERS: &[&str] = &[
     "authorize_tax_scope",
     "authorize_stored_tax_scope",
     "require_queue_read_permission",
-    // Gates table reads on tables:read; added when the tables lane
-    // introduced it, so every command calling it stops counting as debt.
     "require_table_read",
 ];
 

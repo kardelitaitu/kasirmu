@@ -27,7 +27,9 @@
 //! rewrites the generated import and refuses to write a file that still
 //! references `@tauri-apps/api/core`.
 
+use kasirmu_bridge::ctx::EventSink;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[path = "ipc_specta_export.rs"]
 mod export;
@@ -571,14 +573,24 @@ pub struct KdsOrdersChangedEvent(pub kasirmu_bridge::kds::KdsOrdersChanged);
 #[tauri_specta(event_name = "kds:course-fired")]
 pub struct KdsCourseFiredEvent(pub kasirmu_bridge::kds::KdsCourseFired);
 
-/// Emit `kds:orders-changed` through the typed event. Wire-identical to
-/// the legacy `emit("kds:orders-changed", Value::Null)`: the payload
-/// serializes as JSON `null`. Requires `builder().mount_events(app)` in
-/// setup (app_builder does this before `app_setup::configure`).
-pub fn emit_kds_orders_changed<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
+/// Emit `kds:orders-changed` through the bridge's `EventSink` seam
+/// (R10 #3), taking the event name and payload from the typed event
+/// so neither can drift from the collected binding. Wire-identical
+/// to the legacy `emit("kds:orders-changed", Value::Null)`: the
+/// payload serializes as JSON `null`. `None` is the headless/mock
+/// shape, where the announcement is a silent no-op. The raw-handle
+/// form this replaced was a forked broadcast
+/// door (the LAN uplink held its own `AppHandle`); the seam is the
+/// one door a second shell binds to.
+pub fn emit_kds_orders_changed(emitter: Option<&Arc<dyn EventSink>>) {
     use tauri_specta::Event as _;
-    let event = KdsOrdersChangedEvent(kasirmu_bridge::kds::KdsOrdersChanged(()));
-    let _ = event.emit(handle);
+    if let Some(emitter) = emitter {
+        let event = KdsOrdersChangedEvent(kasirmu_bridge::kds::KdsOrdersChanged(()));
+        emitter.emit(
+            KdsOrdersChangedEvent::NAME,
+            serde_json::to_value(&event).unwrap_or_default(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -608,6 +620,35 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&event).expect("serialize event"),
             serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn kds_orders_changed_rides_the_event_sink_seam() {
+        // The typed name/payload, delivered through the bridge seam
+        // (R10 #3) rather than a raw handle; `None` stays a no-op.
+        #[derive(Default)]
+        struct RecordingSink {
+            events: std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>,
+        }
+        impl super::EventSink for RecordingSink {
+            fn emit(&self, event: &'static str, payload: serde_json::Value) {
+                self.events
+                    .lock()
+                    .expect("recording sink lock")
+                    .push((event, payload));
+            }
+        }
+
+        let sink = std::sync::Arc::new(RecordingSink::default());
+        let emitter: Option<std::sync::Arc<dyn super::EventSink>> = Some(sink.clone());
+        super::emit_kds_orders_changed(emitter.as_ref());
+        super::emit_kds_orders_changed(None);
+
+        let events = sink.events.lock().expect("recording sink lock");
+        assert_eq!(
+            events.as_slice(),
+            [("kds:orders-changed", serde_json::Value::Null)]
         );
     }
 

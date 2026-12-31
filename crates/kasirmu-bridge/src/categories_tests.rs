@@ -444,7 +444,7 @@ async fn s26a_category_crud_round_trip_unlinks_products_on_delete() {
                 id: "cat-ghost".into(),
                 name: "Ghost".into(),
                 colour: "#06b6d4".into(),
-                icon: String::new(),
+                icon: String::default(),
             },
         )
         .await

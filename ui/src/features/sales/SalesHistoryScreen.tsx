@@ -47,6 +47,32 @@ import { isFullyRefunded } from './fullyRefunded';
 
 const STATUS_OPTIONS = ['All', 'Completed', 'Pending', 'Voided'] as const;
 
+type SalesSortKey = 'id' | 'createdAt' | 'total' | 'lineCount' | 'status' | 'paymentMethod';
+
+/** Text search over sale ID, displayCode, payment method, faktur pajak and user_id. */
+function saleMatchesSearch(s: SaleListItem, q: string): boolean {
+  return (
+    s.id.toLowerCase().includes(q) ||
+    (s.displayCode ?? '').toLowerCase().includes(q) ||
+    (s.fakturPajak ?? '').toLowerCase().includes(q) ||
+    (s.paymentMethod ?? '').toLowerCase().includes(q) ||
+    (s.userId ?? '').toLowerCase().includes(q)
+  );
+}
+
+function compareSales(a: SaleListItem, b: SaleListItem, sortKey: SalesSortKey, sortAsc: boolean): number {
+  const dir = sortAsc ? 1 : -1;
+  switch (sortKey) {
+    case 'id':            return a.id.localeCompare(b.id) * dir;
+    case 'createdAt':     return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir;
+    case 'total':         return (a.total.minor_units - b.total.minor_units) * dir;
+    case 'lineCount':     return (a.lineCount - b.lineCount) * dir;
+    case 'status':        return a.status.localeCompare(b.status) * dir;
+    case 'paymentMethod': return (a.paymentMethod ?? '').localeCompare(b.paymentMethod ?? '') * dir;
+    default:              return 0;
+  }
+}
+
 /**
  * R3: the ceiling on how many sale rows this screen fetches in one call.
  *
@@ -400,7 +426,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const [searchQuery, setSearchQuery] = useState('');
 
   // ── Sorting ─────────────────────────────────────────────────────
-  type SortKey = 'id' | 'createdAt' | 'total' | 'lineCount' | 'status' | 'paymentMethod';
+  type SortKey = SalesSortKey;
   const [sortKey, setSortKey] = useState<SortKey>('createdAt');
   const [sortAsc, setSortAsc] = useState(false);
 
@@ -544,15 +570,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const filteredSales = useMemo(() => {
     const filtered = sales.filter((s) => {
       // Text search: match against sale ID, displayCode, payment method, or user_id.
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase();
-        const idMatch = s.id.toLowerCase().includes(q);
-        const codeMatch = (s.displayCode ?? '').toLowerCase().includes(q);
-        const fpMatch = (s.fakturPajak ?? '').toLowerCase().includes(q);
-        const pmMatch = (s.paymentMethod ?? '').toLowerCase().includes(q);
-        const uidMatch = (s.userId ?? '').toLowerCase().includes(q);
-        if (!idMatch && !codeMatch && !fpMatch && !pmMatch && !uidMatch) return false;
-      }
+      if (searchQuery && !saleMatchesSearch(s, searchQuery.toLowerCase())) return false;
 
       // Status filter.
       // Status filter. `statusFilter` holds the chip's display value ('Completed') while
@@ -581,19 +599,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       return true;
     });
 
-    // Sort.
-    filtered.sort((a, b) => {
-      const dir = sortAsc ? 1 : -1;
-      switch (sortKey) {
-        case 'id':            return a.id.localeCompare(b.id) * dir;
-        case 'createdAt':     return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir;
-        case 'total':         return (a.total.minor_units - b.total.minor_units) * dir;
-        case 'lineCount':     return (a.lineCount - b.lineCount) * dir;
-        case 'status':        return a.status.localeCompare(b.status) * dir;
-        case 'paymentMethod': return (a.paymentMethod ?? '').localeCompare(b.paymentMethod ?? '') * dir;
-        default:              return 0;
-      }
-    });
+    filtered.sort((a, b) => compareSales(a, b, sortKey, sortAsc));
 
     return filtered;
   }, [sales, searchQuery, statusFilter, cashierFilter, dateFrom, dateTo, sortKey, sortAsc, storeTz]);

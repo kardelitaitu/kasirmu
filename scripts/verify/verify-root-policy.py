@@ -67,6 +67,10 @@ ROOT = Path(__file__).resolve().parents[2]
 ROOT_FILE_ALLOWLIST = frozenset({
     # Tool contracts — root lookup by filename, moving one breaks the tool.
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml",
+    # clippy.toml is resolved by name from the workspace root by Clippy
+    # itself (and by external Clippy runners); added in b276ca736 to pin
+    # thresholds at upstream defaults, so moving it would unpin them.
+    "clippy.toml",
     ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig",
     ".gitleaks.toml", ".trivyignore",
     # DeepSource reads .deepsource.toml from the repo root by name; the UI/Python
@@ -91,8 +95,8 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # entry point beside README.md, not a docs/ page.
     # SECURITY.md (same commit) is GitHub's name-resolved security-policy
     # contract: the Security tab / advisory flow resolves that exact name at
-    # the root, and both READMEs link ./SECURITY.md (README.md:175,
-    # README-bahasa.md:131) for private vulnerability reporting. Moving it
+    # the root, and both READMEs link ./SECURITY.md (README.md:210,
+    # README-bahasa.md:167) for private vulnerability reporting. Moving it
     # would break the name contract and both links.
     "README.md", "README-bahasa.md", "README-technical.md", "CHANGELOG.md",
     "CONTRIBUTING.md", "LICENSE", "AGENTS.md", "ARCHITECTURE.md", "DSH.md",

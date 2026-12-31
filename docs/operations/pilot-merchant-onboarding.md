@@ -19,8 +19,9 @@
   in the scaffold's `minSdk` (`apps/mobile-tauri/gen/android/app/build.gradle.kts:35`); "Android 10+" is
   a recommendation, not the build floor.
   FINDING 4 — merge cite off by 18 lines. It pointed at
-  `ui/src/features/tables/TableManagementScreen.tsx:2781`, which is inside the destination <!-- dead-ref: ok: historical FINDING — the cite as found; the button has since moved again -->
-  `<select>`; the button it names is `tables-merge-confirm-btn` at `:2910`.
+  `ui/src/features/tables/TableManagementScreen.tsx:2781`, which is inside the destination <!-- dead-ref: ok: historical FINDING — :2781 is the wrong line quoted, an audit record, not a live anchor -->
+  `<select>`; the button it names is `tables-merge-confirm-btn` at `:579`
+  (re-anchored 2026-12-28 when the merge modal was extracted into its own component).
   FINDING 5 — the seed cite was one line early. The `tax-ppn-11` row is created by `tax_id`
   (`tax_id` at `crates/kasirmu-cli/src/seed_demo.rs:476`), not `:272`; corrected in place, and <!-- dead-ref: ok: historical FINDING — `tax_id = "tax-ppn-11"` is the line quoted (:476); an audit record, not a live anchor -->
   re-anchored to :476 on 2026-12-24 when the foreign-database refusal moved the file.
@@ -28,7 +29,7 @@
   - the three provisionable presets: `tax_preset` (`crates/kasirmu-bridge/src/setup.rs:185-187`)
   - the PB1 rate table: `StatutoryTaxCategory` (`foundation/src/regional.rs:675-677`)
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
-  - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
+  - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:85`)
   - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:26`)
   - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:786`). -->
 

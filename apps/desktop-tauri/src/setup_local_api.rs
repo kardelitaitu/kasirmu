@@ -27,6 +27,10 @@ use tauri::Manager;
 /// is bounded by this interval; missed ticks skip, never burst.
 pub(crate) const WEBHOOK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// One webhook tick outcome: per-store drain reports, None on cheap skip.
+pub(crate) type WebhookTickOutcome =
+    Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, String>;
+
 /// One webhook daemon tick, drivable without Tauri. Opens a
 /// dedicated global connection (never the shell's `state.db`
 /// lock, which must not be held across a network send), cheap-
@@ -41,7 +45,7 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
     db_manager: &platform_core::StoreDatabaseManager,
     sender: Arc<S>,
     extra_own_ports: Vec<u16>,
-) -> Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, String> {
+) -> WebhookTickOutcome {
     let global = crate::local_api::open_global_connection(global_db_path)?;
     if !webhook_doors::webhook_registry_has_endpoints(&global).map_err(|e| e.to_string())? {
         return Ok(None);
@@ -136,9 +140,7 @@ fn spawn_webhook_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
 /// store that failed logs a warning and the others still report, and
 /// a store whose drain touched nothing stays quiet rather than
 /// printing a zero row every fifteen seconds.
-fn log_webhook_tick_outcome(
-    outcome: Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, String>,
-) {
+fn log_webhook_tick_outcome(outcome: WebhookTickOutcome) {
     match outcome {
         Ok(None) => {}
         Ok(Some(reports)) => {
@@ -219,9 +221,12 @@ fn lan_boot_error_to_surface(
     }
 }
 
-pub(crate) fn configure<R: tauri::Runtime>(
-    app: &mut tauri::App<R>,
-) -> Result<(), Box<dyn std::error::Error>> {
+/// Infallible by construction: a bind failure is logged and
+/// surfaced in Settings status, never failing the boot -- so
+/// this returns `()` instead of a `Result` that is always `Ok`.
+/// Generic over the runtime so tests can drive the real body
+/// on a mock app.
+pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
     // ── Outbound webhook delivery daemon (ADR-89 D7) ──
     // Unconditional: independent of both listener toggles.
     spawn_webhook_daemon(app);
@@ -253,8 +258,6 @@ pub(crate) fn configure<R: tauri::Runtime>(
             });
         }
     }
-
-    Ok(())
 }
 
 /// Read the two independent auto-start intents off the global

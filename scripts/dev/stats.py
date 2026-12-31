@@ -147,16 +147,24 @@ def main() -> int:
 
 
 def self_test() -> int:
+    # Explicit checks, not assert: the badge workflow runs this file as
+    # application logic, and a bare assert is both stripped under -O and
+    # flagged as a security finding (BAN-B101) in non-test code.
+    def check(condition: bool, detail: object) -> None:
+        if not condition:
+            raise AssertionError(detail)
+
     cases = [
         (b"", 0), (b"one", 1), (b"one\n", 1), (b"one\ntwo", 2),
         (b"one\r\ntwo\r\n", 2), (b"one\rtwo\r", 2), (b"\n\n", 2),
     ]
     for data, expected in cases:
-        assert count_lines(data) == expected, (data, expected)
-    assert format_message(999) == "999"
-    assert format_message(367_712) == "367.7k"
-    assert format_message(1_584_769) == "1.6M"
-    assert format_message(1_250_000) == "1.3M"  # half-up, not banker's
+        check(count_lines(data) == expected, (data, expected))
+    check(format_message(999) == "999", format_message(999))
+    check(format_message(367_712) == "367.7k", format_message(367_712))
+    check(format_message(1_584_769) == "1.6M", format_message(1_584_769))
+    # half-up, not banker's
+    check(format_message(1_250_000) == "1.3M", format_message(1_250_000))
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "a.rs").write_text("x\ny\n")
@@ -169,11 +177,11 @@ def self_test() -> int:
         (root / "docs" / "book").mkdir(parents=True)
         (root / "docs" / "book" / "d.md").write_text("x\n" * 5)
         report = scan(root)
-        assert report["stats"]["totalFiles"] == 2, report
-        assert report["stats"]["totalLines"] == 3, report
-        assert report["stats"]["languages"]["rust"] == {"files": 1, "lines": 2}
-        assert report["stats"]["languages"]["typescript"] == {"files": 1, "lines": 1}
-        assert list(report) == ["schemaVersion", "label", "message", "color", "stats"]
+        check(report["stats"]["totalFiles"] == 2, report)
+        check(report["stats"]["totalLines"] == 3, report)
+        check(report["stats"]["languages"]["rust"] == {"files": 1, "lines": 2}, report)
+        check(report["stats"]["languages"]["typescript"] == {"files": 1, "lines": 1}, report)
+        check(list(report) == ["schemaVersion", "label", "message", "color", "stats"], report)
     print("stats.py self-test: ok")
     return 0
 

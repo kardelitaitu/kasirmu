@@ -8,7 +8,7 @@ fn test_parse_bca_mobile() {
         "com.bca",
         Some("BCA mobile"),
         "QRIS Masuk: Rp 150.000 dari SITI NURHALIZA 15/09 11:20:05",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse BCA mobile");
 
@@ -24,7 +24,7 @@ fn test_parse_bank_jatim() {
         "com.bankjatim.jatimmobile",
         Some("Bank Jatim"),
         "QRIS Diterima: Pembayaran sebesar Rp 35.000 dari BUDI SETIAWAN telah masuk.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse Bank Jatim");
 
@@ -39,7 +39,7 @@ fn test_parse_brimo() {
         "id.co.bri.brimo",
         Some("BRImo"),
         "Transaksi Sukses: Terima dana QRIS Rp25.500 dari 081234567890.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse BRImo");
 
@@ -54,7 +54,7 @@ fn test_parse_livin_mandiri() {
         "id.bmri.livin",
         Some("Livin' by Mandiri"),
         "Pembayaran QRIS masuk sebesar Rp 75.000 berhasil diterima.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse Livin Mandiri");
 
@@ -68,7 +68,7 @@ fn test_parse_gobiz_gopay() {
         "com.gojek.gobiz",
         Some("GoBiz"),
         "Yippee! Ada pembayaran masuk sebesar Rp 12.000 via GoPay.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse GoBiz");
 
@@ -82,7 +82,7 @@ fn test_parse_shopeepay_merchant() {
         "com.shopeepay.merchant",
         Some("ShopeePay Merchant"),
         "Pembayaran diterima: Rp 45.000 dari Pelanggan ShopeePay.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse ShopeePay");
 
@@ -96,7 +96,7 @@ fn test_parse_dana_bisnis() {
         "id.dana",
         Some("DANA Bisnis"),
         "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima dari AGUS.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse DANA");
 
@@ -111,7 +111,7 @@ fn test_parse_ovo_merchant() {
         "ovo.id",
         Some("OVO"),
         "Transaksi Berhasil! Pembayaran Rp 60.000 telah masuk ke OVO Anda.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse OVO");
 
@@ -125,7 +125,7 @@ fn test_parse_bni_and_bsi() {
         "id.co.bni",
         Some("BNI Mobile"),
         "Transaksi QRIS Masuk Rp 100.000 berhasil dari RIKO.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse BNI");
     assert_eq!(bni.provider, "BNI");
@@ -136,7 +136,7 @@ fn test_parse_bni_and_bsi() {
         "id.co.bankbsi",
         Some("BSI Mobile"),
         "Dana masuk QRIS Rp 80.000 berhasil diterima.",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("should parse BSI");
     assert_eq!(bsi.provider, "BSI");
@@ -151,7 +151,7 @@ fn test_rejects_outward_debits_and_otp() {
             "com.bca",
             Some("BCA"),
             "Transfer keluar sebesar Rp 50.000 ke REK 123456 berhasil.",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -162,7 +162,7 @@ fn test_rejects_outward_debits_and_otp() {
             "id.bmri.livin",
             Some("Livin"),
             "Pembelian pulsa sebesar Rp 25.000 berhasil diproses.",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -173,7 +173,7 @@ fn test_rejects_outward_debits_and_otp() {
             "id.dana",
             Some("DANA"),
             "Saldo terpotong Rp 30.000 untuk transaksi merchant.",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -184,7 +184,7 @@ fn test_rejects_outward_debits_and_otp() {
             "com.bca",
             Some("BCA"),
             "JANGAN BERIKAN KODE OTP: 492011 kepada siapapun termasuk pihak bank.",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -195,7 +195,7 @@ fn test_rejects_outward_debits_and_otp() {
             "com.whatsapp",
             Some("Budi"),
             "Halo bro, apa kabar?",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -231,7 +231,7 @@ fn test_format_idr() {
 #[test]
 fn test_qris_match_engine() {
     let mut engine = QrisMatchEngine::new(50, Some(99));
-    let base_time = 1726400000000u64;
+    let base_time = 1_726_400_000_000u64;
 
     let notif = parse_notification(
         "com.bca",
@@ -293,7 +293,7 @@ fn test_rejects_package_prefix_spoof_and_unknown_app() {
             "com.bca.evil",
             Some("BCA mobile"),
             "QRIS Masuk: Rp 50.000 dari PENIPU",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -302,7 +302,7 @@ fn test_rejects_package_prefix_spoof_and_unknown_app() {
             "id.dana.fake",
             Some("DANA"),
             "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -313,7 +313,7 @@ fn test_rejects_package_prefix_spoof_and_unknown_app() {
             "com.otherbank.mobile",
             Some("OtherBank"),
             "Transfer Masuk Rp 100.000 berhasil",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -322,7 +322,7 @@ fn test_rejects_package_prefix_spoof_and_unknown_app() {
             "com.whatsapp",
             Some("Budi"),
             "QRIS masuk Rp 50.000 berhasil diterima",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -341,7 +341,7 @@ fn test_rejects_case_variant_package_spoof() {
                 pkg,
                 Some("BCA mobile"),
                 "QRIS Masuk: Rp 50.000 dari PENIPU",
-                1726400000000
+                1_726_400_000_000
             )
             .is_none(),
             "case-variant package {pkg} must be refused"
@@ -356,7 +356,7 @@ fn test_exact_real_package_variants_still_parse() {
         "id.co.bca.mybca",
         Some("myBCA"),
         "Transaksi QRIS sebesar Rp 75.000 berhasil",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("myBCA package must parse");
     assert_eq!(mybca.provider, "BCA");
@@ -366,7 +366,7 @@ fn test_exact_real_package_variants_still_parse() {
         "id.co.bankjatim.mobile",
         Some("Bank Jatim"),
         "QRIS Merchant: Transaksi Rp 45.000 berhasil",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("Bank Jatim mobile package must parse");
     assert_eq!(jatim.provider, "Bank Jatim");
@@ -381,7 +381,7 @@ fn test_known_app_without_payment_keyword_refused() {
             "com.bca",
             Some("BCA mobile"),
             "Cashback hingga Rp 50.000 untuk transaksi pertamamu!",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -390,7 +390,7 @@ fn test_known_app_without_payment_keyword_refused() {
             "id.dana",
             Some("DANA"),
             "Saldo DANA kamu sekarang Rp 50.000",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none()
     );
@@ -404,7 +404,7 @@ fn test_provider_resolved_from_package_not_text() {
         "id.dana",
         Some("DANA Bisnis"),
         "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima dari BRIAN pribadi",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("DANA payment must parse");
     assert_eq!(notif.provider, "DANA");
@@ -442,7 +442,7 @@ fn test_amount_ignores_balance_and_fee_figures() {
         "com.bca",
         Some("BCA mobile"),
         "Saldo Rp 2.500.000. QRIS Masuk: Rp 50.000 dari BUDI",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("payment with balance figure must parse");
     assert_eq!(notif.amount_minor, 50_000);
@@ -533,7 +533,7 @@ fn test_amount_fractional_rupiah_never_inflates() {
 #[test]
 fn test_match_engine_future_timestamp_not_yet_valid() {
     let mut engine = QrisMatchEngine::new(50, Some(99));
-    let base_time = 1726400000000u64;
+    let base_time = 1_726_400_000_000u64;
     let notif = parse_notification(
         "com.bca",
         Some("BCA"),
@@ -565,7 +565,7 @@ fn test_match_engine_future_timestamp_not_yet_valid() {
 #[test]
 fn test_match_engine_dedupe_distinguishes_distinct_payments() {
     let mut engine = QrisMatchEngine::new(50, Some(99));
-    let base_time = 1726400000000u64;
+    let base_time = 1_726_400_000_000u64;
     // Two distinct payments: same package, amount and millisecond, but
     // different sender/text. The second must not read as a duplicate.
     let first = parse_notification(
@@ -599,7 +599,7 @@ fn test_match_engine_dedupe_distinguishes_distinct_payments() {
 
 #[test]
 fn test_match_engine_zero_history_and_zero_target() {
-    let base_time = 1726400000000u64;
+    let base_time = 1_726_400_000_000u64;
     let notif = parse_notification(
         "com.bca",
         Some("BCA"),
@@ -631,7 +631,7 @@ fn test_negative_signed_figure_never_parses_as_payment() {
     ] {
         assert_eq!(extract_amount(text), None, "{text}");
         assert!(
-            parse_notification("com.bca", None, text, 1726400000000).is_none(),
+            parse_notification("com.bca", None, text, 1_726_400_000_000).is_none(),
             "{text} must not confirm a payment"
         );
     }
@@ -691,7 +691,7 @@ fn test_non_incoming_qris_texts_never_parse_as_payment() {
         "Promo pembayaran QRIS Rp 50.000, diskon menanti",
     ] {
         assert!(
-            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            parse_notification("id.dana", None, text, 1_726_400_000_000).is_none(),
             "{text} must not confirm a payment"
         );
     }
@@ -701,7 +701,7 @@ fn test_non_incoming_qris_texts_never_parse_as_payment() {
         "id.dana",
         None,
         "BUDI membayar Rp 50.000, dana masuk diterima",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("payer-subject incoming text parses");
     assert_eq!(incoming.amount_minor, 50_000);
@@ -710,7 +710,7 @@ fn test_non_incoming_qris_texts_never_parse_as_payment() {
         "com.bca",
         None,
         "QRIS masuk Rp 50.000 diterima, tidak ada biaya admin",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("settled text parses");
     assert_eq!(settled.amount_minor, 50_000);
@@ -734,7 +734,7 @@ fn test_wallet_top_up_never_parses_as_payment() {
         "Isi\u{00a0}saldo OVO Rp 50.000 berhasil diterima",
     ] {
         assert!(
-            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            parse_notification("id.dana", None, text, 1_726_400_000_000).is_none(),
             "{text} must not confirm a payment"
         );
     }
@@ -743,7 +743,7 @@ fn test_wallet_top_up_never_parses_as_payment() {
         "id.dana",
         None,
         "QRIS masuk Rp 50.000 dari BUDI berhasil diterima",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("settled incoming text parses");
     assert_eq!(incoming.amount_minor, 50_000);
@@ -780,7 +780,7 @@ fn test_abbreviated_or_grouped_amounts_never_parse_truncated() {
     ] {
         assert_eq!(extract_amount(text), None, "{text}");
         assert!(
-            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            parse_notification("id.dana", None, text, 1_726_400_000_000).is_none(),
             "{text} must not confirm a payment"
         );
     }
@@ -823,7 +823,7 @@ fn test_obfuscated_reject_phrases_never_parse_as_payment() {
         "Isi\u{200b}saldo OVO Rp 50.000 berhasil diterima",
     ] {
         assert!(
-            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            parse_notification("id.dana", None, text, 1_726_400_000_000).is_none(),
             "{text:?} must not confirm a payment"
         );
     }
@@ -834,7 +834,7 @@ fn test_obfuscated_reject_phrases_never_parse_as_payment() {
         "id.dana",
         None,
         "QRIS\u{00a0}masuk Rp 50.000 dari BUDI berhasil diterima",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("settled incoming text parses");
     assert_eq!(incoming.amount_minor, 50_000);
@@ -869,7 +869,7 @@ fn test_outgoing_subject_and_direction_never_parse_as_payment() {
         "Anda telah berhasil membayar Rp 50.000, transaksi berhasil",
     ] {
         assert!(
-            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            parse_notification("id.dana", None, text, 1_726_400_000_000).is_none(),
             "{text} must not confirm a payment"
         );
     }
@@ -886,7 +886,7 @@ fn test_outgoing_subject_and_direction_never_parse_as_payment() {
         "QRIS masuk Rp 50.000 untuk belanja diterima",
     ] {
         assert!(
-            parse_notification("id.dana", None, text, 1726400000000).is_some(),
+            parse_notification("id.dana", None, text, 1_726_400_000_000).is_some(),
             "{text} is settled incoming and must parse"
         );
     }
@@ -1021,7 +1021,7 @@ fn test_exotic_whitespace_inside_words_never_hides_refusal() {
         "Belan\u{00a0}ja QRIS Rp 50.000 berhasil",
     ] {
         assert!(
-            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            parse_notification("id.dana", None, text, 1_726_400_000_000).is_none(),
             "{text:?} must not confirm a payment"
         );
     }
@@ -1033,7 +1033,7 @@ fn test_exotic_whitespace_inside_words_never_hides_refusal() {
             "id.dana",
             None,
             "Dana ma\u{00a0}suk Rp 50.000",
-            1726400000000
+            1_726_400_000_000
         )
         .is_none(),
         "NBSP-split incoming keyword must not auto-confirm"
@@ -1044,7 +1044,7 @@ fn test_exotic_whitespace_inside_words_never_hides_refusal() {
         "id.dana",
         None,
         "Pembayaran QRIS Rp 50.000 ga gal diterima",
-        1726400000000,
+        1_726_400_000_000,
     )
     .expect("ASCII-space split is unchanged and still parses");
     assert_eq!(ascii_split.amount_minor, 50_000);
@@ -1056,7 +1056,7 @@ fn test_exotic_whitespace_inside_words_never_hides_refusal() {
         "Transfer masuk Rp 50.000 dari BUDI\u{00a0}SANTOSO berhasil diterima",
         "QRIS masuk Rp 50.000 diterima, tidak\u{00a0}ada\u{00a0}biaya admin",
     ] {
-        let settled = parse_notification("com.bca", None, text, 1726400000000)
+        let settled = parse_notification("com.bca", None, text, 1_726_400_000_000)
             .expect("settled incoming text parses");
         assert_eq!(settled.amount_minor, 50_000);
     }

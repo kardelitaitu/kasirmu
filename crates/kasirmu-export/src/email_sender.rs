@@ -77,7 +77,7 @@ const fn smtp_tls_mode(port: u16, use_tls: bool) -> SmtpTlsMode {
 ///
 /// Port 465 uses implicit TLS, `use_tls` on any other port uses
 /// required STARTTLS, and neither falls back to plaintext via
-/// `builder_dangerous` (see [`smtp_tls_mode`]).
+/// `builder_dangerous` (see `smtp_tls_mode`).
 ///
 /// # Errors
 ///

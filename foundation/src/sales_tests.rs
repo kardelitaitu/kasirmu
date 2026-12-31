@@ -464,3 +464,209 @@ fn refund_new_stamps_every_line_and_overwrites_preset_ids() {
     ids.dedup();
     assert_eq!(ids.len(), 3);
 }
+
+// ── Sale validation (moved with the validators from kasirmu-core) ──
+
+fn valid_sale() -> Sale {
+    let mut sale = Sale::from_cart(&cart_with_two_lines()).unwrap();
+    sale.subtotal = sale.total;
+    sale
+}
+
+fn refusal_field(result: Result<(), ValidationError>) -> &'static str {
+    result.expect_err("the sale must be refused").field
+}
+
+#[test]
+fn validate_sale_money_accepts_a_well_formed_sale() {
+    let mut sale = valid_sale();
+    // Exercise the optional-amount ceiling arms and a complete, consistent
+    // tender-conversion triple on the happy path too.
+    sale.tendered_minor = Some(1200);
+    sale.base_currency = Some("USD".into());
+    sale.base_total_minor = Some(1200);
+    sale.tender_rate_millionths = Some(1_000_000);
+    validate_sale_money(&sale).unwrap();
+    validate_sale_charges(&sale).unwrap();
+    validate_tender_currency_metadata(&sale).unwrap();
+}
+
+#[test]
+fn validate_sale_money_refuses_non_positive_qty_and_negative_line_money() {
+    let mut sale = valid_sale();
+    sale.lines[0].qty = 0;
+    assert_eq!(refusal_field(validate_sale_money(&sale)), "qty");
+
+    let mut sale = valid_sale();
+    sale.lines[0].line_total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_money(&sale)), "line_total");
+
+    let mut sale = valid_sale();
+    sale.lines[0].tax_amount.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_money(&sale)), "tax_amount");
+}
+
+#[test]
+fn validate_sale_money_refuses_negative_header_money() {
+    let mut sale = valid_sale();
+    sale.total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_money(&sale)), "total");
+
+    let mut sale = valid_sale();
+    sale.subtotal.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_money(&sale)), "subtotal");
+
+    let mut sale = valid_sale();
+    sale.tax_total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_money(&sale)), "tax_total");
+}
+
+#[test]
+fn validate_sale_charges_refuses_amounts_over_the_money_ceiling() {
+    let mut sale = valid_sale();
+    sale.total.minor_units = crate::money::MAX_MINOR_UNITS + 1;
+    let err = validate_sale_charges(&sale).expect_err("over-ceiling total must be refused");
+    assert_eq!(err.field, "total");
+    assert!(
+        err.message.contains("exceeds the maximum"),
+        "got: {}",
+        err.message
+    );
+}
+
+#[test]
+fn validate_sale_charges_refuses_negative_header_and_line_money() {
+    // The settlement doors call only this validator, so the sign class
+    // `validate_sale_money` guards on the create doors must refuse here
+    // too — header amounts first, so a negative-qty sale (whose totals are
+    // negative as well) is refused naming the total.
+    let mut sale = valid_sale();
+    sale.total.minor_units = -1;
+    sale.lines[0].line_total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "total");
+
+    let mut sale = valid_sale();
+    sale.subtotal.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "subtotal");
+
+    let mut sale = valid_sale();
+    sale.tax_total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "tax_total");
+
+    let mut sale = valid_sale();
+    sale.lines[0].line_total.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "line_total");
+
+    let mut sale = valid_sale();
+    sale.lines[0].tax_amount.minor_units = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "tax_amount");
+
+    let mut sale = valid_sale();
+    sale.base_total_minor = Some(-1);
+    assert_eq!(
+        refusal_field(validate_sale_charges(&sale)),
+        "base_total_minor"
+    );
+}
+
+#[test]
+fn validate_sale_charges_refuses_negative_unit_price_but_allows_zero() {
+    let mut sale = valid_sale();
+    sale.lines[0].unit_price.minor_units = -100;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "unit_price");
+
+    sale.lines[0].unit_price.minor_units = 0;
+    validate_sale_charges(&sale).unwrap();
+}
+
+#[test]
+fn validate_sale_charges_refuses_negative_charges_and_bad_discount() {
+    let mut sale = valid_sale();
+    sale.tip_minor = -1;
+    assert_eq!(refusal_field(validate_sale_charges(&sale)), "tip_minor");
+
+    let mut sale = valid_sale();
+    sale.service_charge_minor = -1;
+    assert_eq!(
+        refusal_field(validate_sale_charges(&sale)),
+        "service_charge_minor"
+    );
+
+    let mut sale = valid_sale();
+    sale.discount_percent = 101;
+    assert_eq!(
+        refusal_field(validate_sale_charges(&sale)),
+        "discount_percent"
+    );
+
+    let mut sale = valid_sale();
+    sale.tendered_minor = Some(-1);
+    assert_eq!(
+        refusal_field(validate_sale_charges(&sale)),
+        "tendered_minor"
+    );
+}
+
+#[test]
+fn validate_tender_currency_metadata_refuses_a_partial_triple() {
+    // TENDER-CONVERSION-PARTIAL-01: an unproven base total must not pass as
+    // "no conversion" — loyalty awards read it on its own.
+    let mut sale = valid_sale();
+    sale.base_currency = Some("USD".into());
+    sale.base_total_minor = Some(i64::MAX - 1);
+    sale.tender_rate_millionths = None;
+    let err = validate_tender_currency_metadata(&sale)
+        .expect_err("a base total without its rate must not be accepted");
+    assert_eq!(err.field, "tender_rate_millionths");
+    assert!(err.message.contains("all three"), "got: {}", err.message);
+}
+
+#[test]
+fn validate_tender_currency_metadata_refuses_bad_code_rate_and_mismatch() {
+    let mut sale = valid_sale();
+    sale.base_currency = Some("US".into());
+    sale.base_total_minor = Some(1200);
+    sale.tender_rate_millionths = Some(1_000_000);
+    assert_eq!(
+        refusal_field(validate_tender_currency_metadata(&sale)),
+        "base_currency"
+    );
+
+    let mut sale = valid_sale();
+    sale.base_currency = Some("USD".into());
+    sale.base_total_minor = Some(1200);
+    sale.tender_rate_millionths = Some(0);
+    assert_eq!(
+        refusal_field(validate_tender_currency_metadata(&sale)),
+        "tender_rate_millionths"
+    );
+
+    let mut sale = valid_sale();
+    sale.base_currency = Some("USD".into());
+    sale.base_total_minor = Some(9999);
+    sale.tender_rate_millionths = Some(1_000_000);
+    assert_eq!(
+        refusal_field(validate_tender_currency_metadata(&sale)),
+        "base_total_minor"
+    );
+}
+
+#[test]
+fn validate_tender_currency_metadata_scales_by_the_exponent_gap() {
+    // USD sale (exp 2) into an IDR base (exp 0): gap -2, so at rate 1.0 the
+    // expected base is 1200 / 100 = 12.
+    let mut sale = valid_sale();
+    sale.base_currency = Some("IDR".into());
+    sale.base_total_minor = Some(12);
+    sale.tender_rate_millionths = Some(1_000_000);
+    validate_tender_currency_metadata(&sale).unwrap();
+
+    // IDR sale (exp 0) into a USD base (exp 2): gap +2, expected base is
+    // 1200 * 100 = 120_000; one minor unit of rounding slack is allowed.
+    let mut sale = valid_sale();
+    sale.currency = "IDR".parse().unwrap();
+    sale.base_currency = Some("USD".into());
+    sale.base_total_minor = Some(120_001);
+    sale.tender_rate_millionths = Some(1_000_000);
+    validate_tender_currency_metadata(&sale).unwrap();
+}

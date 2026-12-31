@@ -358,6 +358,8 @@ impl LruTracker {
             else {
                 break;
             };
+            // INVARIANT: index came from position() on this same entries
+            // collection, with no mutation between the search and here.
             let (hash, size) = self.entries.remove(index).expect("index from position");
             self.total_bytes = self.total_bytes.saturating_sub(size);
             to_delete.push(hash);

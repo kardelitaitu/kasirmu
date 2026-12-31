@@ -576,6 +576,64 @@ impl std::fmt::Debug for PgTransport {
     }
 }
 
+/// Phase 1 of `PgTransport::push_items`: split items into per-item
+/// outcome slots (tenant mismatches rejected in place, survivors
+/// carrying the placeholder) and the accepted indices, in queue
+/// order, so outcome slot `i` still answers for `items[i]`.
+fn pg_partition_push_items(
+    items: &[OfflineQueueItem],
+    tenant: &str,
+) -> (Vec<super::transport::PushOutcome>, Vec<usize>) {
+    let mut outcomes = Vec::with_capacity(items.len());
+    let mut accepted: Vec<usize> = Vec::with_capacity(items.len());
+
+    for (index, item) in items.iter().enumerate() {
+        // The pushed item's tenant is authoritative; the GUC above must
+        // match it or the RLS WITH CHECK rejects the write.
+        if item.tenant_id != tenant {
+            outcomes.push(super::transport::PushOutcome::Rejected {
+                reason: format!(
+                    "item tenant {} != transport tenant {tenant}",
+                    item.tenant_id
+                ),
+            });
+            continue;
+        }
+        // Placeholder until the chunk that carries this item reports
+        // back; every slot is overwritten before the function returns.
+        outcomes.push(super::transport::PushOutcome::Rejected {
+            reason: PG_INSERT_OUTCOME_PLACEHOLDER.to_owned(),
+        });
+        accepted.push(index);
+    }
+
+    (outcomes, accepted)
+}
+
+/// Phase 2 of `PgTransport::push_items`: write one chunk's INSERT
+/// result into its outcome slots -- every row accepted, or every row
+/// rejected with the insert error.
+fn record_pg_chunk_outcomes(
+    outcomes: &mut [super::transport::PushOutcome],
+    chunk: &[usize],
+    result: Result<u64, tokio_postgres::Error>,
+) {
+    match result {
+        Ok(_) => {
+            for &index in chunk {
+                outcomes[index] = super::transport::PushOutcome::Accepted;
+            }
+        }
+        Err(e) => {
+            for &index in chunk {
+                outcomes[index] = super::transport::PushOutcome::Rejected {
+                    reason: format!("pg insert failed: {e}"),
+                };
+            }
+        }
+    }
+}
+
 impl PgTransport {
     /// Create a new PostgreSQL transport from connection parameters (NoTls).
     ///
@@ -803,28 +861,7 @@ impl PgTransport {
         // tenant check stays per item (it is a local comparison, not a round
         // trip); the survivors are inserted in queue order, so outcome slot
         // i still answers for `items[i]`.
-        let mut outcomes = Vec::with_capacity(items.len());
-        let mut accepted: Vec<usize> = Vec::with_capacity(items.len());
-
-        for (index, item) in items.iter().enumerate() {
-            // The pushed item's tenant is authoritative; the GUC above must
-            // match it or the RLS WITH CHECK rejects the write.
-            if item.tenant_id != tenant {
-                outcomes.push(super::transport::PushOutcome::Rejected {
-                    reason: format!(
-                        "item tenant {} != transport tenant {tenant}",
-                        item.tenant_id
-                    ),
-                });
-                continue;
-            }
-            // Placeholder until the chunk that carries this item reports
-            // back; every slot is overwritten before the function returns.
-            outcomes.push(super::transport::PushOutcome::Rejected {
-                reason: PG_INSERT_OUTCOME_PLACEHOLDER.to_owned(),
-            });
-            accepted.push(index);
-        }
+        let (mut outcomes, accepted) = pg_partition_push_items(items, &tenant);
 
         for chunk in accepted.chunks(PG_INSERT_CHUNK_ROWS) {
             // Same shape as the per-item INSERT, widened to one `($n, ...)`
@@ -842,20 +879,7 @@ impl PgTransport {
                 tx.execute(&sql, &params).await
             };
 
-            match result {
-                Ok(_) => {
-                    for &index in chunk {
-                        outcomes[index] = super::transport::PushOutcome::Accepted;
-                    }
-                }
-                Err(e) => {
-                    for &index in chunk {
-                        outcomes[index] = super::transport::PushOutcome::Rejected {
-                            reason: format!("pg insert failed: {e}"),
-                        };
-                    }
-                }
-            }
+            record_pg_chunk_outcomes(&mut outcomes, chunk, result);
         }
 
         // Commit: applies the inserts and resets the LOCAL GUC. A failed

@@ -87,15 +87,20 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
 
 def check_registry(name: str, text: str) -> list[str]:
     """PILOT_COMMANDS == collect_commands! == generated; events likewise."""
-    # The registry splits across ipc_specta*.rs siblings (builder in
-    # ipc_specta_builder.rs since the 1000-line split, both shells);
-    # PILOT_COMMANDS stays in ipc_specta.rs, which sorts first.
+    # The registry splits across ipc_specta*.rs siblings on both shells:
+    # collect_commands! in ipc_specta_builder.rs, PILOT_COMMANDS in
+    # ipc_specta.rs (local) or ipc_specta_pilot.rs (desktop, main). Grade
+    # every PILOT_COMMANDS definition across the siblings (union), anchored
+    # on the const definition so doc mentions and re-exports cannot shadow
+    # the registry.
     shell = ROOT / SHELLS[name]
-    src = "\n".join(f.read_text() for f in sorted(shell.parent.glob("ipc_specta*.rs")))
-    # Anchored on the definition/macro bracket so doc mentions of
-    # PILOT_COMMANDS / collect_commands! cannot shadow the registry.
-    pilot = set(re.findall(r'"([a-z0-9_]+)"',
-                           re.search(r"PILOT_COMMANDS[^=]*=\s*&\[(.*?)\];", src, re.S).group(1)))
+    texts = [p.read_text() for p in sorted(shell.parent.glob("ipc_specta*.rs"))]
+    src = "\n".join(texts)
+    pilot = set()
+    for sibling_text in texts:
+        for match in re.finditer(r"const PILOT_COMMANDS[^=]*=\s*&\[(.*?)\];",
+                                 sibling_text, re.S):
+            pilot |= set(re.findall(r'"([a-z0-9_]+)"', match.group(1)))
     collect = set(re.findall(r"commands::\w+::([a-z0-9_]+)",
                              re.search(r"collect_commands!\[(.*?)\]\)", src, re.S).group(1)))
     generated = set(re.findall(r'__TAURI_INVOKE(?:<[^>]*>)?\("([a-z0-9_]+)"', text))

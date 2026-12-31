@@ -109,9 +109,9 @@ fn make_line(sku: &str, product_name: &str, qty: i64) -> StockTransferLine {
 ///
 /// Four sites in `stock_transfers.rs` mapped with `.map_err(|_|
 /// CoreError::NotFound { .. })`, folding a broken query into "no such transfer".
-/// This file already contained the correct shape FIVE times over (the
+/// This file already contained the correct shape many times over (the
 /// `QueryReturnedNoRows => NotFound, other => Db(other)` matches at
-/// `stock_transfers.rs:438,607,765,798` and the `Ok(None)` arm at `:150`), so the
+/// `stock_transfers.rs:361,440,491,586` and the `Ok(None)` arm at `:185`), so the
 /// four blind ones were a minority of one shape against a majority of the other —
 /// the same neighbour-divergence tell that located the `inventory_seam` defect.
 ///
@@ -2089,7 +2089,7 @@ fn cancel_after_send_conserves_stock_across_locations_and_refuses_replays() {
     fn assert_status_refusal(err: CoreError, ctx: &str) {
         match err {
             CoreError::Validation { field, .. } => {
-                assert_eq!(field, "status", "{ctx}: refusal must name the status")
+                assert_eq!(field, "status", "{ctx}: refusal must name the status");
             }
             other => panic!("{ctx}: expected Validation{{field: status}}, got {other:?}"),
         }

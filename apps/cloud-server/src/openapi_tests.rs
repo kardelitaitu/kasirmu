@@ -915,6 +915,83 @@ fn every_operation_carries_correct_scope() {
     );
 }
 
+/// The cloud auth census: (verb, path, x-auth-class, x-admin-key,
+/// x-legacy-full-access, security) for every cloud-scoped
+/// operation, graded against the gate each router enforces. The
+/// `security` requirement is derived from the auth class -- the
+/// one place that mapping is stated -- so each row stays one line.
+fn cloud_auth_census() -> Vec<(&'static str, &'static str, &'static str, bool, bool, Value)> {
+    // (verb, path, x-auth-class, x-admin-key, x-legacy-full-access)
+    let rows: &[(&str, &str, &str, bool, bool)] = &[
+        ("get", "/health", "public", false, false),
+        ("get", "/api/health", "public", false, false),
+        ("get", "/api/docs", "public", false, false),
+        ("get", "/api/docs/scalar", "public", false, false),
+        ("get", "/metrics", "admin-key", true, false),
+        ("get", "/api/webhooks", "admin-key", true, false),
+        ("post", "/api/webhooks", "admin-key", true, false),
+        ("delete", "/api/webhooks/{id}", "admin-key", true, false),
+        (
+            "post",
+            "/api/webhooks/stripe",
+            "provider-signature",
+            false,
+            false,
+        ),
+        (
+            "post",
+            "/api/webhooks/square",
+            "provider-signature",
+            false,
+            false,
+        ),
+        (
+            "post",
+            "/api/webhooks/midtrans",
+            "provider-signature",
+            false,
+            false,
+        ),
+        ("get", "/api/sync/status", "tenant-bearer", false, true),
+        ("post", "/api/sync/push", "tenant-bearer", false, true),
+        ("post", "/api/sync/pull", "tenant-bearer", false, true),
+        ("get", "/api/sync/snapshot", "tenant-bearer", false, true),
+        ("get", "/api/sync/conflicts", "tenant-bearer", false, true),
+        (
+            "post",
+            "/api/sync/conflicts/{id}/resolve",
+            "tenant-bearer",
+            false,
+            true,
+        ),
+        (
+            "post",
+            "/api/payment/midtrans/qris",
+            "tenant-bearer",
+            false,
+            true,
+        ),
+        (
+            "get",
+            "/api/payment/midtrans/{order_id}/status",
+            "tenant-bearer",
+            false,
+            true,
+        ),
+    ];
+    rows.iter()
+        .map(|&(verb, path, class, admin_key, legacy)| {
+            let security = match class {
+                "admin-key" => json!([{ "adminKeyAuth": [] }]),
+                "tenant-bearer" => json!([{ "bearerAuth": [] }]),
+                // public and provider-signature: no bearer, no admin key.
+                _ => json!([]),
+            };
+            (verb, path, class, admin_key, legacy, security)
+        })
+        .collect()
+}
+
 /// ADR-87 residual: cloud-only operations merged by this server carry
 /// the same generated auth extensions as the shared surface, graded
 /// against the gate each router actually enforces — sync/payment take
@@ -925,133 +1002,7 @@ fn every_operation_carries_correct_scope() {
 /// `annotate_auth` naming it, so this census cannot silently shrink.
 #[test]
 fn cloud_operations_carry_machine_readable_auth() {
-    // (verb, path, x-auth-class, x-admin-key, x-legacy-full-access, security)
-    let expected: &[(&str, &str, &str, bool, bool, Value)] = &[
-        ("get", "/health", "public", false, false, json!([])),
-        ("get", "/api/health", "public", false, false, json!([])),
-        ("get", "/api/docs", "public", false, false, json!([])),
-        ("get", "/api/docs/scalar", "public", false, false, json!([])),
-        (
-            "get",
-            "/metrics",
-            "admin-key",
-            true,
-            false,
-            json!([{ "adminKeyAuth": [] }]),
-        ),
-        (
-            "get",
-            "/api/webhooks",
-            "admin-key",
-            true,
-            false,
-            json!([{ "adminKeyAuth": [] }]),
-        ),
-        (
-            "post",
-            "/api/webhooks",
-            "admin-key",
-            true,
-            false,
-            json!([{ "adminKeyAuth": [] }]),
-        ),
-        (
-            "delete",
-            "/api/webhooks/{id}",
-            "admin-key",
-            true,
-            false,
-            json!([{ "adminKeyAuth": [] }]),
-        ),
-        (
-            "post",
-            "/api/webhooks/stripe",
-            "provider-signature",
-            false,
-            false,
-            json!([]),
-        ),
-        (
-            "post",
-            "/api/webhooks/square",
-            "provider-signature",
-            false,
-            false,
-            json!([]),
-        ),
-        (
-            "post",
-            "/api/webhooks/midtrans",
-            "provider-signature",
-            false,
-            false,
-            json!([]),
-        ),
-        (
-            "get",
-            "/api/sync/status",
-            "tenant-bearer",
-            false,
-            true,
-            json!([{ "bearerAuth": [] }]),
-        ),
-        (
-            "post",
-            "/api/sync/push",
-            "tenant-bearer",
-            false,
-            true,
-            json!([{ "bearerAuth": [] }]),
-        ),
-        (
-            "post",
-            "/api/sync/pull",
-            "tenant-bearer",
-            false,
-            true,
-            json!([{ "bearerAuth": [] }]),
-        ),
-        (
-            "get",
-            "/api/sync/snapshot",
-            "tenant-bearer",
-            false,
-            true,
-            json!([{ "bearerAuth": [] }]),
-        ),
-        (
-            "get",
-            "/api/sync/conflicts",
-            "tenant-bearer",
-            false,
-            true,
-            json!([{ "bearerAuth": [] }]),
-        ),
-        (
-            "post",
-            "/api/sync/conflicts/{id}/resolve",
-            "tenant-bearer",
-            false,
-            true,
-            json!([{ "bearerAuth": [] }]),
-        ),
-        (
-            "post",
-            "/api/payment/midtrans/qris",
-            "tenant-bearer",
-            false,
-            true,
-            json!([{ "bearerAuth": [] }]),
-        ),
-        (
-            "get",
-            "/api/payment/midtrans/{order_id}/status",
-            "tenant-bearer",
-            false,
-            true,
-            json!([{ "bearerAuth": [] }]),
-        ),
-    ];
+    let expected = cloud_auth_census();
     let spec = openapi_spec();
     let paths = spec["paths"].as_object().unwrap();
     // Census both directions: every cloud-scoped operation is graded
@@ -1082,7 +1033,7 @@ fn cloud_operations_carry_machine_readable_auth() {
         expected.len(),
         "cloud operation census drifted: {cloud_ops:?}"
     );
-    for (verb, path, class, admin_key, legacy, security) in expected {
+    for (verb, path, class, admin_key, legacy, security) in &expected {
         let operation = &spec["paths"][path][verb];
         assert_eq!(operation["x-oz-scope"], json!("cloud"), "{verb} {path}");
         assert_eq!(operation["x-auth-class"], json!(class), "{verb} {path}");
@@ -1126,7 +1077,7 @@ fn every_merged_ref_resolves() {
     let spec = openapi_spec();
     let mut refs = Vec::new();
     collect(&spec, &mut refs);
-    assert!(!refs.is_empty());
+    assert_ne!(refs, [] as [std::string::String; 0]);
     for pointer in &refs {
         let mut cur = &spec;
         for seg in pointer.trim_start_matches("#/").split('/') {

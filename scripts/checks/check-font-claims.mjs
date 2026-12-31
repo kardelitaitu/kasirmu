@@ -23,7 +23,7 @@
  * Usage:  node scripts/checks/check-font-claims.mjs
  * Exit:   0 every covered row agreed | 1 at least one drifted | 2 a command could not run
  */
-import fs from 'node:fs';
+import fs from 'node:fs'; // skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';

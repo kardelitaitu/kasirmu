@@ -537,6 +537,8 @@ fn ensure_peer<'a>(
         }
         peers.insert(peer, PeerState::new(config, now));
     }
+    // INVARIANT: peer was either already present or inserted just
+    // above; nothing removes it between the insert and this lookup.
     peers.get_mut(&peer).expect("peer just ensured")
 }
 
