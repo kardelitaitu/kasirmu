@@ -62,7 +62,11 @@ deployment, by design:
   identity DB — create staff accounts through the UI, not scripts;
 - **API writes land in the served store's audit log** (`api.write`
   entries with method, path, status, and the minted token's label), so
-  script mutations are visible in the merchant's audit review UI;
+  script mutations are visible in the merchant's audit review UI. The
+  created resource's id is captured best-effort: only a JSON creation
+  body of known size up to 64 KiB is read for it — an oversize or
+  unknown-size (streaming) body is passed through untouched and only
+  the id capture is skipped, never the event or the response;
 - tokens are signed with a **per-install secret** generated on first
   enable (persisted, so they survive restarts); a token forged with the
   known dev fallback constant is rejected;
@@ -146,6 +150,8 @@ undocumented).
 | POST | `/api/v1/terminals` | same | register a terminal, returns `device_secret` **once**; re-register **rotates** the secret |
 | PUT | `/api/v1/tenants/{tenant_id}/plan` | same | set tenant plan `free`/`pro` |
 | GET/PUT | `/api/v1/settings` | same (checked inside the handler) | per-tenant SMTP/report-schedule/store-name provisioning |
+
+Send exactly one `X-Admin-Key` header: a repeated admin-key header is refused wherever the key is configured (the duplicate-credential rule the `Authorization` doors apply, §4.3); with no key configured (dev mode) the gate stays open.
 
 ### 3.2 JWT-protected endpoints
 
@@ -399,7 +405,7 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
 | `error` | Meaning | Client action |
 |---|---|---|
 | `missing_token` | no `Authorization: Bearer` header | fix config |
-| `invalid_token` | signature/claims rejected | fix config |
+| `invalid_token` | signature/claims rejected, or a repeated `Authorization` header (exactly one credential header; duplicates refuse even when the first value is valid) | fix config |
 | `token_expired` | past `exp` | **re-mint** — the only refresh-worthy code |
 | `token_revoked` | named API key revoked (local mount) | fix config — do not refresh |
 
@@ -582,8 +588,9 @@ handler's terminal-identity check is its gate).
   keys (empty `required` on admin-only/unmapped writes); 401
   `token_revoked` (revoked key or token — fix config, do not
   refresh), `token_expired` (re-mint), `invalid_token` (bad
-  signature, unknown/malformed key, **or a key bound to another
-  store** — deliberately indistinguishable, no store oracle), and
+  signature, unknown/malformed key, a repeated `Authorization`
+  header, **or a key bound to another store** — deliberately
+  indistinguishable, no store oracle), and
   `missing_token`; 422 at mint: `conflicting_scope_fields`,
   `empty_permissions`, `unknown_preset`, `unknown_permission` (with
   `rejected` naming the refused keys); 400 for bad list/report
