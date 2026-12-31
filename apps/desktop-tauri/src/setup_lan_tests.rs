@@ -1381,6 +1381,80 @@ fn ambiguous_or_colliding_cart_keyed_release_is_refused_whole() {
 }
 
 #[test]
+fn garbled_release_stamp_is_refused_whole_and_clears_nothing() {
+    // The tracker judges a release stamp only for stale-replay
+    // ordering and fails open when it cannot parse: a holder release
+    // carrying a garbled `released_at` cleared the live lease, was
+    // announced to the UI, and was re-broadcast to peers, even
+    // though no producer in this system mints a non-RFC-3339 stamp
+    // (both release doors stamp chrono UTC) and an unparseable
+    // stamp proves nothing about which lease epoch it belongs to --
+    // a replayed prior-epoch release with its stamp corrupted
+    // evicted the holder's newer lease. Like the claim gate's
+    // parseable-stamp rule and the ambiguous/foreign cart cases,
+    // the frame is refused whole: nothing clears, nothing is
+    // announced or re-broadcast, and the lease lingers to TTL, the
+    // safe side. A well-stamped holder release still clears.
+    let now_ms = 1_800_000_000_000;
+    for stamp in [
+        "",
+        "not-a-stamp",
+        "2026-13-40T99:99:99Z",
+        " 2026-12-29T07:01:00Z",
+    ] {
+        let tracker = lease_tracker();
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &table_lock_event("terminal-a"), now_ms),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+        let mut event = table_release_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut event {
+            rel.released_at = stamp.to_string();
+        }
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &event, now_ms + 1_000),
+            None,
+            "a release with garbled stamp {stamp:?} must not be announced"
+        );
+        assert_eq!(
+            tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+            1,
+            "a release with garbled stamp {stamp:?} must clear nothing"
+        );
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &table_release_event("terminal-a"), now_ms + 2_000),
+            Some(TableLeaseAnnouncement::Released(_))
+        ));
+    }
+
+    // The cart-keyed shape resolves through the same gate: a garbled
+    // stamp must not clear the lease it names by held cart either.
+    let tracker = lease_tracker();
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 1", "cart-9", "terminal-a"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut event = cart_release_event("cart-9", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut event {
+        rel.released_at = "not-a-stamp".to_string();
+    }
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &event, now_ms + 1_000),
+        None,
+        "a cart-keyed release with a garbled stamp must not be announced"
+    );
+    assert_eq!(
+        tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+        1,
+        "a cart-keyed release with a garbled stamp must clear nothing"
+    );
+}
+
+#[test]
 fn lease_frames_are_not_rebroadcast_before_the_tracker_verdict() {
     // The uplink handler used to re-broadcast the raw frame to every
     // other peer BEFORE judging it, so a refused acquire (another

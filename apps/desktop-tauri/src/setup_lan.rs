@@ -958,11 +958,28 @@ fn apply_uplink_table_lease(
 /// live. An ambiguous, foreign, or colliding frame is refused
 /// whole; the leases linger until a table-keyed release or TTL
 /// expiry, the safe side.
+///
+/// The stamp must parse, like the claim gate's requested_at: the
+/// tracker fails open on an unparseable `released_at` (it proves no
+/// stale-replay ordering), so a garbled stamp cleared the live
+/// lease and was announced and re-broadcast even though no
+/// producer mints a non-RFC-3339 stamp and the frame cannot prove
+/// which lease epoch it belongs to. Refusing whole leaves the
+/// lease to TTL, the same safe side as the cases above.
 fn release_tracked_lease(
     tracker: &mut crate::lan_server::TableLeaseTracker,
     rel: &crate::lan_server::TableLockReleased,
     now_ms: u64,
 ) -> bool {
+    if foundation::timestamp::parse_stamp(&rel.released_at).is_none() {
+        tracing::warn!(
+            table_id = %rel.table_id,
+            terminal = %rel.terminal_id,
+            released_at = %rel.released_at,
+            "refusing a replicated table release with an unparseable stamp"
+        );
+        return false;
+    }
     if tracker.release(rel) {
         return true;
     }
