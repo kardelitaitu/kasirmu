@@ -1060,11 +1060,14 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   const printingBillRef = useRef(false);
 
   const handlePrintBill = useCallback(async () => {
-    if (lines.length === 0 || !total) return;
-    if (!sessionToken) {
-      addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'error' });
-      return;
-    }
+    const request = resolvePrintBillRequest({
+      lineCount: lines.length,
+      total,
+      sessionToken,
+      addToast,
+      l10n,
+    });
+    if (!request) return;
     // ⚠️ DINE-IN ONLY — the NINTH site of this rule. Same derivation as the saved-tab
     // builders, but the consequence is on PAPER: completedSale.ts puts this value in
     // the printed args (`tableNumber` on the returned object) and derives the receipt
@@ -1079,7 +1082,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     printingBillRef.current = true;
     try {
       await printBillAndReport({
-        sessionToken,
+        sessionToken: request.sessionToken,
         billTable,
         addToast,
         l10n,
@@ -1090,7 +1093,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           // Narrowed by the guard above: with a non-null total this is that
           // total, or that total plus exclusive tax; the tax row prints only
           // when there is tax to show.
-          ...resolvePrintBillTotals({ payableTotal, total, cartTax, activeCurrency }),
+          ...resolvePrintBillTotals({ payableTotal, total: request.total, cartTax, activeCurrency }),
           activeCurrency,
           // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
           // discount and the service charge, so the bill has to print them or it
@@ -2573,6 +2576,30 @@ function buildPrintBillReceipt(args: {
     storeTz: args.storeTz,
     locale: args.locale,
   });
+}
+
+/**
+ * The print-bill validation, in the handler's original order: an empty
+ * cart or a missing total refuses silently (there is nothing to print),
+ * and only then does a missing session refuse with the auth toast.
+ * Returns the narrowed total and session the handler prints with, or
+ * null when it must return. The dine-in table derivation and the
+ * re-entry latch stay in the handler, after this validation.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function resolvePrintBillRequest(args: {
+  lineCount: number;
+  total: Money | null;
+  sessionToken: string;
+  addToast: ReturnType<typeof useToast>['addToast'];
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+}): { total: Money; sessionToken: string } | null {
+  if (args.lineCount === 0 || !args.total) return null;
+  if (!args.sessionToken) {
+    args.addToast({ message: requiredLocalized(args.l10n, 'pos-toast-auth-required'), type: 'error' });
+    return null;
+  }
+  return { total: args.total, sessionToken: args.sessionToken };
 }
 
 /**

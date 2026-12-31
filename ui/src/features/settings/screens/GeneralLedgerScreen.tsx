@@ -108,6 +108,49 @@ function money(minor: number, currency: string): string {
 }
 
 /**
+ * A journal detail read, normalised: the shared IPC mock answers unknown
+ * commands with `undefined`, so a non-object answer (or one without its
+ * lines) is "no journal inspected", never a crash.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function journalDetailOrNull(
+  detail: LedgerJournalDetail | null | undefined,
+): LedgerJournalDetail | null {
+  return detail && Array.isArray(detail.lines) ? detail : null;
+}
+
+/**
+ * Post the reversal for the inspected journal, report whether it posted
+ * or was already reversed, then re-read the journal so the screen shows
+ * its post-reversal state and clear the reason. Runs inside the hook's
+ * `run`, which owns the session refusal, banners and reload.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function reverseSelectedJournal(args: {
+  sessionToken: string;
+  selectedJournal: LedgerJournalDetail | null;
+  reverseReason: string;
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  setNotice: (notice: string) => void;
+  setSelectedJournal: (detail: LedgerJournalDetail | null) => void;
+  setReverseReason: (reason: string) => void;
+}): Promise<void> {
+  if (!args.selectedJournal) return;
+  const posted = await reverseLedgerJournalScoped(args.sessionToken, {
+    journalId: args.selectedJournal.id,
+    reason: args.reverseReason.trim() || null,
+  });
+  args.setNotice(
+    args.l10n.getString(
+      posted ? 'settings-ledger-reversed' : 'settings-ledger-already-reversed',
+    ),
+  );
+  const detail = await getLedgerJournalScoped(args.sessionToken, args.selectedJournal.id);
+  args.setSelectedJournal(journalDetailOrNull(detail));
+  args.setReverseReason('');
+}
+
+/**
  * Ledger reads and mutations for the screen.
  *
  * Every mutation goes through `run`: it refuses without a session (with the
@@ -169,7 +212,13 @@ function useGeneralLedger() {
       } finally {
         if (!cancelled) setLoading(false);
       }
-    })().catch(() => {});
+    })().catch((err) => {
+      // The inner catch already surfaces a load failure in the error
+      // banner and the finally clears loading, so this outer arm can
+      // only fire if that reporting itself throws. Record it rather
+      // than swallowing it silently.
+      console.error('GeneralLedgerScreen initial ledger load reporting failed', err);
+    });
     return () => {
       cancelled = true;
     };
@@ -260,7 +309,7 @@ function useGeneralLedger() {
     setError(null);
     try {
       const detail = await getLedgerJournalScoped(sessionToken, journalId);
-      setSelectedJournal(detail && Array.isArray(detail.lines) ? detail : null);
+      setSelectedJournal(journalDetailOrNull(detail));
       setReverseReason('');
     } catch (err) {
       setError(l10nErrorMessage(err, l10n));
@@ -268,21 +317,17 @@ function useGeneralLedger() {
   };
 
   const onReverseJournal = () =>
-    run(async () => {
-      if (!selectedJournal) return;
-      const posted = await reverseLedgerJournalScoped(sessionToken ?? '', {
-        journalId: selectedJournal.id,
-        reason: reverseReason.trim() || null,
-      });
-      setNotice(
-        l10n.getString(
-          posted ? 'settings-ledger-reversed' : 'settings-ledger-already-reversed',
-        ),
-      );
-      const detail = await getLedgerJournalScoped(sessionToken ?? '', selectedJournal.id);
-      setSelectedJournal(detail && Array.isArray(detail.lines) ? detail : null);
-      setReverseReason('');
-    });
+    run(() =>
+      reverseSelectedJournal({
+        sessionToken: sessionToken ?? '',
+        selectedJournal,
+        reverseReason,
+        l10n,
+        setNotice,
+        setSelectedJournal,
+        setReverseReason,
+      }),
+    );
 
   return {
     accounts,
