@@ -31,6 +31,8 @@ func TestAdminRenew_MisspelledOrNullFieldRefusesInsteadOfDefaultYear(t *testing.
 		`{"expires_at":""}`,          // empty date is not "default"
 		`{"days":30,"note":"paid"}`,  // unknown extra field: instruction not understood
 		`null`,                       // explicit null body is not "default"
+		`{"days":30,"days":3650}`,    // duplicate days: last-wins would grant 10 years, not 30 days
+		`{"expires_at":"2027-03-15","expires_at":"2035-03-15"}`, // duplicate expires_at last-wins
 	} {
 		rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tenantID+"/renew", "Bearer "+"secret-admin-key", body)
 		if rec.Code != http.StatusBadRequest {
