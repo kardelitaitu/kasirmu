@@ -201,3 +201,37 @@ fn plan_is_scoped_per_store_and_nonobject_shapes_route_nowhere() {
     let targets = plan.map(|p| runtime_kds_target_instances(&p, "pos-main"));
     assert!(!should_create_kds_tickets(targets.as_deref()));
 }
+
+#[test]
+fn blank_instance_ids_in_plan_are_not_routes() {
+    // A route whose target instance id is blank or padded names no
+    // instance, exactly like a missing or non-string target: it must
+    // not select a target (a blank-only plan then routes nowhere and
+    // creates no unreachable ticket), and a blank hardware endpoint
+    // must not become a chit job that can never print.
+    let plan = serde_json::json!({"routes": [
+        {"source_instance_id":"pos-main","target_instance_id":"","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"},
+        {"source_instance_id":"pos-main","target_instance_id":" kds-padded","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"},
+        {"source_instance_id":"pos-main","target_instance_id":"kds-good","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"},
+        {"source_instance_id":"kds-good","target_instance_id":"","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"},
+        {"source_instance_id":"kds-good","target_instance_id":"printer-good","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"}
+    ]});
+    assert_eq!(
+        runtime_kds_target_instances(&plan, "pos-main"),
+        vec!["kds-good"]
+    );
+    assert_eq!(
+        runtime_kds_hardware_targets(&plan, &["kds-good".into()]),
+        vec![("kds-good".into(), "printer-good".into())]
+    );
+
+    let blank_only = serde_json::json!({"routes": [
+        {"source_instance_id":"pos-main","target_instance_id":"","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"}
+    ]});
+    let targets = runtime_kds_target_instances(&blank_only, "pos-main");
+    assert!(targets.is_empty());
+    assert!(
+        !should_create_kds_tickets(Some(&targets)),
+        "blank-only plan disables creation instead of firing at nobody"
+    );
+}

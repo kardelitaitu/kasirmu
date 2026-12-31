@@ -375,3 +375,75 @@ fn create_from_sale_legacy_and_targeted_carry_store_and_sale() {
         "unknown sale refuses typed: {err:?}"
     );
 }
+
+#[test]
+fn blank_target_instance_refuses_and_creates_no_unreachable_ticket() {
+    // A blank target names no KDS instance: the fan-out used to stamp
+    // the ticket with target "" and report success, so the paid
+    // sale's ticket was invisible to every real display and the
+    // kitchen never fired it. The door must refuse instead, create
+    // nothing, and leave the sale unconsumed for a corrected retry.
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    let store = Store::new(&conn);
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    store
+        .create_product(
+            "BURGER",
+            "Burger",
+            Money {
+                minor_units: 500,
+                currency: usd,
+            },
+            None,
+            None,
+            100,
+            Some("restaurant"),
+        )
+        .unwrap();
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(
+        Sku::new("BURGER"),
+        1,
+        Money {
+            minor_units: 500,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    store.create_sale(&sale).unwrap();
+
+    for targets in [
+        vec![String::new()],
+        vec!["  ".to_owned()],
+        vec!["kds-main".to_owned(), String::new()],
+    ] {
+        let err = create_from_sale(&conn, &sale.id, "store-9", Some(&targets)).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation {
+                    field: "target_instance_id",
+                    ..
+                }
+            ),
+            "blank target {targets:?} must refuse by field: {err:?}"
+        );
+        assert!(
+            list_orders(&conn, None, "kds-main").unwrap().is_empty(),
+            "refused fan-out creates no ticket"
+        );
+    }
+
+    let targets = vec!["kds-main".to_owned()];
+    let orders = create_from_sale(&conn, &sale.id, "store-9", Some(&targets)).unwrap();
+    assert_eq!(orders.len(), 1, "corrected retry still fires the ticket");
+    assert!(
+        queue(&conn, None, "kds-main")
+            .unwrap()
+            .iter()
+            .any(|o| o.id == orders[0].id),
+        "retried ticket is visible to its target instance"
+    );
+}

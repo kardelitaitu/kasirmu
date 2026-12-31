@@ -95,13 +95,26 @@ pub fn update_status(
 ///
 /// # Errors
 ///
-/// Propagates [`KitchenError::Core`] from the fan-out write.
+/// Returns [`KitchenError::Validation`] when a target instance id is
+/// blank or padded — it names no display, so the ticket would be
+/// created unreachable and the paid sale would never fire — and
+/// propagates [`KitchenError::Core`] from the fan-out write.
 pub fn create_from_sale(
     conn: &Connection,
     sale_id: &str,
     store_id: &str,
     runtime_targets: Option<&[String]>,
 ) -> Result<Vec<KdsOrder>, KitchenError> {
+    if let Some(targets) = runtime_targets {
+        for target in targets {
+            foundation::identity::validate_identity("target_instance_id", target).map_err(|e| {
+                KitchenError::Validation {
+                    field: e.field,
+                    message: e.message,
+                }
+            })?;
+        }
+    }
     if !should_create_kds_tickets(runtime_targets) {
         return Ok(Vec::new());
     }

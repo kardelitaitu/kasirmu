@@ -35,7 +35,12 @@ pub fn runtime_kds_target_instances(plan: &Value, source_instance_id: &str) -> V
             if !is_operation_route {
                 continue;
             }
+            // A blank or padded target names no instance, exactly
+            // like a missing or non-string one: selecting it would
+            // stamp the ticket for a display that cannot exist, so
+            // the paid sale would never fire in the kitchen.
             if let Some(target) = route.get("target_instance_id").and_then(Value::as_str)
+                && foundation::identity::classify_identity(target).is_ok()
                 && !targets.iter().any(|existing| existing == target)
             {
                 targets.push(target.to_owned());
@@ -110,6 +115,11 @@ pub fn runtime_kds_hardware_targets(
         let Some(hardware) = route.get("target_instance_id").and_then(Value::as_str) else {
             continue;
         };
+        // Same non-route rule as target selection: a blank hardware
+        // id would build a chit job no printer can ever claim.
+        if foundation::identity::classify_identity(hardware).is_err() {
+            continue;
+        }
         let pair = (source.to_owned(), hardware.to_owned());
         if !targets.iter().any(|existing| existing == &pair) {
             targets.push(pair);
