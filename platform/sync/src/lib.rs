@@ -1307,6 +1307,7 @@ impl SyncEngine {
             // `None` is an install with no known tenant — nothing to
             // compare against, exactly as on the daemon lanes.
             let expected_tenant = crate::daemon::daemon_tick::expected_tenant_for_pull(store);
+            let mut has_stock_movements = false;
             for remote_item in &pull_result.items {
                 if let Some(expected) = expected_tenant.as_deref()
                     && remote_item.tenant_id != expected
@@ -1346,6 +1347,9 @@ impl SyncEngine {
                     }
                     continue;
                 }
+                if remote_item.action == "stock.movement" {
+                    has_stock_movements = true;
+                }
                 match queue.apply_remote_atomic(store, remote_item) {
                     Ok(applied) => {
                         if !applied
@@ -1384,6 +1388,19 @@ impl SyncEngine {
                 }
             }
 
+            // ADR #6 (parity with both daemons): a `stock.movement`
+            // applier writes only the delta-ledger row, so rebuild the
+            // materialized `stock_summary` cache before advancing the
+            // anchor past this page. A failed rebuild retains the old
+            // anchor (the advance below never runs) and surfaces as
+            // the cycle error, so the next cycle re-pulls the page —
+            // the idempotency ledger absorbs the replay — and retries
+            // the rebuild instead of stranding a stale summary behind
+            // an advanced anchor.
+            if has_stock_movements {
+                store.rebuild_stock_summary()?;
+            }
+
             // SYNC-01: advance the durable anchor ONLY after the whole
             // page applied successfully (dead-lettered items count as
             // applied — they are quarantined). A retryable failure leaves
@@ -1405,7 +1422,34 @@ impl SyncEngine {
                 pull_since.as_deref(),
                 &pull_result.items,
             );
-            store.set_sync_pull_state(new_since.as_deref(), pull_result.next_cursor.as_deref())?;
+            // SYNC-09 (parity with both daemons): re-read the DURABLE
+            // pull state before advancing. An operator rewind
+            // (`requeue_remote_failure` sets since = NULL to force a
+            // full re-pull) can land while this page was in flight;
+            // blindly writing new_since would clobber it and the
+            // requeued item would never be re-fetched. Skip the write
+            // when the durable (since, cursor) no longer matches what
+            // this page was fetched from — a full-state comparison, so
+            // a concurrent writer moving the anchor either way is
+            // never overwritten with our now-stale value. Pagination
+            // may still continue in-memory: the retained rewound
+            // anchor makes the NEXT cycle a full re-pull, which the
+            // ledger absorbs. Fail-safe on a failed re-read, like the
+            // daemons: `(None, None)` matches only a genuine
+            // first-sync capture, where there is nothing to clobber.
+            let durable = store.get_sync_pull_state().unwrap_or_default();
+            let rewound =
+                durable.since.as_deref() != pull_since.as_deref() || durable.cursor != cursor;
+            if rewound {
+                tracing::warn!(
+                    "sync engine: operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
+                );
+            } else {
+                store.set_sync_pull_state(
+                    new_since.as_deref(),
+                    pull_result.next_cursor.as_deref(),
+                )?;
+            }
             let sent_cursor = cursor.clone();
             pull_since = new_since;
             cursor = pull_result.next_cursor;
