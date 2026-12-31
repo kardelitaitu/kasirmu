@@ -346,3 +346,37 @@ fn cart_fallback_never_announces_a_release_for_a_live_foreign_table() {
     assert_eq!(leases.len(), 1);
     assert_eq!(leases[0].terminal_id, "terminal-a");
 }
+
+#[test]
+fn discovery_snapshot_refuses_garbled_stamp_or_held_cart_leases() {
+    // The direct receive arms refuse a garbled `acquired_at` (the
+    // tracker ordering guards fail open against an unparseable epoch)
+    // and a present-but-blank/padded `held_cart_id` (matched verbatim
+    // downstream, so it squats uncheckably). A discovery snapshot is
+    // equally wire-supplied: reconciling such entries installed and
+    // announced a phantom holder refusing rivals until expiry, with
+    // no cart-keyed release able to clear the garbled-cart lease.
+    // Refuse those entries whole; a legitimate lease with an absent
+    // cart still reconciles and announces.
+    let mut garbled_stamp = discovered_lease("terminal-a", NOW_MS + 60_000);
+    garbled_stamp.acquired_at = "not-a-stamp".to_string();
+    let mut garbled_cart = discovered_lease("terminal-b", NOW_MS + 60_000);
+    garbled_cart.table_id = "table-lease-2".to_string();
+    garbled_cart.held_cart_id = Some(" cart-2 ".to_string());
+    let mut legitimate = discovered_lease("terminal-c", NOW_MS + 60_000);
+    legitimate.table_id = "table-lease-3".to_string();
+    legitimate.held_cart_id = None;
+    let snapshot = vec![garbled_stamp, garbled_cart, legitimate];
+    let mut tracker = TableLeaseTracker::new();
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS);
+    assert_eq!(announced.len(), 1, "only the legitimate lease announces");
+    assert_eq!(announced[0].table_id, "table-lease-3");
+    let leases = tracker.active_leases(NOW_MS);
+    assert_eq!(leases.len(), 1, "garbled snapshot entries install nothing");
+    assert_eq!(leases[0].terminal_id, "terminal-c");
+    // The refused tables stay free for a real holder.
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-d"), NOW_MS + 1_000),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+}

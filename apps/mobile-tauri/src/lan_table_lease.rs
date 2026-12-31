@@ -138,6 +138,28 @@ pub(crate) fn reconcile_discovered_leases(
     *tracker = TableLeaseTracker::new();
     let mut announced = Vec::new();
     for lease in leases {
+        // The snapshot is wire-supplied exactly like a live frame, so
+        // it carries the direct arms' gates: a garbled `acquired_at`
+        // would install a lease whose epoch both tracker ordering
+        // guards fail open against, and a present-but-blank/padded
+        // `held_cart_id` (matched verbatim downstream) would squat
+        // uncheckably with no cart-keyed release able to clear it.
+        // Refuse such entries whole; an absent cart stays legitimate.
+        if foundation::timestamp::parse_stamp(&lease.acquired_at).is_none()
+            || foundation::identity::validate_optional_identity_exact(
+                "cart",
+                lease.held_cart_id.as_deref(),
+            )
+            .is_err()
+        {
+            tracing::warn!(
+                table_id = %lease.table_id,
+                terminal_id = %lease.terminal_id,
+                acquired_at = %lease.acquired_at,
+                "refusing a discovered table lease with a garbled stamp or held cart id"
+            );
+            continue;
+        }
         let Some(remaining_ttl_ms) = lease.expires_at_epoch_ms.checked_sub(now_ms) else {
             continue;
         };
