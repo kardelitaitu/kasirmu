@@ -20762,3 +20762,18 @@ Two more cases in `apps/desktop-tauri/src/app_setup_tests.rs`, both composing th
 **Measured (same-filter pair, `-- 'app_setup'`): 45/162 = 27.78% → 45/162 = 27.78%, delta 0.** Both refusal paths run entirely inside `recovery::consume_pending_restore`, and the `Refused` arm of `app_setup::consume_pending_restore_logged` was already paid by round 447. Recorded honestly: these two cases buy **behavioural proof, not lines**, and the campaign counts only the former for them.
 
 **Why keep them anyway.** The composition is the claim under test — a boot that refuses a bad request without taking the install down — and `recovery_tests.rs` proves each refusal in isolation, never through the boot order. The moment a future change reorders `consume_pending_restore_logged` after the open, round 447’s case fails; the moment one makes a refusal fatal, rounds 448’s cases fail. Neither would be caught by the unit suites.
+
+## Round 449 — the pair behind the boot rehearsal, and a floor that already sits at the rung (2026-12-31)
+
+Canonical pair on `kasirmu-app` from a `git archive HEAD` snapshot (`df394b05b`, worktree `/Volumes/External/kasirmu-tmp/worktrees/snap440`, `ui/dist` + `ui/dist-mobile` stubs), both runs preceded by `cargo llvm-cov clean --profraw-only`:
+
+| Run | Counted lines (apps/desktop-tauri/src prefix) | Percentage | Suite |
+|---|---|---|---|
+| A | 11184 / 12221 | 91.515 | 1168 passed, 1 skipped |
+| B | 11169 / 12221 | 91.392 | 1168 passed, 1 skipped |
+
+Identical denominators, 88 files, two differing files: `setup_daemons.rs` 302 vs 288 (the known spawned-task shutdown race, 14 lines) and `setup_lan_identity.rs` 133 vs 132 (1 line, same class). Lower run = 91.392. Reports `/Volumes/External/kasirmu-tmp/app440a.json` and `app440b.json`.
+
+**Floor: no move.** `scripts/coverage-floors.json` already carries `kasirmu-app 89.3`, and 91.392 − 2.0 = 89.392 truncates to 89.3 — the floor is exactly at the rung the pair earns. A raise would need the measured figure above 91.4, so this pair is a **confirmation**, not a ratchet, and the instrument stays honest: it did not chase a percentage.
+
+State after rounds 447–449: `kasirmu-app` 91.39–91.52% measured against a 89.3 floor, 1170 lib tests (3 of them the new boot rehearsal), nothing pushed.
