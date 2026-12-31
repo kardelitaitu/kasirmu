@@ -69,6 +69,7 @@ For kitchen staff:
 - **Seat Guests** opens the reserved party's tab once. If the reservation can no longer be read — or its stored record is unreadable — seating is refused before any tab, reservation, or table-status change is written.
 - Moving or merging a tab whose stored record cannot be read is refused before anything is written: both tabs stay exactly as they were and "Could not read this tab, so nothing was changed" is shown. The tab is never replaced by an empty one at the same total.
 - **Reserve** creates one reservation bill even if the form is submitted twice in quick succession (double tap or Enter); repeated submits while the first is processing do not create a second open bill.
+- **Print Bill** prints once while a print is in flight: a second tap (or Shift+P) during printing is dropped, and a deliberate reprint after the print settles or fails still works.
 - **Mark Cleaned** returns a cleaning table to available once; repeated taps while processing do not write the status again.
 - If adding a section cannot be saved, the section is removed from the screen and the typed name remains available so the operator can retry.
 - Renaming a section to a name another section already has is refused before anything is written: Save stays disabled for an existing name (compared exactly, after trimming surrounding spaces) and the edit stays open so a different name can be chosen. Sections are never merged by renaming one onto another.
