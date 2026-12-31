@@ -41,6 +41,16 @@ enum RefundLedger<'a> {
     Mapped(&'a [crate::ledger::SaleTender]),
 }
 
+/// Sale-row facts a refund is validated and settled against, read in its transaction.
+struct RefundSaleContext {
+    total: i64,
+    currency: String,
+    customer_id: Option<String>,
+    base_total: Option<i64>,
+    tenant: Option<String>,
+    status: String,
+}
+
 impl Store<'_> {
     /// Process a refund — persist refund + lines inside a transaction
     /// and restore stock to the original deduction sources.
@@ -109,6 +119,76 @@ impl Store<'_> {
         refund: &Refund,
         ledger: Option<RefundLedger<'_>>,
     ) -> Result<(), CoreError> {
+        let (refund_currency, cur_str) = Self::validate_refund_amounts(refund)?;
+
+        // COR-25: the guard reads and the refund writes share one
+        // transaction, so the check-then-act window is closed against any
+        // other writer on another connection (e.g. sync replay). IMMEDIATE,
+        // not DEFERRED: the guard is a read and the refund is a write, so a
+        // deferred BEGIN that loses the race fails with SQLITE_BUSY_SNAPSHOT
+        // instead of waiting out the busy_timeout at BEGIN.
+        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
+
+        let RefundSaleContext {
+            total: sale_total,
+            currency: sale_currency,
+            customer_id: sale_customer_id,
+            base_total: sale_base_total,
+            tenant: sale_tenant,
+            status: sale_status,
+        } = Self::load_sale_for_refund(&tx, refund)?;
+        // REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01: nothing read the sale's
+        // status, so an ACTIVE cart could be refunded — crediting back stock the
+        // cart never deducted and paying out money nobody had paid. The over-refund
+        // guard below only bounds VALUE; it cannot tell a completed sale from a
+        // draft. Every other money door in this crate refuses a non-completed sale.
+        // A refundable sale is one that reached the store floor: checkout writes
+        // the row as 'pending' (stock already deducted, KDS tickets raised) and
+        // `finalize_sale` promotes it to 'completed'. Both are real, paid sales.
+        // 'active' is a DRAFT — the cart a cashier is still editing.
+        if sale_status != "completed" && sale_status != "pending" {
+            tx.rollback()?;
+            return Err(CoreError::Validation {
+                field: "status",
+                message: format!(
+                    "only a sale that reached checkout can be refunded (current: {sale_status})"
+                ),
+            });
+        }
+        let (already_refunded, applied) = Self::check_refund_money_bound(
+            &tx,
+            refund,
+            sale_currency,
+            refund_currency,
+            &cur_str,
+            sale_total,
+        )?;
+        Self::check_cumulative_quantity_bound(&tx, refund, &cur_str)?;
+        Self::persist_refund_rows_and_ledger(
+            &tx,
+            refund,
+            &cur_str,
+            sale_tenant.as_deref(),
+            ledger,
+        )?;
+        self.restore_refund_stock(&tx, refund)?;
+        Self::reverse_refund_loyalty_and_customer_spend(
+            &tx,
+            refund,
+            sale_total,
+            sale_customer_id.as_deref(),
+            sale_base_total,
+        );
+        Self::write_refund_audit(&tx, refund, &cur_str)?;
+        Self::shrink_refund_kasbon(&tx, refund, &cur_str, applied)?;
+        self.cancel_kds_on_full_refund(&tx, refund, already_refunded, sale_total)?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Refuse negative, overflowing, over-ceiling, or foreign-currency refund figures before any write.
+    fn validate_refund_amounts(refund: &Refund) -> Result<(Currency, String), CoreError> {
         // Originator parity with the sync ingest currency audit
         // (2b73d96c5): `Currency`'s bytes are pub, so a caller can mint
         // `Currency(*b"usd")` — or garbage — bypassing `FromStr`
@@ -197,15 +277,14 @@ impl Store<'_> {
                 }
             }
         }
+        Ok((refund_currency, cur_str))
+    }
 
-        // COR-25: the guard reads and the refund writes share one
-        // transaction, so the check-then-act window is closed against any
-        // other writer on another connection (e.g. sync replay). IMMEDIATE,
-        // not DEFERRED: the guard is a read and the refund is a write, so a
-        // deferred BEGIN that loses the race fails with SQLITE_BUSY_SNAPSHOT
-        // instead of waiting out the busy_timeout at BEGIN.
-        let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
-
+    /// Load the sale row a refund is measured against, inside the refund transaction.
+    fn load_sale_for_refund(
+        tx: &Transaction<'_>,
+        refund: &Refund,
+    ) -> Result<RefundSaleContext, CoreError> {
         // ── 0. Over-refund guard ──────────────────────────────────
         // A sale may be refunded AT MOST its original total. The sale stays
         // 'completed' (nothing transitions it to 'refunded'), so without
@@ -249,24 +328,25 @@ impl Store<'_> {
             }
             Err(e) => return Err(CoreError::Db(e)),
         };
-        // REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01: nothing read the sale's
-        // status, so an ACTIVE cart could be refunded — crediting back stock the
-        // cart never deducted and paying out money nobody had paid. The over-refund
-        // guard below only bounds VALUE; it cannot tell a completed sale from a
-        // draft. Every other money door in this crate refuses a non-completed sale.
-        // A refundable sale is one that reached the store floor: checkout writes
-        // the row as 'pending' (stock already deducted, KDS tickets raised) and
-        // `finalize_sale` promotes it to 'completed'. Both are real, paid sales.
-        // 'active' is a DRAFT — the cart a cashier is still editing.
-        if sale_status != "completed" && sale_status != "pending" {
-            tx.rollback()?;
-            return Err(CoreError::Validation {
-                field: "status",
-                message: format!(
-                    "only a sale that reached checkout can be refunded (current: {sale_status})"
-                ),
-            });
-        }
+        Ok(RefundSaleContext {
+            total: sale_total,
+            currency: sale_currency,
+            customer_id: sale_customer_id,
+            base_total: sale_base_total,
+            tenant: sale_tenant,
+            status: sale_status,
+        })
+    }
+
+    /// Enforce the sale-currency and cash-ceiling money bound; returns (already refunded, kasbon applied).
+    fn check_refund_money_bound(
+        tx: &Transaction<'_>,
+        refund: &Refund,
+        sale_currency: String,
+        refund_currency: Currency,
+        cur_str: &str,
+        sale_total: i64,
+    ) -> Result<(i64, i64), CoreError> {
         // COR-26: the refund must be denominated in the sale's own currency.
         // The per-currency SUM below only bounds refunds that share the
         // sale's unit; a foreign-currency refund would compare minor units
@@ -278,7 +358,10 @@ impl Store<'_> {
         // refund); an unparseable sale currency proves nothing and
         // refuses in the same direction as a foreign one.
         if sale_currency.trim().parse::<Currency>().ok() != Some(refund_currency) {
-            return Err(CoreError::CurrencyMismatch(sale_currency, cur_str.clone()));
+            return Err(CoreError::CurrencyMismatch(
+                sale_currency,
+                cur_str.to_owned(),
+            ));
         }
         // COR-25: fail CLOSED — a failed cumulative read must abort the
         // refund, never be mistaken for "no refunds yet" via unwrap_or(0).
@@ -365,6 +448,15 @@ impl Store<'_> {
                 ),
             });
         }
+        Ok((already_refunded, applied))
+    }
+
+    /// Enforce the cumulative per-sale-line quantity and claimed-value bounds.
+    fn check_cumulative_quantity_bound(
+        tx: &Transaction<'_>,
+        refund: &Refund,
+        cur_str: &str,
+    ) -> Result<(), CoreError> {
         // ── 0b. Cumulative QUANTITY bound ─────────────────────
         // The money guard above bounds VALUE, never UNITS. A sale line that
         // sold N units can still be refunded over and over in units, as long
@@ -428,7 +520,7 @@ impl Store<'_> {
             // because create_sale never writes deduction_locations, so the
             // deduction_locations bound below cannot be relied on to catch it.
             let (sold_qty, line_minor, recorded_sku) =
-                Self::sold_line_for_sale_line_in_tx(&tx, &refund.sale_id, sale_line_id)?;
+                Self::sold_line_for_sale_line_in_tx(tx, &refund.sale_id, sale_line_id)?;
 
             // ── IDENTITY: the claimed sku must BE the sku that line sold ───
             // Both bounds above are measured against the named line, so they
@@ -475,11 +567,11 @@ impl Store<'_> {
                 });
             }
             let (already_refunded_qty, prior_claimed) = Self::refunded_qty_for_sale_line_in_tx(
-                &tx,
+                tx,
                 &refund.sale_id,
                 sale_line_id,
                 &refund.id,
-                &cur_str,
+                cur_str,
             )?;
             let after_qty =
                 already_refunded_qty
@@ -572,7 +664,17 @@ impl Store<'_> {
                 });
             }
         }
+        Ok(())
+    }
 
+    /// Persist the refund rows, post its ledger journal, and enqueue sync/webhook capture.
+    fn persist_refund_rows_and_ledger(
+        tx: &Transaction<'_>,
+        refund: &Refund,
+        cur_str: &str,
+        sale_tenant: Option<&str>,
+        ledger: Option<RefundLedger<'_>>,
+    ) -> Result<(), CoreError> {
         // ── 1. Persist refund + lines ──────────────────────────────
         // TENANT: copied verbatim from the SALE row read in step 0 — the same
         // source the outbox helper and every other refund-adjacent writer
@@ -603,21 +705,19 @@ impl Store<'_> {
         }
 
         if let Some(ledger) = ledger {
-            let tenant_id = sale_tenant
-                .as_deref()
-                .ok_or_else(|| CoreError::Validation {
-                    field: "tenant_id",
-                    message: "refund sale has no tenant".into(),
-                })?;
+            let tenant_id = sale_tenant.ok_or_else(|| CoreError::Validation {
+                field: "tenant_id",
+                message: "refund sale has no tenant".into(),
+            })?;
             match ledger {
                 RefundLedger::Explicit(tenders, returns_account_id, tender_accounts) => {
                     crate::ledger_store::post_refund_journal_in_tx(
-                        &tx,
+                        tx,
                         crate::ledger::RefundJournalParams {
                             tenant_id,
                             refund_id: &refund.id,
                             sale_id: &refund.sale_id,
-                            currency: &cur_str,
+                            currency: cur_str,
                             refund_total_minor: refund.total.minor_units,
                             tenders,
                             returns_account_id,
@@ -627,11 +727,11 @@ impl Store<'_> {
                 }
                 RefundLedger::Mapped(tenders) => {
                     crate::ledger_store::post_refund_journal_from_mappings_in_tx(
-                        &tx,
+                        tx,
                         tenant_id,
                         &refund.id,
                         &refund.sale_id,
-                        &cur_str,
+                        cur_str,
                         refund.total.minor_units,
                         tenders,
                     )
@@ -654,11 +754,15 @@ impl Store<'_> {
         // `tx.commit()`) is what makes the rollback property testable: the
         // credit path can still fail (a line absent from
         // `deduction_locations`), and it must take the queue row down with it.
-        Store::enqueue_refund_outbox_in_tx(&tx, refund)?;
+        Store::enqueue_refund_outbox_in_tx(tx, refund)?;
         // ADR-89 D3: webhook capture at the same seat, before the
         // stock credit, so a credit failure rolls the event back too.
-        super::webhook_capture::capture_refund_created_in_tx(&tx, refund)?;
+        super::webhook_capture::capture_refund_created_in_tx(tx, refund)?;
+        Ok(())
+    }
 
+    /// Credit refunded stock back to its deduction locations, or the default location for legacy sales.
+    fn restore_refund_stock(&self, tx: &Transaction<'_>, refund: &Refund) -> Result<(), CoreError> {
         // ── 2. Read deduction_locations from the sale ──────────────
         let deduction_locations_json: Option<String> = match tx.query_row(
             "SELECT deduction_locations FROM sales WHERE id = ?1",
@@ -679,19 +783,29 @@ impl Store<'_> {
         // back to crediting the canonical default location.
         match deduction_locations_json.as_deref() {
             None | Some("null" | "") => {
-                self.credit_refund_to_default_location(&tx, refund)?;
+                self.credit_refund_to_default_location(tx, refund)?;
             }
             Some(locations) => {
-                self.credit_refund_from_deduction_locations(&tx, refund, locations)?;
+                self.credit_refund_from_deduction_locations(tx, refund, locations)?;
             }
         }
+        Ok(())
+    }
 
+    /// Reverse loyalty and customer lifetime spend; non-fatal, matching the award hooks.
+    fn reverse_refund_loyalty_and_customer_spend(
+        tx: &Transaction<'_>,
+        refund: &Refund,
+        sale_total: i64,
+        sale_customer_id: Option<&str>,
+        sale_base_total: Option<i64>,
+    ) {
         // ── 2b. LOY-03: reverse the loyalty award proportionally ───
         // Same transaction as the refund rows; a loyalty bug must not
         // block the refund itself (same non-fatal policy as the award
         // hook in finalize_sale), so failures are logged, not raised.
         if let Err(e) = crate::db::loyalty::reverse_loyalty_on_refund(
-            &tx,
+            tx,
             &refund.sale_id,
             &refund.id,
             refund.total.minor_units,
@@ -712,9 +826,9 @@ impl Store<'_> {
         // on which terminal applied it. Same non-fatal policy as step 2b:
         // a customer row that cannot be updated must not roll back money
         // and stock already credited.
-        if let Some(customer_id) = sale_customer_id.as_deref()
+        if let Some(customer_id) = sale_customer_id
             && let Err(e) = reverse_customer_spend_on_refund(
-                &tx,
+                tx,
                 CustomerSpendReversal {
                     customer_id,
                     sale_id: &refund.sale_id,
@@ -732,7 +846,14 @@ impl Store<'_> {
                 refund.id
             );
         }
+    }
 
+    /// Write the chained audit entry for the refund inside its transaction.
+    fn write_refund_audit(
+        tx: &Transaction<'_>,
+        refund: &Refund,
+        cur_str: &str,
+    ) -> Result<(), CoreError> {
         // ── 3. Write audit log inside the same transaction ─────────
         // REFUND-AUDIT-UNCHAINED-01: through the chain writer, not a
         // hand-rolled eight-column INSERT. That shape left `hash = ''`, and
@@ -754,7 +875,7 @@ impl Store<'_> {
         // records the entry at the moment it is written, which is the ordering
         // the chain understands, and is the idiom every other writer uses.
         Store::log_audit_in_tx(
-            &tx,
+            tx,
             &AuditEntry::new(
                 refund.processed_by.clone(),
                 "sale.refund",
@@ -773,7 +894,16 @@ impl Store<'_> {
                 "success",
             ),
         )?;
+        Ok(())
+    }
 
+    /// Shrink the kasbon receivable by the applied (never-collected) part of the refund.
+    fn shrink_refund_kasbon(
+        tx: &Transaction<'_>,
+        refund: &Refund,
+        cur_str: &str,
+        applied: i64,
+    ) -> Result<(), CoreError> {
         // ── 3b. Shrink the kasbon the sale was bought on ────────────
         // REFUND-DOES-NOT-REDUCE-KASBON-01: a credit sale's debt lives in
         // `receivables`, and nothing on this path touched it — so returning goods
@@ -819,7 +949,17 @@ impl Store<'_> {
                 )?;
             }
         }
+        Ok(())
+    }
 
+    /// Cancel KDS tickets when every sold unit has come back (or a line-less sale is fully repaid).
+    fn cancel_kds_on_full_refund(
+        &self,
+        tx: &Transaction<'_>,
+        refund: &Refund,
+        already_refunded: i64,
+        sale_total: i64,
+    ) -> Result<(), CoreError> {
         // ── 4. S3: cancel KDS tickets on full refund ────────────────
         // Only a FULL refund pulls the kitchen's tickets — the food is
         // coming back entirely. Partial refunds keep the board as-is (the
@@ -858,10 +998,8 @@ impl Store<'_> {
             already_refunded + refund.total.minor_units >= sale_total
         };
         if is_full_refund {
-            self.cancel_kds_orders_for_sale_in_tx(&tx, &refund.sale_id)?;
+            self.cancel_kds_orders_for_sale_in_tx(tx, &refund.sale_id)?;
         }
-
-        tx.commit()?;
         Ok(())
     }
 
