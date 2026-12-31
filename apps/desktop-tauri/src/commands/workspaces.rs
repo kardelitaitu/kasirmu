@@ -16,8 +16,8 @@
 //! inside the bridge against the global identity DB, in the same order as
 //! before. The DTOs moved with the bodies and are re-exported so
 //! `use super::*` in `workspaces_tests.rs` still resolves them; the
-//! `remediation_target` validator stays only as a `#[cfg(test)]` AppError
-//! adapter for the same tests.
+//! `remediation_target` validator and the two refusing legacy unscoped
+//! assignment symbols stay only as `#[cfg(test)]` seams for the same tests.
 
 use kasirmu_core::db::workspaces::WorkspaceDto;
 
@@ -47,6 +47,37 @@ mod test_seams {
     ) -> Result<String, AppError> {
         kasirmu_bridge::workspaces::remediation_target(global, session_store_id, requested)
             .map_err(AppError::from)
+    }
+
+    /// The former unscoped assignment setter accepted a forgeable
+    /// `caller_user_id`. It is not registered with Tauri and has no
+    /// production caller, so the refusing symbol lives here for the
+    /// sibling tests instead of in the production shell count; callers
+    /// must use `set_user_workspace_instances_scoped`.
+    pub(super) async fn set_user_workspace_instances(
+        _state: State<'_, AppState>,
+        _user_id: String,
+        _instance_ids: Vec<String>,
+        _default_instance_id: Option<String>,
+        _caller_user_id: String,
+    ) -> Result<(), AppError> {
+        Err(AppError::PermissionDenied(
+            "legacy unscoped workspace commands are disabled; use set_user_workspace_instances_scoped"
+                .into(),
+        ))
+    }
+
+    /// The former unscoped assignment getter had no authenticated caller
+    /// context. Same placement as the setter above; callers must use
+    /// `get_user_workspace_instances_scoped`.
+    pub(super) async fn get_user_workspace_instances(
+        _state: State<'_, AppState>,
+        _user_id: String,
+    ) -> Result<Vec<String>, AppError> {
+        Err(AppError::PermissionDenied(
+            "legacy unscoped workspace commands are disabled; use get_user_workspace_instances_scoped"
+                .into(),
+        ))
     }
 }
 
@@ -298,42 +329,6 @@ pub async fn list_all_workspaces_scoped(
     kasirmu_bridge::workspaces::list_all_workspaces_scoped(&ctx, &session_token)
         .await
         .map_err(Into::into)
-}
-
-/// Replace all instance assignments for a user through the session-scoped API.
-///
-/// The former unscoped command accepted a forgeable `caller_user_id` and is
-/// intentionally retained only as a non-callable Rust symbol for source
-/// compatibility. It is not registered with Tauri; callers must use
-/// `set_user_workspace_instances_scoped`.
-#[allow(dead_code)]
-pub async fn set_user_workspace_instances(
-    _state: State<'_, AppState>,
-    _user_id: String,
-    _instance_ids: Vec<String>,
-    _default_instance_id: Option<String>,
-    _caller_user_id: String,
-) -> Result<(), AppError> {
-    Err(AppError::PermissionDenied(
-        "legacy unscoped workspace commands are disabled; use set_user_workspace_instances_scoped"
-            .into(),
-    ))
-}
-
-/// Get instance IDs through the session-scoped API.
-///
-/// The former unscoped command is not registered with Tauri because it had no
-/// authenticated caller context. Callers must use
-/// `get_user_workspace_instances_scoped`.
-#[allow(dead_code)]
-pub async fn get_user_workspace_instances(
-    _state: State<'_, AppState>,
-    _user_id: String,
-) -> Result<Vec<String>, AppError> {
-    Err(AppError::PermissionDenied(
-        "legacy unscoped workspace commands are disabled; use get_user_workspace_instances_scoped"
-            .into(),
-    ))
 }
 
 /// Resolve the active store and instance from device binding.
