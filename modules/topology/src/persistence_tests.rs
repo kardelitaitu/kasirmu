@@ -616,3 +616,44 @@ fn stale_expected_revision_conflicts_in_both_directions() {
     // The matching expectation still saves and bumps exactly once.
     assert_eq!(save(1, "store-2").unwrap(), 2);
 }
+
+#[test]
+fn topology_structure_refuses_duplicate_wires_and_unknown_ports() {
+    // Manual-mutant survivors (2026-12-31, Agent #3): deleting the
+    // duplicate-wire check, or checking only `from_port` for
+    // Unknown, both passed the suite. A duplicated wire id makes
+    // runtime-plan routing ambiguous; an unknown port on either
+    // end is a corrupt diagram that must refuse at the gate.
+    let nodes = vec![structure_node("n1"), structure_node("n2")];
+
+    let dup = vec![
+        structure_wire("w1", "n1", "n2"),
+        structure_wire("w1", "n2", "n1"),
+    ];
+    let err = validate_topology_structure(&nodes, &dup).unwrap_err();
+    assert!(
+        matches!(err, TopologyError::Internal(ref m) if m.contains("duplicate wire id: w1")),
+        "{err:?}"
+    );
+
+    for (from_port, to_port) in [
+        (Some(PortName::Unknown), None),
+        (None, Some(PortName::Unknown)),
+        (Some(PortName::Right), Some(PortName::Unknown)),
+    ] {
+        let mut wire = structure_wire("w1", "n1", "n2");
+        wire.from_port = from_port;
+        wire.to_port = to_port;
+        let err = validate_topology_structure(&nodes, &[wire]).unwrap_err();
+        assert!(
+            matches!(err, TopologyError::Internal(ref m) if m.contains("unknown port")),
+            "{err:?}"
+        );
+    }
+
+    // Known ports on both ends still pass.
+    let mut wire = structure_wire("w1", "n1", "n2");
+    wire.from_port = Some(PortName::Right);
+    wire.to_port = Some(PortName::Left);
+    validate_topology_structure(&nodes, &[wire]).unwrap();
+}
