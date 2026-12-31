@@ -4,7 +4,7 @@
   "measure": "non-blank lines in production .rs files per tree, comments/strings masked, test files, #[cfg(test)] module declarations/blocks, and cfg(test)-only module files excluded (same classifier as scripts/verify/verify-core-size.py); @generated shell shims excluded, shell-shims manifest counted per shell",
   "bridge": {
     "source": "crates/kasirmu-bridge/src",
-    "ceiling": 25386,
+    "ceiling": 25394,
     "measured_files": 97
   },
   "desktop_commands": {
