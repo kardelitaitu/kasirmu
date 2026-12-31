@@ -651,6 +651,56 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     expect(screen.getByTestId('tables-manage-section-Patio')).toBeDefined();
   });
 
+  it('adds a section only once per double tap and keeps the retry text if the write is refused', async () => {
+    // The add form has no busy state and the input is cleared only after
+    // the settings write resolves, so a double tap reaches the handler
+    // twice: before a re-render both submits persist (and toast) the same
+    // list, and after the optimistic re-render the second tap hits the
+    // duplicate-name branch and clears the input -- so if the one real
+    // write is then refused, the rollback removes the section AND the
+    // text the operator would retry with is already gone.
+    let refuseWrite!: (err: Error) => void;
+    mockSetSetting.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuseWrite = reject;
+        }),
+    );
+    await openManageSections(['Main'], [makeTable({ id: 't-1', name: 'Table 1' })]);
+    const input = (await screen.findByTestId('tables-new-section-input')) as HTMLInputElement;
+    await userEvent.type(input, 'Patio');
+
+    // Two submits in the same tick, before React re-renders.
+    const form = input.closest('form')!;
+    act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(
+      mockSetSetting,
+      'a double submit before re-render persisted the section list twice',
+    ).toHaveBeenCalledTimes(1);
+
+    // A further tap while the write is in flight (the optimistic section
+    // is already listed) must not clear the input as a "duplicate".
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    expect(mockSetSetting).toHaveBeenCalledTimes(1);
+    expect(input.value, 'a tap during the pending add cleared the retry text').toBe('Patio');
+
+    await act(async () => {
+      refuseWrite(new Error('settings locked'));
+    });
+    expect(await screen.findByText('Could not update this table.')).toBeDefined();
+    expect(screen.queryByTestId('tables-manage-section-Patio')).toBeNull();
+    expect(input.value, 'the refused add lost the text the operator retries with').toBe('Patio');
+
+    // The guard is released on refusal: the retry reaches the store.
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    await waitFor(() => expect(mockSetSetting).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(input.value).toBe(''));
+    expect(screen.getByTestId('tables-manage-section-Patio')).toBeDefined();
+  });
+
   // ── Detail panel: print the tab, seat a reservation, release a table ────
 
   it('prints the held tab as a bill and reports success', async () => {

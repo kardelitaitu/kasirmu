@@ -191,6 +191,16 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
    *  Keyed so a deliberate rename of another section mid-flight is not
    *  swallowed; released in `finally` so a refused rename can be retried. */
   const renamingSectionRef = useRef<Set<string>>(new Set());
+  /** In-flight section adds, keyed by the trimmed name. The add form has
+   *  no busy/disabled state and the input clears only after the settings
+   *  write resolves, so a double tap re-ran the add: before a re-render
+   *  both submits persisted (and toasted) the same list, and after the
+   *  optimistic re-render the second tap hit the duplicate-name branch and
+   *  cleared the input -- so a then-refused write rolled the section back
+   *  with the retry text already gone. Keyed so adding a different
+   *  section mid-flight is not swallowed; released in `finally` so a
+   *  refused add can be retried. */
+  const addingSectionRef = useRef<Set<string>>(new Set());
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
   const [showManageSections, setShowManageSections] = useState(false);
@@ -1754,12 +1764,21 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       e.preventDefault();
       const trimmed = newSectionInput.trim();
       if (!trimmed || !sessionToken) return;
-      if (sections.includes(trimmed)) {
+      // Re-entry guard BEFORE the duplicate check: the optimistic entry
+      // below makes an in-flight add look like a duplicate, and that
+      // branch clears the input the operator retries with on a refusal.
+      // See addingSectionRef.
+      if (addingSectionRef.current.has(trimmed)) return;
+      if (sectionsRef.current.includes(trimmed)) {
         setSection(trimmed);
         setNewSectionInput('');
         return;
       }
-      const updated = Array.from(new Set([...sections, trimmed]));
+      addingSectionRef.current.add(trimmed);
+      // From the live mirror, not the render closure, like rename/delete:
+      // a section list change that landed after this render must not be
+      // dropped from the persisted array.
+      const updated = Array.from(new Set([...sectionsRef.current, trimmed]));
       setSections(updated);
       try {
         await setSettingScoped(sessionToken, 'restaurant.table_sections', JSON.stringify(updated));
@@ -1781,9 +1800,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
         });
+      } finally {
+        addingSectionRef.current.delete(trimmed);
       }
     },
-    [newSectionInput, sessionToken, sections, addToast, l10n],
+    [newSectionInput, sessionToken, addToast, l10n],
   );
 
   const handleRenameSection = useCallback(
