@@ -19,8 +19,6 @@ use tauri::State;
 // Retained for the sibling test module, which reaches these through
 // `use super::*`; the command bodies themselves no longer name them,
 // so they are cfg(test) and stay out of the production shell count.
-#[cfg(test)]
-use kasirmu_core::Store;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -292,6 +290,8 @@ pub async fn delete_recipe_scoped(
 mod test_adapters {
     use super::*;
 
+    use kasirmu_core::Store;
+
     pub(super) fn run_list_products(
         conn: &rusqlite::Connection,
     ) -> Result<Vec<ProductDto>, AppError> {
@@ -320,12 +320,6 @@ mod test_adapters {
             .map_err(AppError::from)
     }
 }
-
-#[cfg(test)]
-use test_adapters::{
-    run_get_product_track_serial_batch, run_list_products, run_lookup_by_barcode,
-    run_lookup_product_by_sku,
-};
 
 #[cfg(test)]
 #[path = "products_tests.rs"]

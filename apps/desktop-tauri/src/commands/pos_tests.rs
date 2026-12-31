@@ -24,6 +24,7 @@
 //! * held carts round trip and a ghost id neither reads nor deletes,
 //! * both completion doors commit a real sale and refuse a ghost cart.
 
+use super::test_seams::{line_unit_price, run_override_line_price_unchecked};
 use super::*;
 use kasirmu_core::LineId;
 use kasirmu_core::db::Store;

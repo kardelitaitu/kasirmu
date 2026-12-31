@@ -1,3 +1,4 @@
+use super::test_seams::validate_quantity;
 use super::*;
 
 #[test]

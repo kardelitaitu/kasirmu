@@ -58,9 +58,6 @@ mod test_seams {
     }
 }
 
-#[cfg(test)]
-use test_seams::{require_customer_permission, validate_customer_fields};
-
 // ── List customers ──────────────────────────────────────────────────
 
 /// List customers for the store resolved from a session token. ADR #7.

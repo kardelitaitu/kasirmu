@@ -50,9 +50,6 @@ mod test_seams {
     }
 }
 
-#[cfg(test)]
-use test_seams::remediation_target;
-
 /// List workspace instances for the pre-session workspace picker.
 ///
 /// The caller presents the picker ticket minted by `staff_login`; the REAL

@@ -41,9 +41,6 @@ mod test_seams {
     }
 }
 
-#[cfg(test)]
-use test_seams::validate_create_rate_args;
-
 // ── Scoped variants (CUR-03) ─────────────────────────────────────────
 //
 // The unscoped global-database door that used to sit above was never

@@ -1,3 +1,4 @@
+use super::test_seams::{require_permission_for_session_resource, require_permission_for_user};
 use super::*;
 use kasirmu_core::migrations;
 use kasirmu_core::permissions;

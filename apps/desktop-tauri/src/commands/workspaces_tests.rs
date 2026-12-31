@@ -15,6 +15,7 @@
 //!   create is refused by quota, not by a hidden check,
 //! * the legacy unscoped symbols refuse by design (they are not registered).
 
+use super::test_seams::remediation_target;
 use super::*;
 use chrono::Utc;
 use kasirmu_core::db::Store;

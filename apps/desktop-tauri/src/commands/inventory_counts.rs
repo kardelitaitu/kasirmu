@@ -40,9 +40,6 @@ mod test_seams {
     }
 }
 
-#[cfg(test)]
-use test_seams::validate_quantity;
-
 /// Create a stock count in the session's store and attribute it to the session user.
 #[tauri::command]
 #[specta::specta]

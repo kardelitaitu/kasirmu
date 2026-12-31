@@ -73,9 +73,6 @@ mod test_seams {
     }
 }
 
-#[cfg(test)]
-use test_seams::{line_unit_price, run_override_line_price_unchecked};
-
 /// Set a cart discount within the store resolved from a session token (ADR #7).
 #[tauri::command]
 #[specta::specta]

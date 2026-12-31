@@ -17,8 +17,6 @@
 //! cfg(test)-only: no production caller reaches them, so they stay out
 //! of the production shell count instead of shipping as dead code.
 
-#[cfg(test)]
-use kasirmu_security::Keyring;
 use kasirmu_security::RotationInfo;
 use tauri::State;
 
@@ -71,6 +69,8 @@ pub async fn rotate_encryption_key_scoped(
 mod test_adapters {
     use super::*;
 
+    use kasirmu_security::Keyring;
+
     /// Run a keyring operation outside the Tokio runtime context.
     ///
     /// Thin adapter over `kasirmu_bridge::security::with_keyring`: the name, generic
@@ -112,9 +112,6 @@ mod test_adapters {
         kasirmu_bridge::security::key_rotation_status(keyring).map_err(AppError::from)
     }
 }
-
-#[cfg(test)]
-use test_adapters::{key_rotation_info_with, key_rotation_status, with_keyring};
 
 #[cfg(test)]
 #[path = "security_tests.rs"]

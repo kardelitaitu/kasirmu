@@ -138,8 +138,5 @@ mod test_seams {
 }
 
 #[cfg(test)]
-use test_seams::image_path_under;
-
-#[cfg(test)]
 #[path = "products_images_tests.rs"]
 mod tests;

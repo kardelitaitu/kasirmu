@@ -4,6 +4,7 @@
 //! comes from `AppState::media_cache_dir` (startup resolves it), so a fixture
 //! can inject one and the set door's ingest is reachable from MockRuntime.
 
+use super::test_seams::image_path_under;
 use super::*;
 use tauri::Manager as _;
 

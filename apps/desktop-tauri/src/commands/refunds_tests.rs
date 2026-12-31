@@ -7,6 +7,7 @@
 //! trashed after login (`deleted_at` set, `is_active` still 1) must not
 //! refund, list or look up on a still-cached session.
 
+use super::test_seams::run_process_refund_unchecked;
 use super::*;
 
 use kasirmu_core::db::Store;

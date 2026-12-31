@@ -129,9 +129,6 @@ mod test_seams {
     }
 }
 
-#[cfg(test)]
-use test_seams::{prefer_first, run_print_receipt_inner};
-
 /// List all registered barcode scanners (scoped), preference-ordered.
 ///
 /// `useBarcodeScanner.ts` auto-detects by taking element 0 and never asks

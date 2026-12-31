@@ -59,9 +59,6 @@ mod test_seams {
     }
 }
 
-#[cfg(test)]
-use test_seams::run_process_refund_unchecked;
-
 /// Look up a sale by receipt barcode from the store resolved from a session token.
 ///
 /// ADR #7: Scoped variant of `lookup_sale_by_receipt_barcode`.

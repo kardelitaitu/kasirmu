@@ -1,5 +1,6 @@
 //! Tests for the desktop exchange-rate commands (session-scoped).
 
+use super::test_seams::validate_create_rate_args;
 use super::*;
 
 use kasirmu_core::db::Store;

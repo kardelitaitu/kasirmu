@@ -175,9 +175,6 @@ mod test_seams {
     }
 }
 
-#[cfg(test)]
-use test_seams::{require_permission_for_session_resource, require_permission_for_user};
-
 // ---------------------------------------------------------------------------
 // Wave 2.0 bridge seam (ADDITIVE). No existing code above is modified.
 //
