@@ -241,10 +241,15 @@ impl SyncQueue {
             return Ok(None);
         }
         // Semantic fallback: a pending row for this action + tenant
-        // whose payload parses to the same JSON value is the same
-        // effect however it was serialised. Unparseable legacy rows
-        // cannot be this effect and are skipped, not matched.
-        let wanted: Value = serde_json::from_str(&canonical).unwrap_or(Value::Null);
+        // whose payload canonicalises to the same bytes is the same
+        // effect however it was serialised. Comparing parsed Values
+        // was not enough: serde_json keeps `10` and `10.0` distinct,
+        // so a legacy/relayed row carrying the float spelling missed
+        // the dedup and the same stock effect queued twice. The
+        // canonical form is the identity every other door already
+        // uses (key order, escapes and integral-float spelling all
+        // fold, exactness-checked). Unparseable or non-object legacy
+        // rows cannot be this effect and are skipped, not matched.
         let mut stmt = conn.prepare(
             "SELECT payload FROM offline_queue \
              WHERE status = 'pending' AND action = ?1 AND tenant_id = ?2",
@@ -253,9 +258,7 @@ impl SyncQueue {
             row.get::<_, String>(0)
         })?;
         for row in rows {
-            if let Ok(existing) = serde_json::from_str::<Value>(&row?)
-                && existing == wanted
-            {
+            if validate_offline_enqueue(action, &row?).is_ok_and(|c| c == canonical) {
                 return Ok(None);
             }
         }

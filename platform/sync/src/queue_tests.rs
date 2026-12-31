@@ -245,6 +245,49 @@ fn queue_enqueue_dedup_cross_terminal_scenario() {
 }
 
 #[test]
+fn queue_enqueue_dedup_collapses_respelled_legacy_row() {
+    // A pending row stored before payload canonicalisation (or written
+    // by a relay that re-serialises through a float-typed layer) can
+    // carry the same effect respelled: keys reordered and an integral
+    // quantity as `10.0`. The semantic fallback exists for exactly
+    // such rows, so a retry rebuilt with the integer spelling is the
+    // same effect and must not queue a second copy — two pending
+    // copies push the stock adjustment twice. A genuinely different
+    // quantity is a different effect and still queues.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let first = queue
+        .enqueue(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":10}"#)
+        .unwrap();
+    store_conn
+        .execute(
+            "UPDATE offline_queue SET payload = ?1 WHERE id = ?2",
+            rusqlite::params![r#"{"delta":10.0,"sku":"COFFEE"}"#, first.id],
+        )
+        .unwrap();
+
+    let retry = queue
+        .enqueue_dedup(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":10}"#)
+        .unwrap();
+    assert!(
+        retry.is_none(),
+        "respelled legacy row is the same effect; duplicate must be skipped"
+    );
+    assert_eq!(queue.pending_count(&store).unwrap(), 1);
+
+    let different = queue
+        .enqueue_dedup(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":11}"#)
+        .unwrap();
+    assert!(
+        different.is_some(),
+        "a different quantity is a different effect and must queue"
+    );
+    assert_eq!(queue.pending_count(&store).unwrap(), 2);
+}
+
+#[test]
 fn queue_enqueue_dedup_allows_after_mark_synced() {
     // After an item is synced, a new enqueue with the same payload
     // should not be deduped (only checks Pending items).
