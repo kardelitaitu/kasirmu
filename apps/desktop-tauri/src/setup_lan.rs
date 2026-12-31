@@ -540,9 +540,9 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                 }
                 crate::lan_server::TableSyncEvent::ClaimRequested(claim) => {
                     // Announce -- and re-broadcast, deferred above -- only a
-                    // claim that names a table, a requester, and a parseable
+                    // claim that names a table, a requester, and a believable
                     // request time.
-                    if table_claim_should_announce(claim) {
+                    if table_claim_should_announce(claim, now_ms) {
                         (ctx.broadcast)(raw_msg.to_string());
                         (ctx.emit)(
                             "tables:claim-requested",
@@ -772,14 +772,30 @@ fn kds_event_should_announce(outcomes: impl IntoIterator<Item = KdsStoreOutcome>
 /// only when it names a table and a requesting terminal in the
 /// producer identity shape (matched verbatim downstream, so a
 /// blank or padded spelling names nothing a holder can act on)
-/// and carries a parseable request time. A claim is a request,
+/// and carries a believable request time. A claim is a request,
 /// not a state change, so no tracker or store verdict applies --
 /// plausibility is the whole gate, and an implausible claim
-/// announces and propagates nothing.
-fn table_claim_should_announce(claim: &crate::lan_server::TableClaimRequested) -> bool {
+/// announces and propagates nothing. Believable means the same
+/// bound the lease doors apply: parseable, at or after the stamp
+/// floor, and no more than the table-status family's five-minute
+/// skew tolerance ahead of this clock -- a far-future claim is
+/// not a request anyone minted honestly.
+fn table_claim_should_announce(
+    claim: &crate::lan_server::TableClaimRequested,
+    now_ms: u64,
+) -> bool {
     foundation::identity::classify_identity(&claim.table_id).is_ok()
         && foundation::identity::classify_identity(&claim.requester_terminal_id).is_ok()
-        && foundation::timestamp::parse_stamp(&claim.requested_at).is_some()
+        && stamp_believable(&claim.requested_at, now_ms)
+}
+
+/// Whether a replicated table-family stamp may be believed:
+/// parseable, at or after the stamp floor, and no more than the
+/// family's five-minute skew tolerance ahead of this clock. The
+/// acquire, release, and claim doors all judge by this one bound.
+fn stamp_believable(stamp: &str, now_ms: u64) -> bool {
+    chrono::DateTime::from_timestamp_millis(now_ms as i64)
+        .is_some_and(|now| foundation::timestamp::bounded_stamp_at(stamp, now, 300).is_ok())
 }
 
 /// A table-lease transition the tracker accepted, to announce to the UI.
@@ -908,11 +924,7 @@ fn apply_uplink_table_lease(
             // Likewise a present held_cart_id, matched verbatim
             // downstream, must name a tab: blank/padded/control
             // refuses whole instead of squatting uncheckably.
-            let stamp_believable = chrono::DateTime::from_timestamp_millis(now_ms as i64)
-                .is_some_and(|now| {
-                    foundation::timestamp::bounded_stamp_at(&lock.acquired_at, now, 300).is_ok()
-                });
-            if !stamp_believable
+            if !stamp_believable(&lock.acquired_at, now_ms)
                 || validate_optional_identity_exact("cart", lock.held_cart_id.as_deref()).is_err()
             {
                 tracing::warn!(
@@ -992,13 +1004,19 @@ fn apply_uplink_table_lease(
 /// whole; the leases linger until a table-keyed release or TTL
 /// expiry, the safe side.
 ///
-/// The stamp must parse, like the claim gate's requested_at: the
-/// tracker fails open on an unparseable `released_at` (it proves no
+/// The stamp must be believable, like the claim gate's
+/// requested_at and the acquire gate's acquired_at: the tracker
+/// fails open on an unparseable `released_at` (it proves no
 /// stale-replay ordering), so a garbled stamp cleared the live
 /// lease and was announced and re-broadcast even though no
 /// producer mints a non-RFC-3339 stamp and the frame cannot prove
-/// which lease epoch it belongs to. Refusing whole leaves the
-/// lease to TTL, the same safe side as the cases above.
+/// which lease epoch it belongs to. A far-future stamp proves no
+/// more -- it passes the tracker's predates-the-lease ordering
+/// against every epoch -- and no producer stamps beyond the
+/// family's five-minute skew tolerance (a holder whose clock ran
+/// that far ahead had its acquire refused whole). Refusing whole
+/// leaves the lease to TTL, the same safe side as the cases
+/// above.
 /// Returns the release to announce -- naming the table that
 /// actually freed, which for a cart-keyed frame is the resolved
 /// table, not the cart key the frame carried -- or `None` when
@@ -1008,12 +1026,12 @@ fn release_tracked_lease(
     rel: &crate::lan_server::TableLockReleased,
     now_ms: u64,
 ) -> Option<crate::lan_server::TableLockReleased> {
-    if foundation::timestamp::parse_stamp(&rel.released_at).is_none() {
+    if !stamp_believable(&rel.released_at, now_ms) {
         tracing::warn!(
             table_id = %rel.table_id,
             terminal = %rel.terminal_id,
             released_at = %rel.released_at,
-            "refusing a replicated table release with an unparseable stamp"
+            "refusing a replicated table release with an unbelievable stamp"
         );
         return None;
     }

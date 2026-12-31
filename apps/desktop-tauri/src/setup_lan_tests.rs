@@ -1973,7 +1973,7 @@ fn implausible_table_claim_is_not_announced_or_rebroadcast() {
         unreachable!("table_claim_event builds a ClaimRequested event")
     };
     assert!(
-        table_claim_should_announce(claim),
+        table_claim_should_announce(claim, 1_800_000_000_000),
         "a producer-shaped claim announces"
     );
     for (table_id, requester, requested_at) in [
@@ -1986,7 +1986,7 @@ fn implausible_table_claim_is_not_announced_or_rebroadcast() {
             unreachable!("table_claim_event builds a ClaimRequested event")
         };
         assert!(
-            !table_claim_should_announce(claim),
+            !table_claim_should_announce(claim, 1_800_000_000_000),
             "implausible claim must not announce: {claim:?}"
         );
         assert!(
@@ -2138,7 +2138,7 @@ fn a_claim_is_announced_only_in_the_producer_identity_shape() {
         requester_terminal_id: "term-b".into(),
         requested_at: "2026-12-30T03:00:00.000Z".into(),
     };
-    assert!(table_claim_should_announce(&good));
+    assert!(table_claim_should_announce(&good, 1_800_000_000_000));
 
     for (table, terminal, stamp) in [
         (
@@ -2164,7 +2164,7 @@ fn a_claim_is_announced_only_in_the_producer_identity_shape() {
             requested_at: stamp.into(),
         };
         assert!(
-            !table_claim_should_announce(&claim),
+            !table_claim_should_announce(&claim, 1_800_000_000_000),
             "an implausible claim must announce nothing: {claim:?}"
         );
     }
@@ -2423,4 +2423,136 @@ fn future_dated_acquire_stamp_is_refused_whole_and_wedges_nothing() {
     assert_eq!(leases.len(), 1);
     assert_eq!(leases[0].acquired_at, stamp_at(240_000));
     assert_eq!(leases[0].held_cart_id.as_deref(), Some("cart-9"));
+}
+
+#[test]
+fn future_dated_release_stamp_is_refused_whole_and_clears_nothing() {
+    // Twin of the future-acquire gate: the tracker judges a release
+    // stamp only against the live lease epoch (a stamp predating it
+    // is a stale prior-epoch replay), so a far-future `released_at`
+    // always passes that ordering proof, clears the holder lease,
+    // and is announced and re-broadcast carrying the unbelievable
+    // stamp -- the frame proves nothing about which epoch it
+    // belongs to, exactly like the garbled stamp. No producer
+    // stamps more than the table-status family's five-minute skew
+    // tolerance ahead of a receiver with a sane clock (a holder
+    // whose clock ran that far ahead had its acquire refused
+    // whole), so refuse the frame whole: nothing clears, nothing
+    // is announced, and the holder real-stamped release still
+    // lands. A release inside the skew tolerance still clears,
+    // table-keyed and cart-keyed alike.
+    let now_ms = 1_800_000_000_000;
+    let stamp_at = |offset_ms: i64| {
+        foundation::timestamp::render_stamp(
+            chrono::DateTime::from_timestamp_millis(now_ms as i64 + offset_ms)
+                .expect("test instant"),
+        )
+    };
+    for stamp in [stamp_at(3_600_000), "1999-12-31T23:59:59Z".to_string()] {
+        let tracker = lease_tracker();
+        let mut claim = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut claim {
+            lock.acquired_at = stamp_at(0);
+        }
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &claim, now_ms),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+        let mut release = table_release_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut release {
+            rel.released_at = stamp.clone();
+        }
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &release, now_ms + 1_000),
+            None,
+            "a release stamped {stamp:?} must not be announced"
+        );
+        assert_eq!(
+            tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+            1,
+            "a release stamped {stamp:?} must clear nothing"
+        );
+        // The holder is not wedged: its real-stamped release clears.
+        let mut release = table_release_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut release {
+            rel.released_at = stamp_at(60_000);
+        }
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &release, now_ms + 60_000),
+            Some(TableLeaseAnnouncement::Released(_))
+        ));
+    }
+
+    // Cart-keyed: a future-dated release clears nothing either, and
+    // one inside the skew tolerance still resolves and clears.
+    let tracker = lease_tracker();
+    let mut claim = cart_claim_event("table-lease-1", "cart-9", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut claim {
+        lock.acquired_at = stamp_at(0);
+    }
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &claim, now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut release = cart_release_event("cart-9", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut release {
+        rel.released_at = stamp_at(3_600_000);
+    }
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &release, now_ms + 1_000),
+        None,
+        "a cart-keyed future-dated release must not be announced"
+    );
+    assert_eq!(
+        tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+        1
+    );
+    let mut release = cart_release_event("cart-9", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut release {
+        rel.released_at = stamp_at(240_000);
+    }
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &release, now_ms + 1_000),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+}
+
+#[test]
+fn future_dated_claim_stamp_is_not_announced() {
+    // A claim is a request, not a state change, so plausibility is
+    // the whole gate -- and a far-future (or pre-floor)
+    // `requested_at` is not plausible: no producer stamps more than
+    // the table-status family's five-minute skew tolerance ahead
+    // of a receiver with a sane clock. Announcing and
+    // re-broadcasting it propagates a handover request dated
+    // tomorrow mesh-wide, the same unbelievable-stamp shape the
+    // acquire and release gates refuse whole. A claim inside the
+    // skew tolerance still announces.
+    let now_ms: u64 = 1_800_000_000_000;
+    let stamp_at = |offset_ms: i64| {
+        foundation::timestamp::render_stamp(
+            chrono::DateTime::from_timestamp_millis(now_ms as i64 + offset_ms)
+                .expect("test instant"),
+        )
+    };
+    for stamp in [stamp_at(3_600_000), "1999-12-31T23:59:59Z".to_string()] {
+        let event = table_claim_event("table-lease-1", "terminal-b", &stamp);
+        let crate::lan_server::TableSyncEvent::ClaimRequested(claim) = &event else {
+            unreachable!("table_claim_event builds a ClaimRequested event")
+        };
+        assert!(
+            !table_claim_should_announce(claim, now_ms),
+            "a claim stamped {stamp:?} must not announce"
+        );
+    }
+    for stamp in [stamp_at(0), stamp_at(240_000)] {
+        let event = table_claim_event("table-lease-1", "terminal-b", &stamp);
+        let crate::lan_server::TableSyncEvent::ClaimRequested(claim) = &event else {
+            unreachable!("table_claim_event builds a ClaimRequested event")
+        };
+        assert!(
+            table_claim_should_announce(claim, now_ms),
+            "a claim stamped {stamp:?} inside the skew tolerance announces"
+        );
+    }
 }
