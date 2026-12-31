@@ -540,7 +540,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 
 ### `commands::license` (12)
 
-- **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID. Inexact minted identities (machine, trial vertical, bundle, fingerprint) are refused locally before seal or server access.
+- **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID. Inexact minted identities (machine, trial vertical, bundle, fingerprint) are refused locally before seal or server access. A signed payload naming a different tenant than the response tenant being bound, or an unparseable payload, refuses `InvalidSubscriptionSignature` before anything is stored.
 - **`check_license_status_scoped`** [D+T] — Checks the license status against the PocketBase license server (session-scoped). Requires `settings:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the stored api_key is sent, the verdict cache written, or any session dropped — session revalidation is windowed, so the door re-reads the live account directly. Grace-deadline arithmetic saturates at chrono's representable bounds, so a max-adjacent expiry stays within its grace window instead of panicking the verdict. On a 401 (revoked/suspended tenant) the signed CRL is still fetched and applied before the error returns.
 - **`get_hardware_fingerprint`** [D] — Retrieves the device-level hardware fingerprint (SPEC-2026-TRIAL-LOCK).
 - **`get_hardware_fingerprint_scoped`** [D] — Session-scoped variant of [`get_hardware_fingerprint`].
@@ -549,7 +549,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 - **`get_machine_id`** [D] — Retrieves the unique hardware identifier for this installation.
 - **`get_machine_id_scoped`** [D] — Session-scoped variant of [`get_machine_id`].
 - **`pause_subscription_scoped`** [D] — Pause the current subscription for 1–3 months (session-scoped). The server verdict persists locally, so local entitlement doors stop granting immediately.
-- **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped). Blank tenant means unactivated and empty machine ID remains undecidable; other inexact stored identities refuse, and only an exact tenant in the renewed payload overwrites the stored tenant. A trial key is refused server-side (403) and never renews.
+- **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped). Blank tenant means unactivated and empty machine ID remains undecidable; other inexact stored identities refuse, and only an exact tenant in the renewed payload overwrites the stored tenant. A trial key is refused server-side (403) and never renews. A signed payload naming a different tenant than the request tenant, or an unparseable payload, refuses `InvalidSubscriptionSignature` before anything is stored.
 - **`resume_subscription_scoped`** [D] — Resume a paused subscription (session-scoped).
 - **`test_auth_connection`** [D] — Ping the license server's `/api/health` endpoint to verify reachability.
 
