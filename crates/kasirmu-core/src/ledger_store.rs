@@ -644,6 +644,46 @@ pub fn post_sale_journal_from_mappings_in_tx(
     post_sale_journal_from_payments_in_tx(tx, sale_id, &revenue_account_id, &tender_accounts)
 }
 
+/// Post a sale journal when the tenant has configured ledger revenue.
+///
+/// Configuration is the enable switch: a tenant with no active revenue
+/// mapping has not opted into the ledger, so this returns Ok(None) and the
+/// sale completes exactly as before. Once a revenue mapping exists the posting
+/// is fail-closed: a missing tender mapping rolls the sale back instead of
+/// recording half a journal. Zero-total sales post nothing because a journal
+/// needs a positive amount on every line.
+///
+/// # Errors
+///
+/// Returns [LedgerStoreError::InvalidJournal] when the resolved mappings do
+/// not produce a valid balanced journal, a mapping error when a required
+/// mapping is missing or inactive, or a persistence error.
+pub fn post_sale_journal_if_configured_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+) -> Result<Option<PostStatus>, LedgerStoreError> {
+    let (tenant_id, currency, total_minor): (String, String, i64) = tx.query_row(
+        "SELECT tenant_id, currency, total_minor FROM sales WHERE id = ?1",
+        [sale_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if total_minor <= 0 {
+        return Ok(None);
+    }
+    let configured: bool = tx.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM ledger_account_mappings
+             WHERE tenant_id = ?1 AND currency = ?2 AND purpose = 'revenue' AND active = 1
+         )",
+        params![tenant_id.trim(), currency.trim().to_ascii_uppercase()],
+        |row| row.get(0),
+    )?;
+    if !configured {
+        return Ok(None);
+    }
+    post_sale_journal_from_mappings_in_tx(tx, sale_id).map(Some)
+}
+
 /// Validate and atomically persist one general-ledger journal.
 /// Account checks and all inserts share one transaction; source keys are idempotent.
 pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {

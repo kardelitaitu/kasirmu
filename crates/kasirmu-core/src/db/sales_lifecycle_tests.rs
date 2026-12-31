@@ -2161,3 +2161,89 @@ fn find_stale_pending_sales_judges_instants_and_fails_closed_on_garbage() {
     expected.sort();
     assert_eq!(stale, expected);
 }
+
+#[test]
+fn finalize_sale_posts_journal_when_revenue_mapping_is_configured() {
+    let conn = fresh();
+    let sale = seed_pending_sale(&conn, "FIN-GL-DEFAULT");
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+         VALUES ('cash-default', 'default', '1000', 'Cash', 'asset', 'USD'),
+                ('sales-default', 'default', '4000', 'Sales', 'revenue', 'USD');
+         INSERT INTO ledger_account_mappings (id, tenant_id, currency, purpose, method, account_id)
+         VALUES ('map-revenue-default', 'default', 'USD', 'revenue', '', 'sales-default'),
+                ('map-cash-default', 'default', 'USD', 'tender', 'cash', 'cash-default');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('payment-default', ?1, 'cash', 1000, 'USD', datetime('now'))",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    store(&conn).finalize_sale(&sale.id).unwrap();
+
+    assert_eq!(sale_status_version(&conn, &sale.id).0, "completed");
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE source_type = 'sale' AND source_id = ?1",
+            rusqlite::params![sale.id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn finalize_sale_skips_ledger_when_tenant_is_unconfigured() {
+    let conn = fresh();
+    let sale = seed_pending_sale(&conn, "FIN-GL-UNCONFIGURED");
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('payment-unconfigured', ?1, 'cash', 1000, 'USD', datetime('now'))",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    store(&conn).finalize_sale(&sale.id).unwrap();
+
+    assert_eq!(sale_status_version(&conn, &sale.id).0, "completed");
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn finalize_sale_rolls_back_when_configured_tender_mapping_is_missing() {
+    let conn = fresh();
+    let sale = seed_pending_sale(&conn, "FIN-GL-CONFIGURED-MISSING");
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+         VALUES ('sales-configured-missing', 'default', '4000', 'Sales', 'revenue', 'USD');
+         INSERT INTO ledger_account_mappings (id, tenant_id, currency, purpose, method, account_id)
+         VALUES ('map-revenue-configured-missing', 'default', 'USD', 'revenue', '', 'sales-configured-missing');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('payment-configured-missing', ?1, 'cash', 1000, 'USD', datetime('now'))",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    let error = store(&conn).finalize_sale(&sale.id).unwrap_err();
+
+    assert!(error.to_string().contains("ledger"));
+    assert_eq!(sale_status_version(&conn, &sale.id).0, "pending");
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
