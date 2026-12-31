@@ -215,7 +215,8 @@ fn master_key_raw_from(preferred: Option<String>, legacy: Option<String>) -> Opt
 
 /// Why the at-rest master key read from the environment cannot be used.
 ///
-/// The one variant is "present, non-empty, and not a key". **Absence is not an
+/// The variants are "present, non-empty, and not a key" and "present and the
+/// all-zero key". **Absence is not an
 /// error**: it is the documented legacy selection (local development must not need
 /// a key), which [`master_key_from_env_checked`] reports as `Ok(false)`.
 ///
@@ -234,6 +235,24 @@ pub enum MasterKeyError {
     )]
     Malformed {
         /// The variable that holds the malformed value.
+        var: &'static str,
+    },
+    /// The variable holds the all-zero key: well-formed hex, but publicly
+    /// known key material — the hex twin of a blank secret. Honest
+    /// generation produces it with probability 2^-256, so its presence
+    /// means a placeholder or a zeroed buffer was configured. Sealing
+    /// under it would derive every at-rest family from a key anyone can
+    /// guess, so writes refuse exactly as for a malformed value; reads
+    /// keep it as a candidate so rows already sealed under it stay
+    /// readable for migration.
+    #[error(
+        "{var} is the all-zero key: publicly known key material, so sealing new \
+         values under it is refused. Set a randomly generated 64-hex-character \
+         key, or unset the variable to use the legacy derivation. Existing rows \
+         sealed under the all-zero key remain readable."
+    )]
+    KnownZero {
+        /// The variable that holds the all-zero value.
         var: &'static str,
     },
 }
@@ -285,6 +304,9 @@ enum MasterKeyState {
     Valid(MasterKeyBytes),
     /// Present and non-empty but not a key. Writes REFUSE; reads ignore it.
     Malformed(MasterKeyError),
+    /// The all-zero key. Writes REFUSE (publicly known material); reads
+    /// keep it as a candidate so already-sealed rows stay migratable.
+    KnownZero(MasterKeyBytes, &'static str),
 }
 
 /// Decode exactly 64 hex characters into 32 bytes.
@@ -313,6 +335,7 @@ fn master_key_state_from(preferred: Option<&str>, legacy: Option<&str>) -> Maste
         return MasterKeyState::Absent;
     }
     match decode_master_key_hex(trimmed) {
+        Some(bytes) if bytes == [0u8; 32] => MasterKeyState::KnownZero(MasterKeyBytes(bytes), var),
         Some(bytes) => MasterKeyState::Valid(MasterKeyBytes(bytes)),
         None => MasterKeyState::Malformed(MasterKeyError::Malformed { var }),
     }
@@ -355,7 +378,7 @@ fn master_key_from_env() -> Option<[u8; 32]> {
 /// only rows that really need the missing master key stay sealed.
 fn master_key_from_state(state: &MasterKeyState) -> Option<[u8; 32]> {
     match state {
-        MasterKeyState::Valid(key) => Some(*key.as_array()),
+        MasterKeyState::Valid(key) | MasterKeyState::KnownZero(key, _) => Some(*key.as_array()),
         MasterKeyState::Absent | MasterKeyState::Malformed(_) => None,
     }
 }
@@ -371,6 +394,9 @@ fn master_key_from_state(state: &MasterKeyState) -> Option<[u8; 32]> {
 ///   characters. Sealing new values refuses in this state; nothing is ever written
 ///   under the legacy derivation while it holds, and the error names the variable
 ///   and the expected format without echoing the value.
+/// * `Err(MasterKeyError::KnownZero { .. })` — the all-zero key. Sealing
+///   refuses (publicly known material); reads still open rows sealed
+///   under it so they can be migrated.
 ///
 /// Reading is unaffected in the `Err` case: the `decrypt_*` readers still open
 /// legacy rows, and rows sealed under the real master key stay sealed until the
@@ -379,12 +405,18 @@ fn master_key_from_state(state: &MasterKeyState) -> Option<[u8; 32]> {
 ///
 /// # Errors
 ///
-/// [`MasterKeyError::Malformed`] only.
+/// [`MasterKeyError::Malformed`] or [`MasterKeyError::KnownZero`].
 pub fn master_key_from_env_checked() -> Result<bool, MasterKeyError> {
-    match master_key_state() {
+    master_key_checked_from(master_key_state())
+}
+
+/// [`master_key_from_env_checked`] with the resolution injected (test seam).
+fn master_key_checked_from(state: &MasterKeyState) -> Result<bool, MasterKeyError> {
+    match state {
         MasterKeyState::Valid(_) => Ok(true),
         MasterKeyState::Absent => Ok(false),
         MasterKeyState::Malformed(err) => Err(*err),
+        MasterKeyState::KnownZero(_, var) => Err(MasterKeyError::KnownZero { var }),
     }
 }
 
@@ -440,6 +472,11 @@ fn portable_key_checked_policy_from(
 ) -> Result<[u8; 32], CryptoError> {
     match state {
         MasterKeyState::Malformed(err) => Err(CryptoError::MalformedMasterKey(*err)),
+        MasterKeyState::KnownZero(_, var) => {
+            Err(CryptoError::MalformedMasterKey(MasterKeyError::KnownZero {
+                var,
+            }))
+        }
         MasterKeyState::Valid(master) => {
             // Install still wins the write (D1); the master key is never reached
             // through the legacy arm.
@@ -731,9 +768,14 @@ static INSTALL_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 /// Install the process-wide per-install key. Idempotent; the first call wins.
 ///
 /// Returns `true` when this call installed the key, `false` when one was already
-/// present. The key is never logged, printed or returned.
+/// present — or when `secret` is the all-zero key, which is refused outright:
+/// publicly known material would derive every at-rest family and the
+/// audit-chain MAC from a key anyone can guess. A refused zero installs
+/// nothing, so [`install_key_derivation_active`] stays `false` and a process
+/// requiring confidential writes refuses to seal rather than downgrading.
+/// The key is never logged, printed or returned.
 ///
-/// **A `false` is not a failure.** It means another boot path already resolved
+/// **A `false` for a real key is not a failure.** It means another boot path already resolved
 /// the same key, which is the expected outcome when more than one place installs
 /// it. Boot code should treat both answers as success and must never treat a
 /// missing keychain entry as an error (hazard H2).
@@ -746,6 +788,9 @@ static INSTALL_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 /// responsible for detecting the in-memory fallback and **refusing to generate**
 /// a key there — the decision recorded for D1 on 2026-09-29.
 pub fn set_install_key(secret: [u8; 32]) -> bool {
+    if secret == [0u8; 32] {
+        return false;
+    }
     INSTALL_KEY.set(secret).is_ok()
 }
 
@@ -797,8 +842,13 @@ static PREVIOUS_INSTALL_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 ///
 /// Returns `true` when this call installed it. A `false` means a previous key was
 /// already present, which in a single-shot `oz rekey` process means the rotation was
-/// already primed — not a failure. The key is never logged, printed or returned.
+/// already primed — not a failure. The all-zero key is refused as in
+/// [`set_install_key`]: as a read candidate it would also let a forged
+/// audit-chain MAC verify. The key is never logged, printed or returned.
 pub fn set_previous_install_key(secret: [u8; 32]) -> bool {
+    if secret == [0u8; 32] {
+        return false;
+    }
     PREVIOUS_INSTALL_KEY.set(secret).is_ok()
 }
 
