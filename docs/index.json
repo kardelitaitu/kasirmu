@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declares event fails foundation governance grant granted kernel kernelerror langganan lib lifecycle manifest modules namespace naming order path platform raw records registered required runs src startup store subscribe tests toko verify",
+   "keywords": "both calls contracts declare declares event fails foundation governance grant granted kernel kernelerror langganan lib lifecycle manifest modules namespace naming order path phase platform raw records runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -3505,7 +3505,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 972,
+   "lines": 973,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",

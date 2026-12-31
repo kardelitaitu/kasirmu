@@ -160,8 +160,9 @@ that merely implies something about it, so the check runs **before** the inferre
    (`active`, `grace_period`, or `paused`); expired/revoked rows never graft.
    Tenant renew also persists the grants onto the replacement subscription row
    (the old row is expired by the renew), so they survive the renewal after
-   that too, and a grace-period renew or resume-from-paused keeps its withholds. What is NOT authorable is the quota half: the wire field is
-   `map[string]bool`, so `sales_history_days`, `locations`, `staff_users`, `pos_instances`
+   that too, and a grace-period renew or resume-from-paused keeps its withholds. What is NOT authorable is the quota half: the request wire field is
+   `map[string]*bool` (so missing/null `grants` and null values refuse 400
+   instead of reading as a clear or a withhold; only explicit `{}` clears), so `sales_history_days`, `locations`, `staff_users`, `pos_instances`
    and `warehouses` are rejected by name as a separate unspecced surface
    (`FeatureGrantKeys` in `apps/license-server/feature_grants.go`). The field stays
    `omitempty`, so a tenant with no grants still marshals byte-identically to a pre-D2
