@@ -1825,7 +1825,10 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
       makeTable({ id: 't-1', name: 'Table 1' }),
       makeTable({ id: 't-2', name: 'Table 2', section: 'Patio', sort_order: 2 }),
     ]);
-    let rejectUpdate: (e: Error) => void = () => {};
+    const rejectUpdateNotStarted = (_e: Error): void => {
+      throw new Error('rename write had not started, so there was nothing to reject');
+    };
+    let rejectUpdate: (e: Error) => void = rejectUpdateNotStarted;
     mockUpdateTable.mockImplementationOnce(
       () => new Promise((_resolve, reject) => { rejectUpdate = reject; }),
     );
@@ -1842,6 +1845,7 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     await act(async () => {
       fireEvent.click(save);
       fireEvent.click(save);
+      await Promise.resolve();
     });
     expect(
       mockUpdateTable.mock.calls.length,
@@ -1852,7 +1856,10 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     // The guard releases when the write settles, even on failure: the edit
     // stays open after a refused rename and a deliberate retry must reach
     // the handler again, not be swallowed by a latched ref.
-    await act(async () => { rejectUpdate(new Error('database is locked')); });
+    await act(async () => {
+      rejectUpdate(new Error('database is locked'));
+      await Promise.resolve();
+    });
     await waitFor(() =>
       expect(document.body.textContent).toContain('Could not update this table.'),
     );

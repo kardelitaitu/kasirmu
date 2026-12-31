@@ -5160,6 +5160,7 @@ describe('PosScreen — splitting a bill and printing the check', () => {
     vi.mocked(salesApi.printSalesReceipt).mockResolvedValue({ printed: true });
     await act(async () => {
       rejectPrint(new Error('printer offline'));
+      await Promise.resolve();
     });
     await waitFor(() => {
       expect(document.body.textContent ?? '').toMatch(/failed to print bill/i);
