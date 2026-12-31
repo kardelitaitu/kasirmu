@@ -66,8 +66,13 @@ jobs:
   # exception: a timeout must never kill a deploy mid-flight.
   #
   # NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
-  # ruleset requires every Dev CI job below (except the Northflank deploy,
-  # which runs only on main) as a status check before a PR can merge.
+  # ruleset requires 20 Dev CI contexts as status checks before a PR can
+  # merge. The exceptions are the Northflank deploy (runs only on main)
+  # and the cli-build matrix legs: by owner ruling of 2026-12-28 the
+  # matrix is advisory only (the macos-latest leg repeatedly died in
+  # the runner queue on PR #174 while ubuntu/windows passed), the
+  # ruleset requires 20 contexts with no CLI context, and no
+  # aggregator job grades the matrix.
   # Workflow-level `paths:` would strand PRs (the check never reports), and
   # job-level skipping as used here is the safe form — a required check that
   # reports "skipped" still satisfies the merge gate, so this design holds.
@@ -509,34 +514,6 @@ jobs:
       - name: Black-box CLI suite
         run: cargo test -p kasirmu-cli --test cli_black_box --locked
 
-  # ── 2a-gate. CLI Build aggregator ────────────────────────────────────
-  # The cli-build matrix reports three contexts (ubuntu/macos/windows);
-  # the branch ruleset requires this single aggregator context instead,
-  # mirroring cargo-nextest-gate, so matrix OS changes never strand a
-  # required check. Added 2026-12-25: cli-build was the only non-deploy
-  # job absent from the ruleset, so a red CLI build could merge.
-  cli-build-gate:
-    name: CLI Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: [changes, cli-build]
-    if: always()
-    steps:
-      - name: Grade the matrix
-        run: |
-          result='${{ needs.cli-build.result }}'
-          echo "cli-build matrix -> $result"
-          case "$result" in
-            success|skipped)
-              echo "::notice::cli build matrix: $result"
-              exit 0
-              ;;
-            *)
-              echo "::error::cli build matrix did not pass (${result})"
-              exit 1
-              ;;
-          esac
-
   # ── 2b. Cargo Clippy: the lint gate that ran nowhere (C25) ───────────
   #
   # WHY THIS JOB EXISTS. clippy appeared in NO workflow -- 0 hits across
@@ -722,6 +699,10 @@ jobs:
     name: Coverage Floors Shard
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # contents:read only: the DeepSource OIDC step (and its id-token)
+    # moved to coverage-floors-gate with the merged report.
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -857,6 +838,8 @@ jobs:
   # six shard profraw sets over freshly built instrumented objects and
   # grades the floors. Merged grade proven byte-identical to unsharded on
   # kasirmu-logging (633/660 lines both) before this split landed.
+  # Gate: scripts/gates.json -> "coverage-floors" (mapped here, not to the
+  # shards, so the merge/grade steps stay census-claimed).
   coverage-floors-gate:
     name: Coverage Floors
     runs-on: ubuntu-latest
@@ -935,6 +918,10 @@ jobs:
           done
           unset CARGO_TARGET_DIR LLVM_PROFILE_FILE
           cargo llvm-cov report --json --output-path coverage-probe.json
+      # Phase 0 of the coverage-completeness plan: the canonical report must
+      # outlive the runner, so a fresh baseline can be audited from the CI run
+      # instead of only from a local /tmp artifact. Uploaded before the grade
+      # so a red floor still leaves the report to inspect.
       - name: Upload coverage report
         if: needs.coverage-floors.result == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -943,6 +930,9 @@ jobs:
           path: coverage-probe.json
           retention-days: 14
           if-no-files-found: error
+      # Report-only: LCOV reuses the merged profdata from the merge step
+      # above (no second suite run) and uploads to DeepSource test-coverage.
+      # continue-on-error: reporting must never redden this required job.
       - name: DeepSource coverage (Rust, report-only)
         if: needs.coverage-floors.result == 'success'
         continue-on-error: true
@@ -1219,6 +1209,9 @@ jobs:
     name: UI Tests (Vitest)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # DeepSource coverage OIDC (report-only step below)
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     steps:
@@ -1273,7 +1266,13 @@ jobs:
         run: python3 scripts/verify/verify-exhaustive-deps.py --self-test
       # One run serves both gates: test:coverage executes the identical
       # suite as npm test (same config, no filter) and emits the coverage
-      # summary the floors below grade.
+      # summary the floors below grade. vite.config.ts has emitted
+      # coverage/ui/coverage-summary.json for months and nothing read it; the
+      # target numbers in the 2026-07-20 benchmark doc (Lines >= 50%,
+      # Branches >= 40%) were never enforced and the code now clears them by
+      # 35 points. The floors are a ratchet 2 points below the 2026-10-28
+      # measurement, after confirming two consecutive runs agree to 0.00.
+      # Gate: scripts/gates.json -> "ui-coverage-floors".
       - name: Run Vitest
         run: cd ui && npm run test:coverage
       - name: Upload UI coverage report
@@ -1285,6 +1284,11 @@ jobs:
             coverage/ui/lcov.info
           retention-days: 14
           if-no-files-found: error
+      - name: DeepSource coverage (JavaScript, report-only)
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/report-deepsource-coverage.sh javascript coverage/ui/lcov.info
       - name: UI coverage floors
         run: python3 scripts/verify/verify-ui-coverage-floors.py
       - name: UI coverage floors self-test
@@ -2673,6 +2677,9 @@ jobs:
     name: Go Gate (license-server)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # DeepSource coverage OIDC (report-only step below)
     needs: changes
     if: needs.changes.outputs.go == 'true'
     steps:
@@ -2682,6 +2689,12 @@ jobs:
         with:
           go-version-file: apps/license-server/go.mod
           cache-dependency-path: apps/license-server/go.sum
+      # The Python floor (AGENTS.md section 5: gate scripts need >= 3.12);
+      # the coverage-floors verifier below is a python3 invocation, so this
+      # job pins the interpreter like every other python-running job.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - name: Go fmt
         run: test -z "$(gofmt -l apps/license-server)" || { gofmt -l apps/license-server; exit 1; }
       - name: Go vet
@@ -2693,8 +2706,23 @@ jobs:
       # Floors + protocol: scripts/go-coverage-floors.json.
       - name: Go coverage floors self-test
         run: python3 scripts/verify/verify-go-coverage-floors.py --self-test
+      # -timeout 20m, not go test's 10m default: the suite outgrew the
+      # default (325s when this job split out; ~8m45s-9m05s job-total on
+      # the 2026-12-31 runs sampled, and run 52924895387 hit the 10m
+      # panic at 97.9% coverage with the running test 1s in — total work,
+      # not a hang: uniform per-minute throughput, 187 goroutines alive).
+      # 20m sits inside this job's 30m budget with the floors steps after
+      # it; a genuine hang still fails, just at the sized bound.
       - name: Go test (short)
-        run: go -C apps/license-server test -short -coverprofile="$RUNNER_TEMP/go-coverage.out" ./...
+        run: go -C apps/license-server test -short -timeout 20m -coverprofile="$RUNNER_TEMP/go-coverage.out" ./...
+      # Report-only DeepSource upload of the same profile the floors
+      # step below grades (no second suite run), mirroring the Rust/UI
+      # jobs: report first so coverage lands even when floors go red.
+      - name: DeepSource coverage (Go, report-only)
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/report-deepsource-coverage.sh go "$RUNNER_TEMP/go-coverage.out"
       - name: Go coverage floors
         run: python3 scripts/verify/verify-go-coverage-floors.py --profile "$RUNNER_TEMP/go-coverage.out"
 
@@ -2869,6 +2897,15 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny
+      # Every leg after this one carries if: !cancelled() so one leg's
+      # findings cannot skip the rest: on 2026-12-28 cargo-deny failed
+      # (modules-topology missing from deny.toml clarify list), npm/
+      # govulncheck/Trivy all skipped, and the always() SARIF upload +
+      # count gate then failed on reports no scan had produced -- the
+      # real finding buried under missing-file errors, and the other
+      # legs' findings undiscovered until the next run. Legs still fail
+      # in place (no continue-on-error); the job is already red, later
+      # legs only add their own verdicts. scanning_problems pins this.
       - name: cargo-deny check (blocking)
         run: |
           set -o pipefail
@@ -2878,22 +2915,28 @@ jobs:
             exit 1
           }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
         with:
           node-version: '26'
       # Same Python floor as static-gates: the audit-allowlist checker is a
       # gate script (>= 3.12), and this job ran it on the runner image's
       # unpinned python3.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           python-version: '3.12'
       - name: Audit allowlist self-test
+        if: ${{ !cancelled() }}
         run: python3 scripts/security/check-audit-allowlist.py --self-test
       - name: npm audit website + ui (blocking)
+        if: ${{ !cancelled() }}
         run: python3 scripts/security/check-audit-allowlist.py npm website ui
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           go-version-file: apps/license-server/go.mod
       - name: govulncheck license-server (blocking)
+        if: ${{ !cancelled() }}
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           python3 scripts/security/check-audit-allowlist.py govulncheck --bin "$(go env GOPATH)/bin/govulncheck"
@@ -2904,10 +2947,13 @@ jobs:
       # continue-on-error ONLY so both SARIFs upload; the count gate
       # after them is the failure (checker-pinned exception).
       - name: Build cloud image for Trivy
+        if: ${{ !cancelled() }}
         run: docker build -f ops/docker/Dockerfile.server -t oz-pos-cloud:scan .
       - name: Build license image for Trivy
+        if: ${{ !cancelled() }}
         run: docker build -f apps/license-server/Dockerfile -t oz-pos-license:scan apps/license-server
       - name: Trivy scan cloud image (blocking)
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         continue-on-error: true
         with:
@@ -2919,6 +2965,7 @@ jobs:
           trivyignores: .trivyignore
           output: trivy-cloud.sarif
       - name: Trivy scan license image (blocking)
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         continue-on-error: true
         with:
@@ -2931,13 +2978,13 @@ jobs:
           output: trivy-license.sarif
       - name: Upload Trivy SARIF (cloud)
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: trivy-cloud.sarif
           category: trivy-cloud
       - name: Upload Trivy SARIF (license)
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: trivy-license.sarif
           category: trivy-license
@@ -2948,7 +2995,7 @@ jobs:
           FAILED=0
           for f in trivy-cloud.sarif trivy-license.sarif; do
             if [ ! -f "$f" ]; then
-              echo "::error::Missing SARIF file $f -- scan produced no report"
+              echo "::error::Missing SARIF file $f -- Trivy scan did not complete (see build/scan steps above); this is a scan failure, not a clean result"
               FAILED=1
               continue
             fi
@@ -3090,9 +3137,12 @@ jobs:
     #     It stays off `needs` so a docs-truthfulness mismatch cannot hold a
     #     production deploy hostage.
     #
-    # Corrected 2026-12-25: `main` is protected by the "only from merge" ruleset;
-    # its 21 required contexts include CI Docs Drift and Release Readiness, so a
-    # red either blocks merge. Neither is in `needs`, so neither blocks deploy.
+    # Corrected 2026-12-25, count updated 2026-12-28: `main` is protected by
+    # the "only from merge" ruleset; its 20 required contexts include CI Docs
+    # Drift and Release Readiness, so a red either blocks merge. Neither is
+    # in `needs`, so neither blocks deploy. (The cli-build matrix is
+    # advisory by owner ruling on 2026-12-28 after repeated macOS
+    # runner-queue abandonments; no aggregator grades it.)
     #
     # Push trigger on main runs Dev CI and automatically deploys to Northflank
     # when NORTHFLANK_API_TOKEN is configured.

@@ -83,8 +83,8 @@ export const licenseHandlers: Record<string, MockHandler> = {
 // ⚠️ CORRECTION (2026-10-12): get_setting / get_setting_scoped answered a hard
 // null and every set_setting* write was dropped, so no single-key setting could
 // survive — and the key/value store backs real restaurant behaviour:
-// 'restaurant.auto_print_kitchen' (PosScreen.tsx:1806), 'restaurant.course_firing'
-// (:1673), 'restaurant.order_type_prompt' (:1763), the unavailable-items list
+// 'restaurant.auto_print_kitchen' (PosScreen.tsx:1774), 'restaurant.course_firing'
+// (:1641), 'restaurant.order_type_prompt' (:1731), the unavailable-items list
 // (RestaurantMenu.tsx:301) and RATE_SYNC_ENABLED_KEY (ExchangeRateScreen.tsx:210).
 // A switch the cashier flipped refused to stay flipped, and the menu's
 // unavailable state reset on every load. Pinned by
@@ -239,23 +239,24 @@ const mockPgStatus = {
 
 // One shared update path for both spellings: a missing field keeps its stored
 // value and `password` is never persisted on the mock (the read must not echo it).
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function applyPgSyncSettingsUpdate(payload: unknown): void {
-  const input = unwrapFlat<{
-    enabled?: boolean;
-    host?: string | null;
-    port?: string | null;
-    dbname?: string | null;
-    user?: string | null;
-    password?: string | null;
-    requireTls?: boolean | null;
-  }>(payload);
-  if (typeof input.enabled === 'boolean') mockPgSyncSettings.enabled = input.enabled;
-  if (typeof input.host === 'string') mockPgSyncSettings.host = input.host;
-  if (typeof input.port === 'string') mockPgSyncSettings.port = input.port;
-  if (typeof input.dbname === 'string') mockPgSyncSettings.dbname = input.dbname;
-  if (typeof input.user === 'string') mockPgSyncSettings.user = input.user;
-  if (typeof input.password === 'string' && input.password) mockPgSyncSettings.hasPassword = true;
-  if (typeof input.requireTls === 'boolean') mockPgSyncSettings.requireTls = input.requireTls;
+  const input = unwrapFlat<Record<string, unknown>>(payload);
+  // A field is stored only when it arrives with its declared type; a missing
+  // or mistyped field keeps the stored value.
+  const typedFields = [
+    ['enabled', 'boolean'],
+    ['host', 'string'],
+    ['port', 'string'],
+    ['dbname', 'string'],
+    ['user', 'string'],
+    ['requireTls', 'boolean'],
+  ] as const;
+  const stored = mockPgSyncSettings as Record<string, unknown>;
+  for (const [field, kind] of typedFields) {
+    if (typeof input[field] === kind) stored[field] = input[field];
+  }
+  if (typeof input['password'] === 'string' && input['password']) mockPgSyncSettings.hasPassword = true;
 }
 
 // `...mockPgStatusCounts` keeps the two count fields out of the object literal

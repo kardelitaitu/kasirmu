@@ -83,8 +83,8 @@ fn open_kasirpkg_empty_zip_with_manifest() {
     let bytes = build_kasirpkg(&[("manifest.json", manifest)]);
     let archive = KasirpkArchive::from_bytes(&bytes, "empty.kasirpkg").unwrap();
     assert!(archive.manifest().is_some());
-    assert!(archive.scripts().is_empty());
-    assert!(archive.migrations().is_empty());
+    assert_eq!(archive.scripts(), [] as [&str; 0]);
+    assert_eq!(archive.migrations(), [] as [&str; 0]);
     assert!(!archive.has_scripts());
     assert!(!archive.has_migrations());
     assert_eq!(archive.len(), 1);
@@ -433,8 +433,8 @@ fn other_entry_types() {
 
     let archive = KasirpkArchive::from_bytes(&bytes, "other.kasirpkg").unwrap();
     // Scripts and migrations should be empty
-    assert!(archive.scripts().is_empty());
-    assert!(archive.migrations().is_empty());
+    assert_eq!(archive.scripts(), [] as [&str; 0]);
+    assert_eq!(archive.migrations(), [] as [&str; 0]);
     // But entries count includes manifest + other files
     assert_eq!(archive.len(), 4);
 }
@@ -2150,4 +2150,25 @@ fn extract_to_over_existing_longer_file_truncates_exactly() {
         std::fs::read(dest.path().join("main.lua")).unwrap(),
         b"-- new"
     );
+}
+
+#[test]
+fn parse_manifest_preserves_every_json_value_kind() {
+    // The duplicate-key-refusing parser must round-trip every JSON value
+    // kind a manifest may carry, not just the strings/bools/arrays the
+    // current schema uses: numbers keep their exact value (signed,
+    // unsigned beyond i64, fractional), null stays null, and escaped
+    // strings decode. A parser that silently coerced or dropped a kind
+    // would let a future schema field read a different value than the
+    // archive declares.
+    let value = parse_manifest(
+        br#"{"id":"p","name":"P","version":"1.0.0","signed":-42,"unsigned":18446744073709551615,"ratio":1.5,"nothing":null,"escaped":"A","nested":[true,{"deep":-1}]}"#,
+    )
+    .unwrap();
+    assert_eq!(value["signed"], serde_json::json!(-42));
+    assert_eq!(value["unsigned"], serde_json::json!(u64::MAX));
+    assert_eq!(value["ratio"], serde_json::json!(1.5));
+    assert_eq!(value["nothing"], serde_json::Value::Null);
+    assert_eq!(value["escaped"], serde_json::json!("A"));
+    assert_eq!(value["nested"], serde_json::json!([true, {"deep": -1}]));
 }

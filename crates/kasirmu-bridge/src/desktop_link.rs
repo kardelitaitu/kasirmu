@@ -1,16 +1,24 @@
-//! Loopback listener for the desktop device link (ADR #54 §2.5).
+//! Device-link orchestration (ADR #54 §2.5): bind, start, redirect, consume.
 //!
 //! The app cannot receive Google's redirect itself — embedded webviews are prohibited and
 //! a custom URI scheme is unsupported on Android — so it opens the system browser and
-//! waits on a loopback port. This module owns that wait: bind, hand the shell a redirect
-//! URI, then accept until a request actually carries the code or the failure reason.
+//! waits on a loopback port: bind, hand the shell a redirect URI, then accept until a
+//! request actually carries the code or the failure reason.
+//!
+//! The loopback listener itself lives in `platform_core::desktop_link`
+//! (std-only platform infrastructure, moved 2026-12-27); it is
+//! re-exported here so `kasirmu_bridge::desktop_link::{LoopbackListener,
+//! LinkCallback, BrowserHandoff}` and the mounted tests resolve
+//! unchanged. This module keeps `link_device`, which couples the
+//! listener to the core desktop-link client and `BridgeError`. The
+//! token-shaped reason shown to the user comes from
+//! `foundation::desktop_link::shown_reason`.
 //!
 //! Key items: [`LoopbackListener`](crate::desktop_link::LoopbackListener) and [`LinkCallback`](crate::desktop_link::LinkCallback).
-//! The pure half — callback shapes, browser pages, query parsing, and the
-//! bind/deadline/response/retry policy — lives in
-//! `foundation::desktop_link`; this module keeps the socket, the wait, the
-//! threads and the doors, mapping every foundation refusal onto the exact
-//! `BridgeError` arm it carried before the move.
+//! The pure consume/retry policy and the callback verdict live in
+//! `foundation::desktop_link`; this module keeps the doors and the
+//! consume orchestration, mapping every refusal onto the exact
+//! `BridgeError` arm it carried before the moves.
 //!
 //! Invariants: the query is parsed and never reflected (the failure sentence is chosen from a
 //! fixed list of the server's own reason tokens, so a crafted `link_error` cannot inject markup
@@ -20,343 +28,45 @@
 //! server: any local process can find the ephemeral port, so a callback carrying a foreign
 //! or missing state is refused and the wait continues.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+#[cfg(test)]
+use std::net::SocketAddr;
 
 use crate::error::BridgeError;
 
-use foundation::desktop_link::{
-    CONSUME_MAX_ATTEMPTS, MAX_CONCURRENT_CALLBACK_CONNECTIONS, MAX_REQUEST_LINE_BYTES,
-    callback_code, callback_deadline, callback_io_timeout, callback_response, consume_retry_delay,
-    consume_settle_delay, http_response, is_transient_accept_error, parse_callback_target,
-    request_line_too_long, validate_loopback_bind,
-};
-use foundation::time_verdict::{Boundary, deadline_verdict};
+// The consume/retry policy is foundation's pure projection; the
+// listener, callback shape and handoff are platform_core's. The
+// foundation `LinkCallback` is a distinct type, converted to only
+// inside `callback_code` below; `shown_reason` is named by the tests.
+#[cfg(test)]
+use foundation::desktop_link::shown_reason;
+use foundation::desktop_link::{CONSUME_MAX_ATTEMPTS, consume_retry_delay, consume_settle_delay};
 
-/// The callback shape and browser handoff live in
-/// `foundation::desktop_link` (pure data, no IO); re-exported here so
-/// shell call sites naming `kasirmu_bridge::desktop_link::...` are
-/// unchanged.
-pub use foundation::desktop_link::{BrowserHandoff, LinkCallback};
+pub use platform_core::desktop_link::{
+    BrowserHandoff, LinkCallback, LoopbackError, LoopbackListener,
+};
 
 #[cfg(test)]
-use foundation::desktop_link::{
-    constant_time_eq, decode_component, failure_page, failure_sentences, shown_reason, success_page,
+pub(crate) use platform_core::desktop_link::{
+    AcceptStep, MAX_CONCURRENT_CALLBACK_CONNECTIONS, MAX_REQUEST_LINE_BYTES, accept_step,
+    bound_port, callback_deadline, constant_time_eq, decode_component, failure_page,
+    failure_sentences, is_transient_accept_error, listener_setup, parse_callback_target, serve,
+    serve_with, success_page, write_response,
 };
 
-/// A bound loopback listener waiting for one device-link redirect.
-pub struct LoopbackListener {
-    listener: TcpListener,
-    port: u16,
-    handoff: BrowserHandoff,
-    /// This flow's state; a callback must echo it to be accepted.
-    expected_state: Arc<str>,
-}
-
-impl std::fmt::Debug for LoopbackListener {
-    /// The expected state is the secret separating the licence
-    /// server's redirect from any local process that finds the port,
-    /// so it is redacted here: a derived `Debug` printed it into any
-    /// log line that formatted the listener.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LoopbackListener")
-            .field("port", &self.port)
-            .field("handoff", &self.handoff)
-            .field("expected_state", &"<redacted>")
-            .finish()
-    }
-}
-
-impl LoopbackListener {
-    /// Binds `127.0.0.1` on an ephemeral port, accepting only callbacks
-    /// that echo `expected_state`.
-    pub fn bind(expected_state: &str) -> Result<Self, BridgeError> {
-        Self::bind_with_handoff(BrowserHandoff::CloseWindow, expected_state)
-    }
-
-    /// Binds 127.0.0.1 on an ephemeral port and serves pages shaped for the handoff.
-    ///
-    /// The caller names the handoff because only the shell knows whether it registered a URL
-    /// scheme — see BrowserHandoff. The expected state is required, not
-    /// optional: a listener that accepts any callback lets a local process
-    /// that finds the port inject a foreign code or error and kill (or
-    /// hijack) the flow, so there is no constructor without one.
-    pub fn bind_with_handoff(
-        handoff: BrowserHandoff,
-        expected_state: &str,
-    ) -> Result<Self, BridgeError> {
-        // An empty expected state is no state at all: a callback carrying
-        // `state=` would match it, and any local process that finds the
-        // port could inject a code. Refuse to bind an open door.
-        Self::bind_at(
-            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-            handoff,
-            expected_state,
-        )
-    }
-
-    /// Binds `addr`, refusing anything that is not loopback.
-    ///
-    /// The address is a parameter so the bind-failure arm is
-    /// reachable in tests (a second bind of a taken loopback port),
-    /// but the loopback invariant is enforced here rather than
-    /// trusted to the caller: this listener accepts a credential
-    /// over plain HTTP, so it must never be reachable off-host,
-    /// whatever a future caller passes.
-    fn bind_at(
-        addr: std::net::SocketAddr,
-        handoff: BrowserHandoff,
-        expected_state: &str,
-    ) -> Result<Self, BridgeError> {
-        Self::bind_at_with(addr, handoff, expected_state, TcpListener::local_addr)
-    }
-
-    /// [`Self::bind_at`] with the bound-address read injected, so
-    /// its fault arm is reachable through the bind itself: a
-    /// healthy listener does not fail `local_addr` on demand, and
-    /// a failed read must refuse the bind rather than hand out a
-    /// listener whose redirect URI names a guessed port. A plain
-    /// fn pointer, because the read is a stateless OS call.
-    fn bind_at_with(
-        addr: std::net::SocketAddr,
-        handoff: BrowserHandoff,
-        expected_state: &str,
-        local_addr: fn(&TcpListener) -> std::io::Result<SocketAddr>,
-    ) -> Result<Self, BridgeError> {
-        validate_loopback_bind(expected_state, addr.ip())
-            .map_err(|refusal| BridgeError::Invalid(refusal.message().to_string()))?;
-        let listener = TcpListener::bind(addr).map_err(|e| {
-            BridgeError::Internal(format!("could not bind the loopback listener: {e}"))
-        })?;
-        let port = bound_port(local_addr(&listener))?;
-        Ok(Self {
-            listener,
-            port,
-            handoff,
-            expected_state: Arc::from(expected_state),
-        })
-    }
-
-    /// The ephemeral port the browser must be sent back to.
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
-    /// The `redirect_uri` to hand the licence server.
-    ///
-    /// The literal loopback address, not `localhost`: the server accepts only the literal,
-    /// and it is the form a hosts file or DNS cannot re-point at another host.
-    pub fn redirect_uri(&self) -> String {
-        foundation::desktop_link::redirect_uri(self.port)
-    }
-
-    /// Waits for the redirect, answers the browser, and returns what it carried.
-    ///
-    /// Requests that carry neither parameter are answered and skipped, because the browser
-    /// asks for `/favicon.ico` immediately after the redirect and consuming the one-shot
-    /// accept on that request would hang the user's sign-in.
-    pub fn wait_for_callback(self, timeout: Duration) -> Result<LinkCallback, BridgeError> {
-        self.wait_for_callback_with(
-            timeout,
-            |listener| listener.set_nonblocking(true),
-            TcpListener::accept,
-        )
-    }
-
-    /// [`Self::wait_for_callback`] with the listener setup and the
-    /// accept step injected, so their fault arms are reachable
-    /// through the wait itself: a healthy listener neither refuses
-    /// non-blocking setup nor produces a fatal accept error on
-    /// demand, and each fault must refuse the wait as itself —
-    /// never block past the deadline, and never report a timeout
-    /// that did not happen. Plain fn pointers, because both steps
-    /// are stateless OS calls.
-    fn wait_for_callback_with(
-        self,
-        timeout: Duration,
-        setup: fn(&TcpListener) -> std::io::Result<()>,
-        accept: fn(&TcpListener) -> std::io::Result<(TcpStream, SocketAddr)>,
-    ) -> Result<LinkCallback, BridgeError> {
-        let deadline = callback_deadline(timeout);
-        // Non-blocking so the deadline is honoured without a second thread.
-        listener_setup(setup(&self.listener))?;
-        // Each accepted connection is served on its own thread: serving
-        // serially let one local connection that sent half a request line
-        // and went silent (slowloris) hold the whole wait past its deadline
-        // and starve the browser's real redirect behind it. Concurrency is
-        // capped so a flood of junk connections cannot grow the thread
-        // table without bound; excess connections are closed unserved.
-        let (tx, rx) = mpsc::channel::<LinkCallback>();
-        let active = Arc::new(AtomicUsize::new(0));
-        loop {
-            // No Disconnected arm: the original sender is held by
-            // this loop for its whole life, so the channel cannot
-            // disconnect under it — that arm was dead code claiming
-            // a failure mode that cannot occur.
-            if let Ok(outcome) = rx.try_recv() {
-                return Ok(outcome);
-            }
-            if deadline_verdict(Instant::now(), deadline, Boundary::Exclusive).is_expired() {
-                return Err(BridgeError::Internal(
-                    "timed out waiting for the browser to return".to_string(),
-                ));
-            }
-            match accept_step(accept(&self.listener)) {
-                AcceptStep::Serve(stream) => {
-                    if active.load(Ordering::SeqCst) >= MAX_CONCURRENT_CALLBACK_CONNECTIONS {
-                        // At capacity: close unserved rather than queue
-                        // behind connections that may never speak.
-                        drop(stream);
-                        continue;
-                    }
-                    active.fetch_add(1, Ordering::SeqCst);
-                    let active = Arc::clone(&active);
-                    let tx = tx.clone();
-                    let handoff = self.handoff;
-                    let expected_state = Arc::clone(&self.expected_state);
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    std::thread::spawn(move || {
-                        if let Some(outcome) = serve(stream, handoff, remaining, &expected_state) {
-                            let _ = tx.send(outcome);
-                        }
-                        active.fetch_sub(1, Ordering::SeqCst);
-                    });
-                }
-                AcceptStep::Retry => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                AcceptStep::Fatal(e) => return Err(e),
-            }
-        }
-    }
-}
-
-/// The bound port, or the bind door's `Internal` fault naming the
-/// address read. Split over the `io::Result` so the fault arm is
-/// reachable in a test: a successfully bound listener's
-/// `local_addr` does not fail on a healthy socket, so no live
-/// listener can drive it.
-fn bound_port(local_addr: std::io::Result<SocketAddr>) -> Result<u16, BridgeError> {
-    local_addr
-        .map(|addr| addr.port())
-        .map_err(|e| BridgeError::Internal(format!("loopback address: {e}")))
-}
-
-/// The wait's listener setup, or its `Internal` fault. Split over
-/// the `io::Result` for the same reason as [`bound_port`]: setting
-/// a healthy listener non-blocking does not fail, and the arm that
-/// refuses the wait rather than blocking past the deadline must
-/// still be pinned.
-fn listener_setup(result: std::io::Result<()>) -> Result<(), BridgeError> {
-    result.map_err(|e| BridgeError::Internal(format!("loopback listener setup: {e}")))
-}
-
-/// What one `accept` result means for the wait.
-enum AcceptStep {
-    /// A connection to serve on its own thread.
-    Serve(TcpStream),
-    /// A per-connection event; keep waiting.
-    Retry,
-    /// A listener failure; the wait cannot continue.
-    Fatal(BridgeError),
-}
-
-/// Classifies one `accept` result. Split out so the fatal arm is
-/// reachable in a test: a healthy loopback listener does not
-/// produce a fatal accept error on demand, and the distinction
-/// between retrying a junk connection's reset and aborting on a
-/// dead listener is the wait's whole posture.
-fn accept_step(result: std::io::Result<(TcpStream, SocketAddr)>) -> AcceptStep {
-    match result {
-        Ok((stream, _)) => AcceptStep::Serve(stream),
-        Err(e) if is_transient_accept_error(e.kind()) => AcceptStep::Retry,
-        Err(e) => AcceptStep::Fatal(BridgeError::Internal(format!(
-            "loopback accept failed: {e}"
-        ))),
-    }
-}
-
-/// Answers one request; `Some` when it carried the code or the reason.
-///
-/// A per-connection failure (reset, timeout, over-long line) is `None`,
-/// never an error that ends the wait: anything on this host can connect to
-/// the loopback port, so one junk connection must not be able to abort a
-/// sign-in the browser is about to complete.
-fn serve(
-    stream: TcpStream,
-    handoff: BrowserHandoff,
-    remaining: Duration,
-    expected_state: &str,
-) -> Option<LinkCallback> {
-    serve_with(
-        stream,
-        handoff,
-        remaining,
-        expected_state,
-        |s| s.set_nonblocking(false),
-        TcpStream::try_clone,
-    )
-}
-
-/// [`serve`] with the two socket-preparation steps injected, so
-/// their failure arms are reachable in a test: neither
-/// `set_nonblocking(false)` nor `try_clone` fails on a healthy
-/// accepted socket, and both must answer `None` — a junk
-/// connection that cannot even be prepared never ends the wait
-/// and never receives a page claiming an outcome. Plain fn
-/// pointers, because both steps are stateless OS calls.
-fn serve_with(
-    mut stream: TcpStream,
-    handoff: BrowserHandoff,
-    remaining: Duration,
-    expected_state: &str,
-    set_blocking: fn(&TcpStream) -> std::io::Result<()>,
-    clone_stream: fn(&TcpStream) -> std::io::Result<TcpStream>,
-) -> Option<LinkCallback> {
-    // The listener is non-blocking so the deadline is honoured; whether an accepted socket
-    // inherits that is platform-defined, so say it explicitly — otherwise `read_line` can
-    // return early on a request that has not arrived yet and the callback is lost.
-    if set_blocking(&stream).is_err() {
-        return None;
-    }
-    // Socket timeouts, not just the wait deadline: a peer that connects and
-    // then trickles (or never reads the response) must release its thread
-    // promptly instead of pinning it for the whole sign-in window.
-    let io_timeout = callback_io_timeout(remaining);
-    let _ = stream.set_read_timeout(Some(io_timeout));
-    let _ = stream.set_write_timeout(Some(io_timeout));
-    let mut request_line = String::new();
-    {
-        let clone = clone_stream(&stream).ok()?;
-        // Only the request line is needed, and it is length-capped: an
-        // unbounded `read_line` let a local peer grow this buffer without
-        // limit by streaming bytes with no newline.
-        let mut reader = BufReader::new(clone).take(MAX_REQUEST_LINE_BYTES + 1);
-        let _ = reader.read_line(&mut request_line);
-    }
-    if request_line_too_long(&request_line) {
-        let _ = write_response(&mut stream, "414 URI Too Long", "");
-        return None;
-    }
-    let outcome = parse_callback_target(&request_line, expected_state);
-    let (status, body) = callback_response(outcome.as_ref(), handoff);
-    // A browser that vanished before the response must not lose a callback
-    // it already delivered.
-    let _ = write_response(&mut stream, status, &body);
-    outcome
-}
-
-/// Writes a minimal HTTP/1.1 response and closes the connection.
-fn write_response(stream: &mut TcpStream, status: &str, body: &str) -> Result<(), BridgeError> {
-    let response = http_response(status, body);
-    stream
-        .write_all(response.as_bytes())
-        .map_err(|e| BridgeError::Internal(format!("loopback response: {e}")))?;
-    let _ = stream.flush();
-    Ok(())
+/// The code a completed callback carried, or the refusal sentence
+/// the wizard explains. The platform listener's callback shape is
+/// converted to foundation's so the verdict — a code passes, a
+/// failure reason refuses naming only the shown token, never a code
+/// to spend — stays foundation policy; the door maps the sentence
+/// onto `BridgeError::Invalid` unchanged.
+fn callback_code(outcome: LinkCallback) -> Result<String, String> {
+    let outcome = match outcome {
+        LinkCallback::Code(code) => foundation::desktop_link::LinkCallback::Code(code),
+        LinkCallback::Error(reason) => foundation::desktop_link::LinkCallback::Error(reason),
+    };
+    foundation::desktop_link::callback_code(outcome)
 }
 
 /// Awaits the blocking callback wait, mapping a panicked or
@@ -380,7 +90,11 @@ fn spawn_callback_wait(
     listener: LoopbackListener,
     timeout: Duration,
 ) -> tokio::task::JoinHandle<Result<LinkCallback, BridgeError>> {
-    tokio::task::spawn_blocking(move || listener.wait_for_callback(timeout))
+    tokio::task::spawn_blocking(move || {
+        listener
+            .wait_for_callback(timeout)
+            .map_err(BridgeError::from)
+    })
 }
 
 /// Exchanges the callback's code for the linked account, retrying
@@ -466,7 +180,7 @@ where
     use kasirmu_core::desktop_link::generate_link_state;
 
     let state = generate_link_state();
-    let listener = LoopbackListener::bind_with_handoff(handoff, &state);
+    let listener = LoopbackListener::bind_with_handoff(handoff, &state).map_err(BridgeError::from);
     link_device_with_listener(
         base_url, api_key, machine_id, timeout, open, state, listener,
     )

@@ -54,12 +54,16 @@ fn classified() -> BTreeMap<&'static str, Vec<Writer>> {
             "crates/kasirmu-core/src/db/sales_checkout.rs",
             vec![Capturing("checkout settlement")],
         ),
-        // finalize_sale, finalize_sale_in_tx (shared helpers),
+        // finalize_sale_with_ledger, finalize_sale_with_mapped_ledger,
+        // finalize_sale, finalize_sale_in_tx
+        // (shared helpers; capture already happened at checkout seat),
         // shortfall-retry insert ('completed'), void_pending_sale
         // CAS, void_sale CAS.
         (
             "crates/kasirmu-core/src/db/sales_lifecycle.rs",
             vec![
+                Suppressed("finalize_sale_with_ledger helper"),
+                Suppressed("finalize_sale_with_mapped_ledger helper"),
                 Suppressed("finalize_sale helper"),
                 Suppressed("finalize_sale_in_tx sync helper"),
                 Capturing("shortfall-retry settlement"),
@@ -290,9 +294,11 @@ fn every_sale_refund_writer_is_classified() {
 /// capturing door or be classified here deliberately.
 fn classified_stock_doors() -> BTreeMap<&'static str, Vec<(&'static str, usize)>> {
     BTreeMap::from([
+        // The unregistered unscoped legacy door was deleted; only the
+        // session-scoped canonical door remains.
         (
             "apps/mobile-tauri/src/commands/products.rs",
-            vec![("capturing-canonical", 1), ("capturing-legacy-wrapper", 1)],
+            vec![("capturing-canonical", 1)],
         ),
         (
             "crates/kasirmu-api/src/routes/products.rs",
@@ -403,7 +409,7 @@ fn every_stock_writer_is_classified() {
                 (count > 0).then_some((*kind, count))
             })
             .collect();
-        doors.sort();
+        doors.sort_unstable();
         if !doors.is_empty() {
             found.insert(path.clone(), doors);
         }
@@ -419,7 +425,7 @@ fn every_stock_writer_is_classified() {
     let table: BTreeMap<String, Vec<(&'static str, usize)>> = classified_stock_doors()
         .into_iter()
         .map(|(path, mut doors)| {
-            doors.sort();
+            doors.sort_unstable();
             (path.to_owned(), doors)
         })
         .collect();
@@ -523,7 +529,7 @@ fn every_product_capture_seat_is_classified() {
                 (count > 0).then_some((*kind, count))
             })
             .collect();
-        seats.sort();
+        seats.sort_unstable();
         if !seats.is_empty() {
             found.insert(path, seats);
         }
@@ -532,7 +538,7 @@ fn every_product_capture_seat_is_classified() {
     let table: BTreeMap<String, Vec<(&'static str, usize)>> = classified_product_seats()
         .into_iter()
         .map(|(path, mut seats)| {
-            seats.sort();
+            seats.sort_unstable();
             (path.to_owned(), seats)
         })
         .collect();

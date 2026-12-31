@@ -17,21 +17,21 @@ fn scratch(name: &str) -> std::path::PathBuf {
 
 #[test]
 fn the_shm_sidecar_path_is_the_full_file_name_plus_shm() {
-    let p = shm_path_for(std::path::Path::new("/tmp/store-a.db"));
-    assert_eq!(p, std::path::PathBuf::from("/tmp/store-a.db-shm"));
+    let p = shm_path_for(std::path::Path::new("data/store-a.db"));
+    assert_eq!(p, std::path::PathBuf::from("data/store-a.db-shm"));
 
     // A name SQLite would otherwise read as a suffix must not collapse: the
     // sidecar is built on OsString so ".db" and "store.db.db" both survive.
     assert_eq!(
-        shm_path_for(std::path::Path::new("/tmp/x.db.db")),
-        std::path::PathBuf::from("/tmp/x.db.db-shm")
+        shm_path_for(std::path::Path::new("data/x.db.db")),
+        std::path::PathBuf::from("data/x.db.db-shm")
     );
 
     // Non-UTF-8 names are legal on Linux, and a to_str() collapse used to
     // delete an unrelated "-shm" in the directory.
-    let raw = std::ffi::OsStr::from_bytes(b"/tmp/store-\xff.db");
+    let raw = std::ffi::OsStr::from_bytes(b"data/store-\xff.db");
     let p = shm_path_for(std::path::Path::new(raw));
-    assert_eq!(p.as_os_str().as_bytes(), b"/tmp/store-\xff.db-shm");
+    assert_eq!(p.as_os_str().as_bytes(), b"data/store-\xff.db-shm");
 }
 
 #[test]

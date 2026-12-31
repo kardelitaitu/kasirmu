@@ -203,32 +203,12 @@ export function readBackDiscountMinor(
  *    authoritative `saleResult.total` with the client estimate behind it. That
  *    asymmetry is the original behaviour of BOTH copies, kept exactly as found.
  */
-export function buildCompletedSaleReceipt({
-  saleId,
-  saleTotal,
-  completedSale,
-  cartLines,
-  cartCurrency,
-  fallbackTotalMinor,
-  payments,
-  tableNumber,
-  marketProfile,
-  taxExclusive = false,
-  isInvoice: isInvoiceProp,
-  statutoryNumber: statutoryNumberProp,
-  customerName,
-  customerPhone,
-  dueDate,
-  outstandingBalance,
-  customerTaxId,
-  now,
-  storeTz,
-  locale = 'en-US',
-}: CompletedSaleReceiptInput): PrintSalesReceiptArgs {
-  const isInvoice = isInvoiceProp ?? Boolean(statutoryNumberProp ?? completedSale?.statutoryNumber);
-  const statutoryNumber = statutoryNumberProp ?? completedSale?.statutoryNumber ?? null;
 
-  const taxIdLabel = marketProfile
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function completedSaleTaxIdLabel(
+  marketProfile: ActiveMarketProfile | null | undefined,
+): string | undefined {
+  return marketProfile
     ? marketProfile.country_code === 'ID'
       ? 'NPWP'
       : marketProfile.country_code === 'SG'
@@ -243,11 +223,212 @@ export function buildCompletedSaleReceipt({
       ? 'EIN'
       : 'Tax ID'
     : undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function receiptPaymentsWithChange(payments: PaymentDto[]): PaymentDto[] {
+  return payments.map((payment) =>
+    payment.change && (payment.change.minorUnits ?? payment.change.minor_units) > 0
+      ? {
+          ...payment,
+          amount: {
+            minorUnits: (payment.amount.minorUnits ?? payment.amount.minor_units) + (payment.change.minorUnits ?? payment.change.minor_units),
+            currency: payment.amount.currency,
+          },
+        }
+      : payment,
+  );
+}
+
+interface CompletedSaleItemsParams {
+  cartLines: CartLine[];
+  completedSale: SaleDetail | null | undefined;
+  taxColumnIsComplete: boolean;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function completedSaleItems({
+  cartLines,
+  completedSale,
+  taxColumnIsComplete,
+}: CompletedSaleItemsParams): PrintSalesReceiptArgs['items'] {
+  return cartLines.map((line, i) => {
+    const computedLine = completedSale?.lines?.[i];
+    const tax = taxColumnIsComplete && computedLine?.tax_amount
+      ? { minorUnits: computedLine.tax_amount.minor_units, currency: computedLine.tax_amount.currency }
+      : null;
+    const note = formatReceiptLineNote(line.modifiers, line.note);
+    return {
+      name: line.name ?? line.sku,
+      quantity: line.qty,
+      unitPrice: { minorUnits: line.unit_price.minor_units, currency: line.unit_price.currency },
+      totalPrice: {
+        minorUnits: line.unit_price.minor_units * line.qty,
+        currency: line.unit_price.currency,
+      },
+      ...(tax ? { taxAmount: tax } : {}),
+      ...(note ? { note } : {}),
+    };
+  });
+}
+
+interface CompletedSaleSubtotalParams {
+  completedSale: SaleDetail | null | undefined;
+  cartCurrency: string;
+  taxExclusive: boolean;
+  saleTotal: Money | null | undefined;
+  fallbackTotalMinor: number;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function completedSaleSubtotal({
+  completedSale,
+  cartCurrency,
+  taxExclusive,
+  saleTotal,
+  fallbackTotalMinor,
+}: CompletedSaleSubtotalParams): PrintSalesReceiptArgs['subtotal'] {
+  return completedSale?.subtotal != null
+    ? { minorUnits: completedSale.subtotal.minor_units, currency: cartCurrency }
+    : {
+        // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01: the fallback has to agree with
+        // the tax line printed below it. In the EXCLUSIVE model the paper reads
+        // SUBTOTAL + TAX = TOTAL, so the subtotal is the total MINUS the tax; in
+        // the INCLUSIVE model the tax sits inside the total and the subtotal IS
+        // the total. The old fallback always used the total, which was wrong by
+        // exactly the tax in exclusive mode.
+        minorUnits:
+          taxExclusive && completedSale?.taxTotal != null && completedSale.taxTotal.minor_units > 0
+            ? Math.max(0, (saleTotal?.minor_units ?? fallbackTotalMinor) - completedSale.taxTotal.minor_units)
+            : (saleTotal?.minor_units ?? fallbackTotalMinor),
+        currency: cartCurrency,
+      };
+}
+
+interface CompletedSaleChargeExtrasParams {
+  completedSale: SaleDetail | null | undefined;
+  cartCurrency: string;
+  printedDiscountMinor: number;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function completedSaleChargeExtras({
+  completedSale,
+  cartCurrency,
+  printedDiscountMinor,
+}: CompletedSaleChargeExtrasParams): Partial<PrintSalesReceiptArgs> {
+  return {
+    ...(completedSale && completedSale.taxTotal && completedSale.taxTotal.minor_units > 0
+      ? { tax: { minorUnits: completedSale.taxTotal.minor_units, currency: cartCurrency } }
+      : {}),
+    ...(printedDiscountMinor > 0
+      ? { discount: { minorUnits: printedDiscountMinor, currency: cartCurrency } }
+      : {}),
+    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: both are stored fields of the sale
+    // (`tip_minor` / `service_charge_minor`), so they print as read — no
+    // arithmetic, and they must not be folded into the discount above (that is
+    // the conflation PROMO-DISCOUNTS-TIP-AND-SERVICE-01 fixed server-side).
+    ...((completedSale?.tipMinor ?? 0) > 0
+      ? { tip: { minorUnits: completedSale!.tipMinor!, currency: cartCurrency } }
+      : {}),
+    ...((completedSale?.serviceChargeMinor ?? 0) > 0
+      ? { serviceCharge: { minorUnits: completedSale!.serviceChargeMinor!, currency: cartCurrency } }
+      : {}),
+  };
+}
+
+interface CompletedSaleTailExtrasParams {
+  balanceDueMinor: number;
+  cartCurrency: string;
+  tableNumber: string | undefined;
+  taxIdLabel: string | undefined;
+  taxRegime: string | undefined;
+  isInvoice: boolean;
+  statutoryNumber: string | null;
+  customerName: string | null | undefined;
+  customerPhone: string | null | undefined;
+  dueDate: string | null | undefined;
+  outstandingBalance: { minorUnits: number; currency: string } | null | undefined;
+  customerTaxId: string | null | undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function completedSaleTailExtras({
+  balanceDueMinor,
+  cartCurrency,
+  tableNumber,
+  taxIdLabel,
+  taxRegime,
+  isInvoice,
+  statutoryNumber,
+  customerName,
+  customerPhone,
+  dueDate,
+  outstandingBalance,
+  customerTaxId,
+}: CompletedSaleTailExtrasParams): Partial<PrintSalesReceiptArgs> {
+  return {
+    ...(balanceDueMinor > 0
+      ? { balanceDue: { minorUnits: balanceDueMinor, currency: cartCurrency } }
+      : {}),
+    ...(tableNumber ? { tableNumber } : {}),
+    ...(taxIdLabel ? { taxIdLabel } : {}),
+    ...(taxRegime ? { taxRegime } : {}),
+    ...(isInvoice ? { isInvoice: true, documentKind: 'invoice' as const } : {}),
+    ...(statutoryNumber ? { statutoryNumber } : {}),
+    ...(customerName ? { customerName } : {}),
+    ...(customerPhone ? { customerPhone } : {}),
+    ...(dueDate ? { dueDate } : {}),
+    ...(outstandingBalance ? { outstandingBalance } : {}),
+    ...(customerTaxId ? { customerTaxId } : {}),
+  };
+}
+
+interface CompletedSaleInvoiceDerivedParams {
+  saleId: string;
+  completedSale: SaleDetail | null | undefined;
+  marketProfile: ActiveMarketProfile | null | undefined;
+  isInvoiceProp: boolean | undefined;
+  statutoryNumberProp: string | null | undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function completedSaleInvoiceDerived({
+  saleId,
+  completedSale,
+  marketProfile,
+  isInvoiceProp,
+  statutoryNumberProp,
+}: CompletedSaleInvoiceDerivedParams) {
+  const isInvoice = isInvoiceProp ?? Boolean(statutoryNumberProp ?? completedSale?.statutoryNumber);
+  const statutoryNumber = statutoryNumberProp ?? completedSale?.statutoryNumber ?? null;
 
   const taxRegime = marketProfile?.tax_regime && marketProfile.tax_regime !== 'NONE'
     ? marketProfile.tax_regime
     : undefined;
 
+  const receiptNumber = (isInvoice && statutoryNumber) ? statutoryNumber : (completedSale?.displayCode ?? `SALE-${saleId}`);
+  return { isInvoice, statutoryNumber, taxRegime, receiptNumber };
+}
+
+interface CompletedSaleBalanceDerivedParams {
+  completedSale: SaleDetail | null | undefined;
+  cartLines: CartLine[];
+  payments: PaymentDto[];
+  saleTotal: Money | null | undefined;
+  fallbackTotalMinor: number;
+  outstandingBalance: { minorUnits: number; currency: string } | null | undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function completedSaleBalanceDerived({
+  completedSale,
+  cartLines,
+  payments,
+  saleTotal,
+  fallbackTotalMinor,
+  outstandingBalance,
+}: CompletedSaleBalanceDerivedParams) {
   // RECEIPT-SHORT-READBACK-TAX-01 (round 99): the per-line tax column is printed
   // only when the read-back COVERS the cart. With fewer read-back lines than cart
   // lines, the covered lines used to print a tax and the rest print none, so the
@@ -262,17 +443,7 @@ export function buildCompletedSaleReceipt({
   // transformed rows is the tendered total. A tender short of it leaves a
   // balance the paper has to show; credit sales are excluded because their
   // shortfall is already explained by the credit-terms block.
-  const receiptPayments = payments.map((payment) =>
-    payment.change && (payment.change.minorUnits ?? payment.change.minor_units) > 0
-      ? {
-          ...payment,
-          amount: {
-            minorUnits: (payment.amount.minorUnits ?? payment.amount.minor_units) + (payment.change.minorUnits ?? payment.change.minor_units),
-            currency: payment.amount.currency,
-          },
-        }
-      : payment,
-  );
+  const receiptPayments = receiptPaymentsWithChange(payments);
   const receiptTotalMinor = saleTotal?.minor_units ?? fallbackTotalMinor;
   const tenderedMinor = receiptPayments.reduce((sum, p) => sum + (p.amount.minorUnits ?? p.amount.minor_units), 0);
   const isCreditSale =
@@ -297,34 +468,65 @@ export function buildCompletedSaleReceipt({
   // leak in here.
   const printedDiscountMinor = readBackDiscountMinor(completedSale, receiptTotalMinor);
 
+  return { taxColumnIsComplete, receiptPayments, balanceDueMinor, printedDiscountMinor };
+}
+
+export function buildCompletedSaleReceipt({
+  saleId,
+  saleTotal,
+  completedSale,
+  cartLines,
+  cartCurrency,
+  fallbackTotalMinor,
+  payments,
+  tableNumber,
+  marketProfile,
+  taxExclusive = false,
+  isInvoice: isInvoiceProp,
+  statutoryNumber: statutoryNumberProp,
+  customerName,
+  customerPhone,
+  dueDate,
+  outstandingBalance,
+  customerTaxId,
+  now,
+  storeTz,
+  locale = 'en-US',
+}: CompletedSaleReceiptInput): PrintSalesReceiptArgs {
+  const taxIdLabel = completedSaleTaxIdLabel(marketProfile);
+  const { isInvoice, statutoryNumber, taxRegime, receiptNumber } = completedSaleInvoiceDerived({
+    saleId,
+    completedSale,
+    marketProfile,
+    isInvoiceProp,
+    statutoryNumberProp,
+  });
+
+  const {
+    taxColumnIsComplete,
+    receiptPayments,
+    balanceDueMinor,
+    printedDiscountMinor,
+  } = completedSaleBalanceDerived({
+    completedSale,
+    cartLines,
+    payments,
+    saleTotal,
+    fallbackTotalMinor,
+    outstandingBalance,
+  });
+
   return {
     date: paperDateLine(now, storeTz, locale),
-    receiptNumber: (isInvoice && statutoryNumber) ? statutoryNumber : (completedSale?.displayCode ?? `SALE-${saleId}`),
-    items: cartLines.map((line, i) => {
-      const computedLine = completedSale?.lines?.[i];
-      const tax = taxColumnIsComplete && computedLine?.tax_amount
-        ? { minorUnits: computedLine.tax_amount.minor_units, currency: computedLine.tax_amount.currency }
-        : null;
-      const note = formatReceiptLineNote(line.modifiers, line.note);
-      return {
-        name: line.name ?? line.sku,
-        quantity: line.qty,
-        unitPrice: { minorUnits: line.unit_price.minor_units, currency: line.unit_price.currency },
-        totalPrice: {
-          minorUnits: line.unit_price.minor_units * line.qty,
-          currency: line.unit_price.currency,
-        },
-        ...(tax ? { taxAmount: tax } : {}),
-        ...(note ? { note } : {}),
-      };
-    }),
+    receiptNumber,
+    items: completedSaleItems({ cartLines, completedSale, taxColumnIsComplete }),
     // `completedSale?.` on the SUBTOTAL too, not just on `completedSale`.
     //
     // MEASURED 2026-10-09 on the tablet: a completed sale (row 01-01-261009-01-000007,
     // total 15000, status completed) showed the bare "Sale Complete" branch with NO
     // receipt preview, so the operator had nothing to print. The cause was here — the
     // read-back came back SHORT and `completedSale.subtotal` was undefined, so this
-    // dereference threw. PaymentModal.tsx:1325 wraps the build in a try whose catch is
+    // dereference threw. PaymentModal.tsx:849 wraps the build in a try whose catch is
     // "Receipt/KDS may not be configured - non-blocking", so the throw was swallowed,
     // `setReceiptArgs` never ran, and the modal silently fell to its no-receipt branch.
     //
@@ -333,38 +535,8 @@ export function buildCompletedSaleReceipt({
     // this line did not honour that. `total` and `taxTotal` were already guarded; the
     // subtotal was the one that was not. Falling back keeps the promise the type cannot
     // enforce at runtime against an IPC boundary.
-    subtotal:
-      completedSale?.subtotal != null
-        ? { minorUnits: completedSale.subtotal.minor_units, currency: cartCurrency }
-        : {
-            // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01: the fallback has to agree with
-            // the tax line printed below it. In the EXCLUSIVE model the paper reads
-            // SUBTOTAL + TAX = TOTAL, so the subtotal is the total MINUS the tax; in
-            // the INCLUSIVE model the tax sits inside the total and the subtotal IS
-            // the total. The old fallback always used the total, which was wrong by
-            // exactly the tax in exclusive mode.
-            minorUnits:
-              taxExclusive && completedSale?.taxTotal != null && completedSale.taxTotal.minor_units > 0
-                ? Math.max(0, (saleTotal?.minor_units ?? fallbackTotalMinor) - completedSale.taxTotal.minor_units)
-                : (saleTotal?.minor_units ?? fallbackTotalMinor),
-            currency: cartCurrency,
-          },
-    ...(completedSale && completedSale.taxTotal && completedSale.taxTotal.minor_units > 0
-      ? { tax: { minorUnits: completedSale.taxTotal.minor_units, currency: cartCurrency } }
-      : {}),
-    ...(printedDiscountMinor > 0
-      ? { discount: { minorUnits: printedDiscountMinor, currency: cartCurrency } }
-      : {}),
-    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: both are stored fields of the sale
-    // (`tip_minor` / `service_charge_minor`), so they print as read — no
-    // arithmetic, and they must not be folded into the discount above (that is
-    // the conflation PROMO-DISCOUNTS-TIP-AND-SERVICE-01 fixed server-side).
-    ...((completedSale?.tipMinor ?? 0) > 0
-      ? { tip: { minorUnits: completedSale!.tipMinor!, currency: cartCurrency } }
-      : {}),
-    ...((completedSale?.serviceChargeMinor ?? 0) > 0
-      ? { serviceCharge: { minorUnits: completedSale!.serviceChargeMinor!, currency: cartCurrency } }
-      : {}),
+    subtotal: completedSaleSubtotal({ completedSale, cartCurrency, taxExclusive, saleTotal, fallbackTotalMinor }),
+    ...completedSaleChargeExtras({ completedSale, cartCurrency, printedDiscountMinor }),
     total: { minorUnits: saleTotal?.minor_units ?? fallbackTotalMinor, currency: cartCurrency },
     // PRINTED-CASH-TENDER-UNDERSTATED-01 (round 100): a caller passes the amount
     // APPLIED to the sale, and the renderer prints `CASH <amount>` directly above
@@ -378,19 +550,20 @@ export function buildCompletedSaleReceipt({
     // Split rows and gateway sales carry `change: null` and pass through untouched,
     // and their amounts still sum to the total.
     payments: receiptPayments,
-    ...(balanceDueMinor > 0
-      ? { balanceDue: { minorUnits: balanceDueMinor, currency: cartCurrency } }
-      : {}),
-    ...(tableNumber ? { tableNumber } : {}),
-    ...(taxIdLabel ? { taxIdLabel } : {}),
-    ...(taxRegime ? { taxRegime } : {}),
-    ...(isInvoice ? { isInvoice: true, documentKind: 'invoice' as const } : {}),
-    ...(statutoryNumber ? { statutoryNumber } : {}),
-    ...(customerName ? { customerName } : {}),
-    ...(customerPhone ? { customerPhone } : {}),
-    ...(dueDate ? { dueDate } : {}),
-    ...(outstandingBalance ? { outstandingBalance } : {}),
-    ...(customerTaxId ? { customerTaxId } : {}),
+    ...completedSaleTailExtras({
+      balanceDueMinor,
+      cartCurrency,
+      tableNumber,
+      taxIdLabel,
+      taxRegime,
+      isInvoice,
+      statutoryNumber,
+      customerName,
+      customerPhone,
+      dueDate,
+      outstandingBalance,
+      customerTaxId,
+    }),
   };
 }
 
@@ -428,62 +601,71 @@ export interface PreCheckoutBillReceiptInput {
  * Format a pre-checkout interim bill/check for a dining table before payment is collected.
  * Produces PrintSalesReceiptArgs with an unpaid indicator and no cash tender (preventing drawer pulse).
  */
-export function buildPreCheckoutBillReceipt({
-  billNumber,
-  cartLines,
-  cartCurrency,
-  subtotal,
-  total,
-  discount: discountProp,
-  serviceCharge: serviceChargeProp,
-  tip: tipProp,
-  taxAmount,
-  tableNumber,
-  customerName,
-  marketProfile,
-  now,
-  storeTz,
-  locale = 'en-US',
-}: PreCheckoutBillReceiptInput): PrintSalesReceiptArgs {
-  const taxIdLabel = marketProfile
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function preCheckoutTaxIdLabel(
+  marketProfile: ActiveMarketProfile | null | undefined,
+): string | undefined {
+  return marketProfile
     ? marketProfile.country_code === 'ID'
       ? 'NPWP'
       : marketProfile.country_code === 'SG'
       ? 'GST Reg No'
       : 'Tax ID'
     : undefined;
-  const taxRegime = marketProfile?.tax_regime ?? undefined;
+}
 
-  const perLineTax = allocateProportionally(
-    taxAmount && taxAmount.minor_units > 0 ? taxAmount.minor_units : 0,
-    cartLines.map((line) => line.unit_price.minor_units * line.qty),
-  );
+interface PreCheckoutItemsParams {
+  cartLines: CartLine[];
+  cartCurrency: string;
+  taxAmount: Money | null | undefined;
+  perLineTax: number[] | null | undefined;
+}
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function preCheckoutItems({
+  cartLines,
+  cartCurrency,
+  taxAmount,
+  perLineTax,
+}: PreCheckoutItemsParams): PrintSalesReceiptArgs['items'] {
+  return cartLines.map((line, index) => {
+    // BILL-LINE-TAX-EVEN-SPLIT-01: proportional to the line's own gross and
+    // exactly summing to the printed tax. Dividing by the line COUNT both
+    // mis-stated every line and dropped the rounding residue.
+    const share = perLineTax?.[index] ?? 0;
+    const lineTax = taxAmount && share > 0
+      ? { minorUnits: share, currency: cartCurrency }
+      : undefined;
+    const note = formatReceiptLineNote(line.modifiers, line.note);
+    return {
+      name: line.name ?? line.sku,
+      quantity: line.qty,
+      unitPrice: { minorUnits: line.unit_price.minor_units, currency: line.unit_price.currency },
+      totalPrice: { minorUnits: line.unit_price.minor_units * line.qty, currency: line.unit_price.currency },
+      ...(lineTax ? { taxAmount: lineTax } : {}),
+      ...(note ? { note } : {}),
+    };
+  });
+}
+
+interface PreCheckoutChargeExtrasParams {
+  discountProp: Money | null | undefined;
+  serviceChargeProp: Money | null | undefined;
+  tipProp: Money | null | undefined;
+  taxAmount: Money | null | undefined;
+  cartCurrency: string;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function preCheckoutChargeExtras({
+  discountProp,
+  serviceChargeProp,
+  tipProp,
+  taxAmount,
+  cartCurrency,
+}: PreCheckoutChargeExtrasParams): Partial<PrintSalesReceiptArgs> {
   return {
-    // PAPER-DATE-NOT-STORE-DAY-01: this used to be `new Date().toISOString()`, so the
-    // bill's date cell held '2026-07-05T10:00:00.000Z'. A bill is the document the
-    // guest checks against the menu, so it carries a human store date.
-    date: paperDateLine(now, storeTz, locale),
-    receiptNumber: billNumber ?? (tableNumber ? `CHECK-${tableNumber.trim()}` : `BILL-${Date.now().toString().slice(-6)}`),
-    items: cartLines.map((line, index) => {
-      // BILL-LINE-TAX-EVEN-SPLIT-01: proportional to the line's own gross and
-      // exactly summing to the printed tax. Dividing by the line COUNT both
-      // mis-stated every line and dropped the rounding residue.
-      const share = perLineTax?.[index] ?? 0;
-      const lineTax = taxAmount && share > 0
-        ? { minorUnits: share, currency: cartCurrency }
-        : undefined;
-      const note = formatReceiptLineNote(line.modifiers, line.note);
-      return {
-        name: line.name ?? line.sku,
-        quantity: line.qty,
-        unitPrice: { minorUnits: line.unit_price.minor_units, currency: line.unit_price.currency },
-        totalPrice: { minorUnits: line.unit_price.minor_units * line.qty, currency: line.unit_price.currency },
-        ...(lineTax ? { taxAmount: lineTax } : {}),
-        ...(note ? { note } : {}),
-      };
-    }),
-    subtotal: { minorUnits: subtotal.minor_units, currency: cartCurrency },
     ...((discountProp?.minor_units ?? 0) > 0
       ? { discount: { minorUnits: discountProp!.minor_units, currency: cartCurrency } }
       : {}),
@@ -501,12 +683,68 @@ export function buildPreCheckoutBillReceipt({
     ...((tipProp?.minor_units ?? 0) > 0
       ? { tip: { minorUnits: tipProp!.minor_units, currency: cartCurrency } }
       : {}),
-    total: { minorUnits: total.minor_units, currency: cartCurrency },
-    payments: [],
+  };
+}
+
+interface PreCheckoutTailExtrasParams {
+  tableNumber: string | undefined;
+  customerName: string | undefined;
+  taxIdLabel: string | undefined;
+  taxRegime: string | undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function preCheckoutTailExtras({
+  tableNumber,
+  customerName,
+  taxIdLabel,
+  taxRegime,
+}: PreCheckoutTailExtrasParams): Partial<PrintSalesReceiptArgs> {
+  return {
     ...(tableNumber ? { tableNumber } : {}),
     ...(customerName ? { customerName } : {}),
     ...(taxIdLabel ? { taxIdLabel } : {}),
     ...(taxRegime ? { taxRegime } : {}),
+  };
+}
+
+export function buildPreCheckoutBillReceipt({
+  billNumber,
+  cartLines,
+  cartCurrency,
+  subtotal,
+  total,
+  discount: discountProp,
+  serviceCharge: serviceChargeProp,
+  tip: tipProp,
+  taxAmount,
+  tableNumber,
+  customerName,
+  marketProfile,
+  now,
+  storeTz,
+  locale = 'en-US',
+}: PreCheckoutBillReceiptInput): PrintSalesReceiptArgs {
+  const taxIdLabel = preCheckoutTaxIdLabel(marketProfile);
+  const taxRegime = marketProfile?.tax_regime ?? undefined;
+
+  const perLineTax = allocateProportionally(
+    taxAmount && taxAmount.minor_units > 0 ? taxAmount.minor_units : 0,
+    cartLines.map((line) => line.unit_price.minor_units * line.qty),
+  );
+
+  return {
+    // PAPER-DATE-NOT-STORE-DAY-01: this used to be `new Date().toISOString()`, so the
+    // bill's date cell held '2026-07-05T10:00:00.000Z'. A bill is the document the
+    // guest checks against the menu, so it carries a human store date.
+    date: paperDateLine(now, storeTz, locale),
+    receiptNumber: billNumber ?? (tableNumber ? `CHECK-${tableNumber.trim()}` : `BILL-${Date.now().toString().slice(-6)}`),
+    items: preCheckoutItems({ cartLines, cartCurrency, taxAmount, perLineTax }),
+    subtotal: { minorUnits: subtotal.minor_units, currency: cartCurrency },
+    ...preCheckoutChargeExtras({ discountProp, serviceChargeProp, tipProp, taxAmount, cartCurrency }),
+    total: { minorUnits: total.minor_units, currency: cartCurrency },
+    payments: [],
+    ...preCheckoutTailExtras({ tableNumber, customerName, taxIdLabel, taxRegime }),
   };
 }
 
@@ -654,6 +892,51 @@ const REPRINT_UNPROVABLE_METHODS = new Set(['split', 'pay_later', 'credit', 'ope
  * the cash drawer on a reprint. Field-for-field the document
  * `SalesHistoryScreen.handleReprint` built inline before, tender rows aside.
  */
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintItems(detail: SaleDetail): PrintSalesReceiptArgs['items'] {
+  return detail.lines.map((l): LineItemDto => {
+    const currency = l.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
+    const item: LineItemDto = {
+      name: l.sku,
+      quantity: l.qty,
+      unitPrice: { minorUnits: l.unit_price?.minor_units ?? 0, currency },
+      totalPrice: { minorUnits: l.line_total?.minor_units ?? 0, currency },
+    };
+    if (l.tax_amount) {
+      item.taxAmount = { minorUnits: l.tax_amount.minor_units, currency: l.tax_amount.currency ?? currency };
+    }
+    return item;
+  });
+}
+
+interface ReprintChargeExtrasParams {
+  detail: SaleDetail;
+  reprintDiscountMinor: number;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintChargeExtras({
+  detail,
+  reprintDiscountMinor,
+}: ReprintChargeExtrasParams): Partial<PrintSalesReceiptArgs> {
+  return {
+    ...((detail.taxTotal?.minor_units ?? 0) > 0
+      ? { tax: { minorUnits: detail.taxTotal!.minor_units, currency: detail.total.currency } }
+      : {}),
+    ...(reprintDiscountMinor > 0
+      ? { discount: { minorUnits: reprintDiscountMinor, currency: detail.total.currency } }
+      : {}),
+    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: read-back fields, printed as stored.
+    ...((detail.tipMinor ?? 0) > 0
+      ? { tip: { minorUnits: detail.tipMinor!, currency: detail.total.currency } }
+      : {}),
+    ...((detail.serviceChargeMinor ?? 0) > 0
+      ? { serviceCharge: { minorUnits: detail.serviceChargeMinor!, currency: detail.total.currency } }
+      : {}),
+  };
+}
+
 export function buildReprintReceipt(
   detail: SaleDetail,
   labels: ReprintReceiptLabels,
@@ -697,33 +980,9 @@ export function buildReprintReceipt(
     // Phase 4: print the frozen hierarchy code, never the sale UUID.
     // `display_code` is NULL for legacy sales, so fall back to the id.
     receiptNumber: detail.displayCode ?? detail.id,
-    items: detail.lines.map((l): LineItemDto => {
-      const currency = l.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
-      const item: LineItemDto = {
-        name: l.sku,
-        quantity: l.qty,
-        unitPrice: { minorUnits: l.unit_price?.minor_units ?? 0, currency },
-        totalPrice: { minorUnits: l.line_total?.minor_units ?? 0, currency },
-      };
-      if (l.tax_amount) {
-        item.taxAmount = { minorUnits: l.tax_amount.minor_units, currency: l.tax_amount.currency ?? currency };
-      }
-      return item;
-    }),
+    items: reprintItems(detail),
     subtotal: { minorUnits: detail.subtotal?.minor_units ?? detail.total.minor_units, currency: detail.total.currency },
-    ...((detail.taxTotal?.minor_units ?? 0) > 0
-      ? { tax: { minorUnits: detail.taxTotal!.minor_units, currency: detail.total.currency } }
-      : {}),
-    ...(reprintDiscountMinor > 0
-      ? { discount: { minorUnits: reprintDiscountMinor, currency: detail.total.currency } }
-      : {}),
-    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: read-back fields, printed as stored.
-    ...((detail.tipMinor ?? 0) > 0
-      ? { tip: { minorUnits: detail.tipMinor!, currency: detail.total.currency } }
-      : {}),
-    ...((detail.serviceChargeMinor ?? 0) > 0
-      ? { serviceCharge: { minorUnits: detail.serviceChargeMinor!, currency: detail.total.currency } }
-      : {}),
+    ...reprintChargeExtras({ detail, reprintDiscountMinor }),
     total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
     payments: tendersUnprovable || notCompleted || fullyRefunded
       ? []

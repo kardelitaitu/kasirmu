@@ -734,7 +734,7 @@ export const commands = {
 	 *  After `complete_sale_scoped` returns a `PartialStockResult` error,
 	 *  the cashier resolves shortfalls via the Stock Shortfall dialog.
 	 *  This command re-checks stock at the resolved locations and deducts
-	 *  accordingly — using [`Store::complete_sale_with_resolved_shortfalls`].
+	 *  accordingly — using [`kasirmu_core::db::Store::complete_sale_with_resolved_shortfalls`].
 	 *  The front-end passes cart line data since the original cart was deleted
 	 *  in the first `complete_sale_scoped` call.
 	 */
@@ -8964,7 +8964,7 @@ export type MarkAuditReviewedArgs = {
  *  Display cadence served with the memo list. The backend is the single
  *  source of truth for the notification intervals — the UI schedules its polls
  *  from these values and never duplicates the literals (the spec's "coded as
- *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ *  2× the shared base interval" lives in `crate::memo`, not in TypeScript).
  */
 export type MemoCadenceDto = {
 	/**  Base notification interval in seconds (all non-KDS surfaces). */

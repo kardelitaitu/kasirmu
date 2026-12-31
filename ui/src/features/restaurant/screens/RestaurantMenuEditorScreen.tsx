@@ -23,7 +23,7 @@
 // - All created and edited dishes are tagged with productType: 'restaurant' so they
 //   immediately appear on the restaurant POS selling grid.
 
-import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties, type RefObject } from 'react';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { Localized, useLocalization } from '@fluent/react';
 import { l10nErrorMessage } from '@/utils/app-error';
@@ -77,6 +77,12 @@ import {
 import { RecipeEditorModal } from '@/features/products/RecipeEditorModal';
 import './RestaurantSettingsScreens.css';
 import './RestaurantMenuEditorScreen.css';
+
+/** True when the event target sits inside a dialog element. A keydown
+ * dispatched on `document` (or any non-Element target) has no closest(),
+ * and the unguarded call threw inside the listener. */
+const isInsideDialog = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest('[role="dialog"]') !== null;
 
 /**
  * A menu item being authored. Price is held in minor units, as the API wants.
@@ -274,11 +280,1180 @@ const EMPTY_DRAFT: MenuDraft = {
   modifierGroups: [],
 };
 
+
+type MenuEditorL10n = ReturnType<typeof useLocalization>['l10n'];
+type RecipeModalTarget = { id?: string | undefined; sku: string; name: string };
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MenuEditorHeader({ l10n, onBack, handleRequestBack, dirty, draft, saving, handleSaveDraft }: {
+  l10n: MenuEditorL10n;
+  onBack: (() => void) | undefined;
+  handleRequestBack: () => void;
+  dirty: boolean;
+  draft: MenuDraft | null;
+  saving: boolean;
+  handleSaveDraft: () => void;
+}) {
+  return (
+<header className="restaurant-settings-header" data-testid="restaurant-menu-editor-header">
+  <div className="restaurant-settings-header-lead">
+    {onBack && (
+      <button
+        type="button"
+        className="restaurant-settings-back-btn"
+        onClick={handleRequestBack}
+        aria-label={requiredLocalized(l10n, 'back')}
+        data-testid="restaurant-menu-editor-back-btn"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          width="18"
+          height="18"
+          aria-hidden="true"
+        >
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </svg>
+      </button>
+    )}
+    <div className="restaurant-settings-header-title-group">
+      <span
+        className="restaurant-settings-header-icon"
+        data-testid="restaurant-menu-editor-icon"
+        aria-hidden="true"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          width="20"
+          height="20"
+          aria-hidden="true"
+        >
+          <path d="M4 3h11l5 5v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" />
+          <path d="M14 3v6h6" />
+          <path d="M8 13h8M8 17h5" />
+        </svg>
+      </span>
+      <Localized id="restaurant-menu-editor-title">
+        <h1 className="restaurant-settings-title" data-testid="restaurant-menu-editor-title">
+          Menu Editor
+        </h1>
+      </Localized>
+    </div>
+  </div>
+
+  <div className="restaurant-settings-header-actions">
+    <span
+      className="restaurant-settings-header-dirty"
+      style={{ color: dirty ? 'var(--color-warning)' : 'var(--color-fg-muted)' }}
+    >
+      {dirty ? (
+        <Localized id="restaurant-unsaved-changes">Unsaved changes</Localized>
+      ) : (
+        <Localized id="restaurant-all-saved">All changes saved</Localized>
+      )}
+    </span>
+    <button
+      type="button"
+      className="btn btn--primary btn--md"
+      // ⚠️ The name is part of the gate because `handleSaveDraft` RETURNS SILENTLY on a
+      // blank one (`handleSaveDraft`’s own `!draft || !sessionToken || !draft.name.trim()` return).
+      // Measured 2026-10-14 before this fix: New Item opens the form with `name: ''`
+      // (`EMPTY_DRAFT`, spread by `beginCreate`) and Save rendered ENABLED, and
+      // clicking it produced no request, no toast and no state change — the operator
+      // taps Save and the till does nothing without saying why.
+      //
+      // Disabled rather than validated-on-click: the field is the first thing in the form
+      // and the ONLY required one, so an enabled button beside an empty required field is
+      // the misleading state. `!draft.name.trim()` matches the handler's own test exactly,
+      // so the button can never be armed for a save the handler would refuse.
+      disabled={!draft || saving || !draft.name.trim()}
+      aria-busy={saving || undefined}
+      onClick={handleSaveDraft}
+      data-testid="restaurant-menu-editor-save-btn"
+    >
+      <Localized id="save">Save Changes</Localized>
+    </button>
+  </div>
+</header>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MenuEditorCategoryRail({ l10n, categories, restaurantItems, selectedCategoryName, setSelectedCategoryName, beginCreateCategory, beginEditCategory, setDeleteCategoryTarget }: {
+  l10n: MenuEditorL10n;
+  categories: CategoryDto[];
+  restaurantItems: ProductDto[];
+  selectedCategoryName: string;
+  setSelectedCategoryName: (value: string) => void;
+  beginCreateCategory: () => void;
+  beginEditCategory: (c: CategoryDto) => void;
+  setDeleteCategoryTarget: (value: CategoryDto | null) => void;
+}) {
+  return (
+    <>
+{/* ── Rail: Categories ── */}
+<aside className="restaurant-menu-editor-rail" aria-label={l10n.getString('restaurant-menu-editor-categories')}>
+  <div className="restaurant-menu-editor-rail-head">
+    <Localized id="restaurant-menu-editor-categories">
+      <span>Categories</span>
+    </Localized>
+  </div>
+
+  <button
+    type="button"
+    className="btn btn--secondary btn--sm restaurant-menu-editor-btn-add-cat"
+    onClick={beginCreateCategory}
+    data-testid="restaurant-menu-editor-btn-add-cat"
+  >
+    <span aria-hidden="true">+</span>{' '}
+    <Localized id="restaurant-menu-editor-add-category">Add</Localized>
+  </button>
+
+  <ul className="restaurant-menu-editor-category-list">
+    {/* All Items Option */}
+    <li>
+      <button
+        type="button"
+        className={`restaurant-menu-editor-category${selectedCategoryName === '' ? ' restaurant-menu-editor-category--active' : ''}`}
+        onClick={() => setSelectedCategoryName('')}
+        aria-current={selectedCategoryName === '' ? 'true' : undefined}
+      >
+        <span className="restaurant-menu-editor-category-icon-box">
+          <LayersGlyph />
+        </span>
+        <span className="restaurant-menu-editor-category-name">
+          <Localized id="restaurant-menu-editor-all-categories">All Items</Localized>
+        </span>
+        <span className="restaurant-menu-editor-category-count">
+          {restaurantItems.length}
+        </span>
+      </button>
+    </li>
+
+    {/* Categorised options */}
+    {categories.map((c) => (
+      <li key={c.id}>
+        <button
+          type="button"
+          className={`restaurant-menu-editor-category${c.name === selectedCategoryName ? ' restaurant-menu-editor-category--active' : ''}`}
+          onClick={() => setSelectedCategoryName(c.name)}
+          aria-current={c.name === selectedCategoryName ? 'true' : undefined}
+        >
+          <span
+            className="restaurant-menu-editor-category-icon-box"
+            style={c.colour ? ({ '--cat-accent': c.colour } as CSSProperties) : undefined}
+          >
+            <CategoryIconSvg icon={c.icon} size={18} />
+          </span>
+          <span className="restaurant-menu-editor-category-name">{c.name}</span>
+          <span className="restaurant-menu-editor-category-count">
+            {restaurantItems.filter((p) => (p.category ?? '') === c.name).length}
+          </span>
+        </button>
+
+        <div className="restaurant-menu-editor-category-row-actions">
+          <button
+            type="button"
+            className="restaurant-menu-editor-category-action-btn"
+            onClick={() => beginEditCategory(c)}
+            aria-label={l10n.getString('restaurant-menu-editor-edit-category-aria', { name: c.name })}
+            data-testid={`restaurant-menu-editor-cat-edit-${c.id}`}
+          >
+            <EditGlyph />
+          </button>
+          <button
+            type="button"
+            className="restaurant-menu-editor-category-action-btn restaurant-menu-editor-category-action-btn--delete"
+            onClick={() => setDeleteCategoryTarget(c)}
+            aria-label={l10n.getString('restaurant-menu-editor-delete-category-aria', { name: c.name })}
+            data-testid={`restaurant-menu-editor-cat-del-${c.id}`}
+          >
+            <TrashGlyph />
+          </button>
+        </div>
+      </li>
+    ))}
+  </ul>
+</aside>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MenuEditorToolbar({ l10n, selectedCategoryName, processedItems, filteredItems, totalInCategory, availableInCategory, hiddenInCategory, draft, beginCreate, bulkUpdating, handleBulkSetAvailability, searchQuery, setSearchQuery, statusFilter, setStatusFilter, sortOption, setSortOption }: {
+  l10n: MenuEditorL10n;
+  selectedCategoryName: string;
+  processedItems: ProductDto[];
+  filteredItems: ProductDto[];
+  totalInCategory: number;
+  availableInCategory: number;
+  hiddenInCategory: number;
+  draft: MenuDraft | null;
+  beginCreate: () => void;
+  bulkUpdating: boolean;
+  handleBulkSetAvailability: (targetActive: boolean) => void;
+  searchQuery: string;
+  setSearchQuery: (value: string) => void;
+  statusFilter: MenuItemStatusFilter;
+  setStatusFilter: (value: MenuItemStatusFilter) => void;
+  sortOption: MenuItemSortOption;
+  setSortOption: (value: MenuItemSortOption) => void;
+}) {
+  return (
+    <>
+{/* Toolbar */}
+<div className="restaurant-menu-editor-toolbar">
+  <div className="restaurant-menu-editor-toolbar-top">
+    <div className="restaurant-menu-editor-toolbar-heading">
+      <h2 className="restaurant-menu-editor-view-title">
+        {selectedCategoryName || l10n.getString('restaurant-menu-editor-all-categories')}
+      </h2>
+      <span className="restaurant-menu-editor-view-badge">
+        {processedItems.length}
+      </span>
+    </div>
+
+    <div className="restaurant-menu-editor-toolbar-actions">
+      {filteredItems.length > 0 && (
+        <div className="restaurant-menu-editor-bulk-group">
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm restaurant-menu-editor-btn-bulk"
+            disabled={bulkUpdating}
+            onClick={() => handleBulkSetAvailability(true)}
+            data-testid="restaurant-menu-editor-bulk-avail"
+          >
+            <Localized id="restaurant-menu-editor-bulk-available">Make all available</Localized>
+          </button>
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm restaurant-menu-editor-btn-bulk"
+            disabled={bulkUpdating}
+            onClick={() => handleBulkSetAvailability(false)}
+            data-testid="restaurant-menu-editor-bulk-hide"
+          >
+            <Localized id="restaurant-menu-editor-bulk-hide">86 All (Hide)</Localized>
+          </button>
+        </div>
+      )}
+
+      {!draft && (
+        <button
+          type="button"
+          className="btn btn--primary btn--sm"
+          onClick={beginCreate}
+          data-testid="restaurant-menu-editor-new-item"
+        >
+          <span aria-hidden="true">+</span>{' '}
+          <Localized id="restaurant-menu-editor-new-item">Add item</Localized>
+        </button>
+      )}
+    </div>
+  </div>
+
+  {/* Search & Status Filters */}
+  <div className="restaurant-menu-editor-filter-row">
+    <div className="restaurant-menu-editor-search-box">
+      <SearchGlyph />
+      <input
+        type="text"
+        value={searchQuery}
+        onChange={(e) => setSearchQuery(e.target.value)}
+        placeholder={l10n.getString('restaurant-menu-editor-search-placeholder')}
+        aria-label={l10n.getString('restaurant-menu-editor-search-placeholder')}
+        className="restaurant-menu-editor-search-input"
+        data-testid="restaurant-menu-editor-search-input"
+      />
+      {searchQuery && (
+        <button
+          type="button"
+          className="restaurant-menu-editor-search-clear"
+          onClick={() => setSearchQuery('')}
+          aria-label={l10n.getString('restaurant-menu-editor-clear-search')}
+        >
+          &times;
+        </button>
+      )}
+    </div>
+
+    <div className="restaurant-menu-editor-status-tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={statusFilter === 'all'}
+        className={`restaurant-menu-editor-status-tab${statusFilter === 'all' ? ' restaurant-menu-editor-status-tab--active' : ''}`}
+        onClick={() => setStatusFilter('all')}
+      >
+        <Localized id="restaurant-menu-editor-filter-all">All</Localized> ({totalInCategory})
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={statusFilter === 'available'}
+        className={`restaurant-menu-editor-status-tab${statusFilter === 'available' ? ' restaurant-menu-editor-status-tab--active' : ''}`}
+        onClick={() => setStatusFilter('available')}
+      >
+        <Localized id="restaurant-menu-editor-filter-available">Available</Localized> ({availableInCategory})
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={statusFilter === 'hidden'}
+        className={`restaurant-menu-editor-status-tab${statusFilter === 'hidden' ? ' restaurant-menu-editor-status-tab--active' : ''}`}
+        onClick={() => setStatusFilter('hidden')}
+      >
+        <Localized id="restaurant-menu-editor-filter-hidden">Hidden (86)</Localized> ({hiddenInCategory})
+      </button>
+    </div>
+
+    <div className="restaurant-menu-editor-sort-select-wrapper">
+      <label htmlFor="restaurant-menu-editor-sort" className="restaurant-menu-editor-sort-label">
+        <Localized id="restaurant-menu-editor-sort-label">Sort</Localized>
+      </label>
+      <select
+        id="restaurant-menu-editor-sort"
+        className="restaurant-menu-editor-sort-select"
+        value={sortOption}
+        onChange={(e) => setSortOption(e.target.value as MenuItemSortOption)}
+        data-testid="restaurant-menu-editor-sort-select"
+      >
+        <option value="default">{l10n.getString('restaurant-menu-editor-sort-default')}</option>
+        <option value="name-asc">{l10n.getString('restaurant-menu-editor-sort-name-asc')}</option>
+        <option value="name-desc">{l10n.getString('restaurant-menu-editor-sort-name-desc')}</option>
+        <option value="price-asc">{l10n.getString('restaurant-menu-editor-sort-price-asc')}</option>
+        <option value="price-desc">{l10n.getString('restaurant-menu-editor-sort-price-desc')}</option>
+      </select>
+    </div>
+  </div>
+</div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MenuEditorDraftForm({ l10n, draft, setDraft, formRef, categories, currency, items, saving, handleSaveDraft, cancelDraft, handleAddModifierGroup, handleRemoveModifierGroup, handleUpdateModifierGroup, handleAddModifierOption, handleRemoveModifierOption, handleUpdateModifierOption, setRecipeModalTarget }: {
+  l10n: MenuEditorL10n;
+  draft: MenuDraft;
+  setDraft: (value: MenuDraft | null) => void;
+  formRef: RefObject<HTMLFormElement | null>;
+  categories: CategoryDto[];
+  currency: string;
+  items: ProductDto[];
+  saving: boolean;
+  handleSaveDraft: () => void;
+  cancelDraft: () => void;
+  handleAddModifierGroup: () => void;
+  handleRemoveModifierGroup: (groupId: string) => void;
+  handleUpdateModifierGroup: (groupId: string, patch: Partial<DraftModifierGroup>) => void;
+  handleAddModifierOption: (groupId: string) => void;
+  handleRemoveModifierOption: (groupId: string, optionId: string) => void;
+  handleUpdateModifierOption: (groupId: string, optionId: string, patch: Partial<DraftModifierOption>) => void;
+  setRecipeModalTarget: (value: RecipeModalTarget | null) => void;
+}) {
+  return (
+<form
+  ref={formRef}
+  className="restaurant-menu-editor-form"
+  onSubmit={(e) => {
+    e.preventDefault();
+    handleSaveDraft();
+  }}
+  data-testid="restaurant-menu-editor-form"
+>
+  <div className="restaurant-menu-editor-form-header">
+    <h3 className="restaurant-menu-editor-form-title">
+      {draft.sku
+        ? l10n.getString('restaurant-menu-editor-edit-item-aria', { name: draft.name })
+        : l10n.getString('restaurant-menu-editor-new-item')}
+    </h3>
+    {draft.sku && (
+      <Localized id="restaurant-menu-editor-sku-tag" vars={{ sku: draft.sku }}>
+        <span className="restaurant-menu-editor-sku-tag">
+          {'SKU: '}{draft.sku}
+        </span>
+      </Localized>
+    )}
+  </div>
+
+  <div className="restaurant-menu-editor-form-grid">
+    <label htmlFor="restaurant-menu-editor-name" className="restaurant-menu-editor-field">
+      <Localized id="restaurant-menu-editor-field-name">Name</Localized>
+      <input
+        id="restaurant-menu-editor-name"
+        type="text"
+        value={draft.name}
+        required
+        onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+        data-testid="restaurant-menu-editor-name"
+      />
+    </label>
+
+    <label htmlFor="restaurant-menu-editor-price" className="restaurant-menu-editor-field">
+      <span>
+        <Localized id="restaurant-menu-editor-field-price">Price</Localized> ({currency})
+      </span>
+      <input
+        id="restaurant-menu-editor-price"
+        type="text"
+        inputMode="decimal"
+        value={draft.priceInput !== undefined ? draft.priceInput : formatMinorForInput(draft.priceMinor, currency)}
+        placeholder="0"
+        onChange={(e) => {
+          const text = e.target.value;
+          const minor = parsePriceToMinor(text, currency);
+          setDraft({
+            ...draft,
+            priceInput: text,
+            priceMinor: minor ?? (text.trim() === '' ? 0 : draft.priceMinor),
+          });
+        }}
+        onBlur={() => {
+          const minor = parsePriceToMinor(draft.priceInput ?? '', currency);
+          const resolved = minor ?? 0;
+          setDraft({
+            ...draft,
+            priceInput: draft.priceInput?.trim() === '' ? '' : formatMinorForInput(resolved, currency),
+            priceMinor: resolved,
+          });
+        }}
+        data-testid="restaurant-menu-editor-price"
+      />
+    </label>
+  </div>
+
+  <label htmlFor="restaurant-menu-editor-draft-category" className="restaurant-menu-editor-field">
+    <Localized id="restaurant-menu-editor-field-category">Category</Localized>
+    <select
+      id="restaurant-menu-editor-draft-category"
+      value={draft.categoryName}
+      onChange={(e) => setDraft({ ...draft, categoryName: e.target.value })}
+      data-testid="restaurant-menu-editor-draft-category"
+    >
+      <option value="">{l10n.getString('restaurant-menu-editor-uncategorised')}</option>
+      {categories.map((c) => (
+        <option key={c.id} value={c.name}>
+          {c.name}
+        </option>
+      ))}
+    </select>
+  </label>
+
+  <label htmlFor="restaurant-menu-editor-notes" className="restaurant-menu-editor-field">
+    <Localized id="restaurant-menu-editor-field-notes">Description / Notes</Localized>
+    <textarea
+      id="restaurant-menu-editor-notes"
+      rows={2}
+      value={draft.notes}
+      placeholder={l10n.getString('restaurant-menu-editor-notes-placeholder')}
+      onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+      data-testid="restaurant-menu-editor-notes"
+    />
+  </label>
+
+  {/* Modifier Groups & Variations Builder */}
+  <div className="restaurant-menu-editor-modifiers-section">
+    <div className="restaurant-menu-editor-modifiers-head">
+      <h4 className="restaurant-menu-editor-modifiers-title">
+        <Localized id="restaurant-menu-editor-modifiers-title">
+          Modifier Groups & Variations
+        </Localized>
+      </h4>
+      <button
+        type="button"
+        className="btn btn--secondary btn--sm"
+        onClick={handleAddModifierGroup}
+        data-testid="restaurant-menu-editor-add-group-btn"
+      >
+        + <Localized id="restaurant-menu-editor-add-modifier-group">Add Modifier Group</Localized>
+      </button>
+    </div>
+
+    {draft.modifierGroups.length > 0 && (
+      <div className="restaurant-menu-editor-groups-list">
+        {draft.modifierGroups.map((group, gIdx) => (
+          <div
+            key={group.id}
+            className="restaurant-menu-editor-group-card"
+            data-testid={`modifier-group-${gIdx}`}
+          >
+            <div className="restaurant-menu-editor-group-header">
+              <input
+                type="text"
+                className="restaurant-menu-editor-group-name-input"
+                value={group.name}
+                placeholder={l10n.getString('restaurant-menu-editor-group-name-placeholder')}
+                onChange={(e) =>
+                  handleUpdateModifierGroup(group.id, { name: e.target.value })
+                }
+                data-testid={`modifier-group-name-${gIdx}`}
+              />
+              <div className="restaurant-menu-editor-group-presets">
+                <button
+                  type="button"
+                  className={`restaurant-menu-editor-preset-btn${group.minSelections === 0 && group.maxSelections > 1 ? ' restaurant-menu-editor-preset-btn--active' : ''}`}
+                  onClick={() =>
+                    handleUpdateModifierGroup(group.id, {
+                      minSelections: 0,
+                      maxSelections: Math.max(2, group.options.length || 2),
+                    })
+                  }
+                  data-testid={`modifier-preset-opt-multi-${gIdx}`}
+                >
+                  <Localized id="restaurant-menu-editor-mode-optional-multi">
+                    <span>Optional (Multi)</span>
+                  </Localized>
+                </button>
+                <button
+                  type="button"
+                  className={`restaurant-menu-editor-preset-btn${group.minSelections === 0 && group.maxSelections === 1 ? ' restaurant-menu-editor-preset-btn--active' : ''}`}
+                  onClick={() =>
+                    handleUpdateModifierGroup(group.id, {
+                      minSelections: 0,
+                      maxSelections: 1,
+                    })
+                  }
+                  data-testid={`modifier-preset-opt-single-${gIdx}`}
+                >
+                  <Localized id="restaurant-menu-editor-mode-optional-single">
+                    <span>Optional (1)</span>
+                  </Localized>
+                </button>
+                <button
+                  type="button"
+                  className={`restaurant-menu-editor-preset-btn${group.minSelections === 1 && group.maxSelections === 1 ? ' restaurant-menu-editor-preset-btn--active' : ''}`}
+                  onClick={() =>
+                    handleUpdateModifierGroup(group.id, {
+                      minSelections: 1,
+                      maxSelections: 1,
+                    })
+                  }
+                  data-testid={`modifier-preset-req-single-${gIdx}`}
+                >
+                  <Localized id="restaurant-menu-editor-mode-required-single">
+                    <span>Required (1)</span>
+                  </Localized>
+                </button>
+              </div>
+              <div className="restaurant-menu-editor-group-bounds">
+                <label className="restaurant-menu-editor-bound-label">
+                  <Localized id="restaurant-menu-editor-modifier-min">Min choices</Localized>
+                  <input
+                    type="number"
+                    min="0"
+                    max="10"
+                    value={group.minSelections}
+                    onChange={(e) =>
+                      handleUpdateModifierGroup(group.id, {
+                        minSelections: Math.max(0, parseInt(e.target.value, 10) || 0),
+                      })
+                    }
+                    className="restaurant-menu-editor-bound-input"
+                  />
+                </label>
+                <label className="restaurant-menu-editor-bound-label">
+                  <Localized id="restaurant-menu-editor-modifier-max">Max choices</Localized>
+                  <input
+                    type="number"
+                    min="1"
+                    max="10"
+                    value={group.maxSelections}
+                    onChange={(e) =>
+                      handleUpdateModifierGroup(group.id, {
+                        maxSelections: Math.max(1, parseInt(e.target.value, 10) || 1),
+                      })
+                    }
+                    className="restaurant-menu-editor-bound-input"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                className="restaurant-menu-editor-btn-icon-danger"
+                onClick={() => handleRemoveModifierGroup(group.id)}
+                aria-label={l10n.getString('restaurant-menu-editor-remove-modifier-group-aria')}
+                data-testid={`modifier-group-remove-${gIdx}`}
+              >
+                <TrashGlyph />
+              </button>
+            </div>
+
+            <div className="restaurant-menu-editor-group-mode-hint">
+              {group.minSelections === 0 && group.maxSelections > 1 ? (
+                <span className="restaurant-menu-editor-hint-badge restaurant-menu-editor-hint-badge--optional">
+                  <Localized id="restaurant-menu-editor-hint-optional-multi" vars={{ max: group.maxSelections }}>
+                    <span>{`Optional — customer can select up to ${group.maxSelections} choices (e.g. less sugar, less ice)`}</span>
+                  </Localized>
+                </span>
+              ) : group.minSelections === 0 && group.maxSelections === 1 ? (
+                <span className="restaurant-menu-editor-hint-badge restaurant-menu-editor-hint-badge--optional">
+                  <Localized id="restaurant-menu-editor-hint-optional-single">
+                    <span>Optional — customer can select at most 1 choice</span>
+                  </Localized>
+                </span>
+              ) : group.minSelections >= 1 && group.maxSelections === 1 ? (
+                <span className="restaurant-menu-editor-hint-badge restaurant-menu-editor-hint-badge--required">
+                  <Localized id="restaurant-menu-editor-hint-required-single">
+                    <span>Required — customer must select 1 choice</span>
+                  </Localized>
+                </span>
+              ) : (
+                <span className="restaurant-menu-editor-hint-badge restaurant-menu-editor-hint-badge--required">
+                  <Localized id="restaurant-menu-editor-hint-required-multi" vars={{ min: group.minSelections, max: group.maxSelections }}>
+                    <span>{`Required — customer must select between ${group.minSelections} and ${group.maxSelections} choices`}</span>
+                  </Localized>
+                </span>
+              )}
+            </div>
+
+            <div className="restaurant-menu-editor-options-list">
+              {group.options.map((opt, oIdx) => (
+                <div key={opt.id} className="restaurant-menu-editor-option-row">
+                  <input
+                    type="text"
+                    className="restaurant-menu-editor-option-name-input"
+                    value={opt.name}
+                    placeholder={l10n.getString(
+                      'restaurant-menu-editor-option-name-placeholder',
+                    )}
+                    onChange={(e) =>
+                      handleUpdateModifierOption(group.id, opt.id, {
+                        name: e.target.value,
+                      })
+                    }
+                    data-testid={`modifier-option-name-${gIdx}-${oIdx}`}
+                  />
+                  <div className="restaurant-menu-editor-option-price-box">
+                    <span className="restaurant-menu-editor-option-currency">
+                      + {currency}
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      className="restaurant-menu-editor-option-price-input"
+                      value={
+                        opt.priceInput !== undefined
+                          ? opt.priceInput
+                          : opt.priceMinor === 0
+                            ? ''
+                            : formatMinorForInput(opt.priceMinor, currency)
+                      }
+                      placeholder="0"
+                      onChange={(e) => {
+                        const text = e.target.value;
+                        const minor = parsePriceToMinor(text, currency);
+                        handleUpdateModifierOption(group.id, opt.id, {
+                          priceInput: text,
+                          priceMinor: minor ?? (text.trim() === '' ? 0 : opt.priceMinor),
+                        });
+                      }}
+                      onBlur={() => {
+                        const minor = parsePriceToMinor(opt.priceInput ?? '', currency);
+                        const resolved = minor ?? 0;
+                        handleUpdateModifierOption(group.id, opt.id, {
+                          priceInput:
+                            opt.priceInput?.trim() === ''
+                              ? ''
+                              : formatMinorForInput(resolved, currency),
+                          priceMinor: resolved,
+                        });
+                      }}
+                      data-testid={`modifier-option-price-${gIdx}-${oIdx}`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="restaurant-menu-editor-btn-icon-subtle"
+                    onClick={() => handleRemoveModifierOption(group.id, opt.id)}
+                    aria-label={l10n.getString('restaurant-menu-editor-remove-option-aria')}
+                    data-testid={`modifier-option-remove-${gIdx}-${oIdx}`}
+                  >
+                    <TrashGlyph />
+                  </button>
+                </div>
+              ))}
+
+              <button
+                type="button"
+                className="restaurant-menu-editor-btn-add-opt"
+                onClick={() => handleAddModifierOption(group.id)}
+                data-testid={`modifier-option-add-${gIdx}`}
+              >
+                + <Localized id="restaurant-menu-editor-add-option">Add Option</Localized>
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    )}
+  </div>
+
+  <label className="restaurant-menu-editor-checkbox">
+    <input
+      type="checkbox"
+      checked={draft.isActive}
+      onChange={(e) => setDraft({ ...draft, isActive: e.target.checked })}
+      data-testid="restaurant-menu-editor-active"
+    />
+    <Localized id="restaurant-menu-editor-field-active">Available to sell</Localized>
+  </label>
+
+  <div className="restaurant-menu-editor-form-actions">
+    <button
+      type="submit"
+      className="btn btn--primary btn--sm"
+      disabled={saving || !draft.name.trim()}
+      aria-busy={saving || undefined}
+    >
+      <Localized id="save">
+        <span>Save</span>
+      </Localized>
+    </button>
+    <button type="button" className="btn btn--secondary btn--sm" onClick={cancelDraft}>
+      <Localized id="cancel">
+        <span>Cancel</span>
+      </Localized>
+    </button>
+    {draft.sku && (
+      <button
+        type="button"
+        className="btn btn--secondary btn--sm"
+        onClick={() => {
+          const matched = items.find((it) => it.sku === draft.sku);
+          setRecipeModalTarget({ id: matched?.id, sku: draft.sku!, name: draft.name });
+        }}
+        data-testid="restaurant-menu-editor-manage-recipe-btn"
+      >
+        <RecipeGlyph />
+        <Localized id="recipe-editor-manage-recipe">
+          <span>Recipe (BOM)</span>
+        </Localized>
+      </button>
+    )}
+  </div>
+</form>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MenuEditorItemsList({ l10n, processedItems, loadFailed, draft, searchQuery, setSearchQuery, beginEdit, handleDuplicateItem, handleToggleItemAvailability, setDeleteItemTarget, setRecipeModalTarget }: {
+  l10n: MenuEditorL10n;
+  processedItems: ProductDto[];
+  loadFailed: boolean;
+  draft: MenuDraft | null;
+  searchQuery: string;
+  setSearchQuery: (value: string) => void;
+  beginEdit: (p: ProductDto) => void;
+  handleDuplicateItem: (p: ProductDto) => void;
+  handleToggleItemAvailability: (p: ProductDto) => void;
+  setDeleteItemTarget: (value: ProductDto | null) => void;
+  setRecipeModalTarget: (value: RecipeModalTarget | null) => void;
+}) {
+  return (
+    <>
+{/* ── Item Cards List ── */}
+{processedItems.length === 0 && loadFailed && !draft ? (
+  // The list is empty because the read failed, not because the
+  // category is empty. Say so, and never offer "New Item" here.
+  <div className="restaurant-menu-editor-empty-state">
+    <p className="restaurant-menu-editor-empty" role="alert">
+      <Localized id="restaurant-menu-editor-load-failed">
+        <span>Menu could not be loaded.</span>
+      </Localized>
+    </p>
+  </div>
+) : processedItems.length === 0 && !draft ? (
+  <div className="restaurant-menu-editor-empty-state">
+    {searchQuery ? (
+      <>
+        <p className="restaurant-menu-editor-empty">
+          <Localized id="restaurant-menu-editor-no-match">
+            <span>No items match your search.</span>
+          </Localized>
+        </p>
+        <button
+          type="button"
+          className="btn btn--secondary btn--sm"
+          onClick={() => setSearchQuery('')}
+        >
+          <Localized id="restaurant-menu-editor-clear-search">
+            <span>Clear search</span>
+          </Localized>
+        </button>
+      </>
+    ) : (
+      <p className="restaurant-menu-editor-empty">
+        <Localized id="restaurant-menu-editor-empty">
+          <span>No items in this category yet.</span>
+        </Localized>
+      </p>
+    )}
+  </div>
+) : (
+  <div className="restaurant-menu-editor-item-grid">
+    {processedItems.map((p) => {
+      const isActive = p.is_active !== false;
+      const modGroups = parseDraftModifierGroups(p.notes);
+      return (
+        <div
+          key={p.sku}
+          className={`restaurant-menu-editor-card${isActive ? '' : ' restaurant-menu-editor-card--hidden'}`}
+          data-testid={`menu-item-card-${p.sku}`}
+        >
+          {/* Card Main Body */}
+          <button
+            type="button"
+            className="restaurant-menu-editor-card-body"
+            onClick={() => beginEdit(p)}
+            aria-label={l10n.getString('restaurant-menu-editor-edit-item-aria', { name: p.name })}
+          >
+            <div className="restaurant-menu-editor-card-header">
+              <span className="restaurant-menu-editor-card-name">{p.name}</span>
+              <span className="restaurant-menu-editor-card-price">
+                {formatMoney({ minor_units: p.price.minor_units, currency: p.price.currency })}
+              </span>
+            </div>
+
+            <div className="restaurant-menu-editor-card-meta">
+              {p.category && (
+                <span className="restaurant-menu-editor-badge-cat">
+                  {p.category}
+                </span>
+              )}
+              {modGroups.length > 0 && (
+                <span className="restaurant-menu-editor-badge-modifiers">
+                  {l10n.getString('restaurant-menu-editor-modifiers-badge', {
+                    count: modGroups.length,
+                  })}
+                </span>
+              )}
+              <span className="restaurant-menu-editor-badge-sku">{p.sku}</span>
+            </div>
+
+            {parseDraftNotes(p.notes) && (
+              <div className="restaurant-menu-editor-card-notes">
+                <NoteGlyph />
+                <span>{parseDraftNotes(p.notes)}</span>
+              </div>
+            )}
+          </button>
+
+          {/* Card Action Footer */}
+          <div className="restaurant-menu-editor-card-footer">
+            {/* Quick Availability Toggle */}
+            <button
+              type="button"
+              className="restaurant-menu-editor-toggle-btn"
+              onClick={() => handleToggleItemAvailability(p)}
+              aria-label={l10n.getString('restaurant-menu-editor-toggle-availability-aria', { name: p.name })}
+            >
+              <span
+                className={`restaurant-menu-editor-status-dot${isActive ? ' restaurant-menu-editor-status-dot--active' : ' restaurant-menu-editor-status-dot--hidden'}`}
+              />
+              {isActive ? (
+                <Localized id="restaurant-menu-editor-status-available">Available</Localized>
+              ) : (
+                <Localized id="restaurant-menu-editor-status-hidden">Hidden (86)</Localized>
+              )}
+            </button>
+
+            <div className="restaurant-menu-editor-card-actions">
+              <button
+                type="button"
+                className="restaurant-menu-editor-card-btn"
+                onClick={() => setRecipeModalTarget({ id: p.id, sku: p.sku, name: p.name })}
+                aria-label={l10n.getString('recipe-editor-manage-recipe-aria', { name: p.name })}
+                data-testid={`restaurant-menu-editor-recipe-${p.sku}`}
+              >
+                <RecipeGlyph />
+              </button>
+              <button
+                type="button"
+                className="restaurant-menu-editor-card-btn restaurant-menu-editor-card-btn--duplicate"
+                onClick={() => handleDuplicateItem(p)}
+                aria-label={l10n.getString('restaurant-menu-editor-duplicate-item-aria', { name: p.name })}
+                data-testid={`restaurant-menu-editor-dup-${p.sku}`}
+              >
+                <CopyGlyph />
+              </button>
+              <button
+                type="button"
+                className="restaurant-menu-editor-card-btn"
+                onClick={() => beginEdit(p)}
+                aria-label={l10n.getString('restaurant-menu-editor-edit-item-aria', { name: p.name })}
+                data-testid={`restaurant-menu-editor-edit-${p.sku}`}
+              >
+                <EditGlyph />
+              </button>
+              <button
+                type="button"
+                className="restaurant-menu-editor-card-btn restaurant-menu-editor-card-btn--delete"
+                onClick={() => setDeleteItemTarget(p)}
+                aria-label={l10n.getString('restaurant-menu-editor-delete-item-aria', { name: p.name })}
+                data-testid={`restaurant-menu-editor-del-${p.sku}`}
+              >
+                <TrashGlyph />
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    })}
+  </div>
+)}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MenuEditorCategoryModal({ l10n, categoryModal, setCategoryModal, categoryModalRef, iconRadioRefs, categorySaving, handleSaveCategory }: {
+  l10n: MenuEditorL10n;
+  categoryModal: CategoryModalState;
+  setCategoryModal: (value: CategoryModalState | null) => void;
+  categoryModalRef: RefObject<HTMLDivElement | null>;
+  iconRadioRefs: RefObject<Record<string, HTMLButtonElement | null>>;
+  categorySaving: boolean;
+  handleSaveCategory: () => void;
+}) {
+  return (
+<div
+  ref={categoryModalRef}
+  className="restaurant-menu-editor-modal-overlay"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="restaurant-menu-editor-cat-modal-title"
+>
+  <div className="restaurant-menu-editor-modal-card">
+    <h3 id="restaurant-menu-editor-cat-modal-title" className="restaurant-menu-editor-modal-title">
+      {categoryModal.id ? (
+        <Localized id="restaurant-menu-editor-edit-category">Edit Category</Localized>
+      ) : (
+        <Localized id="restaurant-menu-editor-create-category">New Category</Localized>
+      )}
+    </h3>
+
+    <div className="restaurant-menu-editor-modal-body">
+      <label htmlFor="restaurant-menu-editor-cat-name" className="restaurant-menu-editor-field">
+        <Localized id="restaurant-menu-editor-field-name">Name</Localized>
+        <input
+          id="restaurant-menu-editor-cat-name"
+          type="text"
+          value={categoryModal.name}
+          required
+          placeholder={l10n.getString('restaurant-menu-editor-new-category')}
+          onChange={(e) => setCategoryModal({ ...categoryModal, name: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') handleSaveCategory();
+          }}
+          data-testid="restaurant-menu-editor-cat-input-name"
+        />
+      </label>
+
+      {/* Icon Picker */}
+      <div className="restaurant-menu-editor-picker-section">
+        <span className="restaurant-menu-editor-picker-label">
+          <Localized id="categories-icon-picker-aria">Pick an icon</Localized>
+        </span>
+        <div
+          className="restaurant-menu-editor-icon-picker"
+          role="radiogroup"
+          aria-label={l10n.getString('categories-icon-picker-aria')}
+        >
+          {CATEGORY_ICON_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="radio"
+              ref={(el) => {
+                iconRadioRefs.current[opt.id] = el;
+              }}
+              tabIndex={categoryModal.icon === opt.id ? 0 : -1}
+              aria-checked={categoryModal.icon === opt.id}
+              aria-label={l10n.getString(categoryIconLabelId(opt.id))}
+              className={
+                categoryModal.icon === opt.id
+                  ? 'restaurant-menu-editor-icon-btn restaurant-menu-editor-icon-btn--selected'
+                  : 'restaurant-menu-editor-icon-btn'
+              }
+              style={
+                categoryModal.icon === opt.id ? { borderColor: categoryModal.colour } : undefined
+              }
+              onClick={() => setCategoryModal({ ...categoryModal, icon: opt.id })}
+              onKeyDown={(e) => {
+                const next = nextRadioValue(CATEGORY_ICON_IDS, categoryModal.icon, e.key);
+                if (next === null) return;
+                e.preventDefault();
+                setCategoryModal({ ...categoryModal, icon: next });
+                iconRadioRefs.current[next]?.focus();
+              }}
+              data-testid={`restaurant-menu-editor-icon-${opt.id}`}
+            >
+              <CategoryIconSvg icon={opt.id} size={20} />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Colour Palette Swatches */}
+      <div className="restaurant-menu-editor-picker-section">
+        <span className="restaurant-menu-editor-picker-label">
+          <Localized id="categories-colour-picker-aria">Pick a colour</Localized>
+        </span>
+        <div className="restaurant-menu-editor-color-picker">
+          {CATEGORY_COLOURS.map((col) => (
+            <button
+              key={col}
+              type="button"
+              className={`restaurant-menu-editor-color-swatch${categoryModal.colour === col ? ' restaurant-menu-editor-color-swatch--selected' : ''}`}
+              style={{ backgroundColor: col }}
+              aria-label={col}
+              onClick={() => setCategoryModal({ ...categoryModal, colour: col })}
+              data-testid={`restaurant-menu-editor-color-${col}`}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+
+    <div className="restaurant-menu-editor-modal-actions">
+      <button
+        type="button"
+        className="btn btn--primary btn--sm"
+        disabled={categorySaving || !categoryModal.name.trim()}
+        onClick={handleSaveCategory}
+        data-testid="restaurant-menu-editor-cat-save"
+      >
+        <Localized id="save">Save</Localized>
+      </button>
+      <button
+        type="button"
+        className="btn btn--secondary btn--sm"
+        onClick={() => setCategoryModal(null)}
+      >
+        <Localized id="cancel">Cancel</Localized>
+      </button>
+    </div>
+  </div>
+</div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MenuEditorDialogs({ l10n, showUnsavedDialog, setShowUnsavedDialog, setDraft, setDirty, onBack, saving, handleSaveDraft, deleteItemTarget, setDeleteItemTarget, handleDeleteItem, deleteCategoryTarget, setDeleteCategoryTarget, handleDeleteCategory, recipeModalTarget, setRecipeModalTarget, sessionToken, currency, reloadData }: {
+  l10n: MenuEditorL10n;
+  showUnsavedDialog: boolean;
+  setShowUnsavedDialog: (value: boolean) => void;
+  setDraft: (value: MenuDraft | null) => void;
+  setDirty: (value: boolean) => void;
+  onBack: (() => void) | undefined;
+  saving: boolean;
+  handleSaveDraft: () => void;
+  deleteItemTarget: ProductDto | null;
+  setDeleteItemTarget: (value: ProductDto | null) => void;
+  handleDeleteItem: (sku: string) => void;
+  deleteCategoryTarget: CategoryDto | null;
+  setDeleteCategoryTarget: (value: CategoryDto | null) => void;
+  handleDeleteCategory: (category: CategoryDto) => void;
+  recipeModalTarget: RecipeModalTarget | null;
+  setRecipeModalTarget: (value: RecipeModalTarget | null) => void;
+  sessionToken: string;
+  currency: string;
+  reloadData: () => void;
+}) {
+  return (
+    <>
+{/* ── Unsaved Changes Confirmation Dialog ─────────────── */}
+<UnsavedChangesDialog
+  open={showUnsavedDialog}
+  onCancel={() => setShowUnsavedDialog(false)}
+  onDiscard={() => {
+    setShowUnsavedDialog(false);
+    setDraft(null);
+    setDirty(false);
+    onBack?.();
+  }}
+  onSave={async () => {
+    await handleSaveDraft();
+    setShowUnsavedDialog(false);
+    onBack?.();
+  }}
+  saving={saving}
+/>
+
+{/* ── Delete Item Confirmation Dialog ───────────────────── */}
+<ConfirmDialog
+  open={Boolean(deleteItemTarget)}
+  title={requiredLocalized(l10n, 'restaurant-menu-editor-delete-item-title')}
+  confirmLabel={requiredLocalized(l10n, 'delete')}
+  message={
+    deleteItemTarget
+      ? requiredLocalized(l10n, 'restaurant-menu-editor-delete-item-confirm', { name: deleteItemTarget.name })
+      : ''
+  }
+  variant="danger"
+  onCancel={() => setDeleteItemTarget(null)}
+  onConfirm={() => {
+    if (deleteItemTarget) {
+      const sku = deleteItemTarget.sku;
+      setDeleteItemTarget(null);
+      void handleDeleteItem(sku);
+    }
+  }}
+/>
+
+{/* ── Delete Category Confirmation Dialog ───────────────── */}
+<ConfirmDialog
+  open={Boolean(deleteCategoryTarget)}
+  title={requiredLocalized(l10n, 'restaurant-menu-editor-delete-category-title')}
+  confirmLabel={requiredLocalized(l10n, 'delete')}
+  message={
+    deleteCategoryTarget
+      ? requiredLocalized(l10n, 'restaurant-menu-editor-delete-category-confirm', { name: deleteCategoryTarget.name })
+      : ''
+  }
+  variant="danger"
+  onCancel={() => setDeleteCategoryTarget(null)}
+  onConfirm={() => {
+    if (deleteCategoryTarget) {
+      const cat = deleteCategoryTarget;
+      setDeleteCategoryTarget(null);
+      void handleDeleteCategory(cat);
+    }
+  }}
+/>
+
+{/* ── Recipe (BOM) Editor Modal ─────────────────────────── */}
+{recipeModalTarget && (
+  <RecipeEditorModal
+    open={Boolean(recipeModalTarget)}
+    onClose={() => setRecipeModalTarget(null)}
+    productId={recipeModalTarget.id}
+    productSku={recipeModalTarget.sku}
+    productName={recipeModalTarget.name}
+    sessionToken={sessionToken}
+    currency={currency}
+    onSaved={reloadData}
+  />
+)}
+    </>
+  );
+}
+
 export interface RestaurantMenuEditorScreenProps {
   onBack?: () => void;
   sessionToken?: string | null;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function RestaurantMenuEditorScreen({
   onBack,
   sessionToken: propSessionToken,
@@ -298,7 +1473,7 @@ export default function RestaurantMenuEditorScreen({
   const [bulkUpdating, setBulkUpdating] = useState(false);
   const [draft, setDraft] = useState<MenuDraft | null>(null);
   const [categoryModal, setCategoryModal] = useState<CategoryModalState | null>(null);
-  const [recipeModalTarget, setRecipeModalTarget] = useState<{ id?: string | undefined; sku: string; name: string } | null>(null);
+  const [recipeModalTarget, setRecipeModalTarget] = useState<RecipeModalTarget | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [categorySaving, setCategorySaving] = useState(false);
@@ -951,7 +2126,7 @@ export default function RestaurantMenuEditorScreen({
   //
   // This handler owns Escape for the editor, but for a long time it never got the
   // chance to run. `PosScreen` mounts its OWN Escape cascade for the restaurant
-  // workspace (`PosScreen.tsx:2134`, re-measured 2026-12-24; earlier notes said :1996 and :2069), which
+  // workspace (`PosScreen.tsx:2054`, re-measured 2026-12-24; earlier notes said :1996 and :2069), which
   // treats the menu editor as a sub-screen
   // and closes the whole thing. Both listeners were on the same bubble phase, so
   // whichever was registered first on `document` won, and that was PosScreen — this
@@ -976,7 +2151,7 @@ export default function RestaurantMenuEditorScreen({
       if (categoryModal) {
         // ⚠️ THE CLAIM IS THE STOP, NOT THE `return`. Capture runs first, so this
         // handler sees the key BEFORE PosScreen — but the event then continues to
-        // PosScreen's own Escape cascade (`PosScreen.tsx:2143`, re-measured 2026-12-26;
+        // PosScreen's own Escape cascade (`PosScreen.tsx:2054`, re-measured 2026-12-26;
         // the note previously said `:2027`, and before that `:2000`), which closes the
         // whole editor. Returning without stopping means the layer below acts on a
         // key this layer already used. Measured 2026-10-17: the handler ran with
@@ -987,10 +2162,7 @@ export default function RestaurantMenuEditorScreen({
         setCategoryModal(null);
         return;
       }
-      // An Element, not a cast: a keydown dispatched on `document` (or any non-Element
-      // target) has no closest(), and the unguarded call threw inside the listener.
-      const target = e.target;
-      if (target instanceof Element && target.closest('[role="dialog"]')) return;
+      if (isInsideDialog(e.target)) return;
       // The open ITEM FORM is a plain <form>, not a dialog, so the guard above
       // cannot see it. Abandoning the form is the correct response to Escape here —
       // the operator is one layer in, and dropping the whole editor would discard
@@ -1039,312 +2211,51 @@ export default function RestaurantMenuEditorScreen({
   return (
     <div className="restaurant-settings-screen">
       {/* ── Page Header ────────────────────────────────────────── */}
-      <header className="restaurant-settings-header" data-testid="restaurant-menu-editor-header">
-        <div className="restaurant-settings-header-lead">
-          {onBack && (
-            <button
-              type="button"
-              className="restaurant-settings-back-btn"
-              onClick={handleRequestBack}
-              aria-label={requiredLocalized(l10n, 'back')}
-              data-testid="restaurant-menu-editor-back-btn"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                width="18"
-                height="18"
-                aria-hidden="true"
-              >
-                <line x1="19" y1="12" x2="5" y2="12" />
-                <polyline points="12 19 5 12 12 5" />
-              </svg>
-            </button>
-          )}
-          <div className="restaurant-settings-header-title-group">
-            <span
-              className="restaurant-settings-header-icon"
-              data-testid="restaurant-menu-editor-icon"
-              aria-hidden="true"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                width="20"
-                height="20"
-                aria-hidden="true"
-              >
-                <path d="M4 3h11l5 5v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" />
-                <path d="M14 3v6h6" />
-                <path d="M8 13h8M8 17h5" />
-              </svg>
-            </span>
-            <Localized id="restaurant-menu-editor-title">
-              <h1 className="restaurant-settings-title" data-testid="restaurant-menu-editor-title">
-                Menu Editor
-              </h1>
-            </Localized>
-          </div>
-        </div>
-
-        <div className="restaurant-settings-header-actions">
-          <span
-            className="restaurant-settings-header-dirty"
-            style={{ color: dirty ? 'var(--color-warning)' : 'var(--color-fg-muted)' }}
-          >
-            {dirty ? (
-              <Localized id="restaurant-unsaved-changes">Unsaved changes</Localized>
-            ) : (
-              <Localized id="restaurant-all-saved">All changes saved</Localized>
-            )}
-          </span>
-          <button
-            type="button"
-            className="btn btn--primary btn--md"
-            // ⚠️ The name is part of the gate because `handleSaveDraft` RETURNS SILENTLY on a
-            // blank one (`handleSaveDraft`’s own `!draft || !sessionToken || !draft.name.trim()` return).
-            // Measured 2026-10-14 before this fix: New Item opens the form with `name: ''`
-            // (`EMPTY_DRAFT`, spread by `beginCreate`) and Save rendered ENABLED, and
-            // clicking it produced no request, no toast and no state change — the operator
-            // taps Save and the till does nothing without saying why.
-            //
-            // Disabled rather than validated-on-click: the field is the first thing in the form
-            // and the ONLY required one, so an enabled button beside an empty required field is
-            // the misleading state. `!draft.name.trim()` matches the handler's own test exactly,
-            // so the button can never be armed for a save the handler would refuse.
-            disabled={!draft || saving || !draft.name.trim()}
-            aria-busy={saving || undefined}
-            onClick={handleSaveDraft}
-            data-testid="restaurant-menu-editor-save-btn"
-          >
-            <Localized id="save">Save Changes</Localized>
-          </button>
-        </div>
-      </header>
+      <MenuEditorHeader
+        l10n={l10n}
+        onBack={onBack}
+        handleRequestBack={handleRequestBack}
+        dirty={dirty}
+        draft={draft}
+        saving={saving}
+        handleSaveDraft={handleSaveDraft}
+      />
 
       {/* ── Main Layout: Category Rail + Items View ─────────────── */}
       <div className="restaurant-settings-main">
         <div className="restaurant-menu-editor-layout">
-          {/* ── Rail: Categories ── */}
-          <aside className="restaurant-menu-editor-rail" aria-label={l10n.getString('restaurant-menu-editor-categories')}>
-            <div className="restaurant-menu-editor-rail-head">
-              <Localized id="restaurant-menu-editor-categories">
-                <span>Categories</span>
-              </Localized>
-            </div>
-
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm restaurant-menu-editor-btn-add-cat"
-              onClick={beginCreateCategory}
-              data-testid="restaurant-menu-editor-btn-add-cat"
-            >
-              <span aria-hidden="true">+</span>{' '}
-              <Localized id="restaurant-menu-editor-add-category">Add</Localized>
-            </button>
-
-            <ul className="restaurant-menu-editor-category-list">
-              {/* All Items Option */}
-              <li>
-                <button
-                  type="button"
-                  className={`restaurant-menu-editor-category${selectedCategoryName === '' ? ' restaurant-menu-editor-category--active' : ''}`}
-                  onClick={() => setSelectedCategoryName('')}
-                  aria-current={selectedCategoryName === '' ? 'true' : undefined}
-                >
-                  <span className="restaurant-menu-editor-category-icon-box">
-                    <LayersGlyph />
-                  </span>
-                  <span className="restaurant-menu-editor-category-name">
-                    <Localized id="restaurant-menu-editor-all-categories">All Items</Localized>
-                  </span>
-                  <span className="restaurant-menu-editor-category-count">
-                    {restaurantItems.length}
-                  </span>
-                </button>
-              </li>
-
-              {/* Categorised options */}
-              {categories.map((c) => (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    className={`restaurant-menu-editor-category${c.name === selectedCategoryName ? ' restaurant-menu-editor-category--active' : ''}`}
-                    onClick={() => setSelectedCategoryName(c.name)}
-                    aria-current={c.name === selectedCategoryName ? 'true' : undefined}
-                  >
-                    <span
-                      className="restaurant-menu-editor-category-icon-box"
-                      style={c.colour ? ({ '--cat-accent': c.colour } as CSSProperties) : undefined}
-                    >
-                      <CategoryIconSvg icon={c.icon} size={18} />
-                    </span>
-                    <span className="restaurant-menu-editor-category-name">{c.name}</span>
-                    <span className="restaurant-menu-editor-category-count">
-                      {restaurantItems.filter((p) => (p.category ?? '') === c.name).length}
-                    </span>
-                  </button>
-
-                  <div className="restaurant-menu-editor-category-row-actions">
-                    <button
-                      type="button"
-                      className="restaurant-menu-editor-category-action-btn"
-                      onClick={() => beginEditCategory(c)}
-                      aria-label={l10n.getString('restaurant-menu-editor-edit-category-aria', { name: c.name })}
-                      data-testid={`restaurant-menu-editor-cat-edit-${c.id}`}
-                    >
-                      <EditGlyph />
-                    </button>
-                    <button
-                      type="button"
-                      className="restaurant-menu-editor-category-action-btn restaurant-menu-editor-category-action-btn--delete"
-                      onClick={() => setDeleteCategoryTarget(c)}
-                      aria-label={l10n.getString('restaurant-menu-editor-delete-category-aria', { name: c.name })}
-                      data-testid={`restaurant-menu-editor-cat-del-${c.id}`}
-                    >
-                      <TrashGlyph />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </aside>
+          <MenuEditorCategoryRail
+            l10n={l10n}
+            categories={categories}
+            restaurantItems={restaurantItems}
+            selectedCategoryName={selectedCategoryName}
+            setSelectedCategoryName={setSelectedCategoryName}
+            beginCreateCategory={beginCreateCategory}
+            beginEditCategory={beginEditCategory}
+            setDeleteCategoryTarget={setDeleteCategoryTarget}
+          />
 
           {/* ── Pane: Items View ── */}
           <section className="restaurant-menu-editor-items">
-            {/* Toolbar */}
-            <div className="restaurant-menu-editor-toolbar">
-              <div className="restaurant-menu-editor-toolbar-top">
-                <div className="restaurant-menu-editor-toolbar-heading">
-                  <h2 className="restaurant-menu-editor-view-title">
-                    {selectedCategoryName || l10n.getString('restaurant-menu-editor-all-categories')}
-                  </h2>
-                  <span className="restaurant-menu-editor-view-badge">
-                    {processedItems.length}
-                  </span>
-                </div>
-
-                <div className="restaurant-menu-editor-toolbar-actions">
-                  {filteredItems.length > 0 && (
-                    <div className="restaurant-menu-editor-bulk-group">
-                      <button
-                        type="button"
-                        className="btn btn--secondary btn--sm restaurant-menu-editor-btn-bulk"
-                        disabled={bulkUpdating}
-                        onClick={() => handleBulkSetAvailability(true)}
-                        data-testid="restaurant-menu-editor-bulk-avail"
-                      >
-                        <Localized id="restaurant-menu-editor-bulk-available">Make all available</Localized>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn--secondary btn--sm restaurant-menu-editor-btn-bulk"
-                        disabled={bulkUpdating}
-                        onClick={() => handleBulkSetAvailability(false)}
-                        data-testid="restaurant-menu-editor-bulk-hide"
-                      >
-                        <Localized id="restaurant-menu-editor-bulk-hide">86 All (Hide)</Localized>
-                      </button>
-                    </div>
-                  )}
-
-                  {!draft && (
-                    <button
-                      type="button"
-                      className="btn btn--primary btn--sm"
-                      onClick={beginCreate}
-                      data-testid="restaurant-menu-editor-new-item"
-                    >
-                      <span aria-hidden="true">+</span>{' '}
-                      <Localized id="restaurant-menu-editor-new-item">Add item</Localized>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Search & Status Filters */}
-              <div className="restaurant-menu-editor-filter-row">
-                <div className="restaurant-menu-editor-search-box">
-                  <SearchGlyph />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={l10n.getString('restaurant-menu-editor-search-placeholder')}
-                    aria-label={l10n.getString('restaurant-menu-editor-search-placeholder')}
-                    className="restaurant-menu-editor-search-input"
-                    data-testid="restaurant-menu-editor-search-input"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      className="restaurant-menu-editor-search-clear"
-                      onClick={() => setSearchQuery('')}
-                      aria-label={l10n.getString('restaurant-menu-editor-clear-search')}
-                    >
-                      &times;
-                    </button>
-                  )}
-                </div>
-
-                <div className="restaurant-menu-editor-status-tabs" role="tablist">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === 'all'}
-                    className={`restaurant-menu-editor-status-tab${statusFilter === 'all' ? ' restaurant-menu-editor-status-tab--active' : ''}`}
-                    onClick={() => setStatusFilter('all')}
-                  >
-                    <Localized id="restaurant-menu-editor-filter-all">All</Localized> ({totalInCategory})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === 'available'}
-                    className={`restaurant-menu-editor-status-tab${statusFilter === 'available' ? ' restaurant-menu-editor-status-tab--active' : ''}`}
-                    onClick={() => setStatusFilter('available')}
-                  >
-                    <Localized id="restaurant-menu-editor-filter-available">Available</Localized> ({availableInCategory})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === 'hidden'}
-                    className={`restaurant-menu-editor-status-tab${statusFilter === 'hidden' ? ' restaurant-menu-editor-status-tab--active' : ''}`}
-                    onClick={() => setStatusFilter('hidden')}
-                  >
-                    <Localized id="restaurant-menu-editor-filter-hidden">Hidden (86)</Localized> ({hiddenInCategory})
-                  </button>
-                </div>
-
-                <div className="restaurant-menu-editor-sort-select-wrapper">
-                  <label htmlFor="restaurant-menu-editor-sort" className="restaurant-menu-editor-sort-label">
-                    <Localized id="restaurant-menu-editor-sort-label">Sort</Localized>
-                  </label>
-                  <select
-                    id="restaurant-menu-editor-sort"
-                    className="restaurant-menu-editor-sort-select"
-                    value={sortOption}
-                    onChange={(e) => setSortOption(e.target.value as MenuItemSortOption)}
-                    data-testid="restaurant-menu-editor-sort-select"
-                  >
-                    <option value="default">{l10n.getString('restaurant-menu-editor-sort-default')}</option>
-                    <option value="name-asc">{l10n.getString('restaurant-menu-editor-sort-name-asc')}</option>
-                    <option value="name-desc">{l10n.getString('restaurant-menu-editor-sort-name-desc')}</option>
-                    <option value="price-asc">{l10n.getString('restaurant-menu-editor-sort-price-asc')}</option>
-                    <option value="price-desc">{l10n.getString('restaurant-menu-editor-sort-price-desc')}</option>
-                  </select>
-                </div>
-              </div>
-            </div>
+            <MenuEditorToolbar
+              l10n={l10n}
+              selectedCategoryName={selectedCategoryName}
+              processedItems={processedItems}
+              filteredItems={filteredItems}
+              totalInCategory={totalInCategory}
+              availableInCategory={availableInCategory}
+              hiddenInCategory={hiddenInCategory}
+              draft={draft}
+              beginCreate={beginCreate}
+              bulkUpdating={bulkUpdating}
+              handleBulkSetAvailability={handleBulkSetAvailability}
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              statusFilter={statusFilter}
+              setStatusFilter={setStatusFilter}
+              sortOption={sortOption}
+              setSortOption={setSortOption}
+            />
 
             {loading ? (
               <p className="restaurant-menu-editor-empty">
@@ -1356,538 +2267,40 @@ export default function RestaurantMenuEditorScreen({
               <>
                 {/* ── Item Draft Form ── */}
                 {draft && (
-                  <form
-                    ref={formRef}
-                    className="restaurant-menu-editor-form"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleSaveDraft();
-                    }}
-                    data-testid="restaurant-menu-editor-form"
-                  >
-                    <div className="restaurant-menu-editor-form-header">
-                      <h3 className="restaurant-menu-editor-form-title">
-                        {draft.sku
-                          ? l10n.getString('restaurant-menu-editor-edit-item-aria', { name: draft.name })
-                          : l10n.getString('restaurant-menu-editor-new-item')}
-                      </h3>
-                      {draft.sku && (
-                        <Localized id="restaurant-menu-editor-sku-tag" vars={{ sku: draft.sku }}>
-                          <span className="restaurant-menu-editor-sku-tag">
-                            {'SKU: '}{draft.sku}
-                          </span>
-                        </Localized>
-                      )}
-                    </div>
-
-                    <div className="restaurant-menu-editor-form-grid">
-                      <label htmlFor="restaurant-menu-editor-name" className="restaurant-menu-editor-field">
-                        <Localized id="restaurant-menu-editor-field-name">Name</Localized>
-                        <input
-                          id="restaurant-menu-editor-name"
-                          type="text"
-                          value={draft.name}
-                          required
-                          onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                          data-testid="restaurant-menu-editor-name"
-                        />
-                      </label>
-
-                      <label htmlFor="restaurant-menu-editor-price" className="restaurant-menu-editor-field">
-                        <span>
-                          <Localized id="restaurant-menu-editor-field-price">Price</Localized> ({currency})
-                        </span>
-                        <input
-                          id="restaurant-menu-editor-price"
-                          type="text"
-                          inputMode="decimal"
-                          value={draft.priceInput !== undefined ? draft.priceInput : formatMinorForInput(draft.priceMinor, currency)}
-                          placeholder="0"
-                          onChange={(e) => {
-                            const text = e.target.value;
-                            const minor = parsePriceToMinor(text, currency);
-                            setDraft({
-                              ...draft,
-                              priceInput: text,
-                              priceMinor: minor ?? (text.trim() === '' ? 0 : draft.priceMinor),
-                            });
-                          }}
-                          onBlur={() => {
-                            const minor = parsePriceToMinor(draft.priceInput ?? '', currency);
-                            const resolved = minor ?? 0;
-                            setDraft({
-                              ...draft,
-                              priceInput: draft.priceInput?.trim() === '' ? '' : formatMinorForInput(resolved, currency),
-                              priceMinor: resolved,
-                            });
-                          }}
-                          data-testid="restaurant-menu-editor-price"
-                        />
-                      </label>
-                    </div>
-
-                    <label htmlFor="restaurant-menu-editor-draft-category" className="restaurant-menu-editor-field">
-                      <Localized id="restaurant-menu-editor-field-category">Category</Localized>
-                      <select
-                        id="restaurant-menu-editor-draft-category"
-                        value={draft.categoryName}
-                        onChange={(e) => setDraft({ ...draft, categoryName: e.target.value })}
-                        data-testid="restaurant-menu-editor-draft-category"
-                      >
-                        <option value="">{l10n.getString('restaurant-menu-editor-uncategorised')}</option>
-                        {categories.map((c) => (
-                          <option key={c.id} value={c.name}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label htmlFor="restaurant-menu-editor-notes" className="restaurant-menu-editor-field">
-                      <Localized id="restaurant-menu-editor-field-notes">Description / Notes</Localized>
-                      <textarea
-                        id="restaurant-menu-editor-notes"
-                        rows={2}
-                        value={draft.notes}
-                        placeholder={l10n.getString('restaurant-menu-editor-notes-placeholder')}
-                        onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
-                        data-testid="restaurant-menu-editor-notes"
-                      />
-                    </label>
-
-                    {/* Modifier Groups & Variations Builder */}
-                    <div className="restaurant-menu-editor-modifiers-section">
-                      <div className="restaurant-menu-editor-modifiers-head">
-                        <h4 className="restaurant-menu-editor-modifiers-title">
-                          <Localized id="restaurant-menu-editor-modifiers-title">
-                            Modifier Groups & Variations
-                          </Localized>
-                        </h4>
-                        <button
-                          type="button"
-                          className="btn btn--secondary btn--sm"
-                          onClick={handleAddModifierGroup}
-                          data-testid="restaurant-menu-editor-add-group-btn"
-                        >
-                          + <Localized id="restaurant-menu-editor-add-modifier-group">Add Modifier Group</Localized>
-                        </button>
-                      </div>
-
-                      {draft.modifierGroups.length > 0 && (
-                        <div className="restaurant-menu-editor-groups-list">
-                          {draft.modifierGroups.map((group, gIdx) => (
-                            <div
-                              key={group.id}
-                              className="restaurant-menu-editor-group-card"
-                              data-testid={`modifier-group-${gIdx}`}
-                            >
-                              <div className="restaurant-menu-editor-group-header">
-                                <input
-                                  type="text"
-                                  className="restaurant-menu-editor-group-name-input"
-                                  value={group.name}
-                                  placeholder={l10n.getString('restaurant-menu-editor-group-name-placeholder')}
-                                  onChange={(e) =>
-                                    handleUpdateModifierGroup(group.id, { name: e.target.value })
-                                  }
-                                  data-testid={`modifier-group-name-${gIdx}`}
-                                />
-                                <div className="restaurant-menu-editor-group-presets">
-                                  <button
-                                    type="button"
-                                    className={`restaurant-menu-editor-preset-btn${group.minSelections === 0 && group.maxSelections > 1 ? ' restaurant-menu-editor-preset-btn--active' : ''}`}
-                                    onClick={() =>
-                                      handleUpdateModifierGroup(group.id, {
-                                        minSelections: 0,
-                                        maxSelections: Math.max(2, group.options.length || 2),
-                                      })
-                                    }
-                                    data-testid={`modifier-preset-opt-multi-${gIdx}`}
-                                  >
-                                    <Localized id="restaurant-menu-editor-mode-optional-multi">
-                                      <span>Optional (Multi)</span>
-                                    </Localized>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={`restaurant-menu-editor-preset-btn${group.minSelections === 0 && group.maxSelections === 1 ? ' restaurant-menu-editor-preset-btn--active' : ''}`}
-                                    onClick={() =>
-                                      handleUpdateModifierGroup(group.id, {
-                                        minSelections: 0,
-                                        maxSelections: 1,
-                                      })
-                                    }
-                                    data-testid={`modifier-preset-opt-single-${gIdx}`}
-                                  >
-                                    <Localized id="restaurant-menu-editor-mode-optional-single">
-                                      <span>Optional (1)</span>
-                                    </Localized>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={`restaurant-menu-editor-preset-btn${group.minSelections === 1 && group.maxSelections === 1 ? ' restaurant-menu-editor-preset-btn--active' : ''}`}
-                                    onClick={() =>
-                                      handleUpdateModifierGroup(group.id, {
-                                        minSelections: 1,
-                                        maxSelections: 1,
-                                      })
-                                    }
-                                    data-testid={`modifier-preset-req-single-${gIdx}`}
-                                  >
-                                    <Localized id="restaurant-menu-editor-mode-required-single">
-                                      <span>Required (1)</span>
-                                    </Localized>
-                                  </button>
-                                </div>
-                                <div className="restaurant-menu-editor-group-bounds">
-                                  <label className="restaurant-menu-editor-bound-label">
-                                    <Localized id="restaurant-menu-editor-modifier-min">Min choices</Localized>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      max="10"
-                                      value={group.minSelections}
-                                      onChange={(e) =>
-                                        handleUpdateModifierGroup(group.id, {
-                                          minSelections: Math.max(0, parseInt(e.target.value, 10) || 0),
-                                        })
-                                      }
-                                      className="restaurant-menu-editor-bound-input"
-                                    />
-                                  </label>
-                                  <label className="restaurant-menu-editor-bound-label">
-                                    <Localized id="restaurant-menu-editor-modifier-max">Max choices</Localized>
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      max="10"
-                                      value={group.maxSelections}
-                                      onChange={(e) =>
-                                        handleUpdateModifierGroup(group.id, {
-                                          maxSelections: Math.max(1, parseInt(e.target.value, 10) || 1),
-                                        })
-                                      }
-                                      className="restaurant-menu-editor-bound-input"
-                                    />
-                                  </label>
-                                </div>
-                                <button
-                                  type="button"
-                                  className="restaurant-menu-editor-btn-icon-danger"
-                                  onClick={() => handleRemoveModifierGroup(group.id)}
-                                  aria-label={l10n.getString('restaurant-menu-editor-remove-modifier-group-aria')}
-                                  data-testid={`modifier-group-remove-${gIdx}`}
-                                >
-                                  <TrashGlyph />
-                                </button>
-                              </div>
-
-                              <div className="restaurant-menu-editor-group-mode-hint">
-                                {group.minSelections === 0 && group.maxSelections > 1 ? (
-                                  <span className="restaurant-menu-editor-hint-badge restaurant-menu-editor-hint-badge--optional">
-                                    <Localized id="restaurant-menu-editor-hint-optional-multi" vars={{ max: group.maxSelections }}>
-                                      <span>{`Optional — customer can select up to ${group.maxSelections} choices (e.g. less sugar, less ice)`}</span>
-                                    </Localized>
-                                  </span>
-                                ) : group.minSelections === 0 && group.maxSelections === 1 ? (
-                                  <span className="restaurant-menu-editor-hint-badge restaurant-menu-editor-hint-badge--optional">
-                                    <Localized id="restaurant-menu-editor-hint-optional-single">
-                                      <span>Optional — customer can select at most 1 choice</span>
-                                    </Localized>
-                                  </span>
-                                ) : group.minSelections >= 1 && group.maxSelections === 1 ? (
-                                  <span className="restaurant-menu-editor-hint-badge restaurant-menu-editor-hint-badge--required">
-                                    <Localized id="restaurant-menu-editor-hint-required-single">
-                                      <span>Required — customer must select 1 choice</span>
-                                    </Localized>
-                                  </span>
-                                ) : (
-                                  <span className="restaurant-menu-editor-hint-badge restaurant-menu-editor-hint-badge--required">
-                                    <Localized id="restaurant-menu-editor-hint-required-multi" vars={{ min: group.minSelections, max: group.maxSelections }}>
-                                      <span>{`Required — customer must select between ${group.minSelections} and ${group.maxSelections} choices`}</span>
-                                    </Localized>
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="restaurant-menu-editor-options-list">
-                                {group.options.map((opt, oIdx) => (
-                                  <div key={opt.id} className="restaurant-menu-editor-option-row">
-                                    <input
-                                      type="text"
-                                      className="restaurant-menu-editor-option-name-input"
-                                      value={opt.name}
-                                      placeholder={l10n.getString(
-                                        'restaurant-menu-editor-option-name-placeholder',
-                                      )}
-                                      onChange={(e) =>
-                                        handleUpdateModifierOption(group.id, opt.id, {
-                                          name: e.target.value,
-                                        })
-                                      }
-                                      data-testid={`modifier-option-name-${gIdx}-${oIdx}`}
-                                    />
-                                    <div className="restaurant-menu-editor-option-price-box">
-                                      <span className="restaurant-menu-editor-option-currency">
-                                        + {currency}
-                                      </span>
-                                      <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        className="restaurant-menu-editor-option-price-input"
-                                        value={
-                                          opt.priceInput !== undefined
-                                            ? opt.priceInput
-                                            : opt.priceMinor === 0
-                                              ? ''
-                                              : formatMinorForInput(opt.priceMinor, currency)
-                                        }
-                                        placeholder="0"
-                                        onChange={(e) => {
-                                          const text = e.target.value;
-                                          const minor = parsePriceToMinor(text, currency);
-                                          handleUpdateModifierOption(group.id, opt.id, {
-                                            priceInput: text,
-                                            priceMinor: minor ?? (text.trim() === '' ? 0 : opt.priceMinor),
-                                          });
-                                        }}
-                                        onBlur={() => {
-                                          const minor = parsePriceToMinor(opt.priceInput ?? '', currency);
-                                          const resolved = minor ?? 0;
-                                          handleUpdateModifierOption(group.id, opt.id, {
-                                            priceInput:
-                                              opt.priceInput?.trim() === ''
-                                                ? ''
-                                                : formatMinorForInput(resolved, currency),
-                                            priceMinor: resolved,
-                                          });
-                                        }}
-                                        data-testid={`modifier-option-price-${gIdx}-${oIdx}`}
-                                      />
-                                    </div>
-                                    <button
-                                      type="button"
-                                      className="restaurant-menu-editor-btn-icon-subtle"
-                                      onClick={() => handleRemoveModifierOption(group.id, opt.id)}
-                                      aria-label={l10n.getString('restaurant-menu-editor-remove-option-aria')}
-                                      data-testid={`modifier-option-remove-${gIdx}-${oIdx}`}
-                                    >
-                                      <TrashGlyph />
-                                    </button>
-                                  </div>
-                                ))}
-
-                                <button
-                                  type="button"
-                                  className="restaurant-menu-editor-btn-add-opt"
-                                  onClick={() => handleAddModifierOption(group.id)}
-                                  data-testid={`modifier-option-add-${gIdx}`}
-                                >
-                                  + <Localized id="restaurant-menu-editor-add-option">Add Option</Localized>
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <label className="restaurant-menu-editor-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={draft.isActive}
-                        onChange={(e) => setDraft({ ...draft, isActive: e.target.checked })}
-                        data-testid="restaurant-menu-editor-active"
-                      />
-                      <Localized id="restaurant-menu-editor-field-active">Available to sell</Localized>
-                    </label>
-
-                    <div className="restaurant-menu-editor-form-actions">
-                      <button
-                        type="submit"
-                        className="btn btn--primary btn--sm"
-                        disabled={saving || !draft.name.trim()}
-                        aria-busy={saving || undefined}
-                      >
-                        <Localized id="save">
-                          <span>Save</span>
-                        </Localized>
-                      </button>
-                      <button type="button" className="btn btn--secondary btn--sm" onClick={cancelDraft}>
-                        <Localized id="cancel">
-                          <span>Cancel</span>
-                        </Localized>
-                      </button>
-                      {draft.sku && (
-                        <button
-                          type="button"
-                          className="btn btn--secondary btn--sm"
-                          onClick={() => {
-                            const matched = items.find((it) => it.sku === draft.sku);
-                            setRecipeModalTarget({ id: matched?.id, sku: draft.sku!, name: draft.name });
-                          }}
-                          data-testid="restaurant-menu-editor-manage-recipe-btn"
-                        >
-                          <RecipeGlyph />
-                          <Localized id="recipe-editor-manage-recipe">
-                            <span>Recipe (BOM)</span>
-                          </Localized>
-                        </button>
-                      )}
-                    </div>
-                  </form>
+                  <MenuEditorDraftForm
+                    l10n={l10n}
+                    draft={draft}
+                    setDraft={setDraft}
+                    formRef={formRef}
+                    categories={categories}
+                    currency={currency}
+                    items={items}
+                    saving={saving}
+                    handleSaveDraft={handleSaveDraft}
+                    cancelDraft={cancelDraft}
+                    handleAddModifierGroup={handleAddModifierGroup}
+                    handleRemoveModifierGroup={handleRemoveModifierGroup}
+                    handleUpdateModifierGroup={handleUpdateModifierGroup}
+                    handleAddModifierOption={handleAddModifierOption}
+                    handleRemoveModifierOption={handleRemoveModifierOption}
+                    handleUpdateModifierOption={handleUpdateModifierOption}
+                    setRecipeModalTarget={setRecipeModalTarget}
+                  />
                 )}
 
-                {/* ── Item Cards List ── */}
-                {processedItems.length === 0 && loadFailed && !draft ? (
-                  // The list is empty because the read failed, not because the
-                  // category is empty. Say so, and never offer "New Item" here.
-                  <div className="restaurant-menu-editor-empty-state">
-                    <p className="restaurant-menu-editor-empty" role="alert">
-                      <Localized id="restaurant-menu-editor-load-failed">
-                        <span>Menu could not be loaded.</span>
-                      </Localized>
-                    </p>
-                  </div>
-                ) : processedItems.length === 0 && !draft ? (
-                  <div className="restaurant-menu-editor-empty-state">
-                    {searchQuery ? (
-                      <>
-                        <p className="restaurant-menu-editor-empty">
-                          <Localized id="restaurant-menu-editor-no-match">
-                            <span>No items match your search.</span>
-                          </Localized>
-                        </p>
-                        <button
-                          type="button"
-                          className="btn btn--secondary btn--sm"
-                          onClick={() => setSearchQuery('')}
-                        >
-                          <Localized id="restaurant-menu-editor-clear-search">
-                            <span>Clear search</span>
-                          </Localized>
-                        </button>
-                      </>
-                    ) : (
-                      <p className="restaurant-menu-editor-empty">
-                        <Localized id="restaurant-menu-editor-empty">
-                          <span>No items in this category yet.</span>
-                        </Localized>
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <div className="restaurant-menu-editor-item-grid">
-                    {processedItems.map((p) => {
-                      const isActive = p.is_active !== false;
-                      const modGroups = parseDraftModifierGroups(p.notes);
-                      return (
-                        <div
-                          key={p.sku}
-                          className={`restaurant-menu-editor-card${isActive ? '' : ' restaurant-menu-editor-card--hidden'}`}
-                          data-testid={`menu-item-card-${p.sku}`}
-                        >
-                          {/* Card Main Body */}
-                          <button
-                            type="button"
-                            className="restaurant-menu-editor-card-body"
-                            onClick={() => beginEdit(p)}
-                            aria-label={l10n.getString('restaurant-menu-editor-edit-item-aria', { name: p.name })}
-                          >
-                            <div className="restaurant-menu-editor-card-header">
-                              <span className="restaurant-menu-editor-card-name">{p.name}</span>
-                              <span className="restaurant-menu-editor-card-price">
-                                {formatMoney({ minor_units: p.price.minor_units, currency: p.price.currency })}
-                              </span>
-                            </div>
-
-                            <div className="restaurant-menu-editor-card-meta">
-                              {p.category && (
-                                <span className="restaurant-menu-editor-badge-cat">
-                                  {p.category}
-                                </span>
-                              )}
-                              {modGroups.length > 0 && (
-                                <span className="restaurant-menu-editor-badge-modifiers">
-                                  {l10n.getString('restaurant-menu-editor-modifiers-badge', {
-                                    count: modGroups.length,
-                                  })}
-                                </span>
-                              )}
-                              <span className="restaurant-menu-editor-badge-sku">{p.sku}</span>
-                            </div>
-
-                            {parseDraftNotes(p.notes) && (
-                              <div className="restaurant-menu-editor-card-notes">
-                                <NoteGlyph />
-                                <span>{parseDraftNotes(p.notes)}</span>
-                              </div>
-                            )}
-                          </button>
-
-                          {/* Card Action Footer */}
-                          <div className="restaurant-menu-editor-card-footer">
-                            {/* Quick Availability Toggle */}
-                            <button
-                              type="button"
-                              className="restaurant-menu-editor-toggle-btn"
-                              onClick={() => handleToggleItemAvailability(p)}
-                              aria-label={l10n.getString('restaurant-menu-editor-toggle-availability-aria', { name: p.name })}
-                            >
-                              <span
-                                className={`restaurant-menu-editor-status-dot${isActive ? ' restaurant-menu-editor-status-dot--active' : ' restaurant-menu-editor-status-dot--hidden'}`}
-                              />
-                              {isActive ? (
-                                <Localized id="restaurant-menu-editor-status-available">Available</Localized>
-                              ) : (
-                                <Localized id="restaurant-menu-editor-status-hidden">Hidden (86)</Localized>
-                              )}
-                            </button>
-
-                            <div className="restaurant-menu-editor-card-actions">
-                              <button
-                                type="button"
-                                className="restaurant-menu-editor-card-btn"
-                                onClick={() => setRecipeModalTarget({ id: p.id, sku: p.sku, name: p.name })}
-                                aria-label={l10n.getString('recipe-editor-manage-recipe-aria', { name: p.name })}
-                                data-testid={`restaurant-menu-editor-recipe-${p.sku}`}
-                              >
-                                <RecipeGlyph />
-                              </button>
-                              <button
-                                type="button"
-                                className="restaurant-menu-editor-card-btn restaurant-menu-editor-card-btn--duplicate"
-                                onClick={() => handleDuplicateItem(p)}
-                                aria-label={l10n.getString('restaurant-menu-editor-duplicate-item-aria', { name: p.name })}
-                                data-testid={`restaurant-menu-editor-dup-${p.sku}`}
-                              >
-                                <CopyGlyph />
-                              </button>
-                              <button
-                                type="button"
-                                className="restaurant-menu-editor-card-btn"
-                                onClick={() => beginEdit(p)}
-                                aria-label={l10n.getString('restaurant-menu-editor-edit-item-aria', { name: p.name })}
-                                data-testid={`restaurant-menu-editor-edit-${p.sku}`}
-                              >
-                                <EditGlyph />
-                              </button>
-                              <button
-                                type="button"
-                                className="restaurant-menu-editor-card-btn restaurant-menu-editor-card-btn--delete"
-                                onClick={() => setDeleteItemTarget(p)}
-                                aria-label={l10n.getString('restaurant-menu-editor-delete-item-aria', { name: p.name })}
-                                data-testid={`restaurant-menu-editor-del-${p.sku}`}
-                              >
-                                <TrashGlyph />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                <MenuEditorItemsList
+                  l10n={l10n}
+                  processedItems={processedItems}
+                  loadFailed={loadFailed}
+                  draft={draft}
+                  searchQuery={searchQuery}
+                  setSearchQuery={setSearchQuery}
+                  beginEdit={beginEdit}
+                  handleDuplicateItem={handleDuplicateItem}
+                  handleToggleItemAvailability={handleToggleItemAvailability}
+                  setDeleteItemTarget={setDeleteItemTarget}
+                  setRecipeModalTarget={setRecipeModalTarget}
+                />
               </>
             )}
           </section>
@@ -1896,200 +2309,38 @@ export default function RestaurantMenuEditorScreen({
 
       {/* ── Category Modal (Create / Edit) ────────────────────── */}
       {categoryModal && (
-        <div
-          ref={categoryModalRef}
-          className="restaurant-menu-editor-modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="restaurant-menu-editor-cat-modal-title"
-        >
-          <div className="restaurant-menu-editor-modal-card">
-            <h3 id="restaurant-menu-editor-cat-modal-title" className="restaurant-menu-editor-modal-title">
-              {categoryModal.id ? (
-                <Localized id="restaurant-menu-editor-edit-category">Edit Category</Localized>
-              ) : (
-                <Localized id="restaurant-menu-editor-create-category">New Category</Localized>
-              )}
-            </h3>
-
-            <div className="restaurant-menu-editor-modal-body">
-              <label htmlFor="restaurant-menu-editor-cat-name" className="restaurant-menu-editor-field">
-                <Localized id="restaurant-menu-editor-field-name">Name</Localized>
-                <input
-                  id="restaurant-menu-editor-cat-name"
-                  type="text"
-                  value={categoryModal.name}
-                  required
-                  placeholder={l10n.getString('restaurant-menu-editor-new-category')}
-                  onChange={(e) => setCategoryModal({ ...categoryModal, name: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleSaveCategory();
-                  }}
-                  data-testid="restaurant-menu-editor-cat-input-name"
-                />
-              </label>
-
-              {/* Icon Picker */}
-              <div className="restaurant-menu-editor-picker-section">
-                <span className="restaurant-menu-editor-picker-label">
-                  <Localized id="categories-icon-picker-aria">Pick an icon</Localized>
-                </span>
-                <div
-                  className="restaurant-menu-editor-icon-picker"
-                  role="radiogroup"
-                  aria-label={l10n.getString('categories-icon-picker-aria')}
-                >
-                  {CATEGORY_ICON_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="radio"
-                      ref={(el) => {
-                        iconRadioRefs.current[opt.id] = el;
-                      }}
-                      tabIndex={categoryModal.icon === opt.id ? 0 : -1}
-                      aria-checked={categoryModal.icon === opt.id}
-                      aria-label={l10n.getString(categoryIconLabelId(opt.id))}
-                      className={
-                        categoryModal.icon === opt.id
-                          ? 'restaurant-menu-editor-icon-btn restaurant-menu-editor-icon-btn--selected'
-                          : 'restaurant-menu-editor-icon-btn'
-                      }
-                      style={
-                        categoryModal.icon === opt.id ? { borderColor: categoryModal.colour } : undefined
-                      }
-                      onClick={() => setCategoryModal({ ...categoryModal, icon: opt.id })}
-                      onKeyDown={(e) => {
-                        const next = nextRadioValue(CATEGORY_ICON_IDS, categoryModal.icon, e.key);
-                        if (next === null) return;
-                        e.preventDefault();
-                        setCategoryModal({ ...categoryModal, icon: next });
-                        iconRadioRefs.current[next]?.focus();
-                      }}
-                      data-testid={`restaurant-menu-editor-icon-${opt.id}`}
-                    >
-                      <CategoryIconSvg icon={opt.id} size={20} />
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Colour Palette Swatches */}
-              <div className="restaurant-menu-editor-picker-section">
-                <span className="restaurant-menu-editor-picker-label">
-                  <Localized id="categories-colour-picker-aria">Pick a colour</Localized>
-                </span>
-                <div className="restaurant-menu-editor-color-picker">
-                  {CATEGORY_COLOURS.map((col) => (
-                    <button
-                      key={col}
-                      type="button"
-                      className={`restaurant-menu-editor-color-swatch${categoryModal.colour === col ? ' restaurant-menu-editor-color-swatch--selected' : ''}`}
-                      style={{ backgroundColor: col }}
-                      aria-label={col}
-                      onClick={() => setCategoryModal({ ...categoryModal, colour: col })}
-                      data-testid={`restaurant-menu-editor-color-${col}`}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="restaurant-menu-editor-modal-actions">
-              <button
-                type="button"
-                className="btn btn--primary btn--sm"
-                disabled={categorySaving || !categoryModal.name.trim()}
-                onClick={handleSaveCategory}
-                data-testid="restaurant-menu-editor-cat-save"
-              >
-                <Localized id="save">Save</Localized>
-              </button>
-              <button
-                type="button"
-                className="btn btn--secondary btn--sm"
-                onClick={() => setCategoryModal(null)}
-              >
-                <Localized id="cancel">Cancel</Localized>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Unsaved Changes Confirmation Dialog ─────────────── */}
-      <UnsavedChangesDialog
-        open={showUnsavedDialog}
-        onCancel={() => setShowUnsavedDialog(false)}
-        onDiscard={() => {
-          setShowUnsavedDialog(false);
-          setDraft(null);
-          setDirty(false);
-          onBack?.();
-        }}
-        onSave={async () => {
-          await handleSaveDraft();
-          setShowUnsavedDialog(false);
-          onBack?.();
-        }}
-        saving={saving}
-      />
-
-      {/* ── Delete Item Confirmation Dialog ───────────────────── */}
-      <ConfirmDialog
-        open={Boolean(deleteItemTarget)}
-        title={requiredLocalized(l10n, 'restaurant-menu-editor-delete-item-title')}
-        confirmLabel={requiredLocalized(l10n, 'delete')}
-        message={
-          deleteItemTarget
-            ? requiredLocalized(l10n, 'restaurant-menu-editor-delete-item-confirm', { name: deleteItemTarget.name })
-            : ''
-        }
-        variant="danger"
-        onCancel={() => setDeleteItemTarget(null)}
-        onConfirm={() => {
-          if (deleteItemTarget) {
-            const sku = deleteItemTarget.sku;
-            setDeleteItemTarget(null);
-            void handleDeleteItem(sku);
-          }
-        }}
-      />
-
-      {/* ── Delete Category Confirmation Dialog ───────────────── */}
-      <ConfirmDialog
-        open={Boolean(deleteCategoryTarget)}
-        title={requiredLocalized(l10n, 'restaurant-menu-editor-delete-category-title')}
-        confirmLabel={requiredLocalized(l10n, 'delete')}
-        message={
-          deleteCategoryTarget
-            ? requiredLocalized(l10n, 'restaurant-menu-editor-delete-category-confirm', { name: deleteCategoryTarget.name })
-            : ''
-        }
-        variant="danger"
-        onCancel={() => setDeleteCategoryTarget(null)}
-        onConfirm={() => {
-          if (deleteCategoryTarget) {
-            const cat = deleteCategoryTarget;
-            setDeleteCategoryTarget(null);
-            void handleDeleteCategory(cat);
-          }
-        }}
-      />
-
-      {/* ── Recipe (BOM) Editor Modal ─────────────────────────── */}
-      {recipeModalTarget && (
-        <RecipeEditorModal
-          open={Boolean(recipeModalTarget)}
-          onClose={() => setRecipeModalTarget(null)}
-          productId={recipeModalTarget.id}
-          productSku={recipeModalTarget.sku}
-          productName={recipeModalTarget.name}
-          sessionToken={sessionToken}
-          currency={currency}
-          onSaved={reloadData}
+        <MenuEditorCategoryModal
+          l10n={l10n}
+          categoryModal={categoryModal}
+          setCategoryModal={setCategoryModal}
+          categoryModalRef={categoryModalRef}
+          iconRadioRefs={iconRadioRefs}
+          categorySaving={categorySaving}
+          handleSaveCategory={handleSaveCategory}
         />
       )}
+
+      <MenuEditorDialogs
+        l10n={l10n}
+        showUnsavedDialog={showUnsavedDialog}
+        setShowUnsavedDialog={setShowUnsavedDialog}
+        setDraft={setDraft}
+        setDirty={setDirty}
+        onBack={onBack}
+        saving={saving}
+        handleSaveDraft={handleSaveDraft}
+        deleteItemTarget={deleteItemTarget}
+        setDeleteItemTarget={setDeleteItemTarget}
+        handleDeleteItem={handleDeleteItem}
+        deleteCategoryTarget={deleteCategoryTarget}
+        setDeleteCategoryTarget={setDeleteCategoryTarget}
+        handleDeleteCategory={handleDeleteCategory}
+        recipeModalTarget={recipeModalTarget}
+        setRecipeModalTarget={setRecipeModalTarget}
+        sessionToken={sessionToken}
+        currency={currency}
+        reloadData={reloadData}
+      />
     </div>
   );
 }

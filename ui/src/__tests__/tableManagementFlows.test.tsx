@@ -36,6 +36,13 @@ import type { Table } from '@/api/tables';
 import type * as SalesApi from '@/api/sales';
 import { resetMemoryLeasesForTest } from '@/features/sales/hooks/useTabLeases';
 
+/** Explicit guard replacing non-null assertions (JS-0339): a missing
+ * fixture element fails with its label instead of a bare TypeError. */
+function must<T>(value: T | null | undefined, label: string): T {
+  if (value === null || value === undefined) throw new Error(`expected ${label} to exist`);
+  return value;
+}
+
 const {
   mockListTables,
   mockListSections,
@@ -345,7 +352,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     mockListTables.mockResolvedValue(tables);
     mockListSections.mockResolvedValue(sections);
     renderScreen();
-    await waitFor(() => expect(screen.getByText(tables[0]!.name)).toBeDefined());
+    await waitFor(() => expect(screen.getByText(must(tables[0], 'tables[0]').name)).toBeDefined());
     await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
   }
 
@@ -484,7 +491,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     mockListOpenBills.mockResolvedValue([makeBill()]);
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
-    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
 
     await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
 
@@ -505,7 +512,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     ]);
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
-    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
 
     await userEvent.click(await screen.findByTestId('tables-move-table-btn'));
     await userEvent.click(within(topDialog()).getByText('Cancel'));
@@ -543,12 +550,12 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     await userEvent.click(screen.getByTestId('tables-add-table-btn'));
     const dialog = await screen.findByRole('dialog');
 
-    await userEvent.type(document.getElementById('table-modal-name')!, 'Table 2');
+    await userEvent.type(must(document.getElementById('table-modal-name'), 'table-modal-name'), 'Table 2');
     // The chip is the fast path for an existing section; typing over it would
     // prove nothing about the control the operator actually taps.
     await userEvent.click(within(dialog).getByRole('button', { name: 'Patio' }));
-    fireEvent.change(document.getElementById('table-modal-capacity')!, { target: { value: '6' } });
-    fireEvent.change(document.getElementById('table-modal-shape')!, { target: { value: 'booth' } });
+    fireEvent.change(must(document.getElementById('table-modal-capacity'), 'table-modal-capacity'), { target: { value: '6' } });
+    fireEvent.change(must(document.getElementById('table-modal-shape'), 'table-modal-shape'), { target: { value: 'booth' } });
 
     await userEvent.click(within(dialog).getByText('Save Table'));
 
@@ -930,7 +937,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     mockListOpenBills.mockResolvedValue([makeBill()]);
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
-    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
 
     await userEvent.click(await screen.findByTestId('tables-move-table-btn'));
     const select = document.getElementById('tables-move-dest-select') as HTMLSelectElement;
@@ -956,7 +963,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     ]);
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
-    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
 
     await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
     const select = document.getElementById('tables-merge-dest-select') as HTMLSelectElement;
@@ -976,8 +983,8 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     await openDetail(table);
     await userEvent.click(await screen.findByTestId('tables-open-reserve-btn'));
 
-    await userEvent.type(document.getElementById('reserve-modal-name')!, 'Party of Three');
-    fireEvent.change(document.getElementById('reserve-modal-party')!, { target: { value: '3' } });
+    await userEvent.type(must(document.getElementById('reserve-modal-name'), 'reserve-modal-name'), 'Party of Three');
+    fireEvent.change(must(document.getElementById('reserve-modal-party'), 'reserve-modal-party'), { target: { value: '3' } });
     await userEvent.click(screen.getByTestId('tables-reserve-confirm-btn'));
 
     await waitFor(() => {
@@ -999,7 +1006,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     );
     await openDetail(table);
     await userEvent.click(await screen.findByTestId('tables-open-reserve-btn'));
-    await userEvent.type(document.getElementById('reserve-modal-name')!, 'Double Submit');
+    await userEvent.type(must(document.getElementById('reserve-modal-name'), 'reserve-modal-name'), 'Double Submit');
     const form = document.querySelector('.tables-modal-form');
     if (!form) throw new Error('reserve form is not mounted');
 
@@ -1025,8 +1032,8 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
 
     await userEvent.click(screen.getByTestId('tables-add-table-btn'));
-    await userEvent.type(document.getElementById('table-modal-name')!, 'Table 2');
-    fireEvent.change(document.getElementById('table-modal-section')!, { target: { value: 'Teras' } });
+    await userEvent.type(must(document.getElementById('table-modal-name'), 'table-modal-name'), 'Table 2');
+    fireEvent.change(must(document.getElementById('table-modal-section'), 'table-modal-section'), { target: { value: 'Teras' } });
     await userEvent.click(within(topDialog()).getByText('Save Table'));
 
     await waitFor(() =>
@@ -1049,13 +1056,13 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
 
-    const chips = document.querySelector('.tables-sections')!;
+    const chips = must(document.querySelector('.tables-sections'), '.tables-sections');
     await userEvent.click(within(chips as HTMLElement).getByText('Patio'));
 
     // Patio has no tables, so the FILTERED empty message renders — and its All
     // button is the only control that can undo the filter from inside the plan.
     await waitFor(() => expect(screen.getByText('No tables in this section.')).toBeDefined());
-    const empty = document.querySelector('.tables-empty')!;
+    const empty = must(document.querySelector('.tables-empty'), '.tables-empty');
     await userEvent.click(within(empty as HTMLElement).getByText('All'));
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
   });
@@ -1098,7 +1105,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     mockListOpenBills.mockResolvedValue([makeBill()]);
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
-    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
 
     await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
     await waitFor(() =>
@@ -1312,7 +1319,7 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
 
     await userEvent.click(screen.getByTestId('tables-add-table-btn'));
     await waitFor(() => expect(document.getElementById('table-modal-name')).not.toBeNull());
-    await userEvent.type(document.getElementById('table-modal-name')!, 'Table 9');
+    await userEvent.type(must(document.getElementById('table-modal-name'), 'table-modal-name'), 'Table 9');
     await userEvent.click(within(topDialog()).getByText('Save Table'));
 
     await waitFor(() =>
@@ -1329,7 +1336,7 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
 
     await userEvent.click(await screen.findByTestId('tables-edit-table-btn'));
     await waitFor(() => expect(document.getElementById('table-modal-name')).not.toBeNull());
-    fireEvent.change(document.getElementById('table-modal-name')!, {
+    fireEvent.change(must(document.getElementById('table-modal-name'), 'table-modal-name'), {
       target: { value: 'Table 1 Renamed' },
     });
 
@@ -1355,7 +1362,7 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     await openDetail(table);
 
     await userEvent.click(await screen.findByTestId('tables-delete-table-btn'));
-    const banner = document.querySelector('.tables-warning-banner')!;
+    const banner = must(document.querySelector('.tables-warning-banner'), '.tables-warning-banner');
     await userEvent.click(within(banner as HTMLElement).getByText('Delete'));
 
     await waitFor(() => expect(document.querySelector('.tables-action-error')).not.toBeNull());
@@ -1407,7 +1414,7 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     });
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
-    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
     await userEvent.click(await screen.findByTestId('tables-move-table-btn'));
     await userEvent.click(await screen.findByTestId('tables-move-confirm-btn'));
 
@@ -1452,7 +1459,7 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     );
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
-    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
     await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
     await userEvent.click(await screen.findByTestId('tables-merge-confirm-btn'));
 
@@ -1497,7 +1504,7 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     );
     renderScreen();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
-    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
     await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
     await userEvent.click(await screen.findByTestId('tables-merge-confirm-btn'));
 
@@ -1711,7 +1718,7 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     const table = makeTable({ id: 't-1', name: 'Table 1' });
     await enterArrangeWithSelection(table);
 
-    fireEvent.contextMenu(screen.getByText('Table 1').closest('button')!);
+    fireEvent.contextMenu(must(screen.getByText('Table 1').closest('button'), 'Table 1 button'));
 
     await waitFor(() => expect(document.querySelector('.tables-detail')).toBeNull());
   });
@@ -1720,7 +1727,7 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     const table = makeTable({ id: 't-1', name: 'Table 1' });
     await enterArrangeWithSelection(table);
     mockUpdateTable.mockClear();
-    const button = screen.getByText('Table 1').closest('button')!;
+    const button = must(screen.getByText('Table 1').closest('button'), 'Table 1 button');
 
     fireEvent.pointerDown(button, { clientX: 100, clientY: 100, pointerId: 1 });
     fireEvent.pointerCancel(button, { clientX: 100, clientY: 100, pointerId: 1 });
@@ -1818,7 +1825,10 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
       makeTable({ id: 't-1', name: 'Table 1' }),
       makeTable({ id: 't-2', name: 'Table 2', section: 'Patio', sort_order: 2 }),
     ]);
-    let rejectUpdate: (e: Error) => void = () => {};
+    const rejectUpdateNotStarted = (_e: Error): void => {
+      throw new Error('rename write had not started, so there was nothing to reject');
+    };
+    let rejectUpdate: (e: Error) => void = rejectUpdateNotStarted;
     mockUpdateTable.mockImplementationOnce(
       () => new Promise((_resolve, reject) => { rejectUpdate = reject; }),
     );
@@ -1835,6 +1845,7 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     await act(async () => {
       fireEvent.click(save);
       fireEvent.click(save);
+      await Promise.resolve();
     });
     expect(
       mockUpdateTable.mock.calls.length,
@@ -1845,7 +1856,10 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     // The guard releases when the write settles, even on failure: the edit
     // stays open after a refused rename and a deliberate retry must reach
     // the handler again, not be swallowed by a latched ref.
-    await act(async () => { rejectUpdate(new Error('database is locked')); });
+    await act(async () => {
+      rejectUpdate(new Error('database is locked'));
+      await Promise.resolve();
+    });
     await waitFor(() =>
       expect(document.body.textContent).toContain('Could not update this table.'),
     );

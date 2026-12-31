@@ -36,19 +36,19 @@ pub enum LedgerMappingKey {
 impl LedgerMappingKey {
     fn storage_parts(&self) -> Result<(&'static str, String), LedgerMappingError> {
         match self {
-            Self::Revenue => Ok(("revenue", String::new())),
-            Self::Returns => Ok(("returns", String::new())),
+            Self::Revenue => Ok(("revenue", String::default())),
+            Self::Returns => Ok(("returns", String::default())),
             Self::Tender(method) => {
                 let method = normalize_method(method)?;
                 Ok(("tender", method))
             }
-            Self::PayoutExpense => Ok(("expense", String::new())),
-            Self::PayoutCash => Ok(("cash", String::new())),
-            Self::ReceivableAccount => Ok(("receivable", String::new())),
-            Self::PayableAccount => Ok(("payable", String::new())),
-            Self::Cogs => Ok(("cogs", String::new())),
-            Self::Inventory => Ok(("inventory", String::new())),
-            Self::TaxPayable => Ok(("tax", String::new())),
+            Self::PayoutExpense => Ok(("expense", String::default())),
+            Self::PayoutCash => Ok(("cash", String::default())),
+            Self::ReceivableAccount => Ok(("receivable", String::default())),
+            Self::PayableAccount => Ok(("payable", String::default())),
+            Self::Cogs => Ok(("cogs", String::default())),
+            Self::Inventory => Ok(("inventory", String::default())),
+            Self::TaxPayable => Ok(("tax", String::default())),
         }
     }
 }
@@ -181,7 +181,7 @@ pub fn upsert_ledger_account_mapping(
             purpose,
             method,
             mapping.account_id,
-            mapping.active as i64,
+            i64::from(mapping.active),
         ],
     )?;
     tx.commit()?;
@@ -272,7 +272,7 @@ pub fn set_ledger_account_mapping_active(
         "UPDATE ledger_account_mappings
          SET active = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE tenant_id = ?2 AND currency = ?3 AND purpose = ?4 AND method = ?5",
-        params![active as i64, tenant_id, currency, purpose, method],
+        params![i64::from(active), tenant_id, currency, purpose, method],
     )?;
     tx.commit()?;
     Ok(changed == 1)

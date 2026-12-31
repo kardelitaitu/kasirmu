@@ -1210,3 +1210,37 @@ fn cartid_specta_shape_is_string() {
         String::definition(&mut specta::Types::default())
     );
 }
+
+#[test]
+fn unknown_fields_with_unmaterialisable_values_are_skipped_not_refused() {
+    // Regression pin for Fuzz Nightly run 52735058408: a line-level
+    // unknown field carrying `5e1000` crashed the cart_deser oracle,
+    // which materialised unknown values a `Value` parse refuses.
+    // Production's contract is the opposite: unknown fields at
+    // cart, line, and money level are skipped unmaterialised
+    // (forward compatibility), so values only the ignored-any skip
+    // tolerates — numbers outside `f64` range, lone-surrogate
+    // escapes, invalid UTF-8 in a string — must not refuse the
+    // cart, must not survive re-serialisation, and must not move
+    // the total. Declared fields stay strict (pinned elsewhere).
+    let json = r#"{"id":"11111111-1111-1111-1111-111111111111","currency":"USD",
+        "lines":[{"id":"00000000-0000-0000-0000-000000000001","sku":"TEA","qty":2,
+        "unit_price":{"minor_units":500,"currency":"USD","future":-5e1000},
+        "":5e1000,"future":"\ud800"}],
+        "future":{"nested":"\udc00"}}"#;
+    let cart: Cart = serde_json::from_str(json).expect("unknown fields are skipped");
+    assert_eq!(cart.total().unwrap().minor_units, 1000);
+    let reserialised = serde_json::to_string(&cart).unwrap();
+    assert!(
+        !reserialised.contains("future"),
+        "unknown fields must be dropped, got {reserialised}"
+    );
+
+    let mut bytes =
+        br#"{"id":"11111111-1111-1111-1111-111111111111","currency":"USD","lines":[],"future":""#
+            .to_vec();
+    bytes.push(0xff);
+    bytes.extend_from_slice(br#"A"}"#);
+    let cart: Cart = serde_json::from_slice(&bytes).expect("invalid UTF-8 unknown is skipped");
+    assert_eq!(cart.line_count(), 0);
+}

@@ -92,10 +92,8 @@ impl Store<'_> {
         let mut old_ids: Vec<String> = {
             let mut stmt =
                 tx.prepare("SELECT tax_rate_id FROM product_taxes WHERE product_sku = ?1")?;
-            let ids = stmt
-                .query_map(params![sku], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            ids
+            stmt.query_map(params![sku], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
         };
         old_ids.sort();
         old_ids.dedup();

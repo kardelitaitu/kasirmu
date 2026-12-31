@@ -6,7 +6,7 @@ findings: MSL-2 FIXED — void_sale enforces the transition matrix (Active-to-Vo
 next: none | perf: N/A
 MSL-2 is CLOSED: void_sale enforces the transition matrix via
 SaleStatus::can_transition_to(sale.status, SaleStatus::Voided) at
-service.rs:76, so an already-voided sale is rejected and a Completed sale is
+service.rs:108, so an already-voided sale is rejected and a Completed sale is
 refused with refund-flow guidance instead of being voided directly, verified
 2026-10-04.
 */

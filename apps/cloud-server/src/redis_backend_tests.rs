@@ -115,6 +115,8 @@ async fn connect_returns_none_when_refused() {
 
 // ── Integration (gated on OZ_TEST_REDIS_URL) ────────────────────────
 
+const OZ_TEST_REDIS_URL_ENV: &str = "OZ_TEST_REDIS_URL";
+
 /// Upper bound the TTL test will wait for Redis to drop a 1 s SETEX key.
 ///
 /// Generous on purpose: the assertion is about the server honouring the TTL,
@@ -127,7 +129,7 @@ const TTL_EXPIRY_BOUND: Duration = Duration::from_secs(10);
 const TTL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 async fn test_backend() -> Option<RedisBackend> {
-    let Ok(url) = std::env::var("OZ_TEST_REDIS_URL") else {
+    let Ok(url) = std::env::var(OZ_TEST_REDIS_URL_ENV) else {
         return None;
     };
     // The variable being set is the operator/CI stating a server exists:
@@ -229,7 +231,7 @@ async fn integration_snapshot_ttl_expires() {
 /// A raw connection to the same server `test_backend` used, for tests
 /// that must damage or inspect keys behind the backend's back.
 async fn raw_redis() -> redis::aio::ConnectionManager {
-    let url = std::env::var("OZ_TEST_REDIS_URL").expect("caller checked test_backend");
+    let url = std::env::var(OZ_TEST_REDIS_URL_ENV).expect("caller checked test_backend");
     let client = redis::Client::open(url).expect("test redis url parses");
     redis::aio::ConnectionManager::new(client)
         .await

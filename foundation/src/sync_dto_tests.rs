@@ -414,7 +414,10 @@ fn conflict_query_urls_and_decode() {
         severity: None,
     };
     assert_eq!(sync_conflict_query(&args), vec![("status", "open")]);
-    assert!(sync_conflict_query(&ListSyncConflictsArgs::default()).is_empty());
+    assert_eq!(
+        sync_conflict_query(&ListSyncConflictsArgs::default()),
+        [] as [(&str, &str); 0]
+    );
     assert_eq!(
         sync_conflicts_url("https://host"),
         "https://host/api/sync/conflicts"

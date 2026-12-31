@@ -16,6 +16,7 @@ import {
 } from '@/features/sales/components/CartPanel';
 import { IDLE_TAX_STATE } from '@/features/pos/components/CartTaxWatcher';
 import type { AnimatedUndoStack } from '@/hooks/useAnimatedUndoStack';
+import type { RemovedLine } from '@/features/sales/hooks/usePosCartActions';
 import type { UseExitAnimationResult } from '@/hooks/useExitAnimation';
 import { type CartLine, type LineId, type Money, type Sku } from '@/types/domain';
 
@@ -53,10 +54,9 @@ const NO_EXIT: UseExitAnimationResult = {
   requestClose: noop,
 };
 
-// The cart hook now stacks `RemovedLine` (the line plus the index it held), so
-// Undo restores to the original POSITION rather than prepending. This fixture
-// mirrors that shape.
-const EMPTY_UNDO: AnimatedUndoStack<{ line: CartLine; index: number }> = {
+// The cart hook stacks `RemovedLine` (the line plus the position it held), so
+// Undo restores to the original POSITION rather than prepending.
+const EMPTY_UNDO: AnimatedUndoStack<RemovedLine> = {
   stack: [],
   isExiting: false,
   shouldRender: false,
@@ -192,8 +192,8 @@ describe('CartPanel — order type vs the table field', () => {
   //
   // The handler (`CartPanel.tsx:768-776`) clears `activeOpenBillId`, the table and the
   // customer, and releases the lease — but NOT `appliedPromotions`. Promotions are not
-  // cosmetic: they ride to checkout as `promotionIds` (`PosScreen.tsx:2594`) and
-  // pre-select in the promotions modal (`:2249`). So starting a new tab after a
+  // cosmetic: they ride to checkout as `promotionIds` (`PosScreen.tsx:3708`) and
+  // pre-select in the promotions modal (`:3774`). So starting a new tab after a
   // discounted one carries that tab's discounts into the NEXT sale, and the operator
   // has no reason to look — the cart is empty and the banner is gone.
   //

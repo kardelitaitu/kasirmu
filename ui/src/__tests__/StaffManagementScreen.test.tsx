@@ -189,6 +189,17 @@ afterEach(() => assertAllInvokesHandled('StaffManagementScreen'));
  * at the wrong thing.
  */
 function defaultInvokeTable(cmd: string): Promise<unknown> {
+  const staff = staffInvokeTable(cmd);
+  if (staff !== undefined) return staff;
+  const workspace = workspaceInvokeTable(cmd);
+  if (workspace !== undefined) return workspace;
+  recordUnmatchedInvoke(cmd);
+  return Promise.reject(new Error(`Unknown command: ${cmd}`));
+}
+
+/** Staff/role/profile commands of the default table; undefined when `cmd`
+ *  is not one of them. */
+function staffInvokeTable(cmd: string): Promise<unknown> | undefined {
   if (cmd === 'list_staff_scoped') return Promise.resolve(SAMPLE_STAFF);
   if (cmd === 'list_roles_scoped') return Promise.resolve(SAMPLE_ROLES);
   if (cmd === 'list_permission_keys_scoped') return Promise.resolve([]);
@@ -198,8 +209,14 @@ function defaultInvokeTable(cmd: string): Promise<unknown> {
   if (cmd === 'impersonate_user_scoped') {
     return Promise.resolve({ session_token: 'imp-token', user_id: 'staff-1', display_name: 'Jane Smith', expires_at: '' });
   }
+  return undefined;
+}
+
+/** Workspace/location/trash/legal/brand commands of the default table;
+ *  undefined when `cmd` is not one of them. */
+function workspaceInvokeTable(cmd: string): Promise<unknown> | undefined {
   if (cmd === 'list_all_workspaces_scoped') return Promise.resolve([
-    { key: 'restaurant', name: 'Restaurant', description: 'Dine-in service', icon: 'restaurant' },
+    { key: 'restaurant' , name: 'Restaurant', description: 'Dine-in service', icon: 'restaurant' },
     { key: 'store', name: 'Retail Store', description: 'Retail counter', icon: 'store' },
   ]);
   if (cmd === 'list_locations_scoped') return Promise.resolve(SAMPLE_BRANCHES);
@@ -229,8 +246,7 @@ function defaultInvokeTable(cmd: string): Promise<unknown> {
   if (cmd === 'get_brand_settings' || cmd === 'get_brand_settings_scoped') {
     return Promise.resolve({ primary_colour: '#4f46e5', logo_path: null, store_name: '' });
   }
-  recordUnmatchedInvoke(cmd);
-  return Promise.reject(new Error(`Unknown command: ${cmd}`));
+  return undefined;
 }
 
 async function waitForTable() {

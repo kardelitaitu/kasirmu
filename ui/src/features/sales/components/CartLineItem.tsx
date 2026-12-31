@@ -103,6 +103,320 @@ export interface CartLineItemProps {
   registerRef?: (lineId: LineId, el: HTMLDivElement | null) => void;
 }
 
+
+type CartLineL10n = ReturnType<typeof useLocalization>['l10n'];
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CartLineIdentity({ line, thumbnail }: {
+  line: CartLine;
+  thumbnail: ReturnType<typeof lineThumbnail>;
+}) {
+  return (
+    <div className="pos-cart-line-order-row1">
+      <span
+        className="pos-cart-line-thumb"
+        style={{ '--thumb-hue': thumbnail.hue } as CSSProperties}
+        aria-hidden="true"
+      >
+        {thumbnail.initial}
+      </span>
+      <div className="pos-cart-line-name">
+        {line.name ?? line.sku}
+      </div>
+      {line.dispatchedQty !== undefined && line.dispatchedQty >= line.qty && (
+        <span className="pos-cart-line-dispatched-badge" data-testid="cart-line-dispatched-badge">
+          <Localized id="pos-line-status-sent">
+            <span>Sent</span>
+          </Localized>
+        </span>
+      )}
+      {line.dispatchedQty !== undefined && line.dispatchedQty < line.qty && (
+        <span className="pos-cart-line-draft-badge" data-testid="cart-line-draft-badge">
+          <Localized id="pos-line-status-new">
+            <span>New</span>
+          </Localized>
+        </span>
+      )}
+    </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CartLineCourse({ line, l10n, courseOpen, onAssignCourse, onCourseMenuLineChange }: {
+  line: CartLine;
+  l10n: CartLineL10n;
+  courseOpen: boolean;
+  onAssignCourse: CartLineItemProps['onAssignCourse'];
+  onCourseMenuLineChange: CartLineItemProps['onCourseMenuLineChange'];
+}) {
+  return (
+    <>
+    {onAssignCourse && (
+      <span className="pos-cart-line-course">
+        <button
+          type="button"
+          className={`pos-cart-course-chip${line.courseId ? ' pos-cart-course-chip--set' : ''}${line.coursingStatus === 'fired' ? ' pos-cart-course-chip--fired' : line.coursingStatus === 'hold' ? ' pos-cart-course-chip--hold' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onCourseMenuLineChange?.(courseOpen ? null : line.id);
+          }}
+          aria-label={l10n.getString('retail-cart-course-aria', { name: line.name ?? line.sku })}
+          aria-expanded={courseOpen}
+          data-testid="cart-line-course-chip"
+        >
+          {line.courseId ? (
+            <>
+              <span>{courseEmoji(line.courseId)} {courseLabel(line.courseId)}</span>
+              {line.coursingStatus === 'fired' && (
+                <span
+                  className="pos-cart-course-status-badge pos-cart-course-status-badge--fired"
+                  data-testid="cart-line-course-status-fired"
+                >
+                  ✓
+                </span>
+              )}
+              {line.coursingStatus === 'hold' && (
+                <span
+                  className="pos-cart-course-status-badge pos-cart-course-status-badge--hold"
+                  data-testid="cart-line-course-status-hold"
+                >
+                  ⏸
+                </span>
+              )}
+            </>
+          ) : (
+            'Course'
+          )}
+        </button>
+        {courseOpen && (
+          <span
+            className="pos-cart-course-dropdown"
+            role="listbox"
+            aria-label={l10n.getString('select-course-aria')}
+            data-testid="cart-line-course-dropdown"
+          >
+            <button
+              type="button"
+              className={`pos-cart-course-option${!line.courseId ? ' pos-cart-course-option--active' : ''}`}
+              role="option"
+              aria-selected={!line.courseId}
+              data-testid="cart-line-course-option-none"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAssignCourse(line.id, '');
+                onCourseMenuLineChange?.(null);
+              }}
+            >
+              <Localized id="retail-course-none">
+                <span>None</span>
+              </Localized>
+            </button>
+            {COURSES.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={`pos-cart-course-option${line.courseId === c.id ? ' pos-cart-course-option--active' : ''}`}
+                role="option"
+                aria-selected={line.courseId === c.id}
+                data-testid={`cart-line-course-option-${c.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAssignCourse(line.id, c.id);
+                  onCourseMenuLineChange?.(null);
+                }}
+              >
+                {c.emoji} {c.label}
+              </button>
+            ))}
+          </span>
+        )}
+      </span>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CartLineNoteModifierButtons({ line, l10n, onUpdateNote, onEditModifiers, openNoteEditor }: {
+  line: CartLine;
+  l10n: CartLineL10n;
+  onUpdateNote: CartLineItemProps['onUpdateNote'];
+  onEditModifiers: CartLineItemProps['onEditModifiers'];
+  openNoteEditor: () => void;
+}) {
+  return (
+    <>
+    {onUpdateNote && (
+      <button
+        type="button"
+        className={`pos-cart-line-note-btn${line.note ? ' pos-cart-line-note-btn--active' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          openNoteEditor();
+        }}
+        aria-label={line.note ? `${requiredLocalized(l10n, 'pos-cart-line-edit-note')}: ${line.note}` : (requiredLocalized(l10n, 'pos-cart-line-add-note'))}
+        data-testid="cart-line-note-btn"
+      >
+        <NoteIcon />
+      </button>
+    )}
+
+    {onEditModifiers && (!line.modifiers || line.modifiers.length === 0) && (
+      <button
+        type="button"
+        className="pos-cart-line-modifier-btn"
+        onClick={(e) => {
+          e.stopPropagation();
+          onEditModifiers(line);
+        }}
+        aria-label={requiredLocalized(l10n, 'pos-cart-line-customize-aria')}
+        data-testid="cart-line-add-modifier-btn"
+      >
+        <SlidersIcon />
+      </button>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CartLineModifiers({ line, l10n, onEditModifiers, onOverride }: {
+  line: CartLine;
+  l10n: CartLineL10n;
+  onEditModifiers: CartLineItemProps['onEditModifiers'];
+  onOverride: CartLineItemProps['onOverride'];
+}) {
+  return (
+    <>
+    {((line.modifiers && line.modifiers.length > 0) || onOverride) && (
+      <div className="pos-cart-line-modifiers" data-testid="cart-line-modifiers">
+        {line.modifiers?.map((m) => (
+          <span key={`${m.groupId}-${m.modifierId}`} className="pos-cart-line-modifier-tag">
+            {m.modifierName}
+            {m.priceMinor > 0 && (
+              <span className="pos-cart-line-modifier-price">
+                {' '}(+{formatMoney({ minor_units: m.priceMinor, currency: line.unit_price.currency })})
+              </span>
+            )}
+          </span>
+        ))}
+        {onEditModifiers && (line.modifiers?.length ?? 0) > 0 && (
+          <button
+            type="button"
+            className="pos-cart-line-edit-modifiers-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onEditModifiers(line);
+            }}
+            aria-label={requiredLocalized(l10n, 'edit-modifiers')}
+            data-testid="cart-line-edit-modifiers-btn"
+          >
+            {requiredLocalized(l10n, 'edit-modifiers')}
+          </button>
+        )}
+        {onOverride && (
+          <button
+            type="button"
+            className="pos-cart-line-modifier-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOverride(line);
+            }}
+            aria-label={l10n.getString('pos-cart-line-override-aria', { name: line.name ?? line.sku }, 'Override price')}
+            data-testid="cart-line-override-btn"
+          >
+            <span aria-hidden="true">$</span>
+          </button>
+        )}
+      </div>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CartLineNoteModal({ line, l10n, showNoteModal, setShowNoteModal, noteDraft, setNoteDraft, onUpdateNote }: {
+  line: CartLine;
+  l10n: CartLineL10n;
+  showNoteModal: boolean;
+  setShowNoteModal: (value: boolean) => void;
+  noteDraft: string;
+  setNoteDraft: (value: string) => void;
+  onUpdateNote: CartLineItemProps['onUpdateNote'];
+}) {
+  return (
+    <>
+  {/* Note editor modal */}
+  {showNoteModal && (
+    <Modal
+      open={showNoteModal}
+      onClose={() => setShowNoteModal(false)}
+      title={requiredLocalized(l10n, 'pos-cart-line-note-title')}
+      className="pos-cart-line-note-modal"
+      footer={
+        <div className="pos-cart-note-modal-actions">
+          {line.note && (
+            <Button
+              variant="ghost"
+              size="md"
+              onClick={() => {
+                onUpdateNote?.(line.id, '');
+                setShowNoteModal(false);
+              }}
+              data-testid="cart-line-note-clear-btn"
+            >
+              <Localized id="pos-cart-line-note-clear">
+                <span>Clear</span>
+              </Localized>
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="md"
+            onClick={() => setShowNoteModal(false)}
+          >
+            <Localized id="cancel">
+              <span>Cancel</span>
+            </Localized>
+          </Button>
+          <Button
+            variant="primary"
+            size="md"
+            onClick={() => {
+              onUpdateNote?.(line.id, noteDraft);
+              setShowNoteModal(false);
+            }}
+            data-testid="cart-line-note-save-btn"
+          >
+            <Localized id="save">
+              <span>Save</span>
+            </Localized>
+          </Button>
+        </div>
+      }
+    >
+      <div className="pos-cart-note-modal-body">
+        <p className="pos-cart-note-modal-item-name">{line.name ?? line.sku}</p>
+        <textarea
+          className="pos-cart-note-input"
+          rows={3}
+          value={noteDraft}
+          onChange={(e) => setNoteDraft(e.target.value)}
+          // The placeholder is not an accessible name: it disappears the
+          // moment the cashier types, and axe flags a control named only by
+          // one. The modal's own title is the honest label.
+          aria-label={requiredLocalized(l10n, 'pos-cart-line-note-title')}
+          placeholder={requiredLocalized(l10n, 'pos-cart-line-note-placeholder')}
+          data-testid="cart-line-note-input"
+          maxLength={200}
+        />
+      </div>
+    </Modal>
+  )}
+    </>
+  );
+}
+
 export function CartLineItem({
   line,
   onRemove,
@@ -180,32 +494,7 @@ export function CartLineItem({
         {/* 1 — Left container: The Order (2 rows) */}
         <div className="pos-cart-line-order pos-cart-line-info">
           {/* Row 1: Item Identity & Badges */}
-          <div className="pos-cart-line-order-row1">
-            <span
-              className="pos-cart-line-thumb"
-              style={{ '--thumb-hue': thumbnail.hue } as CSSProperties}
-              aria-hidden="true"
-            >
-              {thumbnail.initial}
-            </span>
-            <div className="pos-cart-line-name">
-              {line.name ?? line.sku}
-            </div>
-            {line.dispatchedQty !== undefined && line.dispatchedQty >= line.qty && (
-              <span className="pos-cart-line-dispatched-badge" data-testid="cart-line-dispatched-badge">
-                <Localized id="pos-line-status-sent">
-                  <span>Sent</span>
-                </Localized>
-              </span>
-            )}
-            {line.dispatchedQty !== undefined && line.dispatchedQty < line.qty && (
-              <span className="pos-cart-line-draft-badge" data-testid="cart-line-draft-badge">
-                <Localized id="pos-line-status-new">
-                  <span>New</span>
-                </Localized>
-              </span>
-            )}
-          </div>
+          <CartLineIdentity line={line} thumbnail={thumbnail} />
 
           {/* Row 2: Price, Modifiers, Course, Notes */}
           <div className="pos-cart-line-order-row2">
@@ -225,160 +514,28 @@ export function CartLineItem({
               )}
             </div>
 
-            {onAssignCourse && (
-              <span className="pos-cart-line-course">
-                <button
-                  type="button"
-                  className={`pos-cart-course-chip${line.courseId ? ' pos-cart-course-chip--set' : ''}${line.coursingStatus === 'fired' ? ' pos-cart-course-chip--fired' : line.coursingStatus === 'hold' ? ' pos-cart-course-chip--hold' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCourseMenuLineChange?.(courseOpen ? null : line.id);
-                  }}
-                  aria-label={l10n.getString('retail-cart-course-aria', { name: line.name ?? line.sku })}
-                  aria-expanded={courseOpen}
-                  data-testid="cart-line-course-chip"
-                >
-                  {line.courseId ? (
-                    <>
-                      <span>{courseEmoji(line.courseId)} {courseLabel(line.courseId)}</span>
-                      {line.coursingStatus === 'fired' && (
-                        <span
-                          className="pos-cart-course-status-badge pos-cart-course-status-badge--fired"
-                          data-testid="cart-line-course-status-fired"
-                        >
-                          ✓
-                        </span>
-                      )}
-                      {line.coursingStatus === 'hold' && (
-                        <span
-                          className="pos-cart-course-status-badge pos-cart-course-status-badge--hold"
-                          data-testid="cart-line-course-status-hold"
-                        >
-                          ⏸
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    'Course'
-                  )}
-                </button>
-                {courseOpen && (
-                  <span
-                    className="pos-cart-course-dropdown"
-                    role="listbox"
-                    aria-label={l10n.getString('select-course-aria')}
-                    data-testid="cart-line-course-dropdown"
-                  >
-                    <button
-                      type="button"
-                      className={`pos-cart-course-option${!line.courseId ? ' pos-cart-course-option--active' : ''}`}
-                      role="option"
-                      aria-selected={!line.courseId}
-                      data-testid="cart-line-course-option-none"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAssignCourse(line.id, '');
-                        onCourseMenuLineChange?.(null);
-                      }}
-                    >
-                      <Localized id="retail-course-none">
-                        <span>None</span>
-                      </Localized>
-                    </button>
-                    {COURSES.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        className={`pos-cart-course-option${line.courseId === c.id ? ' pos-cart-course-option--active' : ''}`}
-                        role="option"
-                        aria-selected={line.courseId === c.id}
-                        data-testid={`cart-line-course-option-${c.id}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onAssignCourse(line.id, c.id);
-                          onCourseMenuLineChange?.(null);
-                        }}
-                      >
-                        {c.emoji} {c.label}
-                      </button>
-                    ))}
-                  </span>
-                )}
-              </span>
-            )}
+            <CartLineCourse
+              line={line}
+              l10n={l10n}
+              courseOpen={courseOpen}
+              onAssignCourse={onAssignCourse}
+              onCourseMenuLineChange={onCourseMenuLineChange}
+            />
 
-            {onUpdateNote && (
-              <button
-                type="button"
-                className={`pos-cart-line-note-btn${line.note ? ' pos-cart-line-note-btn--active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openNoteEditor();
-                }}
-                aria-label={line.note ? `${requiredLocalized(l10n, 'pos-cart-line-edit-note')}: ${line.note}` : (requiredLocalized(l10n, 'pos-cart-line-add-note'))}
-                data-testid="cart-line-note-btn"
-              >
-                <NoteIcon />
-              </button>
-            )}
+            <CartLineNoteModifierButtons
+              line={line}
+              l10n={l10n}
+              onUpdateNote={onUpdateNote}
+              onEditModifiers={onEditModifiers}
+              openNoteEditor={openNoteEditor}
+            />
 
-            {onEditModifiers && (!line.modifiers || line.modifiers.length === 0) && (
-              <button
-                type="button"
-                className="pos-cart-line-modifier-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEditModifiers(line);
-                }}
-                aria-label={requiredLocalized(l10n, 'pos-cart-line-customize-aria')}
-                data-testid="cart-line-add-modifier-btn"
-              >
-                <SlidersIcon />
-              </button>
-            )}
-
-            {((line.modifiers && line.modifiers.length > 0) || onOverride) && (
-              <div className="pos-cart-line-modifiers" data-testid="cart-line-modifiers">
-                {line.modifiers?.map((m) => (
-                  <span key={`${m.groupId}-${m.modifierId}`} className="pos-cart-line-modifier-tag">
-                    {m.modifierName}
-                    {m.priceMinor > 0 && (
-                      <span className="pos-cart-line-modifier-price">
-                        {' '}(+{formatMoney({ minor_units: m.priceMinor, currency: line.unit_price.currency })})
-                      </span>
-                    )}
-                  </span>
-                ))}
-                {onEditModifiers && (line.modifiers?.length ?? 0) > 0 && (
-                  <button
-                    type="button"
-                    className="pos-cart-line-edit-modifiers-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onEditModifiers(line);
-                    }}
-                    aria-label={requiredLocalized(l10n, 'edit-modifiers')}
-                    data-testid="cart-line-edit-modifiers-btn"
-                  >
-                    {requiredLocalized(l10n, 'edit-modifiers')}
-                  </button>
-                )}
-                {onOverride && (
-                  <button
-                    type="button"
-                    className="pos-cart-line-modifier-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOverride(line);
-                    }}
-                    aria-label={l10n.getString('pos-cart-line-override-aria', { name: line.name ?? line.sku }, 'Override price')}
-                    data-testid="cart-line-override-btn"
-                  >
-                    <span aria-hidden="true">$</span>
-                  </button>
-                )}
-              </div>
-            )}
+            <CartLineModifiers
+              line={line}
+              l10n={l10n}
+              onEditModifiers={onEditModifiers}
+              onOverride={onOverride}
+            />
 
             {line.note && (
               <div
@@ -467,73 +624,15 @@ export function CartLineItem({
         </button>
       </div>
 
-      {/* Note editor modal */}
-      {showNoteModal && (
-        <Modal
-          open={showNoteModal}
-          onClose={() => setShowNoteModal(false)}
-          title={requiredLocalized(l10n, 'pos-cart-line-note-title')}
-          className="pos-cart-line-note-modal"
-          footer={
-            <div className="pos-cart-note-modal-actions">
-              {line.note && (
-                <Button
-                  variant="ghost"
-                  size="md"
-                  onClick={() => {
-                    onUpdateNote?.(line.id, '');
-                    setShowNoteModal(false);
-                  }}
-                  data-testid="cart-line-note-clear-btn"
-                >
-                  <Localized id="pos-cart-line-note-clear">
-                    <span>Clear</span>
-                  </Localized>
-                </Button>
-              )}
-              <Button
-                variant="ghost"
-                size="md"
-                onClick={() => setShowNoteModal(false)}
-              >
-                <Localized id="cancel">
-                  <span>Cancel</span>
-                </Localized>
-              </Button>
-              <Button
-                variant="primary"
-                size="md"
-                onClick={() => {
-                  onUpdateNote?.(line.id, noteDraft);
-                  setShowNoteModal(false);
-                }}
-                data-testid="cart-line-note-save-btn"
-              >
-                <Localized id="save">
-                  <span>Save</span>
-                </Localized>
-              </Button>
-            </div>
-          }
-        >
-          <div className="pos-cart-note-modal-body">
-            <p className="pos-cart-note-modal-item-name">{line.name ?? line.sku}</p>
-            <textarea
-              className="pos-cart-note-input"
-              rows={3}
-              value={noteDraft}
-              onChange={(e) => setNoteDraft(e.target.value)}
-              // The placeholder is not an accessible name: it disappears the
-              // moment the cashier types, and axe flags a control named only by
-              // one. The modal's own title is the honest label.
-              aria-label={requiredLocalized(l10n, 'pos-cart-line-note-title')}
-              placeholder={requiredLocalized(l10n, 'pos-cart-line-note-placeholder')}
-              data-testid="cart-line-note-input"
-              maxLength={200}
-            />
-          </div>
-        </Modal>
-      )}
+      <CartLineNoteModal
+        line={line}
+        l10n={l10n}
+        showNoteModal={showNoteModal}
+        setShowNoteModal={setShowNoteModal}
+        noteDraft={noteDraft}
+        setNoteDraft={setNoteDraft}
+        onUpdateNote={onUpdateNote}
+      />
     </div>
   );
 }

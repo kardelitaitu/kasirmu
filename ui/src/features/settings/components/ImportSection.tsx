@@ -44,6 +44,166 @@ interface ImportSectionProps {
   onReset: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ImportPreviewStep({
+  importState,
+  flashRows,
+  onReset,
+  onStartImport,
+}: Pick<ImportSectionProps, 'importState' | 'flashRows' | 'onReset' | 'onStartImport'>) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    {importState.step === 'preview' && importState.metadata && (
+      <Card shadow="sm">
+        <div className="data-mgmt-section">
+          <Localized id="data-mgmt-import-preview-title">
+            <h2 className="data-mgmt-section-title">Preview import</h2>
+          </Localized>
+
+          <div className={`data-mgmt-meta${flashRows.has('import-preview') ? ' data-mgmt-meta--flash' : ''}`}>
+            <div className="data-mgmt-meta-row">
+              <Localized id="data-mgmt-import-meta-file">
+                <span className="data-mgmt-meta-label">File</span>
+              </Localized>
+              <span className="data-mgmt-meta-value">{importState.selectedFile}</span>
+            </div>
+            <div className="data-mgmt-meta-row">
+              <Localized id="data-mgmt-import-meta-store">
+                <span className="data-mgmt-meta-label">Store</span>
+              </Localized>
+              <span>{importState.metadata.name}</span>
+            </div>
+            <div className="data-mgmt-meta-row">
+              <Localized id="data-mgmt-import-meta-version">
+                <span className="data-mgmt-meta-label">Version</span>
+              </Localized>
+              <span>{importState.metadata.version}</span>
+            </div>
+            <div className="data-mgmt-meta-row">
+              <Localized id="data-mgmt-import-meta-created">
+                <span className="data-mgmt-meta-label">Created</span>
+              </Localized>
+              <span>{new Date(importState.metadata.created).toLocaleString()}</span>
+            </div>
+            <div className="data-mgmt-meta-row">
+              <Localized id="data-mgmt-import-meta-contains">
+                <span className="data-mgmt-meta-label">Contains</span>
+              </Localized>
+              <span>{importState.metadata.types.join(', ')}</span>
+            </div>
+          </div>
+
+          {/* M10b: a v1 .kasirpkg's header is readable but unauthenticated,
+              so every field in the table above may have been rewritten
+              before this file was opened. A WARNING, not a block — the
+              operator may legitimately hold v1 files and the payload's
+              AES-GCM tag is still checked on import. */}
+          {importState.metadata.headerAuthenticated === false && (
+            <div
+              className="data-mgmt-import-warning"
+              role="status"
+              data-testid="import-header-unauthenticated"
+            >
+              <Localized id="data-mgmt-import-header-unauthenticated-title">
+                <p className="data-mgmt-import-warning-title">
+                  Legacy package format — header not authenticated
+                </p>
+              </Localized>
+              <Localized id="data-mgmt-import-header-unauthenticated-desc">
+                <p className="data-mgmt-import-warning-text">
+                  This file was created before package headers were signed. Its store
+                  name, app version, creation time and data types are readable, but they
+                  are not authenticated and tampering with them cannot be detected.
+                  Import is still allowed; treat the details above as unverified.
+                </p>
+              </Localized>
+            </div>
+          )}
+
+          <div className="data-mgmt-import-intent">
+            <Localized id="data-mgmt-import-dry-run-title">
+              <h3 className="data-mgmt-dry-run-title">What this package carries</h3>
+            </Localized>
+            {importState.packageRows !== null && (
+              <p className="data-mgmt-import-package-rows" data-testid="import-package-rows">
+                {l10n.getString('data-mgmt-import-package-rows', { count: importState.packageRows })}
+              </p>
+            )}
+            <Localized id="data-mgmt-import-overwrite-note">
+              <p className="data-mgmt-import-note" data-testid="import-overwrite-note">
+                Products, categories, customers, users and settings from the package replace
+                the ones already here — a product with the same SKU takes the package&apos;s price
+                and cost. Sales already in this store are left untouched.
+              </p>
+            </Localized>
+          </div>
+
+          <div className="data-mgmt-actions">
+            <Button variant="ghost" onClick={onReset}>
+              <Localized id="data-mgmt-import-cancel">Cancel</Localized>
+            </Button>
+            <Button variant="primary" onClick={onStartImport}>
+              <Localized id="data-mgmt-import-start">Start import</Localized>
+            </Button>
+          </div>
+        </div>
+      </Card>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ImportDoneStep({
+  importState,
+  onReset,
+}: Pick<ImportSectionProps, 'importState' | 'onReset'>) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    {importState.step === 'done' && (
+      <Card shadow="sm">
+        <div className="data-mgmt-section">
+          <Localized id="data-mgmt-import-complete">
+            <h2 className="data-mgmt-section-title">Import complete</h2>
+          </Localized>
+          {/* Only when the command reported nothing left behind: "All data was
+              imported" is false the moment it skipped a sale, and a re-import
+              into a populated store skips every sale it finds. */}
+          {(importState.imported === null || importState.imported.salesSkipped === 0) && (
+            <Localized id="data-mgmt-import-done-text">
+              <p className="data-mgmt-done-text">
+                All data has been imported successfully.
+              </p>
+            </Localized>
+          )}
+          {importState.imported && (
+            <p className="data-mgmt-done-text" data-testid="import-done-written">
+              {l10n.getString('data-mgmt-import-done-written', {
+                count: importState.imported.written,
+              })}
+            </p>
+          )}
+          {importState.imported !== null && importState.imported.salesSkipped > 0 && (
+            <p className="data-mgmt-done-text" data-testid="import-done-sales-skipped">
+              {l10n.getString('data-mgmt-import-done-sales-skipped', {
+                count: importState.imported.salesSkipped,
+              })}
+            </p>
+          )}
+          <div className="data-mgmt-actions">
+            <Button variant="primary" onClick={onReset}>
+              <Localized id="data-mgmt-import-new-import">New import</Localized>
+            </Button>
+          </div>
+        </div>
+      </Card>
+    )}
+    </>
+  );
+}
+
 /** Renders the five import-wizard steps. Owns no state. */
 export function ImportSection({ importState, flashRows, showImportPw, onFileSelect, onPasswordChange, onTogglePassword, onAnalyse, onStartImport, onReset }: ImportSectionProps) {
   const { l10n } = useLocalization();
@@ -133,100 +293,7 @@ export function ImportSection({ importState, flashRows, showImportPw, onFileSele
           )}
 
           {importState.step === 'preview' && importState.metadata && (
-            <Card shadow="sm">
-              <div className="data-mgmt-section">
-                <Localized id="data-mgmt-import-preview-title">
-                  <h2 className="data-mgmt-section-title">Preview import</h2>
-                </Localized>
-
-                <div className={`data-mgmt-meta${flashRows.has('import-preview') ? ' data-mgmt-meta--flash' : ''}`}>
-                  <div className="data-mgmt-meta-row">
-                    <Localized id="data-mgmt-import-meta-file">
-                      <span className="data-mgmt-meta-label">File</span>
-                    </Localized>
-                    <span className="data-mgmt-meta-value">{importState.selectedFile}</span>
-                  </div>
-                  <div className="data-mgmt-meta-row">
-                    <Localized id="data-mgmt-import-meta-store">
-                      <span className="data-mgmt-meta-label">Store</span>
-                    </Localized>
-                    <span>{importState.metadata.name}</span>
-                  </div>
-                  <div className="data-mgmt-meta-row">
-                    <Localized id="data-mgmt-import-meta-version">
-                      <span className="data-mgmt-meta-label">Version</span>
-                    </Localized>
-                    <span>{importState.metadata.version}</span>
-                  </div>
-                  <div className="data-mgmt-meta-row">
-                    <Localized id="data-mgmt-import-meta-created">
-                      <span className="data-mgmt-meta-label">Created</span>
-                    </Localized>
-                    <span>{new Date(importState.metadata.created).toLocaleString()}</span>
-                  </div>
-                  <div className="data-mgmt-meta-row">
-                    <Localized id="data-mgmt-import-meta-contains">
-                      <span className="data-mgmt-meta-label">Contains</span>
-                    </Localized>
-                    <span>{importState.metadata.types.join(', ')}</span>
-                  </div>
-                </div>
-
-                {/* M10b: a v1 .kasirpkg's header is readable but unauthenticated,
-                    so every field in the table above may have been rewritten
-                    before this file was opened. A WARNING, not a block — the
-                    operator may legitimately hold v1 files and the payload's
-                    AES-GCM tag is still checked on import. */}
-                {importState.metadata.headerAuthenticated === false && (
-                  <div
-                    className="data-mgmt-import-warning"
-                    role="status"
-                    data-testid="import-header-unauthenticated"
-                  >
-                    <Localized id="data-mgmt-import-header-unauthenticated-title">
-                      <p className="data-mgmt-import-warning-title">
-                        Legacy package format — header not authenticated
-                      </p>
-                    </Localized>
-                    <Localized id="data-mgmt-import-header-unauthenticated-desc">
-                      <p className="data-mgmt-import-warning-text">
-                        This file was created before package headers were signed. Its store
-                        name, app version, creation time and data types are readable, but they
-                        are not authenticated and tampering with them cannot be detected.
-                        Import is still allowed; treat the details above as unverified.
-                      </p>
-                    </Localized>
-                  </div>
-                )}
-
-                <div className="data-mgmt-import-intent">
-                  <Localized id="data-mgmt-import-dry-run-title">
-                    <h3 className="data-mgmt-dry-run-title">What this package carries</h3>
-                  </Localized>
-                  {importState.packageRows !== null && (
-                    <p className="data-mgmt-import-package-rows" data-testid="import-package-rows">
-                      {l10n.getString('data-mgmt-import-package-rows', { count: importState.packageRows })}
-                    </p>
-                  )}
-                  <Localized id="data-mgmt-import-overwrite-note">
-                    <p className="data-mgmt-import-note" data-testid="import-overwrite-note">
-                      Products, categories, customers, users and settings from the package replace
-                      the ones already here — a product with the same SKU takes the package&apos;s price
-                      and cost. Sales already in this store are left untouched.
-                    </p>
-                  </Localized>
-                </div>
-
-                <div className="data-mgmt-actions">
-                  <Button variant="ghost" onClick={onReset}>
-                    <Localized id="data-mgmt-import-cancel">Cancel</Localized>
-                  </Button>
-                  <Button variant="primary" onClick={onStartImport}>
-                    <Localized id="data-mgmt-import-start">Start import</Localized>
-                  </Button>
-                </div>
-              </div>
-            </Card>
+            <ImportPreviewStep importState={importState} flashRows={flashRows} onReset={onReset} onStartImport={onStartImport} />
           )}
 
           {importState.step === 'importing' && (
@@ -258,42 +325,7 @@ export function ImportSection({ importState, flashRows, showImportPw, onFileSele
           )}
 
           {importState.step === 'done' && (
-            <Card shadow="sm">
-              <div className="data-mgmt-section">
-                <Localized id="data-mgmt-import-complete">
-                  <h2 className="data-mgmt-section-title">Import complete</h2>
-                </Localized>
-                {/* Only when the command reported nothing left behind: "All data was
-                    imported" is false the moment it skipped a sale, and a re-import
-                    into a populated store skips every sale it finds. */}
-                {(importState.imported === null || importState.imported.salesSkipped === 0) && (
-                  <Localized id="data-mgmt-import-done-text">
-                    <p className="data-mgmt-done-text">
-                      All data has been imported successfully.
-                    </p>
-                  </Localized>
-                )}
-                {importState.imported && (
-                  <p className="data-mgmt-done-text" data-testid="import-done-written">
-                    {l10n.getString('data-mgmt-import-done-written', {
-                      count: importState.imported.written,
-                    })}
-                  </p>
-                )}
-                {importState.imported !== null && importState.imported.salesSkipped > 0 && (
-                  <p className="data-mgmt-done-text" data-testid="import-done-sales-skipped">
-                    {l10n.getString('data-mgmt-import-done-sales-skipped', {
-                      count: importState.imported.salesSkipped,
-                    })}
-                  </p>
-                )}
-                <div className="data-mgmt-actions">
-                  <Button variant="primary" onClick={onReset}>
-                    <Localized id="data-mgmt-import-new-import">New import</Localized>
-                  </Button>
-                </div>
-              </div>
-            </Card>
+            <ImportDoneStep importState={importState} onReset={onReset} />
           )}
         </div>
   );

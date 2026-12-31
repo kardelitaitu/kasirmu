@@ -203,4 +203,4 @@ pub async fn cancel_stock_transfer_scoped(
 
 #[cfg(test)]
 #[path = "stock_transfers_shim_tests.rs"]
-mod tests;
+mod shim_tests;

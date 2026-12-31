@@ -28,7 +28,7 @@ fn queue_empty_pending() {
     let store = setup_store(&store_conn);
     let queue = SyncQueue::new();
     let pending = queue.list_pending(&store).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn queue_mark_synced() {
     queue.mark_synced(&store, &item.id).unwrap();
 
     let pending = queue.list_pending(&store).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn queue_delete_removes_item() {
     let item = queue.enqueue(&store, "test", "{}").unwrap();
     queue.delete(&store, &item.id).unwrap();
     let all = queue.list_all(&store).unwrap();
-    assert!(all.is_empty());
+    assert_eq!(all, []);
 }
 
 #[test]
@@ -726,7 +726,7 @@ fn apply_remote_atomic_clears_stale_failure_after_success() {
 
     assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
     assert_eq!(inventory_qty(&store, "COFFEE"), 49);
-    assert!(store.list_remote_failures().unwrap().is_empty());
+    assert_eq!(store.list_remote_failures().unwrap(), []);
 }
 
 #[test]
@@ -4701,7 +4701,7 @@ fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
         )
         .unwrap();
     assert_eq!(points, 0, "receiver forfeits the points balance");
-    assert!(store.list_customers().unwrap().is_empty());
+    assert_eq!(store.list_customers().unwrap(), []);
     let echoed: i64 = store
         .conn()
         .query_row(
@@ -7184,7 +7184,7 @@ fn enqueue_refuses_garbage_action_and_payload_and_queues_nothing() {
         0,
         "a refused enqueue must queue nothing"
     );
-    assert!(queue.list_all(&store).unwrap().is_empty());
+    assert_eq!(queue.list_all(&store).unwrap(), []);
 }
 
 /// Dedup keyed on payload BYTES misses the same effect re-serialised:
@@ -9102,7 +9102,7 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
     let create = |name: &str, currency: &str, created_at: &str, updated_at: &str| {
         OfflineQueueItem::new(
             "location.created",
-            &serde_json::json!({
+            serde_json::json!({
                 "id": "loc-div-1",
                 "name": name,
                 "address": "1 Main St",
@@ -9191,7 +9191,7 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
             "created_at": "2025-06-02T10:00:00.000Z",
             "updated_at": "2025-06-02T10:00:00.000Z"}),
     ] {
-        let item = OfflineQueueItem::new("location.created", &variant.to_string());
+        let item = OfflineQueueItem::new("location.created", variant.to_string());
         let error = queue
             .apply_remote_atomic(&store, &item)
             .expect_err("a single-field divergence must not be receipt-suppressed");
@@ -9205,7 +9205,7 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
     // currency spelling and the origin's primary flag: benign.
     let twin = OfflineQueueItem::new(
         "location.created",
-        &serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
             "address": "1 Main St", "tax_id": "TAX-1", "currency": "idr",
             "timezone": "Asia/Jakarta", "is_primary": true,
             "created_at": "2025-06-02T10:00:00.000Z",
@@ -9237,7 +9237,7 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
         .unwrap();
     let legacy_divergent = OfflineQueueItem::new(
         "location.created",
-        &serde_json::json!({"id": "loc-div-legacy", "name": "Legacy One",
+        serde_json::json!({"id": "loc-div-legacy", "name": "Legacy One",
             "address": "1 Main St", "tax_id": "TAX-1", "currency": "USD",
             "timezone": "Asia/Jakarta", "is_primary": false,
             "created_at": born, "updated_at": born})
@@ -9301,7 +9301,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
                 &store,
                 &OfflineQueueItem::new(
                     "location.created",
-                    &profile("Branch One", "IDR", born, born),
+                    profile("Branch One", "IDR", born, born),
                 ),
             )
             .unwrap()
@@ -9314,7 +9314,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
                 &store,
                 &OfflineQueueItem::new(
                     "location.updated",
-                    &profile("Branch One", "IDR", born, born),
+                    profile("Branch One", "IDR", born, born),
                 ),
             )
             .unwrap(),
@@ -9323,10 +9323,8 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
 
     // Same version stamp, different currency: divergence, not a
     // stale replay. The upsert alone would keep-first silently.
-    let same_version = OfflineQueueItem::new(
-        "location.updated",
-        &profile("Branch One", "USD", born, born),
-    );
+    let same_version =
+        OfflineQueueItem::new("location.updated", profile("Branch One", "USD", born, born));
     let error = queue
         .apply_remote_atomic(&store, &same_version)
         .expect_err("a same-version differing update must not be silently keep-firsted");
@@ -9345,7 +9343,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
     // overwrite the landed profile wholesale either.
     let other_incarnation = OfflineQueueItem::new(
         "location.updated",
-        &profile(
+        profile(
             "Other Branch",
             "USD",
             "2025-06-02T10:00:00.000Z",
@@ -9375,7 +9373,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
                 &store,
                 &OfflineQueueItem::new(
                     "location.updated",
-                    &profile(
+                    profile(
                         "Branch One Renamed",
                         "IDR",
                         born,
@@ -9391,7 +9389,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
                 &store,
                 &OfflineQueueItem::new(
                     "location.updated",
-                    &profile("Branch One", "IDR", born, born),
+                    profile("Branch One", "IDR", born, born),
                 ),
             )
             .unwrap(),
@@ -9411,13 +9409,13 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
     // effect key, so the item receipt is the only skip standing.
     let mut final_update = OfflineQueueItem::new(
         "location.updated",
-        &profile("Branch One Final", "IDR", born, "2025-06-01T12:00:00.000Z"),
+        profile("Branch One Final", "IDR", born, "2025-06-01T12:00:00.000Z"),
     );
     final_update.id = "loc-upd-item-1".into();
     assert!(queue.apply_remote_atomic(&store, &final_update).unwrap());
     let mut divergent_redelivery = OfflineQueueItem::new(
         "location.updated",
-        &profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
+        profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
     );
     divergent_redelivery.id = "loc-upd-item-1".into();
     let error = queue
@@ -9432,7 +9430,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
     // Conflicts there too instead of the upsert's keep-first.
     let legacy_divergent = OfflineQueueItem::new(
         "location.updated",
-        &profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
+        profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
     );
     assert!(
         matches!(
@@ -10504,7 +10502,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
     let create = |name: &str, price_minor: i64| {
         OfflineQueueItem::new(
             "product.created",
-            &serde_json::json!({
+            serde_json::json!({
                 "sku": "COFFEE",
                 "name": name,
                 "price_minor": price_minor,
@@ -10568,7 +10566,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
         serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
             "currency": "USD", "product_type": "service", "initial_stock": 5}),
     ] {
-        let item = OfflineQueueItem::new("product.created", &variant.to_string());
+        let item = OfflineQueueItem::new("product.created", variant.to_string());
         let error = queue
             .apply_remote_atomic(&store, &item)
             .expect_err("a single-field divergence must not be receipt-suppressed");
@@ -10582,7 +10580,7 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
     // redelivery in lowercase is the same product, absorbed benignly.
     let lower = OfflineQueueItem::new(
         "product.created",
-        &serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
+        serde_json::json!({"sku": "COFFEE", "name": "Coffee", "price_minor": 350,
             "currency": "usd", "initial_stock": 5})
         .to_string(),
     );
@@ -10618,7 +10616,7 @@ fn receipted_customer_erasure_still_scrubs_a_row_that_landed_later() {
     let tombstone = |erased_at: &str| {
         OfflineQueueItem::new(
             "customer.erased",
-            &serde_json::json!({"customer_id": "cust-owed-1", "erased_at": erased_at}).to_string(),
+            serde_json::json!({"customer_id": "cust-owed-1", "erased_at": erased_at}).to_string(),
         )
     };
     let stamp = "2026-12-26T00:00:00.000Z";

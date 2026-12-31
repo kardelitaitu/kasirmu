@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/pocketbase/pocketbase/core"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -307,6 +308,14 @@ func TestMidtransProvisionKnownSubRefusalsAndExpiry(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("seed provision: %d %s", rec.Code, rec.Body.String())
 	}
+	checkMidtransKnownSubRefusals(t, app)
+	checkMidtransReplayAndLookup(t, app)
+	checkMidtransChargeExpiry(t)
+}
+
+// checkMidtransKnownSubRefusals pins known-subscription renewal refusals.
+func checkMidtransKnownSubRefusals(t *testing.T, app core.App) {
+	t.Helper()
 	known := midtransNotification{TransactionID: "txn_known_2", OrderID: "OZ-KNOWN-2",
 		SubscriptionID: "sub_known_1", TransactionStatus: "settlement", StatusCode: "200", GrossAmount: "149000"}
 	noEmail := known
@@ -324,7 +333,11 @@ func TestMidtransProvisionKnownSubRefusalsAndExpiry(t *testing.T) {
 	if err := midtransProvision(app, badEmail); err == nil {
 		t.Error("known-sub renewal with an unpersistable email must refuse")
 	}
+}
 
+// checkMidtransReplayAndLookup pins replay-guard and lookup fallbacks.
+func checkMidtransReplayAndLookup(t *testing.T, app core.App) {
+	t.Helper()
 	// Replay-guard state reads: empty ids never match; the provisioned
 	// order and its recorded transaction do.
 	if midtransAlreadyProvisioned(app, midtransNotification{}) {
@@ -348,7 +361,11 @@ func TestMidtransProvisionKnownSubRefusalsAndExpiry(t *testing.T) {
 	if _, err := findMidtransKey(app, midtransNotification{}); err == nil {
 		t.Error("key lookup with no identity must error")
 	}
+}
 
+// checkMidtransChargeExpiry pins charge expiry periods.
+func checkMidtransChargeExpiry(t *testing.T) {
+	t.Helper()
 	now := time.Now().UTC()
 	if d := midtransChargeExpiry("month").Sub(now.AddDate(0, 1, 0)); d < -time.Minute || d > time.Minute {
 		t.Error("month expiry must extend one month")

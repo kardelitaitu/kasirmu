@@ -455,6 +455,52 @@ pub fn validate_string_length(
     validate_non_empty_bounded(field, value, min_len, max_len)
 }
 
+/// Validate a date boundary as a strict `YYYY-MM-DD` calendar-ish string.
+///
+/// SQLite date functions silently return NULL for garbage, which would make
+/// a mistyped boundary vanish rows without an error — so malformed input is
+/// rejected at the door instead. Moved from kasirmu-core
+/// `db::reports::datetime` (2026-12-27 core-size extraction); the core
+/// wrapper keeps the `CoreError` surface its report queries already use.
+///
+/// # Example
+///
+/// ```
+/// # use foundation::validation::validate_date_bound;
+/// assert!(validate_date_bound("start", "2026-07-11").is_ok());
+/// assert!(validate_date_bound("start", "2026-7-11").is_err());
+/// assert!(validate_date_bound("start", "2026-13-01").is_err());
+/// ```
+pub fn validate_date_bound(field: &'static str, v: &str) -> Result<(), ValidationError> {
+    let bad = |msg: String| ValidationError {
+        field,
+        message: msg,
+    };
+    let b = v.as_bytes();
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || ![0, 1, 2, 3, 5, 6, 8, 9]
+            .iter()
+            .all(|&i| b[i].is_ascii_digit())
+    {
+        return Err(bad(format!("expected YYYY-MM-DD, got {v:?}")));
+    }
+    // These two `parse()` calls CANNOT fail, and the empty message is therefore
+    // unreachable rather than a swallowed detail — verified against the digit guard
+    // above (`:101-104`), which requires positions 5,6 and 8,9 to be ASCII digits, so
+    // `v[5..7]` and `v[8..10]` always parse. Malformed-but-digit input such as
+    // `2026-99-99` passes the guard and is rejected by the RANGE check below WITH a
+    // message, so no case reports empty. Keep the `String::default()` if this is
+    // refactored: the alternative is a panic on a value the guard no longer covers.
+    let month: u8 = v[5..7].parse().map_err(|_| bad(String::default()))?;
+    let day: u8 = v[8..10].parse().map_err(|_| bad(String::default()))?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return Err(bad(format!("month must be 01-12 and day 01-31, got {v:?}")));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "validation_tests.rs"]
 mod tests;

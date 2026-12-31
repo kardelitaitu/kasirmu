@@ -211,7 +211,10 @@ fn disjoint_field_edits_do_not_overlap() {
     let remote = json!({"phone": "555"});
 
     assert!(fields_are_disjoint(&local, &remote));
-    assert!(overlapping_fields(&local, &remote).is_empty());
+    assert_eq!(
+        overlapping_fields(&local, &remote),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -228,8 +231,14 @@ fn overlapping_field_edits_are_detected() {
 
 #[test]
 fn a_non_object_payload_has_no_overlapping_fields() {
-    assert!(overlapping_fields(&json!(null), &json!({"a": 1})).is_empty());
-    assert!(overlapping_fields(&json!([1, 2]), &json!([3])).is_empty());
+    assert_eq!(
+        overlapping_fields(&json!(null), &json!({"a": 1})),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        overlapping_fields(&json!([1, 2]), &json!([3])),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -416,7 +425,10 @@ fn disjoint_fields_ignores_transport_and_identity_metadata() {
     });
 
     assert!(fields_are_disjoint(&local, &remote));
-    assert!(overlapping_fields(&local, &remote).is_empty());
+    assert_eq!(
+        overlapping_fields(&local, &remote),
+        [] as [std::string::String; 0]
+    );
 
     // A genuinely contested field is still detected.
     let contested = json!({

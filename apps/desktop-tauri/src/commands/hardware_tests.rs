@@ -87,34 +87,35 @@ async fn hardware_state() -> (AppState, Mocks, tempfile::TempDir) {
         .registry
         .register_display("display-1", Arc::new(mocks.display.clone()))
         .await;
-    let mut sessions = state.session_store.write().unwrap();
-    sessions.insert(
-        OWNER_TOKEN.into(),
-        SessionContext::new(
-            "user-owner".into(),
-            "role-owner".into(),
-            "terminal-1".into(),
-            STORE.into(),
-            "ws-a-1".into(),
-            "store-pos".into(),
-            None,
-            0,
-        ),
-    );
-    sessions.insert(
-        VIEWER_TOKEN.into(),
-        SessionContext::new(
-            "user-hardware-viewer".into(),
-            "role-hardware-viewer".into(),
-            "terminal-2".into(),
-            STORE.into(),
-            "ws-a-1".into(),
-            "store-pos".into(),
-            None,
-            0,
-        ),
-    );
-    drop(sessions); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    {
+        let mut sessions = state.session_store.write().unwrap();
+        sessions.insert(
+            OWNER_TOKEN.into(),
+            SessionContext::new(
+                "user-owner".into(),
+                "role-owner".into(),
+                "terminal-1".into(),
+                STORE.into(),
+                "ws-a-1".into(),
+                "store-pos".into(),
+                None,
+                0,
+            ),
+        );
+        sessions.insert(
+            VIEWER_TOKEN.into(),
+            SessionContext::new(
+                "user-hardware-viewer".into(),
+                "role-hardware-viewer".into(),
+                "terminal-2".into(),
+                STORE.into(),
+                "ws-a-1".into(),
+                "store-pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
     (state, mocks, temp_dir)
 }
 

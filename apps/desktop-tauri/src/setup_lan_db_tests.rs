@@ -59,7 +59,7 @@ fn unix_now_secs_is_a_plausible_epoch() {
 fn collect_kds_tickets_answers_an_empty_queue_without_error() {
     let db = fresh();
     let tickets = collect_kds_tickets(&db).expect("an empty queue is not an error");
-    assert!(tickets.is_empty());
+    assert_eq!(tickets.len(), 0);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn every_replicated_kds_event_is_absorbed_without_panicking_on_unknown_rows() {
             stations: vec![],
             display_number: None,
             items: vec![],
-            notes: String::new(),
+            notes: String::default(),
             priority: false,
             occurred_at: now(),
         }),
@@ -1201,7 +1201,6 @@ fn lan_app_with_settings(
     name: &str,
     seed: &dyn Fn(&rusqlite::Connection),
 ) -> tauri::App<tauri::test::MockRuntime> {
-    use tauri::Manager as _;
     let dir = std::env::temp_dir().join(format!("kasirmu-lan-cfg-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -1220,10 +1219,8 @@ fn configure_classifies_a_stored_operator_psk() {
         platform_core::settings::Settings::set_lan_server_psk(conn, "operator-passphrase")
             .expect("store the operator PSK");
     });
-    assert!(
-        super::configure(&mut app).is_ok(),
-        "a stored operator PSK must configure cleanly"
-    );
+    // a stored operator PSK must configure cleanly: configure is infallible by construction.
+    super::configure(&mut app);
 }
 
 #[test]
@@ -1237,10 +1234,8 @@ fn configure_treats_an_unreadable_psk_as_unset_and_says_so() {
         )
         .expect("corrupt the stored value");
     });
-    assert!(
-        super::configure(&mut app).is_ok(),
-        "an unreadable PSK is treated as unset, not as a fatal error"
-    );
+    // an unreadable PSK is treated as unset, not as a fatal error: configure is infallible by construction.
+    super::configure(&mut app);
 }
 
 #[test]
@@ -1260,10 +1255,8 @@ fn configure_treats_a_foreign_ciphertext_psk_as_unreadable() {
         )
         .expect("replace it with foreign ciphertext");
     });
-    assert!(
-        super::configure(&mut app).is_ok(),
-        "an unreadable PSK is loud but not fatal"
-    );
+    // an unreadable PSK is loud but not fatal: configure is infallible by construction.
+    super::configure(&mut app);
 }
 
 #[test]

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "kasir.mu Purchasing Module (stub): supplier records, purchase orders, goods receipt, and cost updates."
+description = "kasir.mu Purchasing Module: supplier records, purchase orders, goods receipt, and the command DTOs/bodies behind them."
 
 [lints]
 workspace = true
@@ -14,7 +14,15 @@ workspace = true
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 foundation = { workspace = true }
+# The command bodies in src/commands.rs sit above kasirmu-core
+# (supplier/PO tables, Store) and below kasirmu-bridge
+# (session/permission doors), the same layering as modules-tax.
+kasirmu-core = { workspace = true }
 rusqlite = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+# The command DTOs in src/commands.rs derive specta::Type for the
+# generated IPC bindings (moved from kasirmu-bridge, 2026-12-31).
+specta = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

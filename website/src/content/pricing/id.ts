@@ -168,7 +168,7 @@ export const featureRows: FeatureRow[] = [
   { label: 'Riwayat penjualan', values: { free: '3 bulan', plus: '1 tahun', pro: '5 tahun', premium: 'Tanpa batas', enterprise: 'Tanpa batas' } },
   // Rel pembayaran. Otoritas: subscription-tiers.md §3 "Payments" dan
   // SubscriptionTier::supports_qris / supports_stripe di
-  // crates/kasirmu-core/src/subscription/tier.rs — Stripe terbuka di Pro, dan
+  // foundation/src/subscription_tier.rs — Stripe terbuka di Pro, dan
   // gateway dompet/kartu Midtrans di Plus. QRIS nominal dinamis adalah
   // pengecualian yang disengaja: keputusan pemilik 2026-09-29 membuatnya
   // tersedia di paket Gratis, seperti yang sudah dikatakan halaman QRIS
@@ -200,8 +200,8 @@ export const featureRows: FeatureRow[] = [
   { label: 'Laporan & analitik', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   // Baris terpaku manual (HAND_ROWS uji paritas): Memo, whitelabel, dan email
   // terjadwal adalah maksud pengemasan tanpa aksesor
-  // tier.rs; log audit lengkap ditegakkan predikat audit bridge
-  // (Premium+), juga di luar tier.rs.
+  // subscription_tier.rs; log audit lengkap ditegakkan predikat audit bridge
+  // (Premium+), juga di luar subscription_tier.rs.
   { label: 'Memo', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   { label: 'Log audit lengkap', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Retensi log audit', values: { free: 'Tidak ada', plus: '90 hari', pro: '180 hari', premium: '1 tahun', enterprise: '3 tahun' } },

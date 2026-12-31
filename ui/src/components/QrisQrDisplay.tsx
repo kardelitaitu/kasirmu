@@ -98,6 +98,174 @@ function notificationFingerprint(
   ]);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validNotificationFingerprint(
+  data: QrisPaymentNotification,
+  amount: number,
+  openedAt: number | null,
+): string | null {
+  const receivedAmount = data.amountMinor ?? data.amount;
+  if (receivedAmount !== amount) return null;
+  const timestampMs = data.timestampMs ?? data.timestamp;
+  if (
+    openedAt === null ||
+    timestampMs === undefined ||
+    !Number.isFinite(timestampMs) ||
+    timestampMs < openedAt
+  ) {
+    return null;
+  }
+  const now = Date.now();
+  if (
+    timestampMs > now + NOTIFICATION_FUTURE_SKEW_MS ||
+    now - timestampMs > NOTIFICATION_MAX_AGE_MS
+  ) {
+    return null;
+  }
+  return notificationFingerprint(data, amount, timestampMs);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function QrisExpiredActions({
+  onReissue,
+  requestClose,
+  exiting,
+}: {
+  onReissue: (() => void) | undefined;
+  requestClose: () => void;
+  exiting: boolean;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <div className="qris-expired" role="alert">
+      <Localized id="payment-qris-expired-title">
+        <span className="qris-expired-title">The QR code expired</span>
+      </Localized>
+      <div className="qris-expired-actions">
+        {onReissue && (
+          <button
+            type="button"
+            className="qris-expired-btn"
+            onClick={onReissue}
+            aria-label={requiredLocalized(l10n, 'payment-qris-reissue')}
+          >
+            <Localized id="payment-qris-reissue">
+              <span>Generate a new QR</span>
+            </Localized>
+          </button>
+        )}
+        <button
+          type="button"
+          className="qris-expired-btn qris-expired-btn--cancel"
+          onClick={() => requestClose()}
+          disabled={exiting}
+          aria-label={requiredLocalized(l10n, 'payment-qris-cancel')}
+        >
+          <Localized id="payment-qris-cancel">
+            <span>Cancel</span>
+          </Localized>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function QrisStatusSection({
+  status,
+  remainingSecs,
+  onReissue,
+  requestClose,
+  exiting,
+  listenerEnabled,
+  autoMode,
+  setStatus,
+  verifiedProvider,
+}: {
+  status: 'waiting' | 'confirmed' | 'expired';
+  remainingSecs: number | null;
+  onReissue: (() => void) | undefined;
+  requestClose: () => void;
+  exiting: boolean;
+  listenerEnabled: boolean | null;
+  autoMode: boolean;
+  setStatus: (status: 'waiting' | 'confirmed' | 'expired') => void;
+  verifiedProvider: string | null;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    {remainingSecs !== null && status === 'waiting' && (
+      <p className="qris-countdown" role="timer">
+        <Localized id="payment-qris-countdown" vars={{ seconds: remainingSecs }}>
+          <span>Expires in {remainingSecs}s</span>
+        </Localized>
+      </p>
+    )}
+
+    {status === 'expired' && (
+      <QrisExpiredActions onReissue={onReissue} requestClose={requestClose} exiting={exiting} />
+    )}
+
+    {status === 'waiting' && (
+      <div className="qris-status" role="status" aria-label={requiredLocalized(l10n, 'payment-qris-waiting-aria')}>
+        <div className="qris-spinner" aria-hidden="true" />
+        <Localized id="payment-qris-waiting">
+          <span>Waiting for payment...</span>
+        </Localized>
+      </div>
+    )}
+
+    {status === 'waiting' && listenerEnabled === true && (
+      <div className="qris-listener-status" role="status">
+        <span className="qris-listener-pulse-dot" aria-hidden="true" />
+        <Localized id="payment-qris-listener-listening">
+          <span>Auto-verifying via bank push notifications...</span>
+        </Localized>
+      </div>
+    )}
+
+    {status === 'waiting' && listenerEnabled === false && (
+      <button
+        type="button"
+        className="qris-listener-enable-btn"
+        onClick={() => window.__kasirmuNative?.openNotificationListenerSettings?.()}
+      >
+        <Localized id="payment-qris-listener-enable-hint">
+          <span>Enable instant auto-verification</span>
+        </Localized>
+      </button>
+    )}
+
+    {/* Manual mode only: with no settlement feed, the cashier is the
+        oracle. Auto mode has no button — its poll is the truth. */}
+    {status === 'waiting' && !autoMode && (
+      <button
+        type="button"
+        className="qris-manual-confirm-btn"
+        onClick={() => setStatus('confirmed')}
+        aria-label={requiredLocalized(l10n, 'payment-qris-manual-confirm')}
+      >
+        <Localized id="payment-qris-manual-confirm">
+          <span>I received the payment</span>
+        </Localized>
+      </button>
+    )}
+
+    {status === 'confirmed' && (
+      <div className="qris-status qris-status--success" role="status" aria-label={requiredLocalized(l10n, 'payment-qris-confirmed-aria')}>
+        <Localized
+          id={verifiedProvider ? 'payment-qris-listener-verified' : 'payment-qris-confirmed'}
+          vars={{ provider: verifiedProvider ?? '' }}
+        >
+          <span>{verifiedProvider ? `Payment verified via ${verifiedProvider}!` : 'Payment confirmed!'}</span>
+        </Localized>
+      </div>
+    )}
+    </>
+  );
+}
+
 /**
  * Full-screen QRIS QR code payment modal.
  * Manual mode: deterministic pseudo-QR + demo polling, confirmed by the
@@ -168,26 +336,8 @@ export default function QrisQrDisplay({
 
     const onPaymentReceived = (data?: QrisPaymentNotification) => {
       if (!data || confirmed) return;
-      const receivedAmount = data.amountMinor ?? data.amount;
-      if (receivedAmount !== amount) return;
-      const timestampMs = data.timestampMs ?? data.timestamp;
-      const openedAt = openedAtRef.current;
-      if (
-        openedAt === null ||
-        timestampMs === undefined ||
-        !Number.isFinite(timestampMs) ||
-        timestampMs < openedAt
-      ) {
-        return;
-      }
-      const now = Date.now();
-      if (
-        timestampMs > now + NOTIFICATION_FUTURE_SKEW_MS ||
-        now - timestampMs > NOTIFICATION_MAX_AGE_MS
-      ) {
-        return;
-      }
-      const fingerprint = notificationFingerprint(data, amount, timestampMs);
+      const fingerprint = validNotificationFingerprint(data, amount, openedAtRef.current);
+      if (!fingerprint) return;
       if (confirmedNotificationFingerprints.has(fingerprint)) return;
       confirmedNotificationFingerprints.add(fingerprint);
       if (confirmedNotificationFingerprints.size > MAX_CONFIRMED_FINGERPRINTS) {
@@ -386,102 +536,17 @@ export default function QrisQrDisplay({
           </div>
         </div>
 
-        {remainingSecs !== null && status === 'waiting' && (
-          <p className="qris-countdown" role="timer">
-            <Localized id="payment-qris-countdown" vars={{ seconds: remainingSecs }}>
-              <span>Expires in {remainingSecs}s</span>
-            </Localized>
-          </p>
-        )}
-
-        {status === 'expired' && (
-          <div className="qris-expired" role="alert">
-            <Localized id="payment-qris-expired-title">
-              <span className="qris-expired-title">The QR code expired</span>
-            </Localized>
-            <div className="qris-expired-actions">
-              {onReissue && (
-                <button
-                  type="button"
-                  className="qris-expired-btn"
-                  onClick={onReissue}
-                  aria-label={requiredLocalized(l10n, 'payment-qris-reissue')}
-                >
-                  <Localized id="payment-qris-reissue">
-                    <span>Generate a new QR</span>
-                  </Localized>
-                </button>
-              )}
-              <button
-                type="button"
-                className="qris-expired-btn qris-expired-btn--cancel"
-                onClick={() => exit.requestClose()}
-                disabled={exit.exiting}
-                aria-label={requiredLocalized(l10n, 'payment-qris-cancel')}
-              >
-                <Localized id="payment-qris-cancel">
-                  <span>Cancel</span>
-                </Localized>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {status === 'waiting' && (
-          <div className="qris-status" role="status" aria-label={requiredLocalized(l10n, 'payment-qris-waiting-aria')}>
-            <div className="qris-spinner" aria-hidden="true" />
-            <Localized id="payment-qris-waiting">
-              <span>Waiting for payment...</span>
-            </Localized>
-          </div>
-        )}
-
-        {status === 'waiting' && listenerEnabled === true && (
-          <div className="qris-listener-status" role="status">
-            <span className="qris-listener-pulse-dot" aria-hidden="true" />
-            <Localized id="payment-qris-listener-listening">
-              <span>Auto-verifying via bank push notifications...</span>
-            </Localized>
-          </div>
-        )}
-
-        {status === 'waiting' && listenerEnabled === false && (
-          <button
-            type="button"
-            className="qris-listener-enable-btn"
-            onClick={() => window.__kasirmuNative?.openNotificationListenerSettings?.()}
-          >
-            <Localized id="payment-qris-listener-enable-hint">
-              <span>Enable instant auto-verification</span>
-            </Localized>
-          </button>
-        )}
-
-        {/* Manual mode only: with no settlement feed, the cashier is the
-            oracle. Auto mode has no button — its poll is the truth. */}
-        {status === 'waiting' && !autoMode && (
-          <button
-            type="button"
-            className="qris-manual-confirm-btn"
-            onClick={() => setStatus('confirmed')}
-            aria-label={requiredLocalized(l10n, 'payment-qris-manual-confirm')}
-          >
-            <Localized id="payment-qris-manual-confirm">
-              <span>I received the payment</span>
-            </Localized>
-          </button>
-        )}
-
-        {status === 'confirmed' && (
-          <div className="qris-status qris-status--success" role="status" aria-label={requiredLocalized(l10n, 'payment-qris-confirmed-aria')}>
-            <Localized
-              id={verifiedProvider ? 'payment-qris-listener-verified' : 'payment-qris-confirmed'}
-              vars={{ provider: verifiedProvider ?? '' }}
-            >
-              <span>{verifiedProvider ? `Payment verified via ${verifiedProvider}!` : 'Payment confirmed!'}</span>
-            </Localized>
-          </div>
-        )}
+        <QrisStatusSection
+          status={status}
+          remainingSecs={remainingSecs}
+          onReissue={onReissue}
+          requestClose={() => exit.requestClose()}
+          exiting={exit.exiting}
+          listenerEnabled={listenerEnabled}
+          autoMode={autoMode}
+          setStatus={setStatus}
+          verifiedProvider={verifiedProvider}
+        />
       </div>
     </div>
   );

@@ -4,7 +4,7 @@
 //! revenue trend area chart + category donut → sales heatmap +
 //! top products bar → low stock alerts.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
 import AdminLockedFeature from '@/components/AdminLockedFeature';
 import { useAdminGate } from '@/contexts/SubscriptionContext';
 import { Localized, useLocalization } from '@fluent/react';
@@ -127,6 +127,299 @@ function fmtDelta(current: number, previous: number): string {
 
 // ── Component ───────────────────────────────────────────────────────
 
+type DashboardL10n = ReturnType<typeof useLocalization>['l10n'];
+type DashboardChartOption = ComponentProps<typeof ReactEChartsCore>['option'];
+interface DashboardRangeKpis {
+  rangeRev: number;
+  rangeProfit: number;
+  rangeOrders: number;
+  top: TopProductRow | undefined;
+  tops: TopProductRow[];
+  prevRev: number;
+  prevProfit: number;
+  prevOrders: number;
+  currency: string | undefined;
+  multiCurrency: boolean;
+  revenueComparable: { currency: string; current: number; previous: number } | null;
+  profitComparable: { currency: string; current: number; previous: number } | null;
+  revenueTotals: ReturnType<typeof sumRevenueByCurrency>;
+  profitTotals: ReturnType<typeof sumGrossProfitByCurrency>;
+}
+
+// Localized period-over-period delta label. A zero previous period has no
+// meaningful %, so a genuinely new metric shows a localized "New" badge
+// instead of the old unlocalized `+∞` / `−` math symbols.
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function renderDelta(current: number, previous: number) {
+  if (previous === 0) return current > 0 ? <Localized id="dashboard-delta-new"><span>New</span></Localized> : null;
+  return fmtDelta(current, previous);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function DashboardHeader({ l10n, revenueSeries, from, to, fromDraft, toDraft, setFromDraft, setToDraft, setFrom, setTo, rangeTouched, granularity, setGranularity, radioRefs, handleGranularityKeyDown }: {
+  l10n: DashboardL10n;
+  revenueSeries: Array<{ date: string; total: number; profit: number; count: number; currency: string }>;
+  from: string;
+  to: string;
+  fromDraft: string;
+  toDraft: string;
+  setFromDraft: (value: string) => void;
+  setToDraft: (value: string) => void;
+  setFrom: (value: string) => void;
+  setTo: (value: string) => void;
+  rangeTouched: { current: boolean };
+  granularity: Granularity;
+  setGranularity: (value: Granularity) => void;
+  radioRefs: { current: Record<Granularity, HTMLButtonElement | null> };
+  handleGranularityKeyDown: (e: KeyboardEvent<HTMLElement>) => void;
+}) {
+  return (
+    <>
+  {/* Header: title + date range + granularity */}
+  <div className="dashboard-header">
+    <div className="dashboard-header-top">
+      <Localized id="dashboard-title"><h1 className="dashboard-title">Dashboard</h1></Localized>
+      {revenueSeries.length > 0 && (
+        <button type="button" className="dashboard-export-btn"
+          onClick={() => downloadCsv(`reports-dashboard-${from}-to-${to}.csv`,
+            // The currency column is not decoration: a range that took both
+            // IDR and USD writes one row per (day, currency), and without it
+            // the CSV reads as one money column with two scales in it.
+            [{ key: 'date', label: l10n.getString('dashboard-export-col-date') },
+             { key: 'currency', label: l10n.getString('dashboard-export-col-currency') },
+             { key: 'total', label: l10n.getString('dashboard-export-col-revenue') },
+             { key: 'profit', label: l10n.getString('dashboard-export-col-profit') },
+             { key: 'count', label: l10n.getString('dashboard-export-col-orders') }],
+            revenueSeries.map((r) => ({ ...r, total: String(r.total), profit: String(r.profit), count: String(r.count) })),
+          )}
+          aria-label={l10n.getString('dashboard-export-csv-aria')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <Localized id="dashboard-export-csv"><span>CSV</span></Localized>
+        </button>
+      )}
+    </div>
+    <div className="dashboard-controls">
+      <div className="dashboard-date-row">
+        <input type="date" className="dashboard-date-input" value={fromDraft} max={toDraft}
+          onChange={(e) => { rangeTouched.current = true; setFromDraft(e.target.value); }} aria-label={l10n.getString('dashboard-filter-from')} />
+        <span className="dashboard-date-sep">—</span>
+        <input type="date" className="dashboard-date-input" value={toDraft} min={fromDraft}
+          onChange={(e) => { rangeTouched.current = true; setToDraft(e.target.value); }} aria-label={l10n.getString('dashboard-filter-to')} />
+        <button type="button" className="dashboard-apply-btn" onClick={() => { setFrom(fromDraft); setTo(toDraft); }}
+          aria-label={l10n.getString('dashboard-btn-apply')}>
+          <Localized id="dashboard-btn-apply"><span>Apply</span></Localized>
+        </button>
+      </div>
+      <div className="dashboard-granularity" role="radiogroup"
+        aria-label={l10n.getString('dashboard-granularity-aria')}>
+        {GRANULARITIES.map((g) => (
+          <button key={g} type="button" ref={(el) => { radioRefs.current[g] = el; }}
+            className={`dashboard-granularity-btn${granularity === g ? ' dashboard-granularity-btn--active' : ''}`}
+            onClick={() => setGranularity(g)} onKeyDown={handleGranularityKeyDown}
+            role="radio" aria-checked={granularity === g}
+            tabIndex={granularity === g ? 0 : -1}>
+            <Localized id={`dashboard-granularity-${g}`}><span>{g}</span></Localized>
+          </button>
+        ))}
+      </div>
+    </div>
+  </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function DashboardKpiMoneyCards({ rangeKPIs, currency, numLocale }: {
+  rangeKPIs: DashboardRangeKpis;
+  currency: string;
+  numLocale: string;
+}) {
+  return (
+    <>
+    <Card shadow="sm" className="dashboard-kpi">
+      <span className="dashboard-kpi-label"><Localized id="dashboard-revenue"><span>Revenue</span></Localized></span>
+      {rangeKPIs.multiCurrency ? (
+        <span className="dashboard-kpi-value dashboard-kpi-value--multi">
+          {rangeKPIs.revenueTotals.map((t) => fmtCurrency(t.total_minor, t.currency, numLocale)).join(' · ')}
+        </span>
+      ) : (
+        <span className="dashboard-kpi-value">{fmtCurrency(rangeKPIs.rangeRev, rangeKPIs.currency ?? currency, numLocale)}</span>
+      )}
+      <span className={`dashboard-kpi-delta${rangeKPIs.revenueComparable && rangeKPIs.rangeRev >= rangeKPIs.prevRev ? '' : ' dashboard-kpi-delta--down'}`}>
+        {rangeKPIs.revenueComparable
+          ? renderDelta(rangeKPIs.revenueComparable.current, rangeKPIs.revenueComparable.previous)
+          : null}
+      </span>
+    </Card>
+    <Card shadow="sm" className="dashboard-kpi">
+      <span className="dashboard-kpi-label"><Localized id="dashboard-gross-profit"><span>Gross Profit</span></Localized></span>
+      {rangeKPIs.multiCurrency ? (
+        <span className="dashboard-kpi-value dashboard-kpi-value--multi">
+          {rangeKPIs.profitTotals.map((t) => fmtCurrency(t.gross_profit_minor, t.currency, numLocale)).join(' · ')}
+        </span>
+      ) : (
+        <span className={`dashboard-kpi-value${rangeKPIs.rangeProfit < 0 ? ' dashboard-kpi-negative' : ''}`}>
+          {fmtCurrency(rangeKPIs.rangeProfit, rangeKPIs.currency ?? currency, numLocale)}
+        </span>
+      )}
+      <span className={`dashboard-kpi-delta${rangeKPIs.profitComparable && rangeKPIs.rangeProfit >= rangeKPIs.prevProfit ? '' : ' dashboard-kpi-delta--down'}`}>
+        {rangeKPIs.profitComparable
+          ? renderDelta(rangeKPIs.profitComparable.current, rangeKPIs.profitComparable.previous)
+          : null}
+      </span>
+    </Card>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function DashboardKpiRestCards({ rangeKPIs }: { rangeKPIs: DashboardRangeKpis }) {
+  return (
+    <>
+    <Card shadow="sm" className="dashboard-kpi">
+      <span className="dashboard-kpi-label"><Localized id="dashboard-orders"><span>Orders</span></Localized></span>
+      <span className="dashboard-kpi-value">{rangeKPIs.rangeOrders}</span>
+      <span className={`dashboard-kpi-delta${rangeKPIs.rangeOrders >= rangeKPIs.prevOrders ? '' : ' dashboard-kpi-delta--down'}`}>
+        {renderDelta(rangeKPIs.rangeOrders, rangeKPIs.prevOrders)}
+      </span>
+    </Card>
+    <Card shadow="sm" className="dashboard-kpi">
+      <span className="dashboard-kpi-label"><Localized id="dashboard-top-product"><span>Top Product</span></Localized></span>
+      <span className="dashboard-kpi-value dashboard-kpi-value--name">
+        {rangeKPIs.tops.length > 1
+          ? rangeKPIs.tops.map((t) => `${t.name} (${t.currency})`).join(' · ')
+          : rangeKPIs.top?.name ?? '-'}
+      </span>
+    </Card>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function DashboardChartRows({ l10n, granularity, seriesLoading, seriesError, revenueGroups, revenueChartOption, categoryDonutOptions, selectedCategory, setSelectedCategory, categoryBreakdown, heatmapOption, topProductsOption }: {
+  l10n: DashboardL10n;
+  granularity: Granularity;
+  seriesLoading: boolean;
+  seriesError: string | null;
+  revenueGroups: { length: number };
+  revenueChartOption: DashboardChartOption;
+  categoryDonutOptions: Array<{ currency: string; option: DashboardChartOption }>;
+  selectedCategory: string | null;
+  setSelectedCategory: (value: string | null) => void;
+  categoryBreakdown: CategoryBreakdownRow[];
+  heatmapOption: DashboardChartOption | null;
+  topProductsOption: DashboardChartOption | null;
+}) {
+  return (
+    <>
+  {/* ── Revenue trend + Category donut ────────────── */}
+  <div className="dashboard-chart-row">
+    <Card shadow="sm" className="dashboard-chart-card">
+      <Localized id="dashboard-chart-revenue"><h2 className="dashboard-section-title">Revenue Trend</h2></Localized>
+      {granularity !== 'daily' && seriesLoading ? (
+        <div className="dashboard-chart-loading"><Spinner aria-label={l10n.getString('spinner-label')} /></div>
+      ) : granularity !== 'daily' && seriesError ? (
+        <p className="dashboard-error">{seriesError}</p>
+      ) : revenueGroups.length > 0 ? (
+        <ReactEChartsCore echarts={echarts} option={revenueChartOption} style={{ height: 320 }} notMerge aria-label={l10n.getString('dashboard-chart-revenue-aria')} />
+      ) : <p className="dashboard-no-data"><Localized id="dashboard-no-data"><span>No data yet</span></Localized></p>}
+    </Card>
+    <Card shadow="sm" className="dashboard-chart-card">
+      <Localized id="dashboard-chart-category-breakdown"><h2 className="dashboard-section-title">Category Breakdown</h2></Localized>
+      {categoryDonutOptions.length > 0 ? (
+        <>
+          {categoryDonutOptions.map((grouped) => (
+            <div key={grouped.currency}>
+              {categoryDonutOptions.length > 1 && (
+                <span className="dashboard-category-currency">{grouped.currency}</span>
+              )}
+              <ReactEChartsCore echarts={echarts} option={grouped.option}
+                style={{ height: categoryDonutOptions.length > 1 ? 220 : 280 }} notMerge
+                onEvents={{ click: (params: { name?: string }) => setSelectedCategory(params.name ?? null) }}
+                aria-label={l10n.getString('dashboard-chart-category-aria')} />
+            </div>
+          ))}
+          {selectedCategory && (
+            <div className="dashboard-category-detail">
+              <span className="dashboard-category-detail-name">{selectedCategory}</span>
+              <span className="dashboard-category-detail-pct">
+                {(() => {
+                  // Share WITHIN the category's own currency: dividing a USD
+                  // category by a total that also held IDR produced a
+                  // percentage of a sum in no currency at all.
+                  const pct = shareWithinCurrency(categoryBreakdown, selectedCategory);
+                  return pct === null ? '' : `${pct.toFixed(1)}%`;
+                })()}
+              </span>
+              <button type="button" className="dashboard-category-detail-clear" onClick={() => setSelectedCategory(null)}
+                aria-label={l10n.getString('dashboard-category-clear-aria')}>×</button>
+            </div>
+          )}
+        </>
+      ) : <p className="dashboard-no-data"><Localized id="dashboard-no-data"><span>No data yet</span></Localized></p>}
+    </Card>
+  </div>
+
+  {/* ── Heatmap + Top Products ─────────────────────── */}
+  <div className="dashboard-chart-row">
+    <Card shadow="sm" className="dashboard-chart-card">
+      <Localized id="dashboard-chart-heatmap"><h2 className="dashboard-section-title">Sales Heatmap</h2></Localized>
+      {heatmapOption ? (
+        <ReactEChartsCore echarts={echarts} option={heatmapOption} style={{ height: 280 }} notMerge aria-label={l10n.getString('dashboard-chart-heatmap-aria')} />
+      ) : <p className="dashboard-no-data"><Localized id="dashboard-heatmap-empty"><span>No heatmap data yet</span></Localized></p>}
+    </Card>
+    <Card shadow="sm" className="dashboard-chart-card">
+      <Localized id="dashboard-chart-top-products"><h2 className="dashboard-section-title">Top 10 Products</h2></Localized>
+      {topProductsOption ? (
+        <ReactEChartsCore echarts={echarts} option={topProductsOption} style={{ height: 280 }} notMerge aria-label={l10n.getString('dashboard-chart-top-products-aria')} />
+      ) : <p className="dashboard-no-data"><Localized id="dashboard-no-data"><span>No data yet</span></Localized></p>}
+    </Card>
+  </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function DashboardLowStock({ l10n, lowStock, error }: {
+  l10n: DashboardL10n;
+  lowStock: LowStockAlert[];
+  error: string | null;
+}) {
+  return (
+    <>
+  {/* ── Low Stock Alerts ──────────────────────────── */}
+  <Card shadow="sm" className="dashboard-section">
+    <Localized id="dashboard-low-stock-alerts"><h2 className="dashboard-section-title">Low Stock Alerts</h2></Localized>
+    {lowStock.length === 0 ? (
+      // "All stock levels are healthy." is a CLAIM about the store, and it is
+      // only justified when the alert read actually succeeded. On the error
+      // path `lowStock` is empty because loadData cleared it, so the claim
+      // has to be suppressed rather than inferred from an empty array.
+      error ? (
+        <p className="dashboard-no-data"><Localized id="dashboard-stock-unknown"><span>Stock levels could not be loaded.</span></Localized></p>
+      ) : (
+        <p className="dashboard-no-data"><Localized id="dashboard-stock-ok"><span>All stock levels are healthy.</span></Localized></p>
+      )
+    ) : (
+      <ul className="dashboard-low-stock-list" aria-label={requiredLocalized(l10n, 'dashboard-stock-alerts-aria')}>
+        {lowStock.map((item) => (
+          <li key={item.product_id} className="dashboard-low-stock-item">
+            <span className="dashboard-low-stock-name">{item.name}</span>
+            <Localized id="dashboard-stock-below-threshold" vars={{ qty: item.current_qty, threshold: item.threshold }}>
+              <span className="dashboard-low-stock-qty">{item.current_qty} left (below {item.threshold})</span>
+            </Localized>
+          </li>
+        ))}
+      </ul>
+    )}
+  </Card>
+    </>
+  );
+}
+
+
 /** §B administrative gate — the owner/admin dashboard locks while the subscription is not `active`. */
 export default function DashboardScreen() {
   const { locked } = useAdminGate();
@@ -134,6 +427,7 @@ export default function DashboardScreen() {
   return <DashboardScreenContent />;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DashboardScreenContent() {
   const { l10n } = useLocalization();
   const { goToWorkspacePicker } = useWorkspaceNav();
@@ -605,14 +899,6 @@ function DashboardScreenContent() {
     };
   }, [topProducts, topProductGroups, currency, l10n, numLocale]);
 
-  // Localized period-over-period delta label. A zero previous period has no
-  // meaningful %, so a genuinely new metric shows a localized "New" badge
-  // instead of the old unlocalized `+∞` / `−` math symbols.
-  const renderDelta = (current: number, previous: number) => {
-    if (previous === 0) return current > 0 ? <Localized id="dashboard-delta-new"><span>New</span></Localized> : null;
-    return fmtDelta(current, previous);
-  };
-
   // ── Render ───────────────────────────────────────────────────────
 
   // The full-screen spinner/error replace the dashboard only on the very first
@@ -639,199 +925,46 @@ function DashboardScreenContent() {
       {error && hasLoaded && (
         <p className="dashboard-error" role="alert">{error}</p>
       )}
-      {/* Header: title + date range + granularity */}
-      <div className="dashboard-header">
-        <div className="dashboard-header-top">
-          <Localized id="dashboard-title"><h1 className="dashboard-title">Dashboard</h1></Localized>
-          {revenueSeries.length > 0 && (
-            <button type="button" className="dashboard-export-btn"
-              onClick={() => downloadCsv(`reports-dashboard-${from}-to-${to}.csv`,
-                // The currency column is not decoration: a range that took both
-                // IDR and USD writes one row per (day, currency), and without it
-                // the CSV reads as one money column with two scales in it.
-                [{ key: 'date', label: l10n.getString('dashboard-export-col-date') },
-                 { key: 'currency', label: l10n.getString('dashboard-export-col-currency') },
-                 { key: 'total', label: l10n.getString('dashboard-export-col-revenue') },
-                 { key: 'profit', label: l10n.getString('dashboard-export-col-profit') },
-                 { key: 'count', label: l10n.getString('dashboard-export-col-orders') }],
-                revenueSeries.map((r) => ({ ...r, total: String(r.total), profit: String(r.profit), count: String(r.count) })),
-              )}
-              aria-label={l10n.getString('dashboard-export-csv-aria')}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              <Localized id="dashboard-export-csv"><span>CSV</span></Localized>
-            </button>
-          )}
-        </div>
-        <div className="dashboard-controls">
-          <div className="dashboard-date-row">
-            <input type="date" className="dashboard-date-input" value={fromDraft} max={toDraft}
-              onChange={(e) => { rangeTouched.current = true; setFromDraft(e.target.value); }} aria-label={l10n.getString('dashboard-filter-from')} />
-            <span className="dashboard-date-sep">—</span>
-            <input type="date" className="dashboard-date-input" value={toDraft} min={fromDraft}
-              onChange={(e) => { rangeTouched.current = true; setToDraft(e.target.value); }} aria-label={l10n.getString('dashboard-filter-to')} />
-            <button type="button" className="dashboard-apply-btn" onClick={() => { setFrom(fromDraft); setTo(toDraft); }}
-              aria-label={l10n.getString('dashboard-btn-apply')}>
-              <Localized id="dashboard-btn-apply"><span>Apply</span></Localized>
-            </button>
-          </div>
-          <div className="dashboard-granularity" role="radiogroup"
-            aria-label={l10n.getString('dashboard-granularity-aria')}>
-            {GRANULARITIES.map((g) => (
-              <button key={g} type="button" ref={(el) => { radioRefs.current[g] = el; }}
-                className={`dashboard-granularity-btn${granularity === g ? ' dashboard-granularity-btn--active' : ''}`}
-                onClick={() => setGranularity(g)} onKeyDown={handleGranularityKeyDown}
-                role="radio" aria-checked={granularity === g}
-                tabIndex={granularity === g ? 0 : -1}>
-                <Localized id={`dashboard-granularity-${g}`}><span>{g}</span></Localized>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      <DashboardHeader
+        l10n={l10n}
+        revenueSeries={revenueSeries}
+        from={from}
+        to={to}
+        fromDraft={fromDraft}
+        toDraft={toDraft}
+        setFromDraft={setFromDraft}
+        setToDraft={setToDraft}
+        setFrom={setFrom}
+        setTo={setTo}
+        rangeTouched={rangeTouched}
+        granularity={granularity}
+        setGranularity={setGranularity}
+        radioRefs={radioRefs}
+        handleGranularityKeyDown={handleGranularityKeyDown}
+      />
 
       {/* ── KPI Row ──────────────────────────────────── */}
       <div className="dashboard-kpi-row">
-        <Card shadow="sm" className="dashboard-kpi">
-          <span className="dashboard-kpi-label"><Localized id="dashboard-revenue"><span>Revenue</span></Localized></span>
-          {rangeKPIs.multiCurrency ? (
-            <span className="dashboard-kpi-value dashboard-kpi-value--multi">
-              {rangeKPIs.revenueTotals.map((t) => fmtCurrency(t.total_minor, t.currency, numLocale)).join(' · ')}
-            </span>
-          ) : (
-            <span className="dashboard-kpi-value">{fmtCurrency(rangeKPIs.rangeRev, rangeKPIs.currency ?? currency, numLocale)}</span>
-          )}
-          <span className={`dashboard-kpi-delta${rangeKPIs.revenueComparable && rangeKPIs.rangeRev >= rangeKPIs.prevRev ? '' : ' dashboard-kpi-delta--down'}`}>
-            {rangeKPIs.revenueComparable
-              ? renderDelta(rangeKPIs.revenueComparable.current, rangeKPIs.revenueComparable.previous)
-              : null}
-          </span>
-        </Card>
-        <Card shadow="sm" className="dashboard-kpi">
-          <span className="dashboard-kpi-label"><Localized id="dashboard-gross-profit"><span>Gross Profit</span></Localized></span>
-          {rangeKPIs.multiCurrency ? (
-            <span className="dashboard-kpi-value dashboard-kpi-value--multi">
-              {rangeKPIs.profitTotals.map((t) => fmtCurrency(t.gross_profit_minor, t.currency, numLocale)).join(' · ')}
-            </span>
-          ) : (
-            <span className={`dashboard-kpi-value${rangeKPIs.rangeProfit < 0 ? ' dashboard-kpi-negative' : ''}`}>
-              {fmtCurrency(rangeKPIs.rangeProfit, rangeKPIs.currency ?? currency, numLocale)}
-            </span>
-          )}
-          <span className={`dashboard-kpi-delta${rangeKPIs.profitComparable && rangeKPIs.rangeProfit >= rangeKPIs.prevProfit ? '' : ' dashboard-kpi-delta--down'}`}>
-            {rangeKPIs.profitComparable
-              ? renderDelta(rangeKPIs.profitComparable.current, rangeKPIs.profitComparable.previous)
-              : null}
-          </span>
-        </Card>
-        <Card shadow="sm" className="dashboard-kpi">
-          <span className="dashboard-kpi-label"><Localized id="dashboard-orders"><span>Orders</span></Localized></span>
-          <span className="dashboard-kpi-value">{rangeKPIs.rangeOrders}</span>
-          <span className={`dashboard-kpi-delta${rangeKPIs.rangeOrders >= rangeKPIs.prevOrders ? '' : ' dashboard-kpi-delta--down'}`}>
-            {renderDelta(rangeKPIs.rangeOrders, rangeKPIs.prevOrders)}
-          </span>
-        </Card>
-        <Card shadow="sm" className="dashboard-kpi">
-          <span className="dashboard-kpi-label"><Localized id="dashboard-top-product"><span>Top Product</span></Localized></span>
-          <span className="dashboard-kpi-value dashboard-kpi-value--name">
-            {rangeKPIs.tops.length > 1
-              ? rangeKPIs.tops.map((t) => `${t.name} (${t.currency})`).join(' · ')
-              : rangeKPIs.top?.name ?? '-'}
-          </span>
-        </Card>
+        <DashboardKpiMoneyCards rangeKPIs={rangeKPIs} currency={currency} numLocale={numLocale} />
+        <DashboardKpiRestCards rangeKPIs={rangeKPIs} />
       </div>
 
-      {/* ── Revenue trend + Category donut ────────────── */}
-      <div className="dashboard-chart-row">
-        <Card shadow="sm" className="dashboard-chart-card">
-          <Localized id="dashboard-chart-revenue"><h2 className="dashboard-section-title">Revenue Trend</h2></Localized>
-          {granularity !== 'daily' && seriesLoading ? (
-            <div className="dashboard-chart-loading"><Spinner aria-label={l10n.getString('spinner-label')} /></div>
-          ) : granularity !== 'daily' && seriesError ? (
-            <p className="dashboard-error">{seriesError}</p>
-          ) : revenueGroups.length > 0 ? (
-            <ReactEChartsCore echarts={echarts} option={revenueChartOption} style={{ height: 320 }} notMerge aria-label={l10n.getString('dashboard-chart-revenue-aria')} />
-          ) : <p className="dashboard-no-data"><Localized id="dashboard-no-data"><span>No data yet</span></Localized></p>}
-        </Card>
-        <Card shadow="sm" className="dashboard-chart-card">
-          <Localized id="dashboard-chart-category-breakdown"><h2 className="dashboard-section-title">Category Breakdown</h2></Localized>
-          {categoryDonutOptions.length > 0 ? (
-            <>
-              {categoryDonutOptions.map((grouped) => (
-                <div key={grouped.currency}>
-                  {categoryDonutOptions.length > 1 && (
-                    <span className="dashboard-category-currency">{grouped.currency}</span>
-                  )}
-                  <ReactEChartsCore echarts={echarts} option={grouped.option}
-                    style={{ height: categoryDonutOptions.length > 1 ? 220 : 280 }} notMerge
-                    onEvents={{ click: (params: { name?: string }) => setSelectedCategory(params.name ?? null) }}
-                    aria-label={l10n.getString('dashboard-chart-category-aria')} />
-                </div>
-              ))}
-              {selectedCategory && (
-                <div className="dashboard-category-detail">
-                  <span className="dashboard-category-detail-name">{selectedCategory}</span>
-                  <span className="dashboard-category-detail-pct">
-                    {(() => {
-                      // Share WITHIN the category's own currency: dividing a USD
-                      // category by a total that also held IDR produced a
-                      // percentage of a sum in no currency at all.
-                      const pct = shareWithinCurrency(categoryBreakdown, selectedCategory);
-                      return pct === null ? '' : `${pct.toFixed(1)}%`;
-                    })()}
-                  </span>
-                  <button type="button" className="dashboard-category-detail-clear" onClick={() => setSelectedCategory(null)}
-                    aria-label={l10n.getString('dashboard-category-clear-aria')}>×</button>
-                </div>
-              )}
-            </>
-          ) : <p className="dashboard-no-data"><Localized id="dashboard-no-data"><span>No data yet</span></Localized></p>}
-        </Card>
-      </div>
+      <DashboardChartRows
+        l10n={l10n}
+        granularity={granularity}
+        seriesLoading={seriesLoading}
+        seriesError={seriesError}
+        revenueGroups={revenueGroups}
+        revenueChartOption={revenueChartOption}
+        categoryDonutOptions={categoryDonutOptions}
+        selectedCategory={selectedCategory}
+        setSelectedCategory={setSelectedCategory}
+        categoryBreakdown={categoryBreakdown}
+        heatmapOption={heatmapOption}
+        topProductsOption={topProductsOption}
+      />
 
-      {/* ── Heatmap + Top Products ─────────────────────── */}
-      <div className="dashboard-chart-row">
-        <Card shadow="sm" className="dashboard-chart-card">
-          <Localized id="dashboard-chart-heatmap"><h2 className="dashboard-section-title">Sales Heatmap</h2></Localized>
-          {heatmapOption ? (
-            <ReactEChartsCore echarts={echarts} option={heatmapOption} style={{ height: 280 }} notMerge aria-label={l10n.getString('dashboard-chart-heatmap-aria')} />
-          ) : <p className="dashboard-no-data"><Localized id="dashboard-heatmap-empty"><span>No heatmap data yet</span></Localized></p>}
-        </Card>
-        <Card shadow="sm" className="dashboard-chart-card">
-          <Localized id="dashboard-chart-top-products"><h2 className="dashboard-section-title">Top 10 Products</h2></Localized>
-          {topProductsOption ? (
-            <ReactEChartsCore echarts={echarts} option={topProductsOption} style={{ height: 280 }} notMerge aria-label={l10n.getString('dashboard-chart-top-products-aria')} />
-          ) : <p className="dashboard-no-data"><Localized id="dashboard-no-data"><span>No data yet</span></Localized></p>}
-        </Card>
-      </div>
-
-      {/* ── Low Stock Alerts ──────────────────────────── */}
-      <Card shadow="sm" className="dashboard-section">
-        <Localized id="dashboard-low-stock-alerts"><h2 className="dashboard-section-title">Low Stock Alerts</h2></Localized>
-        {lowStock.length === 0 ? (
-          // "All stock levels are healthy." is a CLAIM about the store, and it is
-          // only justified when the alert read actually succeeded. On the error
-          // path `lowStock` is empty because loadData cleared it, so the claim
-          // has to be suppressed rather than inferred from an empty array.
-          error ? (
-            <p className="dashboard-no-data"><Localized id="dashboard-stock-unknown"><span>Stock levels could not be loaded.</span></Localized></p>
-          ) : (
-            <p className="dashboard-no-data"><Localized id="dashboard-stock-ok"><span>All stock levels are healthy.</span></Localized></p>
-          )
-        ) : (
-          <ul className="dashboard-low-stock-list" aria-label={requiredLocalized(l10n, 'dashboard-stock-alerts-aria')}>
-            {lowStock.map((item) => (
-              <li key={item.product_id} className="dashboard-low-stock-item">
-                <span className="dashboard-low-stock-name">{item.name}</span>
-                <Localized id="dashboard-stock-below-threshold" vars={{ qty: item.current_qty, threshold: item.threshold }}>
-                  <span className="dashboard-low-stock-qty">{item.current_qty} left (below {item.threshold})</span>
-                </Localized>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
+      <DashboardLowStock l10n={l10n} lowStock={lowStock} error={error} />
 
       {/* ── Debt & Credit Reminders ───────────────────── */}
       <DebtRemindersCard sessionToken={sessionToken} currency={currency} />

@@ -421,7 +421,7 @@ impl<'a> CurrencyRepository<'a> {
             rusqlite::params![id, from_currency, to_currency, rate_millionths, source, effective_date],
         )
         .map_err(|e| match e {
-            rusqlite::Error::SqliteFailure(ref err, _) if err.extended_code == 2067 => {
+            rusqlite::Error::SqliteFailure(ref err, _) if err.extended_code.get() == 2067 => {
                 CurrencyError::validation(
                     "effective_date",
                     format!(

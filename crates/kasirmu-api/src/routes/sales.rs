@@ -346,17 +346,13 @@ pub async fn create_sale(
             )
                 .into_response();
         }
-        // A negative unit price is the same class: `CartLine::total`
-        // now fails closed on it, so without this guard it surfaced
-        // only as `Sale::from_cart` returning `None` -- a 422 "cart
-        // total overflow" naming the wrong rule. Refuse it here with
-        // the 400 validation answer the store/PG validators own
-        // ("sale line unit price must be non-negative"), before any
-        // cart, slot claim or write, on both backend branches. Zero
-        // stays legitimate (a comped line).
+        // The qty arm's neighbour: a negative unit price fails closed in
+        // the cart total, whose None the door below can only word as
+        // overflow. Refuse it here so the refusal names the rule, in the
+        // same 422 vocabulary. Zero stays legitimate (a free line).
         if line.unit_price.minor_units < 0 {
             return (
-                StatusCode::BAD_REQUEST,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 Json(serde_json::json!({
                     "error": format!(
                         "sale line unit price must be non-negative, got {}",

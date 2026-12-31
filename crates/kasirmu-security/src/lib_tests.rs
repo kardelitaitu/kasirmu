@@ -45,7 +45,7 @@ fn in_memory_rotate_key_roundtrip() {
     let info = k.rotate_key("test-key").unwrap();
     assert_eq!(info.key_name, "test-key");
     assert_eq!(info.key_bytes, 32);
-    assert!(!info.created_at.is_empty());
+    assert_ne!(info.created_at, "");
 
     // Key should be set
     let secret = k.get_secret("test-key").unwrap().unwrap();

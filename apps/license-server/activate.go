@@ -686,98 +686,462 @@ func runExistingTenantGates(
 	return handled, err, newKey, keyRecord
 }
 
-func handleActivate(app core.App) func(e *core.RequestEvent) error {
-	return func(e *core.RequestEvent) error {
-		// Cap request body at 64KB to prevent OOM via oversized JSON payloads (M4 audit).
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
-		var req ActivateRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "invalid request body",
-			})
-		}
+// parseActivateRequest is handleActivate's lock-free prelude: decode,
+// Bearer-authenticate, normalize, validate, rate-limit (per-IP, then
+// per-key cooldown), and look the license key up. The ORDER is the
+// security contract and is preserved exactly: the credential channel
+// is judged before any field is trusted, both limiters run before
+// the key lookup they protect, and no lock is taken here -- the
+// caller acquires tenant/key locks only once it knows which branch
+// (re-activation, existing tenant, new tenant) it is in, keeping the
+// tenant->key ordering renew.go uses.
+//
+// Returns (handled, err, ...) in the shape the other activation
+// gates use: handled=true when a refusal response was written and
+// the caller must return err (which e.JSON may leave nil).
+func parseActivateRequest(
+	app core.App,
+	e *core.RequestEvent,
+) (handled bool, err error, req ActivateRequest, keyRecord *core.Record, keyStatus string) {
+	// Cap request body at 64KB to prevent OOM via oversized JSON payloads (M4 audit).
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
+	if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		return true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "invalid request body",
+		}), req, nil, ""
+	}
 
-		// ── Authenticate via Authorization: Bearer <api_key> ──────
-		// The Bearer header is the SOLE credential channel (C1-followup
-		// hardening removed the legacy body `api_key` fallback — a body
-		// credential leaks into CDN / webserver access logs that capture
-		// request bodies). Two cases:
-		//   * header present → it is authoritative (the body field is
-		//     ignored for authentication);
-		//   * header absent + body api_key present → the caller is a
-		//     legacy client sending the credential where access logs can
-		//     capture it — reject with a hint pointing at the header;
-		//   * header absent + no body api_key → first-time activation
-		//     has no credential yet (the server issues one) — proceed.
-		authHeader := e.Request.Header.Get("Authorization")
-		if strings.HasPrefix(authHeader, bearerPrefix) {
-			apiKey := strings.TrimSpace(strings.TrimPrefix(authHeader, bearerPrefix))
-			if apiKey == "" {
-				e.Response.Header().Set("WWW-Authenticate", `Bearer realm="license"`)
-				return e.JSON(http.StatusUnauthorized, map[string]any{
-					"error": "api_key must be sent in the Authorization: Bearer <api_key> header (body api_key is no longer accepted)",
+	// ── Authenticate via Authorization: Bearer <api_key> ──────
+	// The Bearer header is the SOLE credential channel (C1-followup
+	// hardening removed the legacy body `api_key` fallback — a body
+	// credential leaks into CDN / webserver access logs that capture
+	// request bodies). Two cases:
+	//   * header present → it is authoritative (the body field is
+	//     ignored for authentication);
+	//   * header absent + body api_key present → the caller is a
+	//     legacy client sending the credential where access logs can
+	//     capture it — reject with a hint pointing at the header;
+	//   * header absent + no body api_key → first-time activation
+	//     has no credential yet (the server issues one) — proceed.
+	authHeader := e.Request.Header.Get("Authorization")
+	if strings.HasPrefix(authHeader, bearerPrefix) {
+		apiKey := strings.TrimSpace(strings.TrimPrefix(authHeader, bearerPrefix))
+		if apiKey == "" {
+			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="license"`)
+			return true, e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "api_key must be sent in the Authorization: Bearer <api_key> header (body api_key is no longer accepted)",
+			}), req, nil, ""
+		}
+		req.APIKey = apiKey
+	} else if req.APIKey != "" {
+		e.Response.Header().Set("WWW-Authenticate", `Bearer realm="license"`)
+		return true, e.JSON(http.StatusUnauthorized, map[string]any{
+			"error": "api_key must be sent in the Authorization: Bearer <api_key> header (body api_key is no longer accepted)",
+		}), req, nil, ""
+	}
+
+	// Normalize email to lowercase + trim so that lookup-by-email
+	// is case-insensitive and whitespace-tolerant. Email addresses
+	// are case-insensitive per RFC 5321 §2.4 in practice, and we
+	// store them in canonical form to avoid creating duplicate
+	// tenants for the same human.
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+
+	// ── Validate required fields ──────────────────────────────
+	if req.Key == "" || req.Email == "" || req.MachineID == "" {
+		return true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "key, email, and machine_id are required",
+		}), req, nil, ""
+	}
+
+	clientIP := e.RealIP()
+
+	// ── Rate limit: 5 activations per IP per hour ─────────────
+	if !ipRateLimiter.allow(clientIP) {
+		return true, e.JSON(http.StatusTooManyRequests, map[string]any{
+			"error": "rate limit exceeded, try again later",
+		}), req, nil, ""
+	}
+
+	// ── Per-key brute-force: progressive cooldown ────
+	if blocked, waitDuration := keyFailTracker.isBlocked(req.Key); blocked {
+		// Round to seconds for a cleaner message
+		waitStr := waitDuration.Round(time.Second).String()
+		return true, e.JSON(http.StatusTooManyRequests, map[string]any{
+			"error": "too many attempts for this key, try again in " + waitStr,
+		}), req, nil, ""
+	}
+
+	// ── Validate license key FIRST ──────────────────────────
+	// Key lookup is read-only and happens before any lock
+	// acquisition to determine whether this is a re-activation
+	// or new activation (which determines the lock strategy).
+	// The per-key lock is acquired later, inside the appropriate
+	// branch, to maintain consistent lock ordering with renew.go
+	// (tenant→key) and avoid deadlock.
+	// Look up the key record before touching tenant state, so we
+	// can check whether this is a re-activation of an already-
+	// activated key — which lets us skip the api_key requirement
+	// when the caller already proved knowledge of the email + key.
+	keyRecord, err = app.FindFirstRecordByData("license_keys", "key", req.Key)
+	if err != nil {
+		keyFailTracker.recordFailure(req.Key)
+		return true, e.JSON(http.StatusUnauthorized, map[string]any{
+			"error": "invalid license key",
+		}), req, nil, ""
+	}
+
+	keyStatus = keyRecord.GetString("status")
+	return false, nil, req, keyRecord, keyStatus
+}
+
+// enforceActivationGates runs the post-tenant-resolution gates in
+// their original order: key expiry, segmented trial resolution, the
+// hardware-fingerprint trial lock, machine-count enforcement, and
+// machine registration. The caller holds the tenant/key locks for
+// the whole call -- this helper takes none and releases none, so
+// the lock ordering the caller established is untouched. Returns
+// (handled, err, ...) like the other activation gates, plus the
+// trial resolution the minting step needs.
+func enforceActivationGates(
+	app core.App,
+	e *core.RequestEvent,
+	req ActivateRequest,
+	keyRecord *core.Record,
+	tenantID string,
+) (handled bool, err error, isTrialKey bool, trialTier string, trialDays int) {
+	// ── Expiry check (only reached for unused keys on new tenants,
+	//   or unused keys passing the api_key gate for existing tenants).
+	if keyRecord.GetDateTime("expires_at").Time().Before(time.Now()) {
+		return true, e.JSON(http.StatusGone, map[string]any{
+			"error": "license key has expired",
+		}), false, "", 0
+	}
+
+	// ── Segmented trial resolution (C2.1) ─────────────────
+	// Trial keys (license_keys.is_trial) mint a short-duration license
+	// whose tier and length come from the request's trial_vertical (§4):
+	// general signups get 14 days of Plus, restaurant/cafe signups get
+	// 14 days of Pro, and enterprise referrals get 30 days of Pro.
+	// Paid keys (is_trial = false) never enter this branch — their tier,
+	// expiry, and quota block come solely from the key record, so a
+	// forged trial_vertical can never downgrade or shorten a paid key.
+	isTrialKey = keyRecord.GetBool("is_trial")
+	if isTrialKey {
+		trialTier, trialDays = trialSegmentation(req.TrialVertical)
+	}
+
+	// ── Hardware-fingerprint trial lock (SPEC-2026-TRIAL-LOCK) ──
+	// One trial per physical device. Fires BEFORE the machine-count and
+	// tenant_machines registration checks so a claimed device answers
+	// 403 TRIAL_ALREADY_CLAIMED (the reset-abuse case) instead of a
+	// misleading machine-conflict 409. The fingerprint is the client's
+	// hardware-derived "hw_<hex>" (stable across reinstalls), falling
+	// back to the machine_id for clients that don't send one; a claim
+	// by the SAME tenant is a re-install re-activation and passes.
+	if isTrialKey {
+		if err := enforceTrialLock(app, req.HardwareFingerprint, req.MachineID, tenantID, trialDays); err != nil {
+			if denied, ok := err.(*trialLockDenied); ok {
+				return true, e.JSON(http.StatusForbidden, map[string]any{
+					"code":                 denied.code,
+					"message":              denied.message,
+					"expired_at":           denied.expiredAt,
+					"hardware_fingerprint": denied.fingerprint,
+				}), false, "", 0
+			}
+			// Infra failure (e.g. lock store missing): fail closed
+			// with a generic 500 - returning the raw error lets
+			// PocketBase render it as a misleading 404.
+			log.Printf("trial lock check failed for tenant %q: %v", tenantID, err)
+			return true, e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to verify trial eligibility; try again shortly",
+			}), false, "", 0
+		}
+	}
+
+	// ── Machine count enforcement (H1 audit gap fix) ─────
+	// Before registering, check that the tenant hasn't exceeded
+	// their tier-based machine limit. Machine record IDs are
+	// the SHA-256 fingerprint (same as req.MachineID).
+	// Limits mirror the subscription tier quotas:
+	//   Free:       1 machine
+	//   Pro:        3 machines
+	//   Premium:    10 machines
+	//   Enterprise: unlimited
+	tierForLimit := keyRecord.GetString("tier_key")
+	// Trial keys are limited by the SEGMENTED tier (e.g. a restaurant
+	// trial minted as Pro gets Pro's 3 machines), not the key's default.
+	if isTrialKey {
+		tierForLimit = trialTier
+	}
+	maxMachines := maxMachinesForTier(tierForLimit)
+	msg, limitErr := machineLimitExceeded(app, tenantID, req.MachineID, tierForLimit, maxMachines)
+	if limitErr != nil {
+		log.Printf("Activation machine-limit read failed (tenant_id=%q): %v", tenantID, limitErr)
+		return true, e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "failed to verify the machine seat limit; try again shortly",
+		}), false, "", 0
+	}
+	if msg != "" {
+		return true, e.JSON(http.StatusConflict, map[string]any{
+			"error": msg,
+		}), false, "", 0
+	}
+
+	// ── Register machine (non-fatal: subscription is already valid) ──
+	conflict, saveErr := registerMachine(app, req.MachineID, tenantID, true)
+	if conflict {
+		return true, e.JSON(http.StatusConflict, map[string]any{
+			"error": "machine already registered to a different tenant",
+		}), false, "", 0
+	}
+	if saveErr != nil {
+		log.Printf("H1 audit: machine registration failed (id=%q tenant_id=%q): %v", req.MachineID, tenantID, saveErr)
+	}
+
+	return false, nil, isTrialKey, trialTier, trialDays
+}
+
+// reuseWebhookSubscription serves the webhook-issued-key branch:
+// when the Paddle webhook already created the active subscription,
+// mark the key activated and return that signed payload instead of
+// minting a duplicate. handled=false means no reusable subscription
+// exists (manual key, or the webhook raced this activation) and the
+// caller falls through to minting. The caller holds the locks.
+func reuseWebhookSubscription(
+	app core.App,
+	e *core.RequestEvent,
+	req ActivateRequest,
+	keyRecord *core.Record,
+	tenantID string,
+	issuedAPIKey string,
+) (handled bool, err error) {
+	// ── Webhook-issued key: reuse the Paddle-created subscription ──
+	// The Paddle webhook created the active subscription at purchase and
+	// keeps it in sync via subscription.* events. Don't mint a duplicate
+	// here — return the existing signed payload so the POS gets the same
+	// tier/expiry Paddle authorized. Manual keys never hit this branch.
+	if keyRecord.GetString("paddle_sub_id") != "" {
+		subs, err := app.FindRecordsByFilter(
+			"subscriptions",
+			"tenant_id = {:tenant_id} && status = 'active'",
+			"-starts_at", 1, 0,
+			map[string]any{"tenant_id": tenantID},
+		)
+		if err == nil && len(subs) > 0 {
+			subRecord := subs[0]
+			keyRecord.Set("status", "activated")
+			keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
+			keyRecord.Set("activated_by", tenantID)
+			if err := app.Save(keyRecord); err != nil {
+				// Fail closed: granting the payload while the key
+				// row stays "unused" leaves it replayable. The
+				// webhook subscription already exists, so a
+				// healthy retry reuses it and consumes the key.
+				log.Printf("activate: failed to mark webhook key %s as activated: %v", maskLicenseKey(req.Key), err)
+				return true, e.JSON(http.StatusInternalServerError, map[string]any{
+					"error": "failed to activate license key",
 				})
 			}
-			req.APIKey = apiKey
-		} else if req.APIKey != "" {
-			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="license"`)
-			return e.JSON(http.StatusUnauthorized, map[string]any{
-				"error": "api_key must be sent in the Authorization: Bearer <api_key> header (body api_key is no longer accepted)",
-			})
+			keyFailTracker.clearKey(req.Key)
+			resp := map[string]any{
+				"signed_payload": subRecord.GetString("signed_payload"),
+				"signature":      subRecord.GetString("signature"),
+				"tenant_id":      tenantID,
+			}
+			if issuedAPIKey != "" {
+				resp["api_key"] = issuedAPIKey
+			}
+			return true, e.JSON(http.StatusOK, resp)
 		}
+		// No active subscription yet (edge case: webhook raced the
+		// activation) — fall through and create one from the key below.
+	}
 
-		// Normalize email to lowercase + trim so that lookup-by-email
-		// is case-insensitive and whitespace-tolerant. Email addresses
-		// are case-insensitive per RFC 5321 §2.4 in practice, and we
-		// store them in canonical form to avoid creating duplicate
-		// tenants for the same human.
-		req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	return false, nil
+}
 
-		// ── Validate required fields ──────────────────────────────
-		if req.Key == "" || req.Email == "" || req.MachineID == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "key, email, and machine_id are required",
-			})
+// mintAndReturnSubscription is activation's final phase: build the
+// subscription payload from the key (with the trial override when
+// segmented), sign it, persist the subscription, mark the key
+// activated, clear failure tracking, record the repeat-trial claim,
+// and write the success response. Every path writes a response, so
+// it returns the response error directly. The caller holds the
+// tenant/key locks for the whole call.
+func mintAndReturnSubscription(
+	app core.App,
+	e *core.RequestEvent,
+	req ActivateRequest,
+	keyRecord *core.Record,
+	tenantID string,
+	isTrialKey bool,
+	trialTier string,
+	trialDays int,
+	isNewTenant bool,
+	issuedAPIKey string,
+) error {
+	// ── Build and sign subscription ───────────────────────────
+	tierKey := keyRecord.GetString("tier_key")
+	expiresAt := calculateExpiry(tierKey)
+	maxStores := keyRecord.GetInt("max_stores")
+	maxPOSInstances := keyRecord.GetInt("max_pos_instances")
+
+	var allowedTypes []string
+	if err := json.Unmarshal([]byte(keyRecord.GetString("allowed_types")), &allowedTypes); err != nil {
+		allowedTypes = []string{}
+	}
+
+	// Trial keys: override the tier, expiry, and quota block with the
+	// vertical segmentation (§4) plus the request's bundle (C3.2). The
+	// key record's own values serve as the default for blank/unknown
+	// verticals (trialSegmentation). tierQuotas applies the bundle: a
+	// recognized bundle unlocks kds at the Plus tier.
+	if isTrialKey {
+		tierKey = trialTier
+		expiresAt = time.Now().UTC().AddDate(0, 0, trialDays)
+		maxStores, maxPOSInstances, allowedTypes = tierQuotas(trialTier, normalizeBundleID(req.BundleID))
+	}
+
+	sub := SubscriptionPayload{
+		TenantID:        tenantID,
+		TierKey:         tierKey,
+		Status:          "active",
+		MaxLocations:    maxStores,
+		MaxPOSInstances: maxPOSInstances,
+		AllowedTypes:    allowedTypes,
+		StartsAt:        time.Now().UTC().Format(time.RFC3339),
+		ExpiresAt:       expiresAt.Format(time.RFC3339),
+		GraceUntil:      calculateGraceUntil(tierKey, expiresAt).Format(time.RFC3339),
+		IssuedAt:        time.Now().UTC().Format(time.RFC3339),
+	}
+
+	// ── Trial state, client-visible (Phase C) ─────────────────
+	// The client collapses a trial tier to Free for quota purposes
+	// (SubscriptionTier::from_db("trial") => Free), which is the right
+	// quota answer but throws away the fact that this tenant is on a
+	// trial and when it ends. Publish both here so trial UI/policy needs
+	// no new wire surface. expiresAt is already the segmented trial's own
+	// end (overridden above from trialDays), so trial_ends_at is the trial
+	// deadline rather than a billing period.
+	//
+	// Paid keys never enter this branch, and both fields are omitempty —
+	// a paid payload carries neither, exactly like a pre-Phase-C payload.
+	if isTrialKey {
+		sub.IsTrial = true
+		sub.TrialEndsAt = expiresAt.Format(time.RFC3339)
+	}
+
+	// ── Build and sign subscription payload ───────────────────
+	// D2: carry any admin-authored per-feature grants into the signed payload.
+	sub.Features = featureGrantsForTenant(app, tenantID)
+	payloadStr, signature, err := signSubscription(sub)
+	if err != nil {
+		return e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "signing failed",
+		})
+	}
+
+	// ── Save subscription record ──────────────────────────────
+	subColl, err := app.FindCollectionByNameOrId("subscriptions")
+	if err != nil {
+		return e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "server misconfiguration: subscriptions collection not found",
+		})
+	}
+	subRecord := core.NewRecord(subColl)
+	subRecord.Set("tenant_id", tenantID)
+	subRecord.Set("tier_key", tierKey)
+	subRecord.Set("status", "active")
+	subRecord.Set("starts_at", sub.StartsAt)
+	subRecord.Set("expires_at", sub.ExpiresAt)
+	subRecord.Set("grace_until", sub.GraceUntil)
+	// Persist the quota block on the subscription record so /status reads
+	// real values (mirrors renew.go's M5-audit fix). Storage keeps the
+	// historical max_stores field name (1g renamed the wire only).
+	subRecord.Set("max_stores", sub.MaxLocations)
+	subRecord.Set("max_pos_instances", sub.MaxPOSInstances)
+	if b, err := json.Marshal(sub.AllowedTypes); err == nil {
+		subRecord.Set("allowed_types", string(b))
+	}
+	subRecord.Set("signed_payload", payloadStr)
+	subRecord.Set("signature", signature)
+
+	// ── Persist atomically: subscription + consume key ───────
+	// Both writes land or none do. The consume-key save was
+	// log-only: a failed key write still returned 200 with the
+	// signed payload while the key row stayed "unused", so the
+	// same purchased key could be replayed to mint another
+	// subscription. Rolling back leaves no subscription and the
+	// key legitimately unused for exactly one healthy retry.
+	txErr := app.RunInTransaction(func(txApp core.App) error {
+		if err := txApp.Save(subRecord); err != nil {
+			return err
 		}
+		keyRecord.Set("status", "activated")
+		keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
+		keyRecord.Set("activated_by", tenantID)
+		return txApp.Save(keyRecord)
+	})
+	if txErr != nil {
+		log.Printf("activate: failed to persist activation for tenant %q (key %s): %v",
+			tenantID, maskLicenseKey(req.Key), txErr)
+		return e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "failed to save subscription",
+		})
+	}
 
-		clientIP := e.RealIP()
+	// ── Clear failure tracking for this key ─────────────────
+	// The activation succeeded — any prior failed attempts against
+	// this key should be cleared so a legitimate re-activation
+	// (e.g. after reinstalling on a new machine) isn't blocked
+	// by the brute-force cooldown from earlier typos.
+	keyFailTracker.clearKey(req.Key)
 
-		// ── Rate limit: 5 activations per IP per hour ─────────────
-		if !ipRateLimiter.allow(clientIP) {
-			return e.JSON(http.StatusTooManyRequests, map[string]any{
-				"error": "rate limit exceeded, try again later",
-			})
+	// ── Lightweight repeat-email detector (NOT the trial-lock gate) ──
+	// Every successful TRIAL activation records the (email, device)
+	// fingerprint; a second claim by the same email on the same device
+	// (the same-tenant reinstall case the full SPEC-2026-TRIAL-LOCK
+	// gate allows by design) bumps the count and is surfaced as
+	// repeat_claim so the client can warn without blocking. Paid keys
+	// are never recorded — the detector watches trial claims only.
+	var repeatClaim any
+	if isTrialKey {
+		if count, firstAt := recordTrialClaim(app, req.Email, req.MachineID, tenantID, req.Key); count > 1 {
+			repeatClaim = map[string]any{
+				"count":            count,
+				"first_claimed_at": firstAt,
+			}
 		}
+	}
 
-		// ── Per-key brute-force: progressive cooldown ────
-		if blocked, waitDuration := keyFailTracker.isBlocked(req.Key); blocked {
-			// Round to seconds for a cleaner message
-			waitStr := waitDuration.Round(time.Second).String()
-			return e.JSON(http.StatusTooManyRequests, map[string]any{
-				"error": "too many attempts for this key, try again in " + waitStr,
-			})
+	// ── Return signed subscription to POS ─────────────────────
+	resp := map[string]any{
+		"signed_payload": payloadStr,
+		"signature":      signature,
+		"tenant_id":      tenantID,
+	}
+	if repeatClaim != nil {
+		resp["repeat_claim"] = repeatClaim
+	}
+	// api_key is included only for newly created tenants (so the POS can
+	// persist it). The stored value is a bcrypt hash, so the plaintext
+	// issuedAPIKey captured at mint time is returned here. Re-activation
+	// of an already-activated key is handled earlier (rotation). Existing
+	// tenants activating a new key already proved they hold the key, so
+	// nothing is re-emitted (H1 audit).
+	if isNewTenant || issuedAPIKey != "" {
+		resp["api_key"] = issuedAPIKey
+	}
+	return e.JSON(http.StatusOK, resp)
+
+}
+
+func handleActivate(app core.App) func(e *core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		handled, err, req, keyRecord, keyStatus := parseActivateRequest(app, e)
+		if handled {
+			return err
 		}
-
-		// ── Validate license key FIRST ──────────────────────────
-		// Key lookup is read-only and happens before any lock
-		// acquisition to determine whether this is a re-activation
-		// or new activation (which determines the lock strategy).
-		// The per-key lock is acquired later, inside the appropriate
-		// branch, to maintain consistent lock ordering with renew.go
-		// (tenant→key) and avoid deadlock.
-		// Look up the key record before touching tenant state, so we
-		// can check whether this is a re-activation of an already-
-		// activated key — which lets us skip the api_key requirement
-		// when the caller already proved knowledge of the email + key.
-		keyRecord, err := app.FindFirstRecordByData("license_keys", "key", req.Key)
-		if err != nil {
-			keyFailTracker.recordFailure(req.Key)
-			return e.JSON(http.StatusUnauthorized, map[string]any{
-				"error": "invalid license key",
-			})
-		}
-
-		keyStatus := keyRecord.GetString("status")
 
 		// ── Find or Create tenant record by Email ─────────────────
 		var isNewTenant bool
@@ -956,291 +1320,16 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 
 		tenantID := tenant.Id
 
-		// ── Expiry check (only reached for unused keys on new tenants,
-		//   or unused keys passing the api_key gate for existing tenants).
-		if keyRecord.GetDateTime("expires_at").Time().Before(time.Now()) {
-			return e.JSON(http.StatusGone, map[string]any{
-				"error": "license key has expired",
-			})
+		handled, err, isTrialKey, trialTier, trialDays := enforceActivationGates(app, e, req, keyRecord, tenantID)
+		if handled {
+			return err
 		}
 
-		// ── Segmented trial resolution (C2.1) ─────────────────
-		// Trial keys (license_keys.is_trial) mint a short-duration license
-		// whose tier and length come from the request's trial_vertical (§4):
-		// general signups get 14 days of Plus, restaurant/cafe signups get
-		// 14 days of Pro, and enterprise referrals get 30 days of Pro.
-		// Paid keys (is_trial = false) never enter this branch — their tier,
-		// expiry, and quota block come solely from the key record, so a
-		// forged trial_vertical can never downgrade or shorten a paid key.
-		isTrialKey := keyRecord.GetBool("is_trial")
-		var trialTier string
-		var trialDays int
-		if isTrialKey {
-			trialTier, trialDays = trialSegmentation(req.TrialVertical)
+		handled, err = reuseWebhookSubscription(app, e, req, keyRecord, tenantID, issuedAPIKey)
+		if handled {
+			return err
 		}
 
-		// ── Hardware-fingerprint trial lock (SPEC-2026-TRIAL-LOCK) ──
-		// One trial per physical device. Fires BEFORE the machine-count and
-		// tenant_machines registration checks so a claimed device answers
-		// 403 TRIAL_ALREADY_CLAIMED (the reset-abuse case) instead of a
-		// misleading machine-conflict 409. The fingerprint is the client's
-		// hardware-derived "hw_<hex>" (stable across reinstalls), falling
-		// back to the machine_id for clients that don't send one; a claim
-		// by the SAME tenant is a re-install re-activation and passes.
-		if isTrialKey {
-			if err := enforceTrialLock(app, req.HardwareFingerprint, req.MachineID, tenantID, trialDays); err != nil {
-				if denied, ok := err.(*trialLockDenied); ok {
-					return e.JSON(http.StatusForbidden, map[string]any{
-						"code":                 denied.code,
-						"message":              denied.message,
-						"expired_at":           denied.expiredAt,
-						"hardware_fingerprint": denied.fingerprint,
-					})
-				}
-				// Infra failure (e.g. lock store missing): fail closed
-				// with a generic 500 - returning the raw error lets
-				// PocketBase render it as a misleading 404.
-				log.Printf("trial lock check failed for tenant %q: %v", tenantID, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "failed to verify trial eligibility; try again shortly",
-				})
-			}
-		}
-
-		// ── Machine count enforcement (H1 audit gap fix) ─────
-		// Before registering, check that the tenant hasn't exceeded
-		// their tier-based machine limit. Machine record IDs are
-		// the SHA-256 fingerprint (same as req.MachineID).
-		// Limits mirror the subscription tier quotas:
-		//   Free:       1 machine
-		//   Pro:        3 machines
-		//   Premium:    10 machines
-		//   Enterprise: unlimited
-		tierForLimit := keyRecord.GetString("tier_key")
-		// Trial keys are limited by the SEGMENTED tier (e.g. a restaurant
-		// trial minted as Pro gets Pro's 3 machines), not the key's default.
-		if isTrialKey {
-			tierForLimit = trialTier
-		}
-		maxMachines := maxMachinesForTier(tierForLimit)
-		msg, limitErr := machineLimitExceeded(app, tenantID, req.MachineID, tierForLimit, maxMachines)
-		if limitErr != nil {
-			log.Printf("Activation machine-limit read failed (tenant_id=%q): %v", tenantID, limitErr)
-			return e.JSON(http.StatusInternalServerError, map[string]any{
-				"error": "failed to verify the machine seat limit; try again shortly",
-			})
-		}
-		if msg != "" {
-			return e.JSON(http.StatusConflict, map[string]any{
-				"error": msg,
-			})
-		}
-
-		// ── Register machine (non-fatal: subscription is already valid) ──
-		conflict, saveErr := registerMachine(app, req.MachineID, tenantID, true)
-		if conflict {
-			return e.JSON(http.StatusConflict, map[string]any{
-				"error": "machine already registered to a different tenant",
-			})
-		}
-		if saveErr != nil {
-			log.Printf("H1 audit: machine registration failed (id=%q tenant_id=%q): %v", req.MachineID, tenantID, saveErr)
-		}
-
-		// ── Webhook-issued key: reuse the Paddle-created subscription ──
-		// The Paddle webhook created the active subscription at purchase and
-		// keeps it in sync via subscription.* events. Don't mint a duplicate
-		// here — return the existing signed payload so the POS gets the same
-		// tier/expiry Paddle authorized. Manual keys never hit this branch.
-		if keyRecord.GetString("paddle_sub_id") != "" {
-			subs, err := app.FindRecordsByFilter(
-				"subscriptions",
-				"tenant_id = {:tenant_id} && status = 'active'",
-				"-starts_at", 1, 0,
-				map[string]any{"tenant_id": tenantID},
-			)
-			if err == nil && len(subs) > 0 {
-				subRecord := subs[0]
-				keyRecord.Set("status", "activated")
-				keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
-				keyRecord.Set("activated_by", tenantID)
-				if err := app.Save(keyRecord); err != nil {
-					// Fail closed: granting the payload while the key
-					// row stays "unused" leaves it replayable. The
-					// webhook subscription already exists, so a
-					// healthy retry reuses it and consumes the key.
-					log.Printf("activate: failed to mark webhook key %s as activated: %v", maskLicenseKey(req.Key), err)
-					return e.JSON(http.StatusInternalServerError, map[string]any{
-						"error": "failed to activate license key",
-					})
-				}
-				keyFailTracker.clearKey(req.Key)
-				resp := map[string]any{
-					"signed_payload": subRecord.GetString("signed_payload"),
-					"signature":      subRecord.GetString("signature"),
-					"tenant_id":      tenantID,
-				}
-				if issuedAPIKey != "" {
-					resp["api_key"] = issuedAPIKey
-				}
-				return e.JSON(http.StatusOK, resp)
-			}
-			// No active subscription yet (edge case: webhook raced the
-			// activation) — fall through and create one from the key below.
-		}
-
-		// ── Build and sign subscription ───────────────────────────
-		tierKey := keyRecord.GetString("tier_key")
-		expiresAt := calculateExpiry(tierKey)
-		maxStores := keyRecord.GetInt("max_stores")
-		maxPOSInstances := keyRecord.GetInt("max_pos_instances")
-
-		var allowedTypes []string
-		if err := json.Unmarshal([]byte(keyRecord.GetString("allowed_types")), &allowedTypes); err != nil {
-			allowedTypes = []string{}
-		}
-
-		// Trial keys: override the tier, expiry, and quota block with the
-		// vertical segmentation (§4) plus the request's bundle (C3.2). The
-		// key record's own values serve as the default for blank/unknown
-		// verticals (trialSegmentation). tierQuotas applies the bundle: a
-		// recognized bundle unlocks kds at the Plus tier.
-		if isTrialKey {
-			tierKey = trialTier
-			expiresAt = time.Now().UTC().AddDate(0, 0, trialDays)
-			maxStores, maxPOSInstances, allowedTypes = tierQuotas(trialTier, normalizeBundleID(req.BundleID))
-		}
-
-		sub := SubscriptionPayload{
-			TenantID:        tenantID,
-			TierKey:         tierKey,
-			Status:          "active",
-			MaxLocations:    maxStores,
-			MaxPOSInstances: maxPOSInstances,
-			AllowedTypes:    allowedTypes,
-			StartsAt:        time.Now().UTC().Format(time.RFC3339),
-			ExpiresAt:       expiresAt.Format(time.RFC3339),
-			GraceUntil:      calculateGraceUntil(tierKey, expiresAt).Format(time.RFC3339),
-			IssuedAt:        time.Now().UTC().Format(time.RFC3339),
-		}
-
-		// ── Trial state, client-visible (Phase C) ─────────────────
-		// The client collapses a trial tier to Free for quota purposes
-		// (SubscriptionTier::from_db("trial") => Free), which is the right
-		// quota answer but throws away the fact that this tenant is on a
-		// trial and when it ends. Publish both here so trial UI/policy needs
-		// no new wire surface. expiresAt is already the segmented trial's own
-		// end (overridden above from trialDays), so trial_ends_at is the trial
-		// deadline rather than a billing period.
-		//
-		// Paid keys never enter this branch, and both fields are omitempty —
-		// a paid payload carries neither, exactly like a pre-Phase-C payload.
-		if isTrialKey {
-			sub.IsTrial = true
-			sub.TrialEndsAt = expiresAt.Format(time.RFC3339)
-		}
-
-		// ── Build and sign subscription payload ───────────────────
-		// D2: carry any admin-authored per-feature grants into the signed payload.
-		sub.Features = featureGrantsForTenant(app, tenantID)
-		payloadStr, signature, err := signSubscription(sub)
-		if err != nil {
-			return e.JSON(http.StatusInternalServerError, map[string]any{
-				"error": "signing failed",
-			})
-		}
-
-		// ── Save subscription record ──────────────────────────────
-		subColl, err := app.FindCollectionByNameOrId("subscriptions")
-		if err != nil {
-			return e.JSON(http.StatusInternalServerError, map[string]any{
-				"error": "server misconfiguration: subscriptions collection not found",
-			})
-		}
-		subRecord := core.NewRecord(subColl)
-		subRecord.Set("tenant_id", tenantID)
-		subRecord.Set("tier_key", tierKey)
-		subRecord.Set("status", "active")
-		subRecord.Set("starts_at", sub.StartsAt)
-		subRecord.Set("expires_at", sub.ExpiresAt)
-		subRecord.Set("grace_until", sub.GraceUntil)
-		// Persist the quota block on the subscription record so /status reads
-		// real values (mirrors renew.go's M5-audit fix). Storage keeps the
-		// historical max_stores field name (1g renamed the wire only).
-		subRecord.Set("max_stores", sub.MaxLocations)
-		subRecord.Set("max_pos_instances", sub.MaxPOSInstances)
-		if b, err := json.Marshal(sub.AllowedTypes); err == nil {
-			subRecord.Set("allowed_types", string(b))
-		}
-		subRecord.Set("signed_payload", payloadStr)
-		subRecord.Set("signature", signature)
-
-		// ── Persist atomically: subscription + consume key ────────
-		// Both writes land or none do. The consume-key save was
-		// log-only: a failed key write still returned 200 with the
-		// signed payload while the key row stayed "unused", so the
-		// same purchased key could be replayed to mint another
-		// subscription. Rolling back leaves no subscription and the
-		// key legitimately unused for exactly one healthy retry.
-		txErr := app.RunInTransaction(func(txApp core.App) error {
-			if err := txApp.Save(subRecord); err != nil {
-				return err
-			}
-			keyRecord.Set("status", "activated")
-			keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
-			keyRecord.Set("activated_by", tenantID)
-			return txApp.Save(keyRecord)
-		})
-		if txErr != nil {
-			log.Printf("activate: failed to persist activation for tenant %q (key %s): %v",
-				tenantID, maskLicenseKey(req.Key), txErr)
-			return e.JSON(http.StatusInternalServerError, map[string]any{
-				"error": "failed to save subscription",
-			})
-		}
-
-		// ── Clear failure tracking for this key ─────────────────
-		// The activation succeeded — any prior failed attempts against
-		// this key should be cleared so a legitimate re-activation
-		// (e.g. after reinstalling on a new machine) isn't blocked
-		// by the brute-force cooldown from earlier typos.
-		keyFailTracker.clearKey(req.Key)
-
-		// ── Lightweight repeat-email detector (NOT the trial-lock gate) ──
-		// Every successful TRIAL activation records the (email, device)
-		// fingerprint; a second claim by the same email on the same device
-		// (the same-tenant reinstall case the full SPEC-2026-TRIAL-LOCK
-		// gate allows by design) bumps the count and is surfaced as
-		// repeat_claim so the client can warn without blocking. Paid keys
-		// are never recorded — the detector watches trial claims only.
-		var repeatClaim any
-		if isTrialKey {
-			if count, firstAt := recordTrialClaim(app, req.Email, req.MachineID, tenantID, req.Key); count > 1 {
-				repeatClaim = map[string]any{
-					"count":            count,
-					"first_claimed_at": firstAt,
-				}
-			}
-		}
-
-		// ── Return signed subscription to POS ─────────────────────
-		resp := map[string]any{
-			"signed_payload": payloadStr,
-			"signature":      signature,
-			"tenant_id":      tenantID,
-		}
-		if repeatClaim != nil {
-			resp["repeat_claim"] = repeatClaim
-		}
-		// api_key is included only for newly created tenants (so the POS can
-		// persist it). The stored value is a bcrypt hash, so the plaintext
-		// issuedAPIKey captured at mint time is returned here. Re-activation
-		// of an already-activated key is handled earlier (rotation). Existing
-		// tenants activating a new key already proved they hold the key, so
-		// nothing is re-emitted (H1 audit).
-		if isNewTenant || issuedAPIKey != "" {
-			resp["api_key"] = issuedAPIKey
-		}
-		return e.JSON(http.StatusOK, resp)
+		return mintAndReturnSubscription(app, e, req, keyRecord, tenantID, isTrialKey, trialTier, trialDays, isNewTenant, issuedAPIKey)
 	}
 }

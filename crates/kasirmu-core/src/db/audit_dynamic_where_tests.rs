@@ -345,17 +345,15 @@ fn run_plan(conn: &Connection, sql: &str, binds: &[String]) -> String {
 /// disagree with the clause it grades about which value belongs to which
 /// placeholder.
 fn builder_binds(params: &[Box<dyn rusqlite::ToSql>]) -> Vec<String> {
+    // rusqlite 0.44 removed ToSqlOutput; read each bind back through a
+    // real statement so the probe still grades the value SQLite receives.
+    let conn = rusqlite::Connection::open_in_memory().expect("in-memory probe db");
     params
         .iter()
-        .map(
-            |p| match p.to_sql().expect("a builder parameter is bindable") {
-                rusqlite::types::ToSqlOutput::Owned(rusqlite::types::Value::Text(t)) => t,
-                rusqlite::types::ToSqlOutput::Borrowed(rusqlite::types::ValueRef::Text(t)) => {
-                    String::from_utf8_lossy(t).into_owned()
-                }
-                other => panic!("the audit builder pushes only TEXT parameters, got {other:?}"),
-            },
-        )
+        .map(|p| {
+            conn.query_row("SELECT ?1", [p.as_ref()], |row| row.get::<_, String>(0))
+                .expect("the audit builder pushes only TEXT parameters")
+        })
         .collect()
 }
 

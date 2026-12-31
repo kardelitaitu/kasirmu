@@ -19,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use foundation::time_verdict::{Boundary, deadline_verdict};
 
 use crate::error::CoreError;
-// The workspace-type consts are used by `subscription::tier` alone; the row type
-// and the lifecycle/quota code below need none of them.
 
 /// Maximum clock skew tolerance before detecting tampering (30 seconds).
 ///
@@ -83,7 +81,10 @@ impl InstanceStatus {
 
 // ── Subscription Tier ────────────────────────────────────────────────
 
-pub mod tier;
+/// Tier definitions live in `foundation` since 2026-12-31
+/// (core-ceiling extraction); re-exported so
+/// `kasirmu_core::subscription::tier::…` paths are unchanged.
+pub use foundation::subscription_tier as tier;
 pub use tier::SubscriptionTier;
 
 // ── Subscription Row ──────────────────────────────────────────────────
@@ -128,7 +129,7 @@ pub struct TenantSubscription {
 /// response value on this struct while the settings row held the
 /// machine-bound ciphertext, so the row carried the weaker of two copies of
 /// one credential. It no longer does — since `5e054714e` both call sites
-/// (`license.rs:174` on activate, `license.rs:285` on renew) hand
+/// (`crates/kasirmu-bridge/src/license.rs:197` on activate, `crates/kasirmu-bridge/src/license.rs:466` on renew) hand
 /// `store_subscription` four arguments and no key, so this struct never
 /// receives one. That makes `signature` and `signed_payload` the live
 /// secrets on this row and `api_key` the least of the three; all three stay
@@ -558,8 +559,10 @@ impl TenantSubscription {
     /// Verify the subscription signature and ensure neither tenant nor device is revoked in the CRL.
     ///
     /// Checks the cached Certificate/Licence Revocation List (ADR #58 §2.1/§2.2),
-    /// matched against the SERVER tenant (see `Self::crl_tenant_identity`),
-    /// never the row key. If the tenant or device is present in the CRL, or
+    /// matched against the SERVER tenant — the stored `license.tenant_id`
+    /// setting, falling back to the signed payload's tenant — never the
+    /// `tenant_subscription` row key. If the tenant or device is present
+    /// in the CRL, or
     /// if the subscription status is already `"revoked"`, returns
     /// [`CoreError::LicenseRevoked`].
     pub fn verify_signature_with_crl(

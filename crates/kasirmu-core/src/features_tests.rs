@@ -7,7 +7,7 @@ use super::*;
 
 #[test]
 fn simple_retail_has_no_deps() {
-    assert!(Feature::SimpleRetail.dependencies().is_empty());
+    assert_eq!(Feature::SimpleRetail.dependencies(), []);
 }
 
 #[test]
@@ -627,7 +627,7 @@ fn from_set_panics_on_missing_dependency() {
 #[test]
 fn to_settings_rows_empty_registry() {
     let reg = FeatureRegistry::new();
-    assert!(reg.to_settings_rows().is_empty());
+    assert_eq!(reg.to_settings_rows(), []);
 }
 
 #[test]
