@@ -502,6 +502,25 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 - **`list_pending_lan_peers_scoped`** [D] — List LAN peers pending pin approval, expired entries pruned (settings:edit).
 - **`reject_lan_peer_scoped`** [D] — Reject one pending LAN peer, dropping its enrolment entry (settings:edit).
 
+### `commands::ledger` (8)
+
+General ledger for the session store, both shells. Reads require
+`settings:read`, edits `settings:edit`; the store is resolved from the
+session token (ADR #7) and the tenant is the store's `default` tenant.
+Accounts, mappings and statements are in the store's configured default
+currency (IDR when unset; an empty configured currency refuses `Invalid`).
+There is no local-API/HTTP surface for these commands. Posting is opt-in:
+only a tenant with an active revenue mapping posts sale journals.
+
+- **`list_ledger_accounts_scoped`** [D+T] — List the chart of accounts for the store currency. Requires `settings:read`.
+- **`seed_ledger_chart_scoped`** [D+T] — Seed the standard chart of accounts; idempotent, existing accounts are preserved, returns the number created by this call. Requires `settings:edit`.
+- **`list_ledger_mappings_scoped`** [D+T] — List posting mappings for the store currency, inactive included. Requires `settings:read`.
+- **`upsert_ledger_mapping_scoped`** [D+T] — Create or replace one posting mapping (`purpose`: `revenue`, `returns`, or `tender`; `method` required for `tender` and refused otherwise; unknown purposes refuse `Invalid`). The mapping is written active, so upserting a disabled mapping re-enables it. Requires `settings:edit`.
+- **`set_ledger_mapping_active_scoped`** [D+T] — Enable or disable one posting mapping; returns `false` when no such mapping exists. Requires `settings:edit`.
+- **`get_ledger_trial_balance_scoped`** [D+T] — Debit and credit totals per account, all posted journals, minor units. Requires `settings:read`.
+- **`get_ledger_income_statement_scoped`** [D+T] — Income statement for an inclusive `YYYY-MM-DD` period, interpreted as UTC days; an end before the start refuses `Invalid`. Requires `settings:read`.
+- **`get_ledger_balance_sheet_scoped`** [D+T] — Balance sheet as of the end of an inclusive `YYYY-MM-DD` date (UTC). Requires `settings:read`.
+
 ### `commands::legal_entities` (4)
 
 > Added 08-09-26. Every command in this module was registered and
@@ -899,8 +918,8 @@ compiled cold-boot market profile.
 > Retired unscoped twins below); both shells pin defined = registered, so no
 > annotated command sits outside a handler — see
 > [Defined but in no handler](#defined-but-in-no-handler-0-names).
-> The section keeps the seven `_scoped` commands, all of which are registered in the
-> desktop handler.
+> The section keeps nine `_scoped` commands (seven location-profile, two
+> ticket-prefix), all of which are registered in the desktop handler.
 
 - **`list_locations_scoped`** [D+T] — List location profiles for the session's tenant (ADR #7).
 - **`get_location_profile_scoped`** [D+T] — Get a location profile for the session's tenant (ADR #7).
