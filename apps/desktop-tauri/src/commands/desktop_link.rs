@@ -177,7 +177,18 @@ pub async fn start_device_pairing(
 ) -> Result<kasirmu_core::desktop_link::PairingSessionStart, AppError> {
     let machine_id = kasirmu_bridge::license::get_machine_id(&state.bridge_ctx()).await?;
     let base_url = kasirmu_core::attestation::resolved_origin().url;
-    let name = device_name.unwrap_or_else(|| "Desktop POS".to_string());
+    // The name is what the account owner reads on the claim page before
+    // approving this device, and the server only trims it: a blank,
+    // control-carrying or oversized renderer-supplied name would be
+    // stored and shown as-is. The wizard always sends a real name, so
+    // anything that is not a short printable one falls back to the
+    // same default an absent name gets; a padded real name is trimmed.
+    let name = device_name
+        .map(|name| name.trim().to_string())
+        .filter(|name| {
+            !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control)
+        })
+        .unwrap_or_else(|| "Desktop POS".to_string());
     let s = kasirmu_core::desktop_link::start_device_pairing(&base_url, &machine_id, &name)
         .await
         .map_err(AppError::from)?;
