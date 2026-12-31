@@ -92,3 +92,34 @@ fn garbled_tlv_refuses_instead_of_guessing() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn length_one_past_remaining_refuses_and_exact_fit_parses() {
+    // The boundary the overrun guard exists for: a declared length
+    // exactly one byte past what remains. A far-overrun length (99
+    // over "short") refuses under almost any guard, but weakening
+    // `pos + len > total` by one lets this case through to the value
+    // slice, which panics on untrusted payload text instead of
+    // refusing it. Pin both sides of the boundary, top-level and
+    // nested, plus the encoder's own 99-byte ceiling.
+    let err = parse_tlvs("5906short").expect_err("one past remaining must refuse");
+    assert!(
+        matches!(err, QrisError::BadLength { tag: 59, .. }),
+        "got {err:?}"
+    );
+    let err = parse_nested("0106short").expect_err("nested one past remaining must refuse");
+    assert!(
+        matches!(err, QrisError::BadLength { tag: 1, .. }),
+        "got {err:?}"
+    );
+    let tlvs = parse_tlvs("5905short").unwrap();
+    assert_eq!(tlvs[0].value, "short");
+
+    let at_ceiling = "x".repeat(99);
+    assert_eq!(encode_field(59, &at_ceiling).unwrap().len(), 103);
+    let err = encode_field(59, &"x".repeat(100)).expect_err("100 bytes must refuse");
+    assert!(
+        matches!(err, QrisError::FieldTooLong { tag: 59, len: 100 }),
+        "got {err:?}"
+    );
+}
