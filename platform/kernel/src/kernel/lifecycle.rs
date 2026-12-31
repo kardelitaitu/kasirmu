@@ -145,7 +145,29 @@ impl Kernel {
     /// sets, and boot fails when a requirement is not covered by a grant (see
     /// [`verify_capabilities`](Self::verify_capabilities)). A module that
     /// declares nothing is unaffected.
+    ///
+    /// Declaration is a boot-phase act, like module registration: once
+    /// `load_all` has completed, a new declaration is refused — logged
+    /// and ignored, leaving the verified declaration in force — because
+    /// it was never checked by `verify_capabilities` and never delivered
+    /// to the module through `on_context`, yet `context_for` and
+    /// `subscribe_gated` would honour its grants. Declare before
+    /// loading, or after `stop_all` ends the cycle. A failed
+    /// (incomplete) load does not block declaration, so an ungranted
+    /// requirement can still be fixed and the load retried. This
+    /// method has no `Result` to refuse through;
+    /// [`declare_from_manifest`](Self::declare_from_manifest) surfaces
+    /// the same refusal as an error.
     pub fn declare_capabilities(&mut self, module: &'static str, declared: ModuleCapabilities) {
+        if self.loaded {
+            error!(
+                module,
+                "capability declaration after load_all has completed is refused; \
+                 the verified declaration remains in force — declare before \
+                 loading or after stop_all"
+            );
+            return;
+        }
         debug!(
             module,
             required = declared.required().len(),
@@ -173,6 +195,11 @@ impl Kernel {
     ///
     /// # Errors
     /// Returns [`KernelError::InvalidCapability`] for a malformed string.
+    /// Returns [`KernelError::Internal`] if `load_all` has already
+    /// completed in the current cycle (see
+    /// [`declare_capabilities`](Self::declare_capabilities)); in either
+    /// case nothing is declared. A malformed string is diagnosed first,
+    /// so it is never masked by the post-load refusal.
     pub fn declare_from_manifest(
         &mut self,
         module: &'static str,
@@ -182,6 +209,12 @@ impl Kernel {
         for raw in manifest_capabilities {
             let cap = Capability::parse(raw)?;
             declared = declared.require(cap.clone()).grant(cap);
+        }
+        if self.loaded {
+            return Err(KernelError::Internal(format!(
+                "capabilities for module '{module}' cannot be declared after \
+                 load_all has completed; declare before loading or after stop_all"
+            )));
         }
         self.declare_capabilities(module, declared);
         Ok(())
