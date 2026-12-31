@@ -1102,7 +1102,7 @@ are real code at the wrong layer, kept because callers exist for them.
 | `list_kds_orders` | Service method in `kasirmu_core::db`; the command is `list_kds_orders_scoped` |
 | `update_kds_status` | Service method in `kasirmu_core::db`; the command is `update_kds_status_scoped` |
 | `settings_changed_sink` | A plain helper at `apps/desktop-tauri/src/commands/sync.rs:69`, wired at `:152`; its no-op command twin was retired in gate-debt slice 3 |
-| `rotate_encryption_key` | Retired by `a32b13aaa` ("drop the ungated rotate_encryption_key command"); the command is `rotate_encryption_key_scoped` at `apps/desktop-tauri/src/commands/security.rs:105` |
+| `rotate_encryption_key` | Retired by `a32b13aaa` ("drop the ungated rotate_encryption_key command"); the command is `rotate_encryption_key_scoped` at `apps/desktop-tauri/src/commands/security.rs:57` |
 | `recover_pending_topology_apply_at_startup` | An internal startup routine, not a `#[command]`, and it has no `_scoped` twin either |
 
 ### Retired by a rename, with no unscoped twin (3 names)
