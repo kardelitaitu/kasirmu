@@ -11,6 +11,7 @@ against B's {B:m} is concurrent, while A's own later push {A:n+1} is ordered
 after it.
 next: none | perf: N/A
 FIXED 2026-10-04: daemon_tick now persists the counter after EVERY push attempt (success or failure) via persist_stamped_counter, so a rejected push can no longer let the surviving counter range be re-emitted and a restart never resumes from a value the server has already seen
+FIXED 2026-12-31: stamping could emit or preserve a zero counter ({terminal:0}), which VersionVector normalises away as causally absent — is_stamped reported a usable vector the server read as empty. Stamping now emits only the canonical form (no zero entries) and is_stamped requires a positive counter.
 FIXED 2026-12-25: re-stamping a payload that already carried a vector overwrote it wholesale — a lower counter regressed this terminal's entry and every peer entry was dropped, so the server's detector read the push as dominated. Stamping now merges pointwise (max), and is_stamped requires a well-formed vector instead of mere key presence (a null _vector reported as stamped).
 */
 //!
@@ -31,19 +32,25 @@ pub const VECTOR_FIELD: &str = "_vector";
 /// `kasirmu_cloud::conflict_resolution::TERMINAL_FIELD`.
 pub const TERMINAL_FIELD: &str = "_terminal";
 
-/// Whether a payload already carries a usable vector: a non-empty
-/// `{terminal: counter}` object whose counters are all u64 — the
-/// shape the server's `extract_vector` accepts. A null, string,
-/// empty, or malformed-counter `_vector` is not a stamp; reporting
-/// it as one would hide a peer that predates (or garbles) vector
-/// support.
+/// Whether a payload already carries a usable vector: a
+/// `{terminal: counter}` object whose counters are all u64 and at
+/// least one of which is positive — the shape the server's
+/// `extract_vector` accepts as a non-empty vector. A null, string,
+/// empty, malformed-counter, or all-zero `_vector` is not a stamp:
+/// zero is the absent reading (`VersionVector` normalises it away),
+/// so reporting an all-zero vector as stamped would hide a peer
+/// that predates (or garbles) vector support behind a vector the
+/// server reads as empty.
 pub fn is_stamped(payload: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(payload) else {
         return false;
     };
     match value.get(VECTOR_FIELD).and_then(|v| v.as_object()) {
         Some(vector) => {
-            !vector.is_empty() && vector.values().all(|counter| counter.as_u64().is_some())
+            vector.values().all(|counter| counter.as_u64().is_some())
+                && vector
+                    .values()
+                    .any(|counter| counter.as_u64().is_some_and(|counter| counter > 0))
         }
         None => false,
     }
@@ -63,7 +70,11 @@ pub fn is_stamped(payload: &str) -> bool {
 /// counter was lost) must not regress the vector the server already saw, or
 /// the detector reads the push as dominated and skips it. Malformed entries
 /// are dropped (the server's extractor rejects the whole vector over one);
-/// well-formed siblings survive.
+/// well-formed siblings survive. Zero entries are dropped too, and
+/// stamping at counter 0 mints no entry: zero is the absent
+/// reading, and emitting it would produce a vector the server
+/// normalises to empty while [`is_stamped`] called it usable, so
+/// causally identical payloads would take different detector paths.
 pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(payload) else {
         return payload.to_string();
@@ -77,7 +88,9 @@ pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> Stri
     if let Some(existing) = object.get(VECTOR_FIELD).and_then(|v| v.as_object()) {
         for (terminal, existing_counter) in existing {
             if let Some(existing_counter) = existing_counter.as_u64() {
-                vector.insert(terminal.clone(), Value::from(existing_counter));
+                if existing_counter > 0 {
+                    vector.insert(terminal.clone(), Value::from(existing_counter));
+                }
             }
         }
     }
@@ -86,7 +99,9 @@ pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> Stri
         .and_then(|c| c.as_u64())
         .unwrap_or(0)
         .max(counter);
-    vector.insert(terminal_id.to_string(), Value::from(own));
+    if own > 0 {
+        vector.insert(terminal_id.to_string(), Value::from(own));
+    }
 
     object.insert(
         TERMINAL_FIELD.to_string(),

@@ -155,3 +155,35 @@ fn stamping_at_the_ceiling_never_wraps_or_regresses() {
     assert_eq!(value[VECTOR_FIELD]["t1"].as_u64(), Some(u64::MAX));
     assert_eq!(value[VECTOR_FIELD]["t2"].as_u64(), Some(u64::MAX));
 }
+
+/// Zero is the absent reading, not an event: `VersionVector`
+/// normalises `{"a":0}` away at deserialisation (SYNC-VECTOR-ZERO-
+/// ENTRY-01), so a stamp that emits or preserves a zero entry mints
+/// a vector the server reads as empty while `is_stamped` reports it
+/// usable — causally identical payloads then take different paths
+/// through the detector (Some(empty) vs unstamped/None). Stamping
+/// must emit the canonical form: no zero entries, ever, and
+/// `is_stamped` must agree with the normalised reading.
+#[test]
+fn zero_counters_are_absent_not_a_usable_stamp() {
+    // Stamping at counter 0 records no event for this terminal.
+    let value = fields(&stamp_payload("{}", "t1", 0));
+    assert_eq!(
+        value[VECTOR_FIELD].as_object().unwrap().len(),
+        0,
+        "a zero counter must not mint a terminal entry"
+    );
+    assert!(!is_stamped(&stamp_payload("{}", "t1", 0)));
+
+    // A relayed zero entry is dropped; positive peers survive.
+    let payload = r#"{"_vector":{"t1":0,"t2":7},"x":1}"#;
+    let value = fields(&stamp_payload(payload, "t3", 0));
+    assert_eq!(value[VECTOR_FIELD].as_object().unwrap().len(), 1);
+    assert_eq!(value[VECTOR_FIELD]["t2"], 7);
+    assert!(is_stamped(&stamp_payload(payload, "t3", 0)));
+
+    // The reader agrees: an all-zero vector is not a usable stamp,
+    // a mixed one is (its positive entries are real events).
+    assert!(!is_stamped(r#"{"_vector":{"a":0}}"#));
+    assert!(is_stamped(r#"{"_vector":{"a":0,"b":1}}"#));
+}
