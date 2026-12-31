@@ -91,7 +91,7 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   loopback-only install, while a failed settings read is error-logged
   (`lan_server.bind could not be read; treating it as unset and refusing any
   external bind`, `resolve_lan_bind_read`,
-  `apps/desktop-tauri/src/setup_lan.rs:1130`) because a configured external
+  `apps/desktop-tauri/src/setup_lan.rs:1211`) because a configured external
   bind may exist and LAN peers just lost their listener.
 - **Only noise-psk-v2 serves.** The v1 selector (`0x01`) and the legacy JSON
   hello (`{`) are refused with upgrade warnings; nothing serves them any more.
