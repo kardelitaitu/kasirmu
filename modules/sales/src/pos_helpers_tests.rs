@@ -838,3 +838,29 @@ fn runtime_stock_targets_skip_blank_targets() {
         "a blank-only plan is the no-routing path, not a route to \"\""
     );
 }
+
+#[test]
+fn preview_cart_refuses_control_character_sku_instead_of_panicking() {
+    // The blank-SKU guard exists so a caller-supplied SKU never reaches
+    // the panicking `Sku::new`; an interior control character is the
+    // other shape that constructor asserts on, so it must refuse as
+    // Invalid at this door too instead of crashing the preview.
+    let line = |sku: &str| PreviewCartLine {
+        sku: sku.into(),
+        qty: 1,
+        unit_price_minor: 100,
+        unit_price_currency: "USD".into(),
+    };
+    for sku in ["SKU\n1", "SKU\t1", "SKU\u{7}1"] {
+        assert!(
+            matches!(
+                build_preview_cart(&[line(sku)], 0),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "control-character SKU {sku:?} must refuse, not panic"
+        );
+    }
+    // A padded real SKU still previews under its trimmed identity.
+    let cart = build_preview_cart(&[line(" SKU-1 ")], 0).unwrap();
+    assert_eq!(cart.lines()[0].sku.as_str(), "SKU-1");
+}

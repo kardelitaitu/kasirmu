@@ -490,8 +490,8 @@ pub struct PreviewCartLine {
 /// # Errors
 ///
 /// Returns [`PosHelperError::Invalid`] for an empty line set, a blank
-/// SKU, a negative unit price, a non-positive quantity, an unparseable
-/// currency, or a line the cart refuses.
+/// or control-bearing SKU, a negative unit price, a non-positive
+/// quantity, an unparseable currency, or a line the cart refuses.
 pub fn build_preview_cart(
     lines: &[PreviewCartLine],
     discount_percent: i64,
@@ -509,10 +509,16 @@ pub fn build_preview_cart(
         // reconstruction applies: a blank SKU must refuse here
         // instead of panicking in `Sku::new` below (the F08 shape),
         // and a negative unit price must refuse as Invalid at the
-        // door instead of previewing a payable below the goods.
+        // door instead of previewing a payable below the goods. An
+        // interior control character is the other shape `Sku::new`
+        // asserts on, so the SKU is built through `try_new` and
+        // refused the same way rather than crashing the preview.
         if l.sku.trim().is_empty() {
             return Err(PosHelperError::Invalid("sku must not be empty".into()));
         }
+        let sku = Sku::try_new(l.sku.clone()).ok_or_else(|| {
+            PosHelperError::Invalid("sku must not contain control characters".into())
+        })?;
         if l.unit_price_minor < 0 {
             return Err(PosHelperError::Invalid(format!(
                 "unit price must be >= 0, got {}",
@@ -527,7 +533,7 @@ pub fn build_preview_cart(
             )));
         }
         cart.add_line(kasirmu_core::CartLine::new(
-            Sku::new(l.sku.clone()),
+            sku,
             l.qty,
             Money {
                 minor_units: l.unit_price_minor,
