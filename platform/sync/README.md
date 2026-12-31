@@ -78,14 +78,15 @@ Entity families sync through the queue/appliers path, including locations (`loca
 
 ```rust
 use platform_sync::SyncEngine;
-use kasirmu_core::{SyncConfig, db::Store};
+use kasirmu_core::{db::Store, sync_client::SyncConfig};
 
 let engine = SyncEngine::new(config);
 let result = engine.run_sync_cycle(&store).await?;
 ```
 
-`SyncConfig` is not re-exported by `platform_sync`; `kasirmu_core` re-exports it from
-`sync_client` (`crates/kasirmu-core/src/lib.rs:527`).
+`SyncConfig` is re-exported by neither `platform_sync` nor the `kasirmu_core`
+crate root; its path is `kasirmu_core::sync_client::SyncConfig`
+(`crates/kasirmu-core/src/sync_client.rs:58`).
 
 ## Event-Triggered Wakeup (SYNC-EW)
 
