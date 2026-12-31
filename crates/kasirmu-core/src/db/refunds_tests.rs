@@ -4731,7 +4731,7 @@ fn rolled_back_refund_leaves_no_webhook_event() {
 }
 
 #[test]
-fn create_refund_with_ledger_rolls_back_when_mapping_is_missing() {
+fn create_refund_with_mapped_ledger_rolls_back_when_mapping_is_missing() {
     let conn = fresh();
     seed_completed_sale(&conn);
     conn.execute_batch(
@@ -4759,12 +4759,7 @@ fn create_refund_with_ledger_rolls_back_when_mapping_is_missing() {
         amount_minor: 700,
     }];
     let error = s
-        .create_refund_with_ledger(
-            &refund,
-            &tenders,
-            "refund-returns",
-            &std::collections::BTreeMap::new(),
-        )
+        .create_refund_with_mapped_ledger(&refund, &tenders)
         .unwrap_err();
     assert!(matches!(error, CoreError::Validation { field, .. } if field == "ledger"));
     assert_eq!(
@@ -4782,13 +4777,20 @@ fn create_refund_with_ledger_rolls_back_when_mapping_is_missing() {
 }
 
 #[test]
-fn create_refund_with_ledger_posts_explicit_refund_journal_atomically() {
+fn create_refund_with_mapped_ledger_posts_refund_journal_atomically() {
     let conn = fresh();
     seed_completed_sale(&conn);
     conn.execute_batch(
         "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES
             ('refund-cash', 'default', '1100', 'Refund cash', 'asset', 'USD'),
             ('refund-returns', 'default', '4100', 'Refund returns', 'revenue', 'USD');",
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO ledger_account_mappings (id, tenant_id, currency, purpose, method, account_id, active) VALUES
+            ('map-refund-returns', 'default', 'USD', 'returns', '', 'refund-returns', 1),
+            ('map-refund-cash', 'default', 'USD', 'tender', 'cash', 'refund-cash', 1);",
+
     )
     .unwrap();
     let s = store(&conn);
@@ -4810,8 +4812,7 @@ fn create_refund_with_ledger_posts_explicit_refund_journal_atomically() {
         method: "cash".into(),
         amount_minor: 700,
     }];
-    let accounts = std::collections::BTreeMap::from([("cash".into(), "refund-cash".into())]);
-    s.create_refund_with_ledger(&refund, &tenders, "refund-returns", &accounts)
+    s.create_refund_with_mapped_ledger(&refund, &tenders)
         .unwrap();
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM refunds", [], |row| row

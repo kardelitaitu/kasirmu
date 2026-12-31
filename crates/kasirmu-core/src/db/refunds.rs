@@ -25,12 +25,22 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::audit::AuditEntry;
 use crate::error::CoreError;
+use crate::ledger_mapping::{LedgerMappingKey, resolve_ledger_account_mapping};
 use crate::money::Currency;
 use crate::{Money, Refund, RefundLine};
 use foundation::money::refund_line_claim_ceiling;
 
 use super::Store;
 use super::row_currency;
+
+enum RefundLedger<'a> {
+    Explicit(
+        &'a [crate::ledger::SaleTender],
+        &'a str,
+        &'a BTreeMap<String, String>,
+    ),
+    Mapped(&'a [crate::ledger::SaleTender]),
+}
 
 impl Store<'_> {
     /// Process a refund — persist refund + lines inside a transaction
@@ -71,17 +81,34 @@ impl Store<'_> {
         returns_account_id: &str,
         tender_accounts: &BTreeMap<String, String>,
     ) -> Result<(), CoreError> {
-        self.create_refund_impl(refund, Some((tenders, returns_account_id, tender_accounts)))
+        self.create_refund_impl(
+            refund,
+            Some(RefundLedger::Explicit(
+                tenders,
+                returns_account_id,
+                tender_accounts,
+            )),
+        )
+    }
+
+    /// Process a refund and resolve its ledger accounts from persisted mappings.
+    ///
+    /// The refund tender allocation is explicit because refunds do not have a
+    /// separate persisted payment-method row. Mapping resolution and journal
+    /// posting share the refund transaction, so missing mappings roll back all
+    /// refund, stock, outbox, and ledger writes.
+    pub fn create_refund_with_mapped_ledger(
+        &self,
+        refund: &Refund,
+        tenders: &[crate::ledger::SaleTender],
+    ) -> Result<(), CoreError> {
+        self.create_refund_impl(refund, Some(RefundLedger::Mapped(tenders)))
     }
 
     fn create_refund_impl(
         &self,
         refund: &Refund,
-        ledger: Option<(
-            &[crate::ledger::SaleTender],
-            &str,
-            &BTreeMap<String, String>,
-        )>,
+        ledger: Option<RefundLedger<'_>>,
     ) -> Result<(), CoreError> {
         // Originator parity with the sync ingest currency audit
         // (2b73d96c5): `Currency`'s bytes are pub, so a caller can mint
@@ -576,23 +603,66 @@ impl Store<'_> {
             )?;
         }
 
-        if let Some((tenders, returns_account_id, tender_accounts)) = ledger {
-            crate::ledger_store::post_refund_journal_in_tx(
-                &tx,
-                sale_tenant
-                    .as_deref()
-                    .ok_or_else(|| CoreError::Validation {
-                        field: "tenant_id",
-                        message: "refund sale has no tenant".into(),
-                    })?,
-                &refund.id,
-                &refund.sale_id,
-                &cur_str,
-                refund.total.minor_units,
-                tenders,
-                returns_account_id,
-                tender_accounts,
-            )
+        if let Some(ledger) = ledger {
+            let tenant_id = sale_tenant
+                .as_deref()
+                .ok_or_else(|| CoreError::Validation {
+                    field: "tenant_id",
+                    message: "refund sale has no tenant".into(),
+                })?;
+            match ledger {
+                RefundLedger::Explicit(tenders, returns_account_id, tender_accounts) => {
+                    crate::ledger_store::post_refund_journal_in_tx(
+                        &tx,
+                        tenant_id,
+                        &refund.id,
+                        &refund.sale_id,
+                        &cur_str,
+                        refund.total.minor_units,
+                        tenders,
+                        returns_account_id,
+                        tender_accounts,
+                    )
+                }
+                RefundLedger::Mapped(tenders) => {
+                    let returns_account_id = resolve_ledger_account_mapping(
+                        &tx,
+                        tenant_id,
+                        &cur_str,
+                        &LedgerMappingKey::Returns,
+                    )
+                    .map_err(|error| CoreError::Validation {
+                        field: "ledger".into(),
+                        message: error.to_string(),
+                    })?;
+                    let mut tender_accounts = BTreeMap::new();
+                    for tender in tenders {
+                        let account_id = resolve_ledger_account_mapping(
+                            &tx,
+                            tenant_id,
+                            &cur_str,
+                            &LedgerMappingKey::Tender(tender.method.clone()),
+                        )
+                        .map_err(|error| CoreError::Validation {
+                            field: "ledger".into(),
+                            message: error.to_string(),
+                        })?;
+                        tender_accounts
+                            .insert(tender.method.trim().to_ascii_lowercase(), account_id);
+                    }
+                    crate::ledger_store::post_refund_journal_in_tx(
+                        &tx,
+                        tenant_id,
+                        &refund.id,
+                        &refund.sale_id,
+                        &cur_str,
+                        refund.total.minor_units,
+                        tenders,
+                        &returns_account_id,
+                        &tender_accounts,
+                    )
+                }
+            }
             .map_err(|error| CoreError::Validation {
                 field: "ledger".into(),
                 message: error.to_string(),
