@@ -546,7 +546,7 @@
       "note": "single-statement autocommit, measured 2026-12-25: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-export/src/email_sender.rs:375), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM settings WHERE key LIKE ?1 AND key NOT LIKE ?2"
     },
-    "platform/sync/src/queue.rs:260:.execute": {
+    "platform/sync/src/queue.rs:289:.execute": {
       "fn": "fn mark_failed",
       "note": "single-statement autocommit, measured 2026-12-25: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (platform/sync/src/lib.rs:466), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE offline_queue SET status = 'failed', last_error = ?1, \\ retry_c"
