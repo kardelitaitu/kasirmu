@@ -452,11 +452,9 @@ pub fn payout_journal(
     if amount_minor <= 0 {
         return Err(LedgerError::NonPositiveAmount { index: 0 });
     }
-    let reason = reason.trim();
-    let description = if reason.is_empty() {
-        format!("Cash payout {payout_id}")
-    } else {
-        format!("Cash payout {payout_id}: {reason}")
+    let description = match foundation::identity::trimmed_identity_ref(Some(reason)) {
+        None => format!("Cash payout {payout_id}"),
+        Some(reason) => format!("Cash payout {payout_id}: {reason}"),
     };
     let journal = Journal {
         id: format!("payout:{payout_id}"),
