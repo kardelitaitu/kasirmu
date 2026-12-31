@@ -1742,3 +1742,34 @@ fn corrupt_assignment_does_not_resurrect_users_role_spelling() {
     enforce_role_authoring_grants(&store, "user-corrupt-owner", &[])
         .expect("empty request needs no holder");
 }
+
+#[test]
+fn trashed_caller_role_holds_no_grants_in_assignment_policy() {
+    // Kills: the assignment policy resolving the caller's role
+    // through the unfiltered role door (`get_role`) instead of the
+    // live one, so a caller whose role was trashed — a role that
+    // grants nothing at the authorize root — could still assign
+    // every role within its former grants without
+    // `staff:manage_roles`. The authoring ceiling and org-global
+    // reach already read the live role; this is their twin in the
+    // assignment policy (mutation audit 2027-01-01).
+    let conn = seeded();
+    let store = Store::new(&conn);
+    // Positive control while role-lite is live.
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-lite", true)
+        .expect("live caller assigns within its grants");
+
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    let denied = enforce_role_assignment_policy(&store, "user-cashier", None, "role-lite", true);
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "trashed caller role assigns no grant-bearing role, got {denied:?}"
+    );
+    // An empty grant set is still a subset of nobody (ghost parity).
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-empty", true)
+        .expect("empty grant set needs no caller grants");
+}
