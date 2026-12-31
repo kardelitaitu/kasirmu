@@ -1228,6 +1228,158 @@ fn non_owner_table_release_is_not_announced_as_released() {
     );
 }
 
+fn cart_claim_event(
+    table_id: &str,
+    cart_id: &str,
+    terminal_id: &str,
+) -> crate::lan_server::TableSyncEvent {
+    crate::lan_server::TableSyncEvent::LockAcquired(crate::lan_server::TableLockAcquired {
+        table_id: table_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        terminal_label: None,
+        held_cart_id: Some(cart_id.to_string()),
+        lease_ttl_ms: 300_000,
+        acquired_at: "2026-12-29T07:00:00Z".to_string(),
+    })
+}
+
+fn cart_release_event(cart_id: &str, terminal_id: &str) -> crate::lan_server::TableSyncEvent {
+    crate::lan_server::TableSyncEvent::LockReleased(crate::lan_server::TableLockReleased {
+        table_id: cart_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        released_at: "2026-12-29T07:01:00Z".to_string(),
+    })
+}
+
+#[test]
+fn cart_keyed_release_clears_the_table_lease_it_names() {
+    // A claim is keyed by the table while the release door carries
+    // only the cart/tab id: the desktop producer resolves that to
+    // the table when it can, but publishes the cart key when its
+    // tracker holds no match (restart/expiry) on the stated
+    // expectation that peers resolve it there, and a tablet whose
+    // claim-key map forgot the table publishes the cart key too.
+    // The mobile receive arm resolves exactly one own lease by
+    // held cart; this arm only exact-matched the table key, so a
+    // legitimate holder release was refused as foreign, never
+    // re-broadcast, and the lease lingered to TTL refusing the
+    // next holder meanwhile.
+    let tracker = lease_tracker();
+    let now_ms = 1_800_000_000_000;
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 1", "cart-9", "terminal-a"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_release_event("cart-9", "terminal-a"),
+            now_ms + 1_000
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+    assert!(
+        tracker
+            .read()
+            .unwrap()
+            .active_leases(now_ms + 1_000)
+            .is_empty(),
+        "the cart-keyed holder release must clear the table lease"
+    );
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 1", "cart-10", "terminal-b"),
+            now_ms + 2_000
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+}
+
+#[test]
+fn ambiguous_or_colliding_cart_keyed_release_is_refused_whole() {
+    // Resolution must name exactly one lease of the releasing
+    // terminal, and the frame id must not name a live table lease:
+    // one cart held against two tables would free an arbitrary
+    // table in hash order, a foreign cart release would clear
+    // another terminal's conflict warning, and held_cart_id is
+    // wire-supplied, so a peer claiming its own table while
+    // naming a victim's table as its held cart must not have its
+    // refused foreign release reinterpreted as a cart release.
+    let now_ms = 1_800_000_000_000;
+
+    let tracker = lease_tracker();
+    for table in ["Table 1", "Table 2"] {
+        assert!(matches!(
+            apply_uplink_table_lease(
+                &tracker,
+                &cart_claim_event(table, "cart-9", "terminal-a"),
+                now_ms
+            ),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+    assert_eq!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_release_event("cart-9", "terminal-a"),
+            now_ms + 1_000
+        ),
+        None,
+        "an ambiguous cart-keyed release must not be announced"
+    );
+    assert_eq!(
+        tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+        2,
+        "an ambiguous cart-keyed release frees neither lease"
+    );
+    assert_eq!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_release_event("cart-9", "terminal-b"),
+            now_ms + 2_000
+        ),
+        None,
+        "a foreign cart-keyed release must not be announced"
+    );
+
+    let tracker = lease_tracker();
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 1", "cart-1", "terminal-a"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 2", "Table 1", "terminal-b"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_release_event("Table 1", "terminal-b"),
+            now_ms + 1_000
+        ),
+        None,
+        "a release naming a live foreign table must not be reinterpreted as a cart release"
+    );
+    assert_eq!(
+        tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+        2,
+        "the colliding release frees neither lease"
+    );
+}
+
 #[test]
 fn lease_frames_are_not_rebroadcast_before_the_tracker_verdict() {
     // The uplink handler used to re-broadcast the raw frame to every

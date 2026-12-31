@@ -917,7 +917,7 @@ fn apply_uplink_table_lease(
             }
         }
         crate::lan_server::TableSyncEvent::LockReleased(rel) => {
-            if trk.release(rel) {
+            if release_tracked_lease(&mut trk, rel, now_ms) {
                 Some(TableLeaseAnnouncement::Released(rel.clone()))
             } else {
                 tracing::warn!(
@@ -930,6 +930,70 @@ fn apply_uplink_table_lease(
         }
         _ => None,
     }
+}
+
+/// Release the tracked lease a release frame names, holder-checked.
+///
+/// A claim is keyed by the table id, but the release door carries
+/// only the cart/tab id, which the claim named in `held_cart_id`.
+/// Producers resolve that to the table when they can, yet publish
+/// the cart key when they cannot (a desktop tracker that lost the
+/// lease to restart/expiry, a tablet whose claim-key map forgot
+/// the table) on the expectation that receivers resolve it there
+/// -- the mobile receive arm does. Exact-matching only refused a
+/// legitimate holder release as foreign, so it was never announced
+/// or re-broadcast and the lease lingered to TTL refusing the
+/// next holder meanwhile.
+///
+/// The cart resolution must name exactly ONE lease of the
+/// releasing terminal, and the frame id must not name a live
+/// table lease. One terminal can hold the same cart against two
+/// tables, where picking the first tracker match would free an
+/// arbitrary table in hash order; a foreign cart release must not
+/// clear another holder's conflict warning; and `held_cart_id`
+/// is wire-supplied, so a peer can claim its own table while
+/// naming a victim's table id as its held cart -- reinterpreting
+/// its refused foreign release as a cart release would announce
+/// `Released` for the victim's table while that lease stays
+/// live. An ambiguous, foreign, or colliding frame is refused
+/// whole; the leases linger until a table-keyed release or TTL
+/// expiry, the safe side.
+fn release_tracked_lease(
+    tracker: &mut crate::lan_server::TableLeaseTracker,
+    rel: &crate::lan_server::TableLockReleased,
+    now_ms: u64,
+) -> bool {
+    if tracker.release(rel) {
+        return true;
+    }
+    let active = tracker.active_leases(now_ms);
+    if active.iter().any(|lease| lease.table_id == rel.table_id) {
+        // The id names a live table lease the exact release just
+        // refused (foreign holder, or a stale-stamped replay):
+        // that judgement stands, never reinterpret the frame as
+        // a cart id.
+        return false;
+    }
+    let mut matches = active.into_iter().filter(|lease| {
+        lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
+            && lease.terminal_id == rel.terminal_id
+    });
+    let Some(held) = matches.next() else {
+        return false;
+    };
+    if matches.next().is_some() {
+        tracing::warn!(
+            cart_id = %rel.table_id,
+            terminal = %rel.terminal_id,
+            "refusing an ambiguous cart-keyed table release matching multiple leases"
+        );
+        return false;
+    }
+    tracker.release(&crate::lan_server::TableLockReleased {
+        table_id: held.table_id,
+        terminal_id: rel.terminal_id.clone(),
+        released_at: rel.released_at.clone(),
+    })
 }
 
 /// The open stores holding the identity a KDS frame names: the
