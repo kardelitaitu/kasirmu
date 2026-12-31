@@ -33,6 +33,14 @@ command substitution hides which command supplied the status.
 EXIT CODES
     0  no condition reads a swallower's exit code
     1  findings
+    2  REFUSED: no shell script read, or an unrecognised argument
+
+Any argument other than a lone --self-test is REFUSED (exit 2, naming the
+offender): --self-test is the only flag this gate implements and it stands
+alone, so an unknown flag, a typo (--self-tset), a positional, or a companion
+used to be searched past and the ordinary sweep (or the self-test) ran
+instead -- a green verdict for a check nobody asked for, indistinguishable
+from the bare run.
 """
 
 from __future__ import annotations
@@ -382,9 +390,34 @@ def _shell_ladder_body() -> int:
                   "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
+        # rung 6 -- strict argv: --self-test stands alone and nothing else is
+        # accepted. Every argument used to be searched past (only the exact
+        # --self-test string was read, at __main__ and in main), so
+        # --bogus-flag, the typo --self-tset and a positional all swept the
+        # tree to a green rc 0, and --self-test with a companion ran the
+        # self-test as if the companion were not there. Each malformed shape
+        # must refuse rc 2 naming the offender before self-testing or
+        # sweeping; rungs 2 and 5 are the positive controls (bare, lone flag).
+        root = build(tmp, {"scripts/ok.sh": CLEAN})
+        for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                         ("some-positional",),
+                         ("--self-test", "--bogus-flag"),
+                         ("--self-test", "--self-test")):
+            rc, said = run(root, *bad_argv)
+            unknown = [a for a in bad_argv if a != "--self-test"]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if rc != 2 or "unrecognised argument" not in said \
+                    or offender not in said or "SELF-TEST OK" in said \
+                    or "shell script(s) read" in said:
+                print("  x rung 6: argv %r must refuse rc 2 naming %r without "
+                      "grading (rc=%r said=%r)" % (bad_argv, offender, rc, said[-240:]),
+                      file=sys.stderr)
+                return 1
+        shell += 1
 
-    print("PIPELINE-VERDICTS SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+    print("PIPELINE-VERDICTS SHELL LADDER OK (%d cases through argv and root: "
+          "finding, clean, middle swallower, empty corpus, nested --self-test, "
+          "strict argv; no repository file touched)" % shell)
     return 0
 
 
@@ -423,7 +456,24 @@ def verdict(scanned: int, findings: int) -> int:
 def main(argv=None, root=None) -> int:
     """r188: argv and root parameterized, the r166..r187 contract -- root
     redirects the sweep AND the reported paths together."""
-    if "--self-test" in ([] if argv is None else argv):
+    args = list(sys.argv[1:] if argv is None else argv)
+    # Strict argv, never ignored: --self-test is the only flag and it stands
+    # alone. Searching argv for that one string let unknown flags, typos
+    # (--self-tset swept the tree), positionals and companions ride along
+    # silently to a green verdict. Refuse rc 2 naming the offender (the
+    # first unrecognised argument, or the companion/repeat when every
+    # argument is the known flag) before self-testing or sweeping.
+    if args and args != ["--self-test"]:
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        sys.stderr.write(
+            "check-pipeline-verdicts: REFUSED -- unrecognised argument %r. "
+            "This gate implements no such argument.\n" % offender)
+        sys.stderr.write(
+            "  usage: python3 scripts/checks/check-pipeline-verdicts.py "
+            "[--self-test]\n")
+        return 2
+    if args == ["--self-test"]:
         return self_test()
     bad: list[str] = []
     scanned = 0
@@ -467,6 +517,7 @@ def main(argv=None, root=None) -> int:
 
 
 if __name__ == "__main__":
-    if "--self-test" in sys.argv[1:]:
-        sys.exit(self_test())
-    sys.exit(main())
+    # Route through main() so the strict-argv refusal grades the real command
+    # line too: dispatching --self-test here used to let a companion ride
+    # along unexamined.
+    sys.exit(main(sys.argv[1:]))
