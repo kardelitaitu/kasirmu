@@ -1291,3 +1291,73 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     assert!(GiftCardsModule::new().namespace_grants().is_empty());
     assert!(GiftCardsModule::default().namespace_grants().is_empty());
 }
+
+#[test]
+fn redemption_due_combines_line_ceiling_with_partial_tender() {
+    // Residual mutant: the line-derived ceiling and a partial tender
+    // were only pinned separately (exact line ceiling with nothing
+    // tendered; partial tender against the stored total), so a
+    // derivation that stops subtracting already-tendered once line
+    // rows exist would let stored value pay the tendered part twice.
+    let mut sale = settlement_row(10_000);
+    sale.tip_minor = 300;
+    sale.service_charge_minor = 200;
+
+    // Line ceiling 6000 + 500 tax + 300 tip + 200 service = 7000;
+    // 2000 already tendered leaves exactly 5000 due.
+    assert_eq!(
+        models::validate_redemption_due(5_000, &sale, "sale-1", 2, 6_000, 500, 2_000).unwrap(),
+        5_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            5_001, &sale, "sale-1", 2, 6_000, 500, 2_000
+        )),
+        "amount_minor"
+    );
+
+    // Tendered reaching the line ceiling leaves nothing due, even
+    // though the stored total is higher: the refusal is on the sale.
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            1, &sale, "sale-1", 2, 6_000, 500, 7_000
+        )),
+        "sale_id"
+    );
+}
+
+#[test]
+fn redemption_due_corrupt_line_count_and_service_overflow() {
+    // A negative line-row count is corrupt data, not a line set: the
+    // stored total stays the ceiling and the accompanying sums are
+    // not consulted, however extreme. Reading any non-zero count as
+    // lines would overflow the ceiling derivation on a sale whose
+    // stored total is perfectly redeemable.
+    let mut sale = settlement_row(10_000);
+    assert_eq!(
+        models::validate_redemption_due(10_000, &sale, "sale-1", -1, i64::MAX, i64::MAX, 0)
+            .unwrap(),
+        10_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            10_001, &sale, "sale-1", -1, 0, 0, 0
+        )),
+        "amount_minor"
+    );
+
+    // The service-charge term is the last checked addition in the
+    // ceiling derivation: line sum plus tax plus tip fits exactly,
+    // and the service term alone overflows. It must refuse as
+    // MoneyOverflow, never wrap into a small or negative ceiling.
+    sale.tip_minor = 0;
+    sale.service_charge_minor = 1;
+    assert_eq!(
+        models::validate_redemption_due(1, &sale, "sale-1", 1, i64::MAX - 1, 1, 0).unwrap_err(),
+        GiftCardRefusal::MoneyOverflow {
+            left: i64::MAX - 1,
+            right: 1,
+            currency: "IDR".into(),
+        }
+    );
+}
