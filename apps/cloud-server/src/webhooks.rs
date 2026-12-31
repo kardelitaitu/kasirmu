@@ -76,12 +76,15 @@ use crate::midtrans_ledger::LedgerDb;
 use midtrans::midtrans_webhook_handler;
 use square::square_webhook_handler;
 use subscription_watermark::{
-    claim_subscription_watermark, reconcile_plan_with_watermark, stale_subscription_response,
-    subscription_event_is_stale, write_tenant_plan,
+    claim_subscription_watermark, reconcile_plan_with_watermark, record_customer_mapping_ordered,
+    stale_subscription_response, subscription_event_is_stale, write_tenant_plan,
 };
 // Reached only from webhooks_tests.rs through use super::*;
 #[cfg(test)]
-use subscription_watermark::{read_subscription_watermark, subscription_watermark_key};
+use subscription_watermark::{
+    claim_customer_mapping_watermark, customer_mapping_watermark_key,
+    read_customer_mapping_watermark, read_subscription_watermark, subscription_watermark_key,
+};
 // `midtrans_gross_to_minor` now lives in `webhooks::midtrans`. The name is reached
 // only from `webhooks_tests.rs` (six assertions), through `use super::*;`; no
 // non-test code in this file names it.
@@ -625,7 +628,7 @@ async fn handle_subscription_event(
             return Ok(stale_subscription_response(event, &tenant_id));
         }
         if let Some((customer, tenant)) = pending_mapping {
-            record_stripe_customer_mapping(state, &customer, &tenant).await?;
+            record_customer_mapping_ordered(state, &customer, &tenant, created).await?;
         }
         tracing::debug!(event_type = %event.r#type, tenant_id, "subscription status leaves plan unchanged");
         record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
@@ -660,7 +663,7 @@ async fn handle_subscription_event(
     // event, and the retry re-claims the identical watermark) instead
     // of granting a plan whose customer can never be resolved again.
     if let Some((customer, tenant)) = pending_mapping {
-        record_stripe_customer_mapping(state, &customer, &tenant).await?;
+        record_customer_mapping_ordered(state, &customer, &tenant, created).await?;
     }
 
     write_tenant_plan(state, &tenant_id, plan).await?;

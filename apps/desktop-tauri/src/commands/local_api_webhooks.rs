@@ -90,30 +90,28 @@ async fn authorize_endpoint(
 }
 
 /// The desktop's own listener ports, refused as loopback webhook
-/// destinations: the configured loopback + LAN ports plus each
-/// running handle's bound port when it diverged (port 0 / restart
-/// race).
+/// destinations: the configured loopback + LAN ports, the
+/// terminal channel's port (always running), plus each running
+/// handle's bound port when it diverged (port 0 / restart race).
 async fn own_ports(state: &AppState) -> Vec<u16> {
-    let mut ports = {
+    let configured = {
         let db = state.db.lock().await;
-        vec![
+        [
             local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT),
             local_api::lan::read_lan_settings(&db)
                 .map(|s| s.port)
                 .unwrap_or(local_api::DEFAULT_LAN_PORT),
+            crate::setup_local_api::TERMINAL_CHANNEL_PORT,
         ]
     };
-    if let Some(handle) = state.local_api.lock().await.as_ref()
-        && !ports.contains(&handle.port)
-    {
-        ports.push(handle.port);
+    let mut running = Vec::new();
+    if let Some(handle) = state.local_api.lock().await.as_ref() {
+        running.push(handle.port);
     }
-    if let Some(handle) = state.local_api_lan.lock().await.as_ref()
-        && !ports.contains(&handle.port)
-    {
-        ports.push(handle.port);
+    if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
+        running.push(handle.port);
     }
-    ports
+    crate::setup_local_api::merge_own_ports(configured.into_iter().chain(running))
 }
 
 /// Entitlements on the global DB with the desktop caps policy

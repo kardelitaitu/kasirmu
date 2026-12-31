@@ -134,7 +134,8 @@ fn qris_order_id_uses_idempotency_key() {
     assert!(!dirty.contains(' '));
     assert!(!dirty.contains('/'));
 
-    // A key that sanitizes to nothing falls back to a fresh order id.
+    // A key that sanitizes to nothing still derives a deterministic id
+    // (pinned in qris_order_id_key_sanitising_to_empty_is_still_deterministic).
     let junk = QrisPaymentProcessor::order_id_for(&req(Some("!!!")));
     assert!(junk.starts_with("QRIS-"));
     assert!(junk != "QRIS-");
@@ -202,6 +203,48 @@ fn qris_order_id_lossy_keys_do_not_collide() {
     // with the lossy key that hashes to it: hashed ids live in a
     // reserved namespace clean keys are also routed out of.
     let hashed = id("att-x:0");
+    let literal = hashed.strip_prefix("QRIS-").unwrap().to_string();
+    assert_ne!(id(&literal), hashed);
+}
+
+#[test]
+fn qris_order_id_key_sanitising_to_empty_is_still_deterministic() {
+    // A caller-supplied non-blank key is a dedup promise: the resilience
+    // layer treats it as Keyed and retries the (keyed) QRIS sale, so the
+    // driver must derive the SAME order_id on every attempt even when
+    // sanitisation strips every character. Minting a fresh id here turns
+    // a retry after a lost reply into a second charge/QR for one sale.
+    let req = |key: &str| PaymentRequest {
+        amount: Money {
+            minor_units: 50000,
+            currency: Currency(*b"IDR"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some(key.to_string()),
+    };
+    let id = |key: &str| QrisPaymentProcessor::order_id_for(&req(key));
+
+    for key in ["!!!", "???", " :/ "] {
+        assert_eq!(id(key), id(key), "same key must derive same order_id");
+        assert!(
+            id(key).len() <= 50,
+            "order_id over Midtrans cap: {}",
+            id(key)
+        );
+        assert!(
+            id(key)
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "order_id outside Midtrans charset: {}",
+            id(key)
+        );
+    }
+    // Distinct junk keys are distinct sales: they must not share an id.
+    assert_ne!(id("!!!"), id("???"));
+    // The derived id lives in the reserved hashed namespace: a clean key
+    // spelling it literally must not collide with it.
+    let hashed = id("!!!");
     let literal = hashed.strip_prefix("QRIS-").unwrap().to_string();
     assert_ne!(id(&literal), hashed);
 }

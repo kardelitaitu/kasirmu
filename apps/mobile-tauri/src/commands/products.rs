@@ -1,6 +1,6 @@
 //! Product catalog commands.
 //!
-//! `list_products` fetches all products with category names and stock
+//! `list_products_scoped` fetches all products with category names and stock
 //! quantities from the database and returns them as a JSON array.
 //! The front-end uses this to populate the product grid.
 
@@ -47,71 +47,6 @@ pub use kasirmu_bridge::products::{
 /// blank one is an identity every such session shares.
 fn stock_terminal_id(raw: Option<String>) -> Option<String> {
     foundation::identity::trimmed_identity_strict_control(raw)
-}
-
-/// Adjust stock for a product identified by SKU.
-///
-/// Positive `delta` restocks, negative `delta` removes stock.
-/// Returns the new quantity on success.
-#[deprecated(note = "use adjust_stock_scoped instead")]
-#[allow(deprecated)]
-#[command]
-pub async fn adjust_stock(
-    args: AdjustStockArgs,
-    state: State<'_, AppState>,
-) -> Result<i64, AppError> {
-    validate_not_empty("sku", &args.sku).map_err(|e| AppError::Invalid(e.to_string()))?;
-    validate_not_empty("reason", &args.reason).map_err(|e| AppError::Invalid(e.to_string()))?;
-    if args.delta == 0 {
-        return Err(AppError::Invalid("delta must be non-zero".into()));
-    }
-
-    // Snapshot the terminal id before locking db (lock order: the
-    // bridge feature toggle holds the terminal-id guard across its
-    // global-db acquisition over these same Arcs, so holding db
-    // while awaiting the terminal id deadlocks both; see
-    // read_lan_config in setup_lan).
-    let tid = stock_terminal_id(state.terminal_id.lock().await.clone());
-    // Scope the DB borrow so Store (which is !Send) is dropped before
-    // the next .await point when we lock the kernel for event publishing.
-    let new_qty = {
-        let db = state.db.lock().await;
-        let store = kasirmu_core::db::Store::new(&db).with_terminal_id(tid);
-        #[allow(deprecated)]
-        store.adjust_stock(&args.sku, args.delta)?
-    };
-
-    // Publish the StockAdjusted domain event so that subscribers
-    // (AuditLogHandler, etc.) fire their side effects.
-    {
-        let event = StockAdjusted {
-            sku: args.sku.clone(),
-            delta: args.delta,
-            new_qty,
-            reason: args.reason.clone(),
-        };
-
-        let kernel = state.kernel.lock().await;
-        let bus = kernel.event_bus();
-        if let Err(e) = bus.publish(&event) {
-            // Logged by the bus; do not fail the command.
-            tracing::warn!(sku = %args.sku, error = %e, "event bus publish failed");
-        }
-    }
-
-    tracing::info!(sku = %args.sku, delta = %args.delta, reason = %args.reason, new_qty, "stock adjusted");
-    Ok(new_qty)
-}
-
-/// Fetch all products from the database.
-///
-/// Returns an array of product DTOs with category names and stock
-/// status. The front-end calls this on mount to populate the product
-/// lookup grid.
-#[command]
-pub async fn list_products(state: State<'_, AppState>) -> Result<Vec<ProductDto>, AppError> {
-    let db = state.db.lock().await;
-    run_list_products(&db)
 }
 
 /// R3: clamp an optional `(limit, offset)` window onto a row count.

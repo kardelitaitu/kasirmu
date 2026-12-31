@@ -317,7 +317,22 @@ mod debt;
 /// (useTerminalHardware loads unconfirmed defaults without a session;
 /// every consumer sits behind login). Its ledger row shed with it and
 /// the census carries no unjustified residual.
-const REGISTERED_FLOOR: usize = 428;
+/// The 428 -> 436 step, 2026-12-31 (general-ledger IPC, `37c04998f`):
+/// the same eight ledger doors the desktop floor absorbed were
+/// registered on the tablet too -- `ledger::list_ledger_accounts_scoped`,
+/// `ledger::list_ledger_mappings_scoped`,
+/// `ledger::get_ledger_trial_balance_scoped`,
+/// `ledger::get_ledger_income_statement_scoped` and
+/// `ledger::get_ledger_balance_sheet_scoped` on SETTINGS_READ, and
+/// `ledger::seed_ledger_chart_scoped`,
+/// `ledger::upsert_ledger_mapping_scoped` and
+/// `ledger::set_ledger_mapping_active_scoped` on SETTINGS_EDIT, all
+/// gated in `kasirmu_bridge::ledger` behind generated shims. They move
+/// no debt row; the generated ledger was regenerated in the same pass
+/// (REGISTERED_TOTAL 428 -> 436, debt rows unchanged) because this
+/// floor must equal the ledger total. Raising it records what landed;
+/// it does not approve it.
+const REGISTERED_FLOOR: usize = 436;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
@@ -2758,5 +2773,113 @@ fn drift_pin_open_before_gate_population_matches_its_floor() {
          FEWER means the sweep stopped matching, not that its subject was repaired. \
          Fixing bodies means lowering the floor in the same commit. Per-file census: \
          {by_file:?}",
+    );
+}
+
+/// Defined-vs-registered equality for the whole shell.
+///
+/// The sweep above judges only REGISTERED names, so a `#[command]` body
+/// that is never registered escapes the gate-debt ledger entirely: dead
+/// code today, and one `generate_handler!` line away from a live door
+/// carrying whatever gate (or none) the body happens to have. That is
+/// not hypothetical on this shell -- the unscoped, session-less,
+/// global-DB `products::adjust_stock` / `list_products` pair lived in
+/// exactly that state until 2026-12-31, and the same sweep then found
+/// `exchange_rates::create_exchange_rate` (no session, no permission,
+/// global-DB write) as the last one. The products module carries its
+/// own local pin; this is the shell-wide one, in the sweep's home, so
+/// no module needs to remember to add its own.
+///
+/// Equality both ways: a defined-but-unregistered command must be
+/// registered gated or deleted, and a registered-but-undefined name
+/// means the parser (or the registry) has stopped matching reality.
+#[test]
+fn drift_pin_every_defined_command_is_registered() {
+    let commands_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands");
+    let mut defined: BTreeSet<(String, String)> = BTreeSet::new();
+    for path in rust_files(&commands_dir) {
+        if is_test_file(&path) {
+            continue;
+        }
+        let module = path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let src = read(&path);
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if !(trimmed.starts_with("#[command]") || trimmed.starts_with("#[tauri::command")) {
+                continue;
+            }
+            // Doc comments and further attributes may sit between the
+            // command attribute and the fn (both shapes exist here);
+            // anything else first means the parser has stopped matching
+            // and must say so rather than silently skip a door.
+            let mut name = None;
+            for next in &lines[i + 1..] {
+                let next = next.trim();
+                if next.is_empty() || next.starts_with("///") || next.starts_with("#[") {
+                    continue;
+                }
+                let rest = next
+                    .strip_prefix("pub async fn ")
+                    .or_else(|| next.strip_prefix("pub fn "));
+                match rest {
+                    Some(rest) => {
+                        name = Some(
+                            rest.chars()
+                                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                                .collect::<String>(),
+                        );
+                    }
+                    None => panic!(
+                        "{}:{}: #[command] is not followed by a pub fn (found `{next}`); \
+                         the defined-vs-registered parser has stopped matching",
+                        path.display(),
+                        i + 1
+                    ),
+                }
+                break;
+            }
+            let name = name.unwrap_or_else(|| {
+                panic!(
+                    "{}:{}: #[command] at end of file with no fn after it",
+                    path.display(),
+                    i + 1
+                )
+            });
+            assert!(
+                defined.insert((module.clone(), name.clone())),
+                "command {module}::{name} is defined twice; one of the bodies is dead"
+            );
+        }
+    }
+    assert!(
+        defined.len() >= REGISTERED_FLOOR,
+        "the defined-command parser found only {} commands, below the registered \
+         floor {REGISTERED_FLOOR}; it has stopped matching, so equality below \
+         would assert nothing",
+        defined.len()
+    );
+    let registered: BTreeSet<(String, String)> =
+        registered_names(&handler_list_src()).into_iter().collect();
+    let dead: Vec<String> = defined
+        .difference(&registered)
+        .map(|(m, f)| format!("{m}::{f}"))
+        .collect();
+    assert!(
+        dead.is_empty(),
+        "defined but not registered (dead doors outside the gate ledger; \
+         register gated or delete): {dead:?}"
+    );
+    let missing: Vec<String> = registered
+        .difference(&defined)
+        .map(|(m, f)| format!("{m}::{f}"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "registered but not defined as a #[command] under src/commands: {missing:?}"
     );
 }

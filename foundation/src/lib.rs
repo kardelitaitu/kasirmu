@@ -84,6 +84,8 @@ live work.
 //! - [`offline`] — compatibility re-export of the `sync_wire` queue vocabulary, plus `RemoteSyncFailure`
 //! - [`workspace_type`] — workspace vertical keys
 //! - [`regional`] — regional scope chain, market presets and axis validation
+//! - [`session`] — immutable session scope resolved at login/startup
+//! - [`shift`] — cashier shift with cash reconciliation
 //! - [`time_verdict`] — deadline/window/freshness verdicts with the boundary named
 //! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
 //! - [`updater`] — Android update manifest contract and pure update decision
@@ -139,6 +141,8 @@ pub mod receipt_format;
 pub mod receivable;
 pub mod regional;
 pub mod sales;
+pub mod session;
+pub mod shift;
 pub mod shift_report;
 pub mod sku;
 pub mod staff_dto;

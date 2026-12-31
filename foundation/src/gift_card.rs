@@ -467,11 +467,15 @@ pub fn standalone_redemption_refusal() -> GiftCardRefusal {
 }
 
 /// Ledger note recorded on the issue transaction.
+///
+/// Deliberately takes no card number: since PIN removal the number is
+/// the sole bearer credential, and the transaction row already carries
+/// `gift_card_id`, so the note must not copy the secret into stored
+/// notes or logs.
 #[must_use]
-pub fn issue_ledger_note(card_number: &str, amount_minor: i64, currency_code: &str) -> String {
+pub fn issue_ledger_note(amount_minor: i64, currency_code: &str) -> String {
     format!(
-        "Issued gift card {} with {}",
-        card_number.trim(),
+        "Issued gift card with {}",
         format_minor(amount_minor, parse_currency_or_usd(currency_code))
     )
 }
@@ -487,12 +491,14 @@ pub fn redeem_ledger_note(amount_minor: i64, currency_code: &str, sale_id: &str)
 }
 
 /// Ledger note recorded on a top-up transaction.
+///
+/// Takes no card number for the same bearer-credential reason as
+/// [`issue_ledger_note`].
 #[must_use]
-pub fn top_up_ledger_note(amount_minor: i64, currency_code: &str, card_number: &str) -> String {
+pub fn top_up_ledger_note(amount_minor: i64, currency_code: &str) -> String {
     format!(
-        "Top-up of {} on card {}",
-        format_minor(amount_minor, parse_currency_or_usd(currency_code)),
-        card_number
+        "Top-up of {}",
+        format_minor(amount_minor, parse_currency_or_usd(currency_code))
     )
 }
 

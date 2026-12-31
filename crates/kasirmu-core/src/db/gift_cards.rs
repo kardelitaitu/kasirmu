@@ -114,7 +114,7 @@ impl Store<'_> {
                 id,
                 amount,
                 amount,
-                issue_ledger_note(&input.card_number, amount, &currency),
+                issue_ledger_note(amount, &currency),
                 now,
             ],
         )?;
@@ -138,7 +138,7 @@ impl Store<'_> {
                 txn_type: "issue".into(),
                 amount_minor: amount,
                 balance_after_minor: amount,
-                notes: format!("Issued gift card {}", input.card_number.trim()),
+                notes: issue_ledger_note(amount, &currency),
                 created_at: now,
             }],
             card,
@@ -732,7 +732,7 @@ impl Store<'_> {
                 card.id,
                 amount_minor,
                 balance_after,
-                top_up_ledger_note(amount_minor, &card.currency, &card.card_number),
+                top_up_ledger_note(amount_minor, &card.currency),
                 now,
             ],
         )?;

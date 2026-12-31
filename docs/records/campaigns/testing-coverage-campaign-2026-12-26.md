@@ -20637,3 +20637,143 @@ probe over `local_api::tests` (`/Volumes/External/kasirmu-tmp/la185c.json`):
 from both call sites: `revoke_key_door` passes `(Some(&key), None)` and
 `revoke_all_keys_door` passes `(None, Some(count))`. It is a shape guard for a
 caller that does not exist; it should not be counted as headroom.
+
+## Round 445 — the floor frozen, and the probe’s own limits written down (2026-12-31)
+
+### Decision recorded in the manifest
+
+Two blocks were added to `scripts/coverage-floors.json` (`05f6094cb`), not as new
+floors but as policy the instrument now carries:
+
+- `_probe_nondeterminism_2026_12_31` names the two lines that move between
+  otherwise identical sweeps — the server-origin attestation coroutine in
+  `setup_cloud.rs` and the audit-chain daemon tick at `setup_daemons.rs:482-488`.
+  Both are the final statement of a SPAWNED task that races the sweep’s own
+  shutdown. The block states the rule (pairs, matching denominators, the lower
+  run, ~14-line spread is noise, never lower a floor because of it) and the
+  witness rule (the test count, because cargo can reuse a stale binary and a
+  filtered run matching nothing still exits 0).
+- `_app_floor_freeze_2026_12_31` records the owner decision: the remaining
+  ~900 dark lines in `kasirmu-app` are boot orchestration reachable only by
+  changing boot order, so the floor stays where it is and the money moves to
+  behavioural boot coverage. The generic-runtime route is documented as CLOSED
+  with its reason (`AppState` stores `Option<AppHandle>`, apps/desktop-tauri/src/state.rs:227).
+
+### Why this is an instrument change, not a doc change
+
+A future sweep reading "app 91.4 %, floor 89.3" now finds the reasoning in the
+same file that enforces the number, next to the rung it belongs to — instead of
+needing a campaign document (the weakest place for an invariant) to explain why
+the number stopped moving.
+
+### In flight
+
+`kasirmu-mobile` baseline: the lib suite is green (1328 passed, 1 ignored) but
+takes 593 s, and its first coverage attempt died on a flake —
+`recovery::tests::a_candidate_swapped_after_prepare_is_refused_at_boot` ran past
+60 s under instrumentation and failed the run. The retry is with
+`--no-fail-fast`. The baseline number lands in the next round.
+
+## Round 446 — the tablet baseline: 76.88 %, and it is not a wall (2026-12-31)
+
+First `kasirmu-mobile` lib coverage sweep of the campaign
+(`/Volumes/External/kasirmu-tmp/mob445b.json`): **8051 / 10472 = 76.88 % over 84
+files**, suite 1328 passed / 1 ignored. The 43.4 % figure that justified the
+"move the campaign" argument was a WORKSPACE-sweep reading and is not comparable
+to a lib-only sweep; any floor change for this crate must still come from a
+workspace pair.
+
+### Ranked dark, tablet shell
+
+| file | covered | total | % | dark lines | statements dark |
+|---|---|---|---|---|---|
+| updater.rs | 433 | 713 | 60.7 | 280 | 164 |
+| setup_lan.rs | 72 | 294 | 24.5 | 222 | 160 |
+| products.rs | 494 | 617 | 80.1 | 123 | 53 |
+| sync.rs | 42 | 134 | 31.3 | 92 | 24 |
+| fiscal.rs | 0 | 92 | 0.0 | 92 | 26 |
+| settings.rs | 201 | 274 | 73.4 | 73 | 15 |
+| health.rs | 85 | 158 | 53.8 | 73 | 29 |
+| bundles.rs | 0 | 71 | 0.0 | 71 | 18 |
+| exchange_rates.rs | 10 | 79 | 12.7 | 69 | 21 |
+| local_payment.rs | 32 | 89 | 36.0 | 57 | 16 |
+| state.rs | 301 | 356 | 84.6 | 55 | 33 |
+| terminals.rs | 385 | 438 | 87.9 | 53 | 6 |
+
+### Why this is reachable work, not another wall
+
+Every entry in the top six has a SHAPE we have already solved on the desktop
+shell: `fiscal`, `bundles`, `exchange_rates`, `local_payment`, `sync` and
+`health` are the same door-plus-gate pattern (resolve session, require
+permission, delegate to `kasirmu-bridge`, map errors). The desktop suites for
+`exchange_rates` (74/79), `local_payment` (83/89) and `fiscal` (85/92) can be
+used as the reference, not re-derived.
+
+All twelve files in this table DO have mounted sibling suites —
+`bundles`, `fiscal` and `exchange_rates` at 0-13 % are mounted-but-shallow, not
+the round-43 "committed but unmounted" bug. That was checked, because that bug
+has bitten this campaign twice.
+
+`updater.rs` (280 dark) is the one entry that is genuinely AppHandle-bound — the
+download and launch doors take a concrete handle, the same boundary recorded for
+round 36.
+
+### The order of work
+
+1. `exchange_rates` (10/79) — port the desktop suite.
+2. `local_payment` (32/89) — port the desktop suite.
+3. `fiscal` (0/92) and `bundles` (0/71) — drive the doors directly.
+4. `sync` (42/134) and `health` (85/158).
+5. `setup_lan` (72/294) last: it is the tablet LAN boot, the same shape as the
+   desktop one but with the image-download cycle attached.
+
+### A flake found on the way
+
+`recovery::tests::a_candidate_swapped_after_prepare_is_refused_at_boot` ran past
+60 s under instrumentation and failed the first coverage attempt; the plain
+suite passes (1328 passed / 1 ignored) and the retry with `--no-fail-fast` passed. Watch it:
+it is the tablet twin of the desktop boot-lock test and it is timing-sensitive.
+
+## Round 447 — a boot rehearsal for the restore seam (2026-12-31)
+
+Owner said "you decide" between an in-process boot rehearsal and a process-level headless boot smoke. Decided: **the in-process rehearsal**, because it needs no new binary, no second CI job and no credential, and it exercises the real production functions — and it will be paired with a process-level smoke later only if the rehearsal stops being able to fail.
+
+**What was added.** One test in `apps/desktop-tauri/src/app_setup_tests.rs`, `the_boot_rehearsal_applies_a_pending_restore_before_opening_the_database`, composing the real boot stages in the real order:
+
+1. `state::open_prepared_db(&kasir.db)` prepares a first install and plants a `settings` marker `live`;
+2. a second database is prepared the same way and carries the marker `restored`, then a `<kasir.db>.restore-request.json` is written naming it with its `candidate_sha256`;
+3. `app_setup::consume_pending_restore_logged(&db_path)` runs **before** anything opens the live database, and the request file must be gone afterwards;
+4. `open_prepared_db` then yields `restored`, not `live` — the assertion that the swap happened at the only moment it is safe;
+5. a second `consume_pending_restore_logged` finds nothing pending and the restored marker survives.
+
+**Why this is worth more than its line count.** The invariant is the ORDER, not any single stage: the live connection is cloned into daemons that hold no registry, so a restore that lands after the open is silently wrong instead of loud. A unit test on either function alone cannot see that.
+
+**Measured (same-filter pair, `-- 'app_setup'`, both runs from `cargo llvm-cov clean --profraw-only`):** `app_setup.rs` 42/162 = 25.93% → 45/162 = 27.78% (+3). The remaining dark there is `configure<R: Runtime>` body and its log arms — the concrete-field wall.
+
+**Traps banked.** (a) `consume_pending_restore` refuses a request with **no** `candidate_sha256` ("written by an older build") — the pin is mandatory, not optional, and the hash comes from `kasirmu_core::db::candidate_sha256(&path)`. (b) `recovery.rs` and `state.rs` numbers from this filtered run are NOT comparable to the full sweep (103/169 and 76/614 filtered vs 160/167 and 478/614 full), which is the standing rule: only same-filter pairs are evidence.
+
+## Round 448 — the boot rehearsal learns to survive a poisoned request (2026-12-31)
+
+Two more cases in `apps/desktop-tauri/src/app_setup_tests.rs`, both composing the real boot order:
+
+- `the_boot_rehearsal_refuses_a_poisoned_restore_request_and_keeps_the_install` — a well-formed request with **no** `candidate_sha256` (the shape an older build wrote) and then a request that is not JSON at all. Both are refused, the request file is **left on disk** for the operator, and the live install keeps its data. This is the property that makes leaving request files lying around safe.
+- `the_boot_rehearsal_refuses_a_pinned_candidate_that_is_not_a_database` — the pin matches a file that is not SQLite (a legitimate scenario: the candidate is swapped after prepare). The boot re-validates and refuses rather than promoting a corrupt file over a working install.
+
+**Measured (same-filter pair, `-- 'app_setup'`): 45/162 = 27.78% → 45/162 = 27.78%, delta 0.** Both refusal paths run entirely inside `recovery::consume_pending_restore`, and the `Refused` arm of `app_setup::consume_pending_restore_logged` was already paid by round 447. Recorded honestly: these two cases buy **behavioural proof, not lines**, and the campaign counts only the former for them.
+
+**Why keep them anyway.** The composition is the claim under test — a boot that refuses a bad request without taking the install down — and `recovery_tests.rs` proves each refusal in isolation, never through the boot order. The moment a future change reorders `consume_pending_restore_logged` after the open, round 447’s case fails; the moment one makes a refusal fatal, rounds 448’s cases fail. Neither would be caught by the unit suites.
+
+## Round 449 — the pair behind the boot rehearsal, and a floor that already sits at the rung (2026-12-31)
+
+Canonical pair on `kasirmu-app` from a `git archive HEAD` snapshot (`df394b05b`, worktree `/Volumes/External/kasirmu-tmp/worktrees/snap440`, `ui/dist` + `ui/dist-mobile` stubs), both runs preceded by `cargo llvm-cov clean --profraw-only`:
+
+| Run | Counted lines (apps/desktop-tauri/src prefix) | Percentage | Suite |
+|---|---|---|---|
+| A | 11184 / 12221 | 91.515 | 1168 passed, 1 skipped |
+| B | 11169 / 12221 | 91.392 | 1168 passed, 1 skipped |
+
+Identical denominators, 88 files, two differing files: `setup_daemons.rs` 302 vs 288 (the known spawned-task shutdown race, 14 lines) and `setup_lan_identity.rs` 133 vs 132 (1 line, same class). Lower run = 91.392. Reports `/Volumes/External/kasirmu-tmp/app440a.json` and `app440b.json`.
+
+**Floor: no move.** `scripts/coverage-floors.json` already carries `kasirmu-app 89.3`, and 91.392 − 2.0 = 89.392 truncates to 89.3 — the floor is exactly at the rung the pair earns. A raise would need the measured figure above 91.4, so this pair is a **confirmation**, not a ratchet, and the instrument stays honest: it did not chase a percentage.
+
+State after rounds 447–449: `kasirmu-app` 91.39–91.52% measured against a 89.3 floor, 1170 lib tests (3 of them the new boot rehearsal), nothing pushed.

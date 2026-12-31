@@ -33,6 +33,101 @@ import './DesktopUpdateCard.css';
  * the pre-update backup, the rollback marker and the re-entry guard cannot drift
  * between the two surfaces.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function desktopUpdatePrimaryLabel(
+  getString: (id: string, vars?: Record<string, string>) => string,
+  backingUp: boolean,
+  installing: boolean,
+  downloadPercent: number | null,
+  error: string | null,
+): string {
+  return backingUp
+    ? getString('settings-desktop-updater-backing-up')
+    : installing && downloadPercent !== null
+      ? getString('settings-desktop-updater-downloading', {
+          percent: String(downloadPercent),
+        })
+      : installing
+        ? getString('settings-desktop-updater-installing')
+        : error
+          ? getString('settings-desktop-updater-retry')
+          : getString('settings-desktop-updater-install');
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function DesktopUpdateActions({
+  state,
+  blocked,
+  installed,
+  primaryLabel,
+  install,
+  handleCheckAgain,
+  installing,
+  backingUp,
+}: {
+  state: string;
+  blocked: boolean;
+  installed: boolean;
+  primaryLabel: string;
+  install: () => void;
+  handleCheckAgain: () => void;
+  installing: boolean;
+  backingUp: boolean;
+}) {
+  return (
+    <>
+    {state === 'checking' && (
+      <div className="desktop-update-row">
+        <div className="desktop-update-spinner" aria-hidden="true" />
+        <span className="desktop-update-hint">
+          <Localized id="settings-desktop-updater-checking">
+            Checking for updates…
+          </Localized>
+        </span>
+      </div>
+    )}
+
+    {state !== 'checking' && !blocked && !installed && (
+      <div className="desktop-update-row">
+        {state === 'update' ? (
+          <Button
+            variant="primary"
+            onClick={install}
+            disabled={installing || backingUp}
+            data-testid="desktop-updater-install-btn"
+          >
+            {primaryLabel}
+          </Button>
+        ) : state === 'unknown' ? (
+          // The check never answered. Saying "latest release" here is the
+          // one claim this card cannot support: it is exactly what a build
+          // whose endpoint 404s or whose machine is offline would read.
+          <span className="desktop-update-hint desktop-update-hint--warn">
+            <Localized id="settings-desktop-updater-unknown">
+              Could not reach the update server. The update status of this build is unknown.
+            </Localized>
+          </span>
+        ) : (
+          <span className="desktop-update-hint">
+            <Localized id="settings-desktop-updater-up-to-date">
+              This build is the latest release. The app also checks on its own at startup.
+            </Localized>
+          </span>
+        )}
+        <Button
+          variant="secondary"
+          onClick={handleCheckAgain}
+          disabled={installing || backingUp}
+          data-testid="desktop-updater-recheck-btn"
+        >
+          <Localized id="settings-desktop-updater-check-again">Check again</Localized>
+        </Button>
+      </div>
+    )}
+    </>
+  );
+}
+
 export function DesktopUpdateCard() {
   const { l10n } = useLocalization();
   const { state, currentVersion, buildId, availableVersion, instance } = useVersionStatus();
@@ -80,17 +175,13 @@ export function DesktopUpdateCard() {
     void openExternalUrl(`${WEBSITE_ORIGIN}/${locale}/download/`);
   }, [locale]);
 
-  const primaryLabel = backingUp
-    ? l10n.getString('settings-desktop-updater-backing-up')
-    : installing && downloadPercent !== null
-      ? l10n.getString('settings-desktop-updater-downloading', {
-          percent: String(downloadPercent),
-        })
-      : installing
-        ? l10n.getString('settings-desktop-updater-installing')
-        : error
-          ? l10n.getString('settings-desktop-updater-retry')
-          : l10n.getString('settings-desktop-updater-install');
+  const primaryLabel = desktopUpdatePrimaryLabel(
+    (id, vars) => l10n.getString(id, vars),
+    backingUp,
+    installing,
+    downloadPercent,
+    error,
+  );
 
   return (
     <div className="desktop-update-card" data-testid="desktop-update-card">
@@ -182,55 +273,16 @@ export function DesktopUpdateCard() {
           </div>
         )}
 
-        {state === 'checking' && (
-          <div className="desktop-update-row">
-            <div className="desktop-update-spinner" aria-hidden="true" />
-            <span className="desktop-update-hint">
-              <Localized id="settings-desktop-updater-checking">
-                Checking for updates…
-              </Localized>
-            </span>
-          </div>
-        )}
-
-        {state !== 'checking' && !blocked && !installed && (
-          <div className="desktop-update-row">
-            {state === 'update' ? (
-              <Button
-                variant="primary"
-                onClick={install}
-                disabled={installing || backingUp}
-                data-testid="desktop-updater-install-btn"
-              >
-                {primaryLabel}
-              </Button>
-            ) : state === 'unknown' ? (
-              // The check never answered. Saying "latest release" here is the
-              // one claim this card cannot support: it is exactly what a build
-              // whose endpoint 404s or whose machine is offline would read.
-              <span className="desktop-update-hint desktop-update-hint--warn">
-                <Localized id="settings-desktop-updater-unknown">
-                  Could not reach the update server. The update status of this build is unknown.
-                </Localized>
-              </span>
-            ) : (
-              <span className="desktop-update-hint">
-                <Localized id="settings-desktop-updater-up-to-date">
-                  This build is the latest release. The app also checks on its own at startup.
-                </Localized>
-              </span>
-            )}
-            <Button
-              variant="secondary"
-              onClick={handleCheckAgain}
-              disabled={installing || backingUp}
-              data-testid="desktop-updater-recheck-btn"
-            >
-              <Localized id="settings-desktop-updater-check-again">Check again</Localized>
-            </Button>
-          </div>
-        )}
-
+        <DesktopUpdateActions
+          state={state}
+          blocked={blocked}
+          installed={installed}
+          primaryLabel={primaryLabel}
+          install={install}
+          handleCheckAgain={handleCheckAgain}
+          installing={installing}
+          backingUp={backingUp}
+        />
         {error && (
           <p className="desktop-update-error" role="alert">
             <Localized id="settings-desktop-updater-error" vars={{ error }}>

@@ -299,3 +299,16 @@ fn jpeg_output_is_three_component_not_four() {
     };
     assert_eq!(components, 3);
 }
+
+#[test]
+fn over_wide_source_refused_before_decode() {
+    // 8193x1 is one pixel past the pipeline default max_side (8192);
+    // compress must refuse it from the header probe, matching
+    // MediaPipeline::transform, not decode it first.
+    let img = RgbImage::from_pixel(8193, 1, image::Rgb([1, 2, 3]));
+    let mut buf = Vec::new();
+    img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+        .unwrap();
+    let result = compress(&buf, ImageFormat::Jpeg, Quality::Medium);
+    assert!(matches!(result, Err(MediaError::InvalidDimensions(_))));
+}

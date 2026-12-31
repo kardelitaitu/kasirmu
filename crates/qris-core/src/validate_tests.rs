@@ -751,3 +751,36 @@ fn empty_additional_data_container_fails_validation_like_the_parser() {
     p.additional_data = Some(ad);
     assert!(validate(&p).is_ok(), "unknown-only tag 62 is not empty");
 }
+
+#[test]
+fn whitespace_only_known_fields_fail_validation_like_empty_ones() {
+    // Constructed twin of the parser rule: validate() must not bless
+    // a whitespace-only GUID/PAN/criteria/postal code/label that the
+    // parser refuses on the wire. Unknown extra values stay opaque.
+    let mut p = valid();
+    p.merchant_accounts[0].guid = " ".to_string();
+    assert!(validate(&p).is_err(), "whitespace-only GUID");
+
+    let mut p = valid();
+    p.merchant_accounts[0].merchant_pan = Some("   ".to_string());
+    assert!(validate(&p).is_err(), "whitespace-only PAN");
+
+    let mut p = valid();
+    p.merchant_accounts[0].criteria = Some(" ".to_string());
+    assert!(validate(&p).is_err(), "whitespace-only criteria");
+
+    let mut p = valid();
+    p.postal_code = Some("   ".to_string());
+    assert!(validate(&p).is_err(), "whitespace-only postal code");
+
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        bill_number: Some("   ".to_string()),
+        ..Default::default()
+    });
+    assert!(validate(&p).is_err(), "whitespace-only bill number");
+
+    let mut p = valid();
+    p.extra.push((99, "   ".to_string()));
+    assert!(validate(&p).is_ok(), "unknown extra value is opaque");
+}

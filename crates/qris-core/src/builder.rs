@@ -398,7 +398,7 @@ impl QrisBuilder {
             });
         }
         if let Some(ref g) = self.guid
-            && g.is_empty()
+            && g.trim().is_empty()
         {
             return Err(QrisError::InvalidTagValue {
                 tag: primary_slot_tag,
@@ -417,6 +417,34 @@ impl QrisBuilder {
         // Optional fields set to "" are missing values, not values: they
         // used to emit empty sub-tags a reader cannot distinguish from
         // absent. Refuse where the caller can fix the input.
+        fn refuse_empty(value: &Option<String>, tag: u8) -> Result<(), QrisError> {
+            match value {
+                Some(v) if v.trim().is_empty() => Err(QrisError::InvalidTagValue {
+                    tag,
+                    value: v.clone(),
+                    reason: "optional field must not be empty or whitespace-only when set",
+                }),
+                _ => Ok(()),
+            }
+        }
+        fn refuse_display_control(tag: u8, value: &str) -> Result<(), QrisError> {
+            // Shared with parse/validate()/the serializer: no free-text
+            // value may carry control, bidi-override or invisible
+            // format characters (see validate::contains_display_control).
+            match crate::validate::display_control_error(tag, value) {
+                Some(e) => Err(e),
+                None => Ok(()),
+            }
+        }
+        fn refuse_unemittable(tag: u8, value: &str) -> Result<(), QrisError> {
+            // Shared with validate(): tag and value byte length must
+            // each fit the two-digit wire fields, or the built
+            // payload cannot be serialised at all.
+            match crate::validate::unemittable_error(tag, value) {
+                Some(e) => Err(e),
+                None => Ok(()),
+            }
+        }
         let primary_slot_tag = self.primary_slot_tag.unwrap_or(TAG_MERCHANT_INFO_START);
         refuse_empty(&self.merchant_pan, primary_slot_tag)?;
         refuse_empty(&self.criteria, primary_slot_tag)?;
@@ -502,7 +530,7 @@ impl QrisBuilder {
                 });
             }
             extra_tags.push(account.tag);
-            if account.guid.is_empty() {
+            if account.guid.trim().is_empty() {
                 return Err(QrisError::InvalidTagValue {
                     tag: account.tag,
                     value: account.guid.clone(),

@@ -490,3 +490,93 @@ fn error_variants_carry_exact_fields() {
         "rusqlite errors must convert into the Db variant unchanged"
     );
 }
+
+/// Dependency stand-in whose `on_stop` fails while the shared flag is
+/// set, so a test can observe purchasing teardown when its dependency
+/// refuses to stop cleanly.
+#[derive(Debug)]
+struct StopFailingDependency {
+    fail_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Module for StopFailingDependency {
+    fn id(&self) -> ModuleId {
+        "inventory"
+    }
+
+    fn on_stop(&mut self) -> ModuleResult {
+        if self.fail_stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(anyhow::anyhow!("inventory stop failed (injected)"));
+        }
+        Ok(())
+    }
+}
+
+/// Failure injection, stop phase: load/start dependency failures are
+/// pinned above, but a dependency that fails to STOP was not. Shutdown
+/// must still tear purchasing down (reverse dependency order: the
+/// dependent stops first, while inventory is still up), surface the
+/// failure naming inventory/stop rather than swallowing it, and leave
+/// the kernel restartable once the dependency stops cleanly — a failed
+/// shutdown must not wedge the next boot in-process. When this stub is
+/// promoted, purchasing teardown is where receipt handlers unregister;
+/// skipping it because inventory failed would leak handlers into the
+/// restarted kernel.
+#[test]
+fn dependency_stop_failure_still_stops_purchasing_and_recovers() {
+    use platform_kernel::{KernelError, ModuleStatus};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let mut kernel = Kernel::new();
+    // Register purchasing FIRST: hook order must come from the declared
+    // dependency edge, not registration order.
+    kernel
+        .register(Box::new(PurchasingModule::new()))
+        .expect("register purchasing");
+    kernel
+        .register(Box::new(StopFailingDependency {
+            fail_stop: Arc::clone(&fail_stop),
+        }))
+        .expect("register inventory stand-in");
+    kernel.start_all().expect("start_all");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started)
+    );
+
+    let err = kernel
+        .stop_all()
+        .expect_err("dependency stop failure must surface");
+    assert!(
+        matches!(
+            err,
+            KernelError::LifecycleError {
+                module: "inventory",
+                operation: "stop",
+                ..
+            }
+        ),
+        "expected inventory stop LifecycleError, got {err:?}"
+    );
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Stopped),
+        "purchasing must still stop when its dependency fails to"
+    );
+    assert!(!kernel.is_started(), "kernel must not report started");
+
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel.stop_all().expect("stop retry after recovery");
+    kernel.start_all().expect("restart after failed stop");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started)
+    );
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(ModuleStatus::Started)
+    );
+    kernel.stop_all().expect("final stop_all");
+}

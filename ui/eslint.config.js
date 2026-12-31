@@ -51,6 +51,8 @@ export default ts.config(
             'EOD_TAG_KEYS',
             'IDLE_TAX_STATE',
             'MEMO_FIXTURES',
+            'NAV_ITEMS',
+            'NAV_L10N_KEYS',
             'RETAIL_SAMPLE_PRODUCTS',
             'SORT_MODES',
             'STORAGE_KEY',

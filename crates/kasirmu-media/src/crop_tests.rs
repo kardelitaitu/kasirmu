@@ -641,3 +641,16 @@ fn centre_crop_window_side_may_exceed_the_other_source_side() {
     assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 60);
     assert_eq!(cropped.to_rgb8().get_pixel(0, 119).0[0], 179);
 }
+
+#[test]
+fn over_tall_source_refused_before_decode() {
+    // 1x8193 is one pixel past the pipeline default max_side (8192) on
+    // the height side; auto_crop must refuse it from the header probe,
+    // matching MediaPipeline::transform, not decode it first.
+    let img = RgbImage::from_pixel(1, 8193, Rgb([1, 2, 3]));
+    let mut buf = Vec::new();
+    img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+        .unwrap();
+    let result = auto_crop(&buf, CropMode::TrimBorders, None);
+    assert!(matches!(result, Err(MediaError::InvalidDimensions(_))));
+}

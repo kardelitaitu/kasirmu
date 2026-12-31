@@ -75,6 +75,35 @@ interface Overrides {
   taxState?: CartTaxCacheState;
 }
 
+/** The footer's line/discount/options props, with the harness defaults. */
+function baseFooterProps(overrides: Overrides) {
+  return {
+    lines: overrides.lines ?? [makeLine()],
+    subtotal: overrides.subtotal ?? SUBTOTAL,
+    discountPercent: overrides.discountPercent ?? 0,
+    discountLabel: overrides.discountLabel ?? '',
+    discountAmount: overrides.discountAmount ?? null,
+    showOptions: overrides.showOptions ?? true,
+    showDiscountInput: overrides.showDiscountInput ?? false,
+    appliedPromotions: overrides.appliedPromotions ?? [],
+    discountInput: overrides.discountInput ?? '',
+  };
+}
+
+/** The footer's tip/service-charge/tax props, with the harness defaults. */
+function moneyFooterProps(overrides: Overrides) {
+  return {
+    tipPercent: overrides.tipPercent ?? 0,
+    tipAmount: overrides.tipAmount ?? null,
+    serviceChargeEnabled: overrides.serviceChargeEnabled ?? false,
+    serviceChargePercent: overrides.serviceChargePercent ?? 10,
+    serviceChargeAmount: overrides.serviceChargeAmount ?? null,
+    cartTax: overrides.cartTax ?? 0,
+    taxEstimated: overrides.taxEstimated ?? false,
+    taxState: overrides.taxState ?? IDLE_TAX_STATE,
+  };
+}
+
 function renderFooter(overrides: Overrides = {}) {
   const setShowOptions = vi.fn();
   const setShowDiscountInput = vi.fn();
@@ -87,38 +116,39 @@ function renderFooter(overrides: Overrides = {}) {
   const setTipPercent = vi.fn();
   const setServiceCharge = vi.fn();
   const retryTaxEstimate = vi.fn();
+  const props = { ...baseFooterProps(overrides), ...moneyFooterProps(overrides) };
 
   const result = render(
     withFluent(
       <CartFooterTotals
-        lines={overrides.lines ?? [makeLine()]}
-        subtotal={overrides.subtotal ?? SUBTOTAL}
-        discountPercent={overrides.discountPercent ?? 0}
-        discountLabel={overrides.discountLabel ?? ''}
-        discountAmount={overrides.discountAmount ?? null}
-        showOptions={overrides.showOptions ?? true}
+        lines={props.lines}
+        subtotal={props.subtotal}
+        discountPercent={props.discountPercent}
+        discountLabel={props.discountLabel}
+        discountAmount={props.discountAmount}
+        showOptions={props.showOptions}
         setShowOptions={setShowOptions}
-        showDiscountInput={overrides.showDiscountInput ?? false}
+        showDiscountInput={props.showDiscountInput}
         setShowDiscountInput={setShowDiscountInput}
         setShowPromotions={setShowPromotions}
-        appliedPromotions={overrides.appliedPromotions ?? []}
+        appliedPromotions={props.appliedPromotions}
         setAppliedPromotions={setAppliedPromotions}
-        discountInput={overrides.discountInput ?? ''}
+        discountInput={props.discountInput}
         setDiscountInput={setDiscountInput}
         discountName=""
         setDiscountName={setDiscountName}
         handleApplyDiscount={handleApplyDiscount}
         handleClearDiscount={handleClearDiscount}
-        tipPercent={overrides.tipPercent ?? 0}
+        tipPercent={props.tipPercent}
         setTipPercent={setTipPercent}
-        tipAmount={overrides.tipAmount ?? null}
-        serviceChargeEnabled={overrides.serviceChargeEnabled ?? false}
-        serviceChargePercent={overrides.serviceChargePercent ?? 10}
-        serviceChargeAmount={overrides.serviceChargeAmount ?? null}
+        tipAmount={props.tipAmount}
+        serviceChargeEnabled={props.serviceChargeEnabled}
+        serviceChargePercent={props.serviceChargePercent}
+        serviceChargeAmount={props.serviceChargeAmount}
         setServiceCharge={setServiceCharge}
-        cartTax={overrides.cartTax ?? 0}
-        taxEstimated={overrides.taxEstimated ?? false}
-        taxState={overrides.taxState ?? IDLE_TAX_STATE}
+        cartTax={props.cartTax}
+        taxEstimated={props.taxEstimated}
+        taxState={props.taxState}
         retryTaxEstimate={retryTaxEstimate}
       >
         <div data-testid="footer-slot">action bar</div>

@@ -1,4 +1,20 @@
 {
+  "_probe_nondeterminism_2026_12_31": {
+    "_why": "Two measured lines are schedule-dependent, not test-dependent: each is the final statement of a SPAWNED task that races the coverage sweep's own shutdown. If the task finishes before nextest tears the runtime down the line counts; otherwise it does not. Measured spread across pairs: 1 line (round 424) up to 14 lines (round 181).",
+    "lines": {
+      "apps/desktop-tauri/src/setup_cloud.rs": "server-origin attestation coroutine (spawn_once) log/return statement",
+      "apps/desktop-tauri/src/setup_daemons.rs:482-488": "audit-chain verification daemon's spawned tick"
+    },
+    "rule": "A single sweep percentage is a FLOOR, not a point. Derive a floor only from a PAIR whose denominators match and take the LOWER run; treat a spread of up to ~14 lines as probe noise rather than a regression. Never lower a floor because of it.",
+    "witness": "Every before/after pair must carry a witness that is not the number. Cheapest witness: the TEST COUNT printed by the run. cago may reuse a stale test binary when only a test file changed (a 'before' run secretly equal to 'after'), and a filtered run whose filter matches nothing still exits 0.",
+    "follow_up": "The honest fix is instrumentation (have the test join the spawned task before returning) rather than tolerance; until then these two lines are allowlisted as known-nondeterministic so no future sweep chases them."
+  },
+  "_app_floor_freeze_2026_12_31": {
+    "_why": "Owner decision 2026-12-31. The remaining dark lines in kasirmu-app (~900 at the 2026-12-30 sweep) are boot orchestration: AppState::new, app_setup::configure, app_builder::run and the enabled-LAN boot path. They are reachable only by splitting boot into value-taking stages (seam 3), which changes boot ORDER. The generic-runtime route is closed because AppState stores Option<AppHandle> (apps/desktop-tauri/src/state.rs:227).",
+    "decision": "FREEZE the kasirmu-app floor at its current rung. Do NOT buy further kasirmu-app percentage with mock-runtime lines whose only witness is an instrument: a green line on a boot stage proves a stage ran in a mock, not that the application boots.",
+    "alternative_pursued": "Boot confidence moves to behavioural tests: a headless boot smoke (scratch data dir, migrated DB, main window reached) and the migration/upgrade path. Seam 3 is NOT scheduled for coverage reasons; it is worth building only if stage-level boot FAILURE tests (unreadable settings, failed migration, locked recovery) are wanted as a product capability.",
+    "scope": "kasirmu-app only. Library and module floors continue to ratchet on measured pairs; shell coverage moves to kasirmu-mobile once a baseline exists."
+  },
   "_comment": "Per-crate Rust line-coverage floors. Read by scripts/verify/verify-coverage-floors.py. See done-todo-codebase-reliability.md P1-2 for why the figure is a ratchet rather than a target.",
   "_measured": {
     "date": "2026-12-26",
@@ -36,7 +52,7 @@
     "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency", "kasirmu-license", "kasirmu-cloud"],
     "foundation_97": ["foundation"],
     "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
-    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "modules-topology", "modules-kitchen", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
+    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "modules-topology", "modules-kitchen", "modules-purchasing", "modules-giftcards", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
   },
   "_measured_2026_12_25": {
     "date": "2026-12-25",
@@ -65,11 +81,9 @@
   },
   "_exemptions": {
     "kasirmu-test-support": "EXEMPT by tier ruling 2026-12-26: test-support code exists to serve other crates tests, so flooring it would grade the harness rather than shipped behaviour and incentivise covering fixtures instead of product paths. Measured 98.95 line pct at ruling time; recorded for visibility, deliberately no floor and no tier target.",
-    "modules-giftcards": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the gift-cards module and documents its promotion path (GiftCard types are still owned by modules/loyalty until the module is built); no shipped surface yet, so a floor is added when the module is promoted.",
-    "modules-promotions": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the promotions module and documents its promotion path (rule engine, campaign evaluation); no shipped surface yet, so a floor is added when the module is promoted.",
-    "modules-purchasing": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the purchasing module and documents its promotion path (suppliers, purchase orders, goods receipt); no shipped surface yet, so a floor is added when the module is promoted."
+    "modules-promotions": "EXEMPT as a lifecycle stub (2026-12-26): the crate registers the promotions module and documents its promotion path (rule engine, campaign evaluation); no shipped surface yet, so a floor is added when the module is promoted."
   },
-  "_not_floored": "Superseded by _exemptions (2026-12-26): verify-coverage-floors.py now enumerates the Cargo workspace and fails any package that has neither a floor nor an explicit _exemptions entry. The packages without a floor are exactly the keys of _exemptions (four since modules-kitchen was promoted 2026-12-30).",
+  "_not_floored": "Superseded by _exemptions (2026-12-26): verify-coverage-floors.py now enumerates the Cargo workspace and fails any package that has neither a floor nor an explicit _exemptions entry. The packages without a floor are exactly the keys of _exemptions (two since modules-purchasing and modules-giftcards were promoted 2026-12-31).",
   "_rebaseline_2026_12_25_checkpoint": {
     "date": "2026-12-25",
     "decision": "Team-leader Option A recorded act per _moving_a_floor: re-baseline floors to canonical checkpoint measured minus 2. Targets unchanged (Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97).",
@@ -411,6 +425,8 @@
     "modules-settings": 93.3,
     "modules-topology": 98.0,
     "modules-kitchen": 81.6,
+    "modules-purchasing": 96.6,
+    "modules-giftcards": 98.0,
     "kasirmu-license": 93.3,
     "kasirmu-media": 96.4,
     "kasirmu-logging": 93.8,
@@ -429,6 +445,12 @@
     "covered_total": "312/373",
     "line_pct": 83.65,
     "floor": "none (exempt stub) -> 81.6"
+  },
+  "_measured_purchasing_giftcards_2026_12_31": {
+    "date": "2026-12-31",
+    "method": "Per-crate diagnostic at promotion (purchasing and gift-card command bodies moved from kasirmu-bridge into modules/purchasing/src/commands.rs and modules/giftcards/src/commands.rs, PR #189 reconcile): cargo llvm-cov -p <crate> --all-features --json --summary-only, isolated CARGO_TARGET_DIR on the external drive, full cargo llvm-cov clean first then clean --profraw-only between runs, dev profile, sequential, twice per crate with byte-identical JSON reports (purchasing sha256 e8b56edec9edc47d..., giftcards bea72bb968cfc615...; denominators identical, no phantom: commands/error/lib only, giftcards models.rs is a pure re-export with no spanned lines). Suites green both runs (purchasing 23 passed, giftcards 27 passed). Bridge door suites exercise the same bodies through the scoped doors, so the canonical workspace figure is a superset and can only read higher; floor = per-crate measured minus 2, rounded down, Modules/support target 80. Same promotion convention as _measured_kitchen_2026_12_30.",
+    "modules-purchasing": { "covered_total": "219/222", "line_pct": 98.65, "regions": "255/265 = 96.23", "floor": "none (exempt stub) -> 96.6" },
+    "modules-giftcards": { "covered_total": "91/91", "line_pct": 100.0, "regions": "78/79 = 98.73", "floor": "none (exempt stub) -> 98.0" }
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",

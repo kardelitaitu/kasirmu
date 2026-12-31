@@ -131,7 +131,7 @@ fn lifecycle_state() -> (
     let tmp = scratch.path().to_path_buf();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = kasirmu_core::migrations::fresh_db();
     kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
     let mut state = AppState::for_test_with_conn(conn);
@@ -222,7 +222,7 @@ async fn enable_with_taken_port_errors_and_stays_off() {
         !s.running && !s.enabled,
         "failed enable must not persist on"
     );
-    drop(squatter);
+    drop(squatter); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     // `_scratch` drops here and removes the whole tree; the failed enable left no server running.
 }
 
@@ -234,7 +234,7 @@ async fn set_port_restarts_running_server_on_new_port() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let s = run_set_port(&state, image_dir.clone(), new_port)
         .await
@@ -279,7 +279,7 @@ async fn set_port_to_serving_port_aligns_persisted_without_restart() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let diverged = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_ne!(diverged, port);
     {
         let db = state.db.lock().await;
@@ -322,7 +322,7 @@ async fn set_port_to_persisted_but_not_serving_port_restarts_onto_it() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_ne!(new_port, old_port);
     {
         let db = state.db.lock().await;
@@ -412,7 +412,249 @@ async fn set_port_to_taken_port_rolls_back_to_running_server() {
         kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
         Some(old_port.to_string())
     );
-    drop(squatter);
+    drop(squatter); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
+
+#[tokio::test]
+async fn set_port_refuses_terminal_channel_port_without_touching_running_server() {
+    // 9180 is the terminal channel's port: the LAN event forwarder
+    // binds it unconditionally (127.0.0.1 by default), so the
+    // loopback API must never be moved onto it -- the LAN surface
+    // already refuses it outright, and a persisted 9180 would fail
+    // every boot bind (or steal the channel's socket by binding
+    // first). The refusal must leave the running server and the
+    // persisted port exactly as they were.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    assert_ne!(old_port, crate::setup_local_api::TERMINAL_CHANNEL_PORT);
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+
+    let err = run_set_port(
+        &state,
+        image_dir.clone(),
+        crate::setup_local_api::TERMINAL_CHANNEL_PORT,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("9180"),
+        "error must name the refused port: {err}"
+    );
+    assert!(
+        err.to_string().contains("terminal"),
+        "error must name the terminal channel: {err}"
+    );
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "refusal must not stop the running server");
+    assert_eq!(s.port, old_port);
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must keep answering"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(old_port.to_string()),
+        "refusal must not persist the colliding port"
+    );
+}
+
+#[tokio::test]
+async fn set_port_refuses_configured_lan_port_even_while_lan_disabled() {
+    // Mirror of the LAN save rule: shape is validated even while a
+    // surface is off, because a colliding pair persisted now is
+    // inherited the moment LAN is switched on (its save then
+    // refuses the LAN port for colliding with loopback). The
+    // refusal follows the CONFIGURED LAN port, not a hard-coded
+    // number: moving the LAN port away frees the number again.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    assert_ne!(old_port, local_api::DEFAULT_LAN_PORT);
+
+    // Nothing configured: the default LAN port is already reserved.
+    let err = run_set_port(&state, image_dir.clone(), local_api::DEFAULT_LAN_PORT)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("LAN"),
+        "error must name the LAN surface: {err}"
+    );
+
+    // A custom configured LAN port, LAN still disabled, is refused.
+    let lan_port = loop {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let candidate = probe.local_addr().unwrap().port();
+        drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+        if candidate != old_port
+            && candidate != local_api::DEFAULT_LAN_PORT
+            && candidate != crate::setup_local_api::TERMINAL_CHANNEL_PORT
+        {
+            break candidate;
+        }
+    };
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::lan::SETTINGS_LAN_PORT,
+            &lan_port.to_string(),
+        )
+        .unwrap();
+    }
+    let err = run_set_port(&state, image_dir.clone(), lan_port)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    let s = build_status(&state).await.unwrap();
+    assert!(!s.running);
+    assert_eq!(s.port, old_port, "refusal must not persist the LAN port");
+
+    // The remedy the error names: move the LAN port elsewhere and
+    // the same number becomes a legitimate loopback port.
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::lan::SETTINGS_LAN_PORT,
+            &local_api::DEFAULT_LAN_PORT.to_string(),
+        )
+        .unwrap();
+    }
+    let s = run_set_port(&state, image_dir.clone(), lan_port)
+        .await
+        .unwrap();
+    assert!(!s.running);
+    assert_eq!(s.port, lan_port);
+}
+
+#[tokio::test]
+async fn enable_refuses_persisted_terminal_channel_port() {
+    // A port persisted before the set-port collision refusal (or
+    // restored from an older backup) must not bind at enable time:
+    // 9180 is the terminal channel's port, bound unconditionally,
+    // so binding it either fails with a bare address-in-use or
+    // steals the channel's socket. The refusal names the remedy
+    // and leaves the enabled intent off, so boot does not retry
+    // the collision every launch.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::SETTINGS_PORT,
+            &crate::setup_local_api::TERMINAL_CHANNEL_PORT.to_string(),
+        )
+        .unwrap();
+    }
+    let err = run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("9180") && err.to_string().contains("terminal"),
+        "error must name the terminal channel collision: {err}"
+    );
+    let s = build_status(&state).await.unwrap();
+    assert!(!s.running, "refusal must not bind the terminal port");
+    assert!(!s.enabled, "refusal must not persist the enabled intent");
+    assert_eq!(s.port, crate::setup_local_api::TERMINAL_CHANNEL_PORT);
+}
+
+#[tokio::test]
+async fn enable_refuses_persisted_port_colliding_with_configured_lan_port() {
+    // Same inherited-collision shape on the LAN pair: the persisted
+    // loopback port equals the configured LAN port (LAN itself off).
+    // Enabling must refuse naming the LAN surface instead of
+    // binding a pair the LAN save would then refuse; moving the
+    // LAN port away (the named remedy) frees the number again.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    assert_ne!(port, local_api::DEFAULT_LAN_PORT);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::lan::SETTINGS_LAN_PORT, &port.to_string()).unwrap();
+    }
+    let err = run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("LAN"),
+        "error must name the LAN surface: {err}"
+    );
+    let s = build_status(&state).await.unwrap();
+    assert!(!s.running && !s.enabled, "refusal changes nothing: {s:?}");
+
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::lan::SETTINGS_LAN_PORT,
+            &local_api::DEFAULT_LAN_PORT.to_string(),
+        )
+        .unwrap();
+    }
+    let s = run_set_enabled(&state, image_dir, true).await.unwrap();
+    assert!(s.enabled && s.running);
+    assert_eq!(s.port, port);
+}
+
+#[tokio::test]
+async fn enable_while_running_refuses_diverged_persisted_terminal_port() {
+    // Already running on a good port, but the persisted port has
+    // diverged onto 9180 (inherited value, restored backup): an
+    // idempotent enable must not report success while persisting
+    // enabled=1 over a value the next boot will refuse -- that
+    // strands the API off at boot after a success here. Refuse
+    // like the stopped enable, leaving the running server and
+    // the enabled intent untouched; setting the port back to the
+    // serving port is the remedy, after which enable succeeds.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    assert_ne!(port, crate::setup_local_api::TERMINAL_CHANNEL_PORT);
+    start_and_store(&state, image_dir.clone(), 0).await.unwrap();
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::SETTINGS_PORT,
+            &crate::setup_local_api::TERMINAL_CHANNEL_PORT.to_string(),
+        )
+        .unwrap();
+    }
+    let err = run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("9180") && err.to_string().contains("terminal"),
+        "error must name the terminal channel collision: {err}"
+    );
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "refusal must not stop the running server");
+    assert!(!s.enabled, "refusal must not persist the enabled intent");
+    assert_eq!(s.port, crate::setup_local_api::TERMINAL_CHANNEL_PORT);
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{port}/api/v1")),
+        "server keeps serving the good port"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must keep answering"
+    );
+
+    // The remedy: align the persisted port to the serving port,
+    // then the idempotent enable succeeds and persists intent.
+    let s = run_set_port(&state, image_dir.clone(), port).await.unwrap();
+    assert_eq!(s.port, port);
+    let s = run_set_enabled(&state, image_dir, true).await.unwrap();
+    assert!(s.enabled && s.running);
 }
 
 #[tokio::test]
@@ -866,7 +1108,7 @@ async fn set_port_with_unopenable_served_store_keeps_server_and_old_port() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_ne!(new_port, old_port);
 
     // Make the served store ("default") unopenable for a fresh
@@ -1240,7 +1482,7 @@ async fn set_port_rollback_restore_failure_restarts_on_old_port() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_ne!(new_port, old_port);
     refuse_second_setting_persist(&state, local_api::SETTINGS_PORT).await;
     arm_fail_next_start(new_port);
@@ -1379,7 +1621,7 @@ async fn local_api_app() -> tauri::App<tauri::test::MockRuntime> {
             ),
         );
     }
-    drop(guard);
+    drop(guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     tauri::test::mock_builder()
         .manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -2039,7 +2281,7 @@ async fn key_app() -> tauri::App<tauri::test::MockRuntime> {
             ),
         );
     }
-    drop(guard);
+    drop(guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     app
 }
 
@@ -2547,7 +2789,7 @@ async fn toggle_app() -> (
     let tmp = scratch.path().to_path_buf();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let conn = kasirmu_core::migrations::fresh_db();
     kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
@@ -2746,8 +2988,8 @@ async fn lan_running_state() -> Option<(
     let lan_port = lan_probe.local_addr().ok()?.port();
     let loopback_probe = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     let loopback_port = loopback_probe.local_addr().ok()?.port();
-    drop(lan_probe);
-    drop(loopback_probe);
+    drop(lan_probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(loopback_probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-lan-hook");
     let global_path = scratch.path().join("global.db");

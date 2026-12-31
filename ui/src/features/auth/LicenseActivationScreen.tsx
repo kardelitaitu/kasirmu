@@ -46,6 +46,676 @@ export interface LicenseActivationScreenProps {
 }
 
 /** License activation screen — form for entering a license key and email to activate the POS software. */
+
+type LicenseL10n = ReturnType<typeof useLocalization>['l10n'];
+type AuthMode = 'choose' | 'key' | 'pair' | 'email';
+type EmailStep = 'address' | 'code' | 'password';
+type LinkState = 'idle' | 'linking' | { failed: string };
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function LicenseChooseView({ link, pairingSession, setAuthMode, loadPairingSession, signInWithGoogle }: {
+  link: LinkState;
+  pairingSession: PairingSessionStart | null;
+  setAuthMode: (mode: AuthMode) => void;
+  loadPairingSession: () => void;
+  signInWithGoogle: () => void;
+}) {
+  return (
+<div className="license-setup-choices" data-testid="license-setup-choices">
+  <div className="license-setup-choices-header">
+    <Localized id="auth-setup-title">
+      <p>How would you like to get started?</p>
+    </Localized>
+  </div>
+
+  {isTabletShell() ? (
+    <>
+      <button
+        type="button"
+        className="license-setup-choice license-setup-choice-hero"
+        data-testid="setup-pair"
+        onClick={() => {
+          setAuthMode('pair');
+          if (!pairingSession) void loadPairingSession();
+        }}
+      >
+        <div className="license-setup-choice-hero-badge">
+          <Localized id="auth-setup-recommended-tablet">
+            <span>Recommended for Tablets</span>
+          </Localized>
+        </div>
+        <span className="license-setup-choice-title">
+          <Localized id="auth-setup-pair">Pair this device to your organization</Localized>
+        </span>
+        <span className="license-setup-choice-desc">
+          <Localized id="auth-setup-pair-desc">
+            Scan a code from a phone or another terminal that is already set up.
+          </Localized>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        className="license-setup-choice"
+        data-testid="setup-google"
+        onClick={() => void signInWithGoogle()}
+        disabled={link === 'linking'}
+      >
+        <span className="license-setup-choice-title">
+          <Localized id="auth-setup-google">Sign in with Google</Localized>
+        </span>
+        <span className="license-setup-choice-desc">
+          <Localized id="auth-setup-google-desc">
+            Sign in, or create an account automatically if you are new.
+          </Localized>
+        </span>
+      </button>
+
+      {link === 'linking' && (
+        <p className="license-pairing-status" role="status">
+          <span className="license-pulse-dot" aria-hidden="true" />
+          <Localized id="auth-setup-waiting-browser">
+            <span>Waiting for your browser to finish signing in…</span>
+          </Localized>
+        </p>
+      )}
+
+      {typeof link === 'object' && link !== null && 'failed' in link && (
+        <div
+          className="license-error-banner"
+          role="alert"
+          data-testid="setup-google-error"
+          data-reason={link.failed}
+        >
+          <Localized id={link.failed}>
+            <span>Could not sign in with Google. Please try again.</span>
+          </Localized>
+        </div>
+      )}
+
+      <button
+        type="button"
+        className="license-setup-choice"
+        data-testid="setup-email"
+        onClick={() => setAuthMode('email')}
+      >
+        <span className="license-setup-choice-title">
+          <Localized id="auth-setup-email">Sign in with Email</Localized>
+        </span>
+        <span className="license-setup-choice-desc">
+          <Localized id="auth-setup-email-desc">
+            Get a one-time code by email, or sign in with your password.
+          </Localized>
+        </span>
+      </button>
+    </>
+  ) : (
+    <>
+      <button
+        type="button"
+        className="license-setup-choice"
+        data-testid="setup-google"
+        onClick={() => void signInWithGoogle()}
+        disabled={link === 'linking'}
+      >
+        <span className="license-setup-choice-title">
+          <Localized id="auth-setup-google">Sign in with Google</Localized>
+        </span>
+        <span className="license-setup-choice-desc">
+          <Localized id="auth-setup-google-desc">
+            Sign in, or create an account automatically if you are new.
+          </Localized>
+        </span>
+      </button>
+
+      {link === 'linking' && (
+        <p className="license-pairing-status" role="status">
+          <span className="license-pulse-dot" aria-hidden="true" />
+          <Localized id="auth-setup-waiting-browser">
+            <span>Waiting for your browser to finish signing in…</span>
+          </Localized>
+        </p>
+      )}
+
+      {typeof link === 'object' && link !== null && 'failed' in link && (
+        <div
+          className="license-error-banner"
+          role="alert"
+          data-testid="setup-google-error"
+          data-reason={link.failed}
+        >
+          <Localized id={link.failed}>
+            <span>Could not sign in with Google. Please try again.</span>
+          </Localized>
+        </div>
+      )}
+
+      <button
+        type="button"
+        className="license-setup-choice"
+        data-testid="setup-pair"
+        onClick={() => {
+          setAuthMode('pair');
+          if (!pairingSession) void loadPairingSession();
+        }}
+      >
+        <span className="license-setup-choice-title">
+          <Localized id="auth-setup-pair">Pair this device to your organization</Localized>
+        </span>
+        <span className="license-setup-choice-desc">
+          <Localized id="auth-setup-pair-desc">
+            Scan a code from a phone or another terminal that is already set up.
+          </Localized>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        className="license-setup-choice"
+        data-testid="setup-email"
+        onClick={() => setAuthMode('email')}
+      >
+        <span className="license-setup-choice-title">
+          <Localized id="auth-setup-email">Sign in with Email</Localized>
+        </span>
+        <span className="license-setup-choice-desc">
+          <Localized id="auth-setup-email-desc">
+            Get a one-time code by email, or sign in with your password.
+          </Localized>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        className="license-setup-link"
+        data-testid="setup-license-key"
+        onClick={() => setAuthMode('key')}
+      >
+        <Localized id="auth-tab-license-key">License Key</Localized>
+      </button>
+    </>
+  )}
+</div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function LicenseModeTabs({ l10n, authMode, setAuthMode, setErrorMsg, setPairingError }: {
+  l10n: LicenseL10n;
+  authMode: AuthMode;
+  setAuthMode: (mode: AuthMode) => void;
+  setErrorMsg: (value: string | null) => void;
+  setPairingError: (value: string | null) => void;
+}) {
+  return (
+<div className="license-mode-tabs" role="tablist" aria-label={l10n.getString('auth-activate-title')}>
+  <button
+    type="button"
+    className="license-mode-tab"
+    data-testid="setup-back"
+    onClick={() => {
+      setAuthMode('choose');
+      setErrorMsg(null);
+      setPairingError(null);
+    }}
+  >
+    {/* Not role="tab": it leaves the tablist rather than selecting a panel. */}
+    <Localized id="auth-setup-back">Back</Localized>
+  </button>
+  {/* C47: the License Key tab is NOT offered on the tablet. Its form cannot
+      submit there — activate_license / get_machine_id / get_hardware_fingerprint
+      are desktop-only (see the guard in handleActivate), so the tab would be a
+      dead end an operator could fill in and then watch fail. The tablet's own
+      activation surface is the pairing tab beside it, which is the mode the
+      initial state already selects on that shell. Hiding the affordance is the
+      honest half of the fix; the guard below is the enforced half, and the two
+      are kept together because a tab is easy to re-add and the guard is what
+      the parity gate reads. */}
+  {!isTabletShell() && (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={authMode === 'key'}
+      className={`license-mode-tab ${authMode === 'key' ? 'active' : ''}`}
+      onClick={() => setAuthMode('key')}
+    >
+      <Localized id="auth-tab-license-key">License Key</Localized>
+    </button>
+  )}
+  <button
+    type="button"
+    role="tab"
+    aria-selected={authMode === 'pair'}
+    className={`license-mode-tab ${authMode === 'pair' ? 'active' : ''}`}
+    onClick={() => {
+      // ONLY set the mode. The effect above owns the fetch and gates it on
+      // `authMode === 'pair' && !pairingSession && !pairingLoading && !pairingError`.
+      // Calling loadPairingSession here as well ran it BEFORE this render
+      // committed, when `pairingLoading` was still false — so the effect then
+      // saw a stale "not loading" and started a SECOND device-pairing session.
+      // A failure in the click-time copy also set `pairingError`, which the
+      // effect's copy immediately cleared, hiding the error and minting a
+      // second live pairing code.
+      setAuthMode('pair');
+    }}
+  >
+    <Localized id="auth-tab-pair-device">Pair with Phone</Localized>
+  </button>
+</div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function LicenseEmailView({ l10n, emailError, emailStep, emailAddress, setEmailAddress, emailCode, setEmailCode, emailPassword, setEmailPassword, emailBusy, setEmailError, setEmailStep, sendEmailCode, submitEmailCode, submitEmailPassword, backToEmailAddress }: {
+  l10n: LicenseL10n;
+  emailError: string | null;
+  emailStep: EmailStep;
+  emailAddress: string;
+  setEmailAddress: (value: string) => void;
+  emailCode: string;
+  setEmailCode: (value: string) => void;
+  emailPassword: string;
+  setEmailPassword: (value: string) => void;
+  emailBusy: boolean;
+  setEmailError: (value: string | null) => void;
+  setEmailStep: (step: EmailStep) => void;
+  sendEmailCode: () => void;
+  submitEmailCode: () => void;
+  submitEmailPassword: () => void;
+  backToEmailAddress: () => void;
+}) {
+  return (
+/* The email flow: one view, three steps, switched by emailStep.
+   Every step keeps the same failure surface (emailError) so a
+   rejected code and a rejected password report in one place. */
+<div className="license-email-view" data-testid="license-email-view">
+  {emailError && (
+    <div className="license-error-banner" role="alert">
+      {emailError}
+    </div>
+  )}
+
+  {emailStep === 'address' ? (
+    <>
+      <p className="license-email-step-title">
+        <Localized id="auth-email-step-title">Sign in with your email address</Localized>
+      </p>
+
+      <div className="license-form-group">
+        <Localized id="auth-email-label">
+          <label htmlFor="emailLoginAddress">Email Address</label>
+        </Localized>
+        <input
+          id="emailLoginAddress"
+          name="email-login-address"
+          type="email"
+          autoComplete="email"
+          spellCheck={false}
+          className="license-input"
+          data-testid="email-login-address-input"
+          placeholder={l10n.getString('auth-email-placeholder')}
+          value={emailAddress}
+          onChange={(e) => setEmailAddress(e.target.value)}
+          disabled={emailBusy}
+        />
+      </div>
+
+      <button
+        type="button"
+        className="license-submit-btn"
+        data-testid="email-login-send-code"
+        onClick={() => void sendEmailCode()}
+        disabled={emailBusy || !emailAddress.trim()}
+      >
+        {emailBusy ? (
+          <>
+            <svg className="spinner" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" strokeWidth="2" fill="none">
+              <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+              <path d="M12 2a10 10 0 0 1 10 10" />
+            </svg>
+            <Localized id="auth-email-send-code">Send code</Localized>
+          </>
+        ) : (
+          <Localized id="auth-email-send-code">Send code</Localized>
+        )}
+      </button>
+
+      <button
+        type="button"
+        className="license-setup-link"
+        data-testid="email-login-use-password"
+        onClick={() => {
+          setEmailError(null);
+          setEmailStep('password');
+        }}
+      >
+        <Localized id="auth-email-use-password">Use a password instead</Localized>
+      </button>
+    </>
+  ) : emailStep === 'code' ? (
+    <>
+      <p className="license-email-step-title">
+        <Localized id="auth-email-code-title">Enter the code we emailed you</Localized>
+      </p>
+
+      <div className="license-form-group">
+        <Localized id="auth-email-code-label">
+          <label htmlFor="emailLoginCode">Sign-in code</label>
+        </Localized>
+        <input
+          id="emailLoginCode"
+          name="email-login-code"
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          spellCheck={false}
+          className="license-input"
+          data-testid="email-login-code-input"
+          placeholder={l10n.getString('auth-email-code-placeholder')}
+          value={emailCode}
+          onChange={(e) => setEmailCode(e.target.value)}
+          disabled={emailBusy}
+        />
+      </div>
+
+      <button
+        type="button"
+        className="license-submit-btn"
+        data-testid="email-login-verify"
+        onClick={() => void submitEmailCode()}
+        disabled={emailBusy || !emailCode.trim()}
+      >
+        {emailBusy ? (
+          <>
+            <svg className="spinner" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" strokeWidth="2" fill="none">
+              <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+              <path d="M12 2a10 10 0 0 1 10 10" />
+            </svg>
+            <Localized id="auth-email-verify">Verify code</Localized>
+          </>
+        ) : (
+          <Localized id="auth-email-verify">Verify code</Localized>
+        )}
+      </button>
+
+      <button
+        type="button"
+        className="license-setup-link"
+        data-testid="email-login-back"
+        onClick={backToEmailAddress}
+      >
+        <Localized id="auth-email-back">Use a different email address</Localized>
+      </button>
+    </>
+  ) : (
+    <>
+      <p className="license-email-step-title">
+        <Localized id="auth-email-password-title">Sign in with your password</Localized>
+      </p>
+
+      <div className="license-form-group">
+        <Localized id="auth-email-password-label">
+          <label htmlFor="emailLoginPassword">Password</label>
+        </Localized>
+        <input
+          id="emailLoginPassword"
+          name="email-login-password"
+          type="password"
+          autoComplete="current-password"
+          className="license-input"
+          data-testid="email-login-password-input"
+          value={emailPassword}
+          onChange={(e) => setEmailPassword(e.target.value)}
+          disabled={emailBusy}
+        />
+      </div>
+
+      <button
+        type="button"
+        className="license-submit-btn"
+        data-testid="email-login-submit-password"
+        onClick={() => void submitEmailPassword()}
+        disabled={emailBusy || !emailAddress.trim() || !emailPassword}
+      >
+        {emailBusy ? (
+          <>
+            <svg className="spinner" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" strokeWidth="2" fill="none">
+              <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+              <path d="M12 2a10 10 0 0 1 10 10" />
+            </svg>
+            <Localized id="auth-email-password-submit">Sign in</Localized>
+          </>
+        ) : (
+          <Localized id="auth-email-password-submit">Sign in</Localized>
+        )}
+      </button>
+    </>
+  )}
+</div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function LicensePairView({ l10n, pairingError, pairingLoading, pairingExpired, pairingSession, loadPairingSession }: {
+  l10n: LicenseL10n;
+  pairingError: string | null;
+  pairingLoading: boolean;
+  pairingExpired: boolean;
+  pairingSession: PairingSessionStart | null;
+  loadPairingSession: () => void;
+}) {
+  return (
+<div className="license-pairing-view" data-testid="license-pairing-view">
+  {pairingError && (
+    <div className="license-error-banner" role="alert">
+      {pairingError}
+    </div>
+  )}
+
+  {pairingLoading ? (
+    <div className="license-pairing-loading" role="status">
+      <svg className="spinner" viewBox="0 0 24 24" width="32" height="32" stroke="currentColor" strokeWidth="2" fill="none">
+        <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+        <path d="M12 2a10 10 0 0 1 10 10" />
+      </svg>
+      <p>{l10n.getString('auth-activating')}</p>
+    </div>
+  ) : pairingExpired ? (
+    <div className="license-pairing-expired" role="alert">
+      <p>{l10n.getString('auth-pair-expired')}</p>
+      <button type="button" className="license-submit-btn" onClick={() => void loadPairingSession()}>
+        {l10n.getString('auth-pair-refresh')}
+      </button>
+    </div>
+  ) : pairingSession ? (
+    <div className="license-pairing-content">
+      <p className="license-pairing-instructions">
+        <Localized id="auth-pair-scan-qr" vars={{ url: pairingSession.qr_url }}>
+          <span>Scan this QR code with your phone or visit {pairingSession.qr_url}</span>
+        </Localized>
+      </p>
+
+      <div className="license-pairing-qr-wrapper" data-testid="pairing-qr-code">
+        <QRCodeSVG
+          value={pairingSession.qr_url}
+          size={180}
+          level="M"
+          bgColor="#ffffff"
+          fgColor="#111827"
+        />
+      </div>
+
+      <div className="license-pairing-code-section">
+        <span className="license-pairing-code-label">{l10n.getString('auth-pair-code-label')}</span>
+        <div className="license-pairing-code-display" data-testid="pairing-code-display">
+          {formatCrockford(pairingSession.code)}
+        </div>
+      </div>
+
+      <div className="license-pairing-status" role="status">
+        <span className="license-pulse-dot" aria-hidden="true" />
+        <span>{l10n.getString('auth-pair-waiting')}</span>
+      </div>
+    </div>
+  ) : null}
+</div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function LicenseKeyView({ l10n, errorMsg, handleActivate, email, setEmail, phone, setPhone, licenseKey, setKey, loading, badField, clearBadField, handleContextMenu }: {
+  l10n: LicenseL10n;
+  errorMsg: string | null;
+  handleActivate: (e: React.FormEvent) => void;
+  email: string;
+  setEmail: (value: string) => void;
+  phone: string;
+  setPhone: (value: string) => void;
+  licenseKey: string;
+  setKey: (value: string) => void;
+  loading: boolean;
+  badField: 'email' | 'phone' | null;
+  clearBadField: (field: 'email' | 'phone') => void;
+  handleContextMenu: (e: React.MouseEvent, field: 'email' | 'phone' | 'licenseKey') => void;
+}) {
+  const key = licenseKey;
+  return (
+<>
+  {errorMsg && (
+    <div className="license-error-banner" role="alert">
+      {errorMsg}
+    </div>
+  )}
+
+  {/* noValidate: the app validates email and phone itself and shows LOCALIZED
+    copy (auth-validation-invalid-email / -invalid-phone). Left to the browser,
+    native constraint validation refuses to fire submit for type="email", so
+    handleActivate never runs - the app's own branch was unreachable and the
+    user got an untranslated browser bubble instead of the product's message. */}
+<form onSubmit={handleActivate} autoComplete="off" noValidate>
+    <div className="license-form-group">
+      <Localized id="auth-email-label">
+        <label htmlFor="email">Email Address</label>
+      </Localized>
+      <div className="license-input-wrapper">
+        <input
+          id="email"
+          name="email-off"
+          type="email"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          data-1p-ignore="true"
+          className="license-input"
+          placeholder={l10n.getString('auth-email-placeholder')}
+          aria-invalid={badField === 'email' || undefined}
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            clearBadField('email');
+          }}
+          onContextMenu={(e) => handleContextMenu(e, 'email')}
+          disabled={loading}
+        />
+        {email && !loading && (
+          <button type="button" className="license-input-clear" onClick={() => setEmail('')} aria-label={l10n.getString('auth-clear-email')}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        )}
+      </div>
+    </div>
+
+    <div className="license-form-group">
+      <Localized id="auth-phone-label">
+        <label htmlFor="phone">Phone Number</label>
+      </Localized>
+      <div className="license-input-wrapper">
+        <input
+          id="phone"
+          name="phone-off"
+          type="tel"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          data-1p-ignore="true"
+          className="license-input"
+          placeholder={l10n.getString('auth-phone-placeholder')}
+          aria-invalid={badField === 'phone' || undefined}
+          value={phone}
+          onChange={(e) => {
+            setPhone(e.target.value);
+            clearBadField('phone');
+          }}
+          onContextMenu={(e) => handleContextMenu(e, 'phone')}
+          disabled={loading}
+        />
+        {phone && !loading && (
+          <button type="button" className="license-input-clear" onClick={() => setPhone('')} aria-label={l10n.getString('auth-clear-phone')}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        )}
+      </div>
+    </div>
+
+    <div className="license-form-group">
+      <Localized id="auth-license-label">
+        <label htmlFor="licenseKey">License Key</label>
+      </Localized>
+      <div className="license-input-wrapper">
+        <input
+          id="licenseKey"
+          name="key-off"
+          type="text"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          data-1p-ignore="true"
+          className="license-input"
+          placeholder={l10n.getString('auth-license-placeholder')}
+          value={key}
+          onChange={(e) => setKey(e.target.value.toUpperCase())}
+          onContextMenu={(e) => handleContextMenu(e, 'licenseKey')}
+          disabled={loading}
+        />
+        {key && !loading && (
+          <button type="button" className="license-input-clear" onClick={() => setKey('')} aria-label={l10n.getString('auth-clear-key')}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        )}
+      </div>
+    </div>
+
+    <button 
+      type="submit" 
+      className="license-submit-btn" 
+      disabled={loading || !key || !email || !phone.trim()}
+    >
+      {loading ? (
+        <>
+          <svg className="spinner" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" strokeWidth="2" fill="none">
+            <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+            <path d="M12 2a10 10 0 0 1 10 10" />
+          </svg>
+          <Localized id="auth-activating">Activating...</Localized>
+        </>
+      ) : (
+        <Localized id="auth-activate-button">Activate License</Localized>
+      )}
+    </button>
+  </form>
+</>
+  );
+}
+
 export default function LicenseActivationScreen({ initialError, onActivated }: LicenseActivationScreenProps) {
   const { l10n } = useLocalization();
   const { refresh: refreshSubscription } = useSubscription();
@@ -54,10 +724,10 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
   // route — activate_license/get_machine_id/get_hardware_fingerprint are
   // desktop-only — so it never leaves 'pair', and its entry screen offers the
   // two routes it actually has (Google + pair).
-  const [authMode, setAuthMode] = useState<'choose' | 'key' | 'pair' | 'email'>('choose');
+  const [authMode, setAuthMode] = useState<AuthMode>('choose');
   // The email step's sub-view: enter the address, or enter the code that
   // arrived (email-code), or the password (email-password).
-  const [emailStep, setEmailStep] = useState<'address' | 'code' | 'password'>('address');
+  const [emailStep, setEmailStep] = useState<EmailStep>('address');
   const [emailAddress, setEmailAddress] = useState('');
   const [emailCode, setEmailCode] = useState('');
   const [emailPassword, setEmailPassword] = useState('');
@@ -86,7 +756,7 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
   // screens that both call link_device_google report it the same way.
   // 'failed' carries the FTL key of the sentence to show, so a refusal the server explained
   // (an admin address, an unverified Google address) is not reported as "try again".
-  const [link, setLink] = useState<'idle' | 'linking' | { failed: string }>('idle');
+  const [link, setLink] = useState<LinkState>('idle');
 
   /** Drop the mark as soon as the user edits the field it names. */
   const clearBadField = (field: 'email' | 'phone') =>
@@ -444,595 +1114,67 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
           )}
 
           {authMode === 'choose' ? (
-            <div className="license-setup-choices" data-testid="license-setup-choices">
-              <div className="license-setup-choices-header">
-                <Localized id="auth-setup-title">
-                  <p>How would you like to get started?</p>
-                </Localized>
-              </div>
-
-              {isTabletShell() ? (
-                <>
-                  <button
-                    type="button"
-                    className="license-setup-choice license-setup-choice-hero"
-                    data-testid="setup-pair"
-                    onClick={() => {
-                      setAuthMode('pair');
-                      if (!pairingSession) void loadPairingSession();
-                    }}
-                  >
-                    <div className="license-setup-choice-hero-badge">
-                      <Localized id="auth-setup-recommended-tablet">
-                        <span>Recommended for Tablets</span>
-                      </Localized>
-                    </div>
-                    <span className="license-setup-choice-title">
-                      <Localized id="auth-setup-pair">Pair this device to your organization</Localized>
-                    </span>
-                    <span className="license-setup-choice-desc">
-                      <Localized id="auth-setup-pair-desc">
-                        Scan a code from a phone or another terminal that is already set up.
-                      </Localized>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="license-setup-choice"
-                    data-testid="setup-google"
-                    onClick={() => void signInWithGoogle()}
-                    disabled={link === 'linking'}
-                  >
-                    <span className="license-setup-choice-title">
-                      <Localized id="auth-setup-google">Sign in with Google</Localized>
-                    </span>
-                    <span className="license-setup-choice-desc">
-                      <Localized id="auth-setup-google-desc">
-                        Sign in, or create an account automatically if you are new.
-                      </Localized>
-                    </span>
-                  </button>
-
-                  {link === 'linking' && (
-                    <p className="license-pairing-status" role="status">
-                      <span className="license-pulse-dot" aria-hidden="true" />
-                      <Localized id="auth-setup-waiting-browser">
-                        <span>Waiting for your browser to finish signing in…</span>
-                      </Localized>
-                    </p>
-                  )}
-
-                  {typeof link === 'object' && link !== null && 'failed' in link && (
-                    <div
-                      className="license-error-banner"
-                      role="alert"
-                      data-testid="setup-google-error"
-                      data-reason={link.failed}
-                    >
-                      <Localized id={link.failed}>
-                        <span>Could not sign in with Google. Please try again.</span>
-                      </Localized>
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    className="license-setup-choice"
-                    data-testid="setup-email"
-                    onClick={() => setAuthMode('email')}
-                  >
-                    <span className="license-setup-choice-title">
-                      <Localized id="auth-setup-email">Sign in with Email</Localized>
-                    </span>
-                    <span className="license-setup-choice-desc">
-                      <Localized id="auth-setup-email-desc">
-                        Get a one-time code by email, or sign in with your password.
-                      </Localized>
-                    </span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="license-setup-choice"
-                    data-testid="setup-google"
-                    onClick={() => void signInWithGoogle()}
-                    disabled={link === 'linking'}
-                  >
-                    <span className="license-setup-choice-title">
-                      <Localized id="auth-setup-google">Sign in with Google</Localized>
-                    </span>
-                    <span className="license-setup-choice-desc">
-                      <Localized id="auth-setup-google-desc">
-                        Sign in, or create an account automatically if you are new.
-                      </Localized>
-                    </span>
-                  </button>
-
-                  {link === 'linking' && (
-                    <p className="license-pairing-status" role="status">
-                      <span className="license-pulse-dot" aria-hidden="true" />
-                      <Localized id="auth-setup-waiting-browser">
-                        <span>Waiting for your browser to finish signing in…</span>
-                      </Localized>
-                    </p>
-                  )}
-
-                  {typeof link === 'object' && link !== null && 'failed' in link && (
-                    <div
-                      className="license-error-banner"
-                      role="alert"
-                      data-testid="setup-google-error"
-                      data-reason={link.failed}
-                    >
-                      <Localized id={link.failed}>
-                        <span>Could not sign in with Google. Please try again.</span>
-                      </Localized>
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    className="license-setup-choice"
-                    data-testid="setup-pair"
-                    onClick={() => {
-                      setAuthMode('pair');
-                      if (!pairingSession) void loadPairingSession();
-                    }}
-                  >
-                    <span className="license-setup-choice-title">
-                      <Localized id="auth-setup-pair">Pair this device to your organization</Localized>
-                    </span>
-                    <span className="license-setup-choice-desc">
-                      <Localized id="auth-setup-pair-desc">
-                        Scan a code from a phone or another terminal that is already set up.
-                      </Localized>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="license-setup-choice"
-                    data-testid="setup-email"
-                    onClick={() => setAuthMode('email')}
-                  >
-                    <span className="license-setup-choice-title">
-                      <Localized id="auth-setup-email">Sign in with Email</Localized>
-                    </span>
-                    <span className="license-setup-choice-desc">
-                      <Localized id="auth-setup-email-desc">
-                        Get a one-time code by email, or sign in with your password.
-                      </Localized>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="license-setup-link"
-                    data-testid="setup-license-key"
-                    onClick={() => setAuthMode('key')}
-                  >
-                    <Localized id="auth-tab-license-key">License Key</Localized>
-                  </button>
-                </>
-              )}
-            </div>
+            <LicenseChooseView
+              link={link}
+              pairingSession={pairingSession}
+              setAuthMode={setAuthMode}
+              loadPairingSession={loadPairingSession}
+              signInWithGoogle={signInWithGoogle}
+            />
           ) : (
           <>
-          <div className="license-mode-tabs" role="tablist" aria-label={l10n.getString('auth-activate-title')}>
-            <button
-              type="button"
-              className="license-mode-tab"
-              data-testid="setup-back"
-              onClick={() => {
-                setAuthMode('choose');
-                setErrorMsg(null);
-                setPairingError(null);
-              }}
-            >
-              {/* Not role="tab": it leaves the tablist rather than selecting a panel. */}
-              <Localized id="auth-setup-back">Back</Localized>
-            </button>
-            {/* C47: the License Key tab is NOT offered on the tablet. Its form cannot
-                submit there — activate_license / get_machine_id / get_hardware_fingerprint
-                are desktop-only (see the guard in handleActivate), so the tab would be a
-                dead end an operator could fill in and then watch fail. The tablet's own
-                activation surface is the pairing tab beside it, which is the mode the
-                initial state already selects on that shell. Hiding the affordance is the
-                honest half of the fix; the guard below is the enforced half, and the two
-                are kept together because a tab is easy to re-add and the guard is what
-                the parity gate reads. */}
-            {!isTabletShell() && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === 'key'}
-                className={`license-mode-tab ${authMode === 'key' ? 'active' : ''}`}
-                onClick={() => setAuthMode('key')}
-              >
-                <Localized id="auth-tab-license-key">License Key</Localized>
-              </button>
-            )}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={authMode === 'pair'}
-              className={`license-mode-tab ${authMode === 'pair' ? 'active' : ''}`}
-              onClick={() => {
-                // ONLY set the mode. The effect above owns the fetch and gates it on
-                // `authMode === 'pair' && !pairingSession && !pairingLoading && !pairingError`.
-                // Calling loadPairingSession here as well ran it BEFORE this render
-                // committed, when `pairingLoading` was still false — so the effect then
-                // saw a stale "not loading" and started a SECOND device-pairing session.
-                // A failure in the click-time copy also set `pairingError`, which the
-                // effect's copy immediately cleared, hiding the error and minting a
-                // second live pairing code.
-                setAuthMode('pair');
-              }}
-            >
-              <Localized id="auth-tab-pair-device">Pair with Phone</Localized>
-            </button>
-          </div>
+          <LicenseModeTabs
+            l10n={l10n}
+            authMode={authMode}
+            setAuthMode={setAuthMode}
+            setErrorMsg={setErrorMsg}
+            setPairingError={setPairingError}
+          />
 
           {authMode === 'email' ? (
-            /* The email flow: one view, three steps, switched by emailStep.
-               Every step keeps the same failure surface (emailError) so a
-               rejected code and a rejected password report in one place. */
-            <div className="license-email-view" data-testid="license-email-view">
-              {emailError && (
-                <div className="license-error-banner" role="alert">
-                  {emailError}
-                </div>
-              )}
-
-              {emailStep === 'address' ? (
-                <>
-                  <p className="license-email-step-title">
-                    <Localized id="auth-email-step-title">Sign in with your email address</Localized>
-                  </p>
-
-                  <div className="license-form-group">
-                    <Localized id="auth-email-label">
-                      <label htmlFor="emailLoginAddress">Email Address</label>
-                    </Localized>
-                    <input
-                      id="emailLoginAddress"
-                      name="email-login-address"
-                      type="email"
-                      autoComplete="email"
-                      spellCheck={false}
-                      className="license-input"
-                      data-testid="email-login-address-input"
-                      placeholder={l10n.getString('auth-email-placeholder')}
-                      value={emailAddress}
-                      onChange={(e) => setEmailAddress(e.target.value)}
-                      disabled={emailBusy}
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    className="license-submit-btn"
-                    data-testid="email-login-send-code"
-                    onClick={() => void sendEmailCode()}
-                    disabled={emailBusy || !emailAddress.trim()}
-                  >
-                    {emailBusy ? (
-                      <>
-                        <svg className="spinner" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" strokeWidth="2" fill="none">
-                          <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                          <path d="M12 2a10 10 0 0 1 10 10" />
-                        </svg>
-                        <Localized id="auth-email-send-code">Send code</Localized>
-                      </>
-                    ) : (
-                      <Localized id="auth-email-send-code">Send code</Localized>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    className="license-setup-link"
-                    data-testid="email-login-use-password"
-                    onClick={() => {
-                      setEmailError(null);
-                      setEmailStep('password');
-                    }}
-                  >
-                    <Localized id="auth-email-use-password">Use a password instead</Localized>
-                  </button>
-                </>
-              ) : emailStep === 'code' ? (
-                <>
-                  <p className="license-email-step-title">
-                    <Localized id="auth-email-code-title">Enter the code we emailed you</Localized>
-                  </p>
-
-                  <div className="license-form-group">
-                    <Localized id="auth-email-code-label">
-                      <label htmlFor="emailLoginCode">Sign-in code</label>
-                    </Localized>
-                    <input
-                      id="emailLoginCode"
-                      name="email-login-code"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      spellCheck={false}
-                      className="license-input"
-                      data-testid="email-login-code-input"
-                      placeholder={l10n.getString('auth-email-code-placeholder')}
-                      value={emailCode}
-                      onChange={(e) => setEmailCode(e.target.value)}
-                      disabled={emailBusy}
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    className="license-submit-btn"
-                    data-testid="email-login-verify"
-                    onClick={() => void submitEmailCode()}
-                    disabled={emailBusy || !emailCode.trim()}
-                  >
-                    {emailBusy ? (
-                      <>
-                        <svg className="spinner" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" strokeWidth="2" fill="none">
-                          <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                          <path d="M12 2a10 10 0 0 1 10 10" />
-                        </svg>
-                        <Localized id="auth-email-verify">Verify code</Localized>
-                      </>
-                    ) : (
-                      <Localized id="auth-email-verify">Verify code</Localized>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    className="license-setup-link"
-                    data-testid="email-login-back"
-                    onClick={backToEmailAddress}
-                  >
-                    <Localized id="auth-email-back">Use a different email address</Localized>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <p className="license-email-step-title">
-                    <Localized id="auth-email-password-title">Sign in with your password</Localized>
-                  </p>
-
-                  <div className="license-form-group">
-                    <Localized id="auth-email-password-label">
-                      <label htmlFor="emailLoginPassword">Password</label>
-                    </Localized>
-                    <input
-                      id="emailLoginPassword"
-                      name="email-login-password"
-                      type="password"
-                      autoComplete="current-password"
-                      className="license-input"
-                      data-testid="email-login-password-input"
-                      value={emailPassword}
-                      onChange={(e) => setEmailPassword(e.target.value)}
-                      disabled={emailBusy}
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    className="license-submit-btn"
-                    data-testid="email-login-submit-password"
-                    onClick={() => void submitEmailPassword()}
-                    disabled={emailBusy || !emailAddress.trim() || !emailPassword}
-                  >
-                    {emailBusy ? (
-                      <>
-                        <svg className="spinner" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" strokeWidth="2" fill="none">
-                          <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                          <path d="M12 2a10 10 0 0 1 10 10" />
-                        </svg>
-                        <Localized id="auth-email-password-submit">Sign in</Localized>
-                      </>
-                    ) : (
-                      <Localized id="auth-email-password-submit">Sign in</Localized>
-                    )}
-                  </button>
-                </>
-              )}
-            </div>
+            <LicenseEmailView
+              l10n={l10n}
+              emailError={emailError}
+              emailStep={emailStep}
+              emailAddress={emailAddress}
+              setEmailAddress={setEmailAddress}
+              emailCode={emailCode}
+              setEmailCode={setEmailCode}
+              emailPassword={emailPassword}
+              setEmailPassword={setEmailPassword}
+              emailBusy={emailBusy}
+              setEmailError={setEmailError}
+              setEmailStep={setEmailStep}
+              sendEmailCode={sendEmailCode}
+              submitEmailCode={submitEmailCode}
+              submitEmailPassword={submitEmailPassword}
+              backToEmailAddress={backToEmailAddress}
+            />
           ) : authMode === 'pair' ? (
-            <div className="license-pairing-view" data-testid="license-pairing-view">
-              {pairingError && (
-                <div className="license-error-banner" role="alert">
-                  {pairingError}
-                </div>
-              )}
-
-              {pairingLoading ? (
-                <div className="license-pairing-loading" role="status">
-                  <svg className="spinner" viewBox="0 0 24 24" width="32" height="32" stroke="currentColor" strokeWidth="2" fill="none">
-                    <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                    <path d="M12 2a10 10 0 0 1 10 10" />
-                  </svg>
-                  <p>{l10n.getString('auth-activating')}</p>
-                </div>
-              ) : pairingExpired ? (
-                <div className="license-pairing-expired" role="alert">
-                  <p>{l10n.getString('auth-pair-expired')}</p>
-                  <button type="button" className="license-submit-btn" onClick={() => void loadPairingSession()}>
-                    {l10n.getString('auth-pair-refresh')}
-                  </button>
-                </div>
-              ) : pairingSession ? (
-                <div className="license-pairing-content">
-                  <p className="license-pairing-instructions">
-                    <Localized id="auth-pair-scan-qr" vars={{ url: pairingSession.qr_url }}>
-                      <span>Scan this QR code with your phone or visit {pairingSession.qr_url}</span>
-                    </Localized>
-                  </p>
-
-                  <div className="license-pairing-qr-wrapper" data-testid="pairing-qr-code">
-                    <QRCodeSVG
-                      value={pairingSession.qr_url}
-                      size={180}
-                      level="M"
-                      bgColor="#ffffff"
-                      fgColor="#111827"
-                    />
-                  </div>
-
-                  <div className="license-pairing-code-section">
-                    <span className="license-pairing-code-label">{l10n.getString('auth-pair-code-label')}</span>
-                    <div className="license-pairing-code-display" data-testid="pairing-code-display">
-                      {formatCrockford(pairingSession.code)}
-                    </div>
-                  </div>
-
-                  <div className="license-pairing-status" role="status">
-                    <span className="license-pulse-dot" aria-hidden="true" />
-                    <span>{l10n.getString('auth-pair-waiting')}</span>
-                  </div>
-                </div>
-              ) : null}
-            </div>
+            <LicensePairView
+              l10n={l10n}
+              pairingError={pairingError}
+              pairingLoading={pairingLoading}
+              pairingExpired={pairingExpired}
+              pairingSession={pairingSession}
+              loadPairingSession={loadPairingSession}
+            />
           ) : (
-            <>
-              {errorMsg && (
-                <div className="license-error-banner" role="alert">
-                  {errorMsg}
-                </div>
-              )}
-
-              {/* noValidate: the app validates email and phone itself and shows LOCALIZED
-    copy (auth-validation-invalid-email / -invalid-phone). Left to the browser,
-    native constraint validation refuses to fire submit for type="email", so
-    handleActivate never runs - the app's own branch was unreachable and the
-    user got an untranslated browser bubble instead of the product's message. */}
-<form onSubmit={handleActivate} autoComplete="off" noValidate>
-                <div className="license-form-group">
-                  <Localized id="auth-email-label">
-                    <label htmlFor="email">Email Address</label>
-                  </Localized>
-                  <div className="license-input-wrapper">
-                    <input
-                      id="email"
-                      name="email-off"
-                      type="email"
-                      autoComplete="off"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      data-1p-ignore="true"
-                      className="license-input"
-                      placeholder={l10n.getString('auth-email-placeholder')}
-                      aria-invalid={badField === 'email' || undefined}
-                      value={email}
-                      onChange={(e) => {
-                        setEmail(e.target.value);
-                        clearBadField('email');
-                      }}
-                      onContextMenu={(e) => handleContextMenu(e, 'email')}
-                      disabled={loading}
-                    />
-                    {email && !loading && (
-                      <button type="button" className="license-input-clear" onClick={() => setEmail('')} aria-label={l10n.getString('auth-clear-email')}>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <line x1="18" y1="6" x2="6" y2="18"></line>
-                          <line x1="6" y1="6" x2="18" y2="18"></line>
-                        </svg>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="license-form-group">
-                  <Localized id="auth-phone-label">
-                    <label htmlFor="phone">Phone Number</label>
-                  </Localized>
-                  <div className="license-input-wrapper">
-                    <input
-                      id="phone"
-                      name="phone-off"
-                      type="tel"
-                      autoComplete="off"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      data-1p-ignore="true"
-                      className="license-input"
-                      placeholder={l10n.getString('auth-phone-placeholder')}
-                      aria-invalid={badField === 'phone' || undefined}
-                      value={phone}
-                      onChange={(e) => {
-                        setPhone(e.target.value);
-                        clearBadField('phone');
-                      }}
-                      onContextMenu={(e) => handleContextMenu(e, 'phone')}
-                      disabled={loading}
-                    />
-                    {phone && !loading && (
-                      <button type="button" className="license-input-clear" onClick={() => setPhone('')} aria-label={l10n.getString('auth-clear-phone')}>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <line x1="18" y1="6" x2="6" y2="18"></line>
-                          <line x1="6" y1="6" x2="18" y2="18"></line>
-                        </svg>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="license-form-group">
-                  <Localized id="auth-license-label">
-                    <label htmlFor="licenseKey">License Key</label>
-                  </Localized>
-                  <div className="license-input-wrapper">
-                    <input
-                      id="licenseKey"
-                      name="key-off"
-                      type="text"
-                      autoComplete="off"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      data-1p-ignore="true"
-                      className="license-input"
-                      placeholder={l10n.getString('auth-license-placeholder')}
-                      value={key}
-                      onChange={(e) => setKey(e.target.value.toUpperCase())}
-                      onContextMenu={(e) => handleContextMenu(e, 'licenseKey')}
-                      disabled={loading}
-                    />
-                    {key && !loading && (
-                      <button type="button" className="license-input-clear" onClick={() => setKey('')} aria-label={l10n.getString('auth-clear-key')}>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <line x1="18" y1="6" x2="6" y2="18"></line>
-                          <line x1="6" y1="6" x2="18" y2="18"></line>
-                        </svg>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <button 
-                  type="submit" 
-                  className="license-submit-btn" 
-                  disabled={loading || !key || !email || !phone.trim()}
-                >
-                  {loading ? (
-                    <>
-                      <svg className="spinner" viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" strokeWidth="2" fill="none">
-                        <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                        <path d="M12 2a10 10 0 0 1 10 10" />
-                      </svg>
-                      <Localized id="auth-activating">Activating...</Localized>
-                    </>
-                  ) : (
-                    <Localized id="auth-activate-button">Activate License</Localized>
-                  )}
-                </button>
-              </form>
-            </>
+            <LicenseKeyView
+              l10n={l10n}
+              errorMsg={errorMsg}
+              handleActivate={handleActivate}
+              email={email}
+              setEmail={setEmail}
+              phone={phone}
+              setPhone={setPhone}
+              licenseKey={key}
+              setKey={setKey}
+              loading={loading}
+              badField={badField}
+              clearBadField={clearBadField}
+              handleContextMenu={handleContextMenu}
+            />
           )}
           </>
           )}

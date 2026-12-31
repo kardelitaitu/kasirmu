@@ -274,3 +274,81 @@ fn display_rate_i64_max_exact() {
     };
     assert_eq!(row.display_rate(), "9223372036854.775807");
 }
+
+#[test]
+fn display_rate_round_trips_through_independent_parser() {
+    // Property pin: the point cases sample scale, sign, and trimming,
+    // but the display form is the backoffice rendering of a money
+    // rate, so it must be lossless for every stored value -- parsing
+    // it back at the millionths scale must reproduce the exact i64,
+    // with no trailing-zero fraction and no "-0" form.
+    fn parse_display(s: &str) -> i128 {
+        let (sign, body) = match s.strip_prefix('-') {
+            Some(rest) => (-1i128, rest),
+            None => (1i128, s),
+        };
+        let (int_part, frac_part) = match body.split_once('.') {
+            Some((int_part, frac_part)) => (int_part, frac_part),
+            None => (body, ""),
+        };
+        assert!(
+            !frac_part.ends_with('0'),
+            "fraction must be trimmed in {s:?}"
+        );
+        assert_ne!(s, "-0", "zero must not carry a sign");
+        let int_value: i128 = int_part.parse().unwrap();
+        let frac_value: i128 = if frac_part.is_empty() {
+            0
+        } else {
+            frac_part.parse::<i128>().unwrap() * 10i128.pow(6 - frac_part.len() as u32)
+        };
+        sign * (int_value * 1_000_000 + frac_value)
+    }
+
+    let mut values: Vec<i64> = vec![
+        0,
+        1,
+        -1,
+        250,
+        -250,
+        999_999,
+        -999_999,
+        1_000_000,
+        -1_000_000,
+        920_000,
+        -920_000,
+        149_500_000,
+        i64::MIN,
+        i64::MIN + 1,
+        i64::MAX,
+        i64::MAX - 1,
+    ];
+    // Deterministic full-range sweep (splitmix-style LCG); no rand dep,
+    // same values on every run.
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for _ in 0..512 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        values.push(state as i64);
+        values.push((state >> 23) as i64 - (1i64 << 40));
+    }
+
+    for rate_millionths in values {
+        let row = ExchangeRateRow {
+            id: "r".into(),
+            from_currency: "USD".into(),
+            to_currency: "EUR".into(),
+            rate_millionths,
+            source: "manual".into(),
+            effective_date: "2026-01-01".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        let display = row.display_rate();
+        assert_eq!(
+            parse_display(&display),
+            i128::from(rate_millionths),
+            "display {display:?} must round-trip to {rate_millionths}"
+        );
+    }
+}

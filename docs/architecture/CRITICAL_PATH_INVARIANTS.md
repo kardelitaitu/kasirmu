@@ -129,7 +129,7 @@ defaulting to `0`, so an unreadable ledger refuses the refund instead of
 admitting an unbounded one.
 
 The quantity bound also depends on filing: `create_refund` stores every line
-under the header `refund.id` (`crates/kasirmu-core/src/db/refunds.rs:546`),
+under the header `refund.id` (`crates/kasirmu-core/src/db/refunds.rs:601`),
 never the caller-claimed `line.refund_id`, because the cumulative-qty SUM
 reaches lines only through the header join — a line filed under a foreign
 refund would be invisible to it and repeat refunds could exceed sold quantity.

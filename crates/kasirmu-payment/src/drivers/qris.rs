@@ -371,7 +371,12 @@ impl QrisPaymentProcessor {
         let sanitised: String = raw
             .matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             .collect();
-        if sanitised.is_empty() {
+        // Only an absent/blank key mints fresh. A non-blank key that
+        // sanitises to nothing ("!!!") is still a caller dedup promise
+        // -- the resilience layer retries it as Keyed -- so it falls
+        // through to the hashed derivation below instead of minting a
+        // second charge on every retry.
+        if raw.trim().is_empty() {
             return Self::generate_order_id();
         }
         // "QRIS-" + 44 = 49 <= Midtrans's 50-char cap. A clean key that
@@ -390,7 +395,13 @@ impl QrisPaymentProcessor {
         // `<prefix<=27>-<16 hex>` is a reserved namespace: clean keys
         // spelling that shape are routed here too, so a verbatim key can
         // never collide with a hashed one.
-        let prefix: String = sanitised.chars().take(27).collect();
+        // An empty sanitised prefix (junk-only key) still needs a
+        // non-empty body prefix so the result spells the reserved
+        // hashed shape a clean literal key is routed out of.
+        let prefix: String = match sanitised.chars().take(27).collect::<String>() {
+            empty if empty.is_empty() => "key".to_string(),
+            prefix => prefix,
+        };
         let digest = Self::sha256_hex(format!("kasirmu-qris-order-id:v1:{raw}").as_bytes());
         format!("QRIS-{prefix}-{}", &digest[..16])
     }

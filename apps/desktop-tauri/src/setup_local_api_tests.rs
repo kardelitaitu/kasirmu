@@ -107,7 +107,7 @@ async fn webhook_tick_skips_without_endpoints_then_drains_registered_stores() {
         chrono::Utc::now(),
     )
     .unwrap();
-    drop(global);
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     {
         let (store_conn, _path) =
             crate::local_api::open_store_connection(&db_manager, "store-1").unwrap();
@@ -170,7 +170,7 @@ async fn webhook_tick_dedupes_the_caller_supplied_own_ports() {
         chrono::Utc::now(),
     )
     .unwrap();
-    drop(global);
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // DEFAULT_LAN_PORT is already in the configured set (the false arm of
     // the contains check) and 45999 is new (the true arm).
@@ -185,6 +185,71 @@ async fn webhook_tick_dedupes_the_caller_supplied_own_ports() {
     .expect("an endpoint exists: the tick drains");
     assert_eq!(reports.len(), 1);
     assert!(reports[0].1.is_ok());
+}
+
+#[tokio::test]
+async fn webhook_tick_refuses_the_terminal_channel_port() {
+    // The daemon's own-ports set must carry the terminal channel
+    // (127.0.0.1:9180 by default, always running) alongside the
+    // configured API ports: the sender revalidates every
+    // destination against this set, so a missing 9180 lets a
+    // private-class endpoint deliver into the register itself.
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-webhook-daemon-terminal");
+    let global_path = scratch.path().join("global.db");
+    let mut global = rusqlite::Connection::open(&global_path).unwrap();
+    kasirmu_core::migrations::run(&mut global).unwrap();
+    global
+        .execute_batch(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+                ('store-1', 'One', '', '', 'USD', 'UTC', 1, 'x', 'x');",
+        )
+        .unwrap();
+    let db_manager = platform_core::StoreDatabaseManager::new(
+        scratch.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    let sender = Arc::new(RecordingSender::default());
+    webhook_doors::create_webhook(
+        &global,
+        "store-1",
+        "hook",
+        "https://example.com/hook",
+        "public_https",
+        vec!["sale.completed".into()],
+        "user-owner",
+        &[3099, 3100],
+        Some(5),
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    {
+        let (store_conn, _path) =
+            crate::local_api::open_store_connection(&db_manager, "store-1").unwrap();
+        let now = chrono::Utc::now()
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+        store_conn
+            .execute(
+                "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+                 VALUES ('evt-1', 'sale.completed', 'sale-1', NULL, 'store-1', ?1, '{\"id\":\"evt-1\"}')",
+                [&now],
+            )
+            .unwrap();
+    }
+    let reports = webhook_daemon_tick(&global_path, &db_manager, Arc::clone(&sender), vec![])
+        .await
+        .unwrap()
+        .expect("an endpoint exists: the tick drains");
+    assert_eq!(reports.len(), 1);
+    let requests = sender.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "the seeded event delivers once");
+    assert_eq!(
+        requests[0].own_ports.iter().filter(|p| **p == 9180).count(),
+        1,
+        "the send must carry the terminal channel port in its refusal set: {:?}",
+        requests[0].own_ports
+    );
 }
 
 #[tokio::test]
@@ -223,7 +288,7 @@ async fn webhook_tick_skips_an_unopenable_store_and_drains_the_rest() {
         )
         .unwrap();
     }
-    drop(global);
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // A DIRECTORY where store-99's database file belongs makes every open
     // attempt fail with CANTOPEN (a store DB is data_dir/store-<id>.sqlite).
@@ -548,6 +613,24 @@ async fn a_loopback_intent_with_an_image_dir_starts_the_server() {
 }
 
 #[tokio::test]
+async fn a_persisted_terminal_channel_port_never_binds_at_boot() {
+    // Inherited collision: enabled intent + port 9180 persisted
+    // before the set-port refusal existed. Boot must refuse the
+    // bind (logged with the remedy) rather than steal the
+    // terminal channel's socket or fail address-in-use, and must
+    // not block the rest of startup.
+    let dir = std::env::temp_dir().join(format!("kasirmu-autostart-9180-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    let state = state_with(&[("local_api.enabled", "1"), ("local_api.port", "9180")]);
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+    assert!(
+        state.local_api.lock().await.is_none(),
+        "boot must not bind the terminal channel port"
+    );
+}
+
+#[tokio::test]
 async fn a_lan_intent_with_an_image_dir_never_blocks_the_boot() {
     let dir = std::env::temp_dir().join(format!("kasirmu-autostart-lan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -605,7 +688,7 @@ async fn a_loopback_start_that_cannot_bind_is_logged_and_leaves_no_handle() {
         state.local_api.lock().await.is_none(),
         "a start that cannot bind must leave no handle"
     );
-    drop(occupied);
+    drop(occupied); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 #[test]

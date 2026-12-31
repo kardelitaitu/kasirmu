@@ -55,7 +55,7 @@ async fn normal_sale_approval_passes_through() {
     assert!(res.is_ok(), "normal sale should succeed");
     let result = res.unwrap();
     assert!(result.success);
-    assert_eq!(result.transaction_id, Some("LOOPBACK-INV-001".into()));
+    assert_eq!(result.transaction_id, Some("LOOPBACK-INV-001-0001".into()));
     assert_eq!(resilient.state().await, CircuitState::Closed);
 }
 

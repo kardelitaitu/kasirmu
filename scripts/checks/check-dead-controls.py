@@ -33,6 +33,12 @@ in_comment or the handler rule reddens here instead of quietly reporting a clean
 USAGE
   python3 scripts/checks/check-dead-controls.py             # report
   python3 scripts/checks/check-dead-controls.py --self-test # prove the detector still sees
+
+Any other argument is REFUSED (exit 2, naming the offender): --self-test is
+the only flag this gate implements and it stands alone, so an unknown flag, a
+typo (--self-tes), a positional, or a companion used to be searched past and
+the ordinary sweep ran instead -- a green verdict for a surface nobody asked
+for, indistinguishable from the bare run.
 """
 
 import os
@@ -174,9 +180,8 @@ _IN_SHELL = False   # r175: main() runs self_test() as a preflight before EVERY
                     # preflight needs.
 
 
-def self_test():
-    global _IN_SHELL
-    """Run SELF_TEST_CASES over scan_text; report every failure, not just the first."""
+def _detector_and_verdict_failures():
+    """Failure rows from the detector cases and the verdict cases."""
     bad = []
     for name, src, expected in SELF_TEST_CASES:
         got = len(scan_text(src))
@@ -190,59 +195,70 @@ def self_test():
         if got != expected:
             bad.append("  verdict(%d file(s), %d candidate(s)): expected %d, got %d"
                        % (scanned, candidates, expected, got))
+    return bad
+
+
+def _shell_case_failures():
+    """Failure rows from the shell cases (empty on a nested preflight)."""
     # r175: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166..r174 pattern. The design/ exemption and the empty-corpus
     # refusal are graded THROUGH main, not reimplemented in the cases.
+    global _IN_SHELL
     import contextlib as _ctxlib
     import io as _io
     import tempfile
     from pathlib import Path
     if _IN_SHELL:
-        pass   # nested preflight: detector cases above suffice
-    else:
-      def _shell(files):
-        global _IN_SHELL
-        with tempfile.TemporaryDirectory(dir=fixture_root(),
-                                             ignore_cleanup_errors=True) as td:
-            root = Path(td)
-            for rel, content in files.items():
-                f = root / rel
-                f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_text(content, encoding="utf-8")
-            out, err = _io.StringIO(), _io.StringIO()
-            with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
-                _IN_SHELL = True
-                try:
-                    rc = main(argv=[], root=root)
-                finally:
-                    _IN_SHELL = False
-            return rc, out.getvalue() + err.getvalue()
-      GOOD = "export const A = () => <Button onClick={go()}>ok</Button>\n"
-      rc, text = _shell({"ui/src/features/x/Screen.tsx": GOOD})
-      if rc != 0 or "0 candidate(s)" not in text or "1 file(s) read" not in text:
-        bad.append("a handled button must sweep clean (rc=%d text=%r)" % (rc, text[-120:]))
-      rc, text = _shell({"ui/src/features/x/Screen.tsx":
-                       "export const A = () => <Button>Details</Button>\n"})
-      if rc != 1 or "x/Screen.tsx:1" not in text:
-        bad.append("an inert button must exit 1 naming file:line (rc=%d text=%r)"
-                   % (rc, text[-120:]))
-      rc, text = _shell({"ui/src/features/x/DesignSystem.tsx":
-                       "export const D = () => <Button>show</Button>\n"})
-      if rc != 0 or "0 candidate(s)" not in text:
-        bad.append("a design showcase button must be exempt, not reported (rc=%d text=%r)"
-                   % (rc, text[-120:]))
+        return []   # nested preflight: detector cases above suffice
+    bad = []
+    def _shell(files):
+      global _IN_SHELL
       with tempfile.TemporaryDirectory(dir=fixture_root(),
                                            ignore_cleanup_errors=True) as td:
-        out, err = _io.StringIO(), _io.StringIO()
-        with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
-            _IN_SHELL = True
-            try:
-                rc = main(argv=[], root=td)
-            finally:
-                _IN_SHELL = False
-        if rc != 2 or "read no .tsx" not in (out.getvalue() + err.getvalue()):
-            bad.append("an empty corpus must refuse with exit 2 (rc=%d)" % rc)
+          root = Path(td)
+          for rel, content in files.items():
+              f = root / rel
+              f.parent.mkdir(parents=True, exist_ok=True)
+              f.write_text(content, encoding="utf-8")
+          out, err = _io.StringIO(), _io.StringIO()
+          with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
+              _IN_SHELL = True
+              try:
+                  rc = main(argv=[], root=root)
+              finally:
+                  _IN_SHELL = False
+          return rc, out.getvalue() + err.getvalue()
+    GOOD = "export const A = () => <Button onClick={go()}>ok</Button>\n"
+    rc, text = _shell({"ui/src/features/x/Screen.tsx": GOOD})
+    if rc != 0 or "0 candidate(s)" not in text or "1 file(s) read" not in text:
+      bad.append("a handled button must sweep clean (rc=%d text=%r)" % (rc, text[-120:]))
+    rc, text = _shell({"ui/src/features/x/Screen.tsx":
+                     "export const A = () => <Button>Details</Button>\n"})
+    if rc != 1 or "x/Screen.tsx:1" not in text:
+      bad.append("an inert button must exit 1 naming file:line (rc=%d text=%r)"
+                 % (rc, text[-120:]))
+    rc, text = _shell({"ui/src/features/x/DesignSystem.tsx":
+                     "export const D = () => <Button>show</Button>\n"})
+    if rc != 0 or "0 candidate(s)" not in text:
+      bad.append("a design showcase button must be exempt, not reported (rc=%d text=%r)"
+                 % (rc, text[-120:]))
+    with tempfile.TemporaryDirectory(dir=fixture_root(),
+                                         ignore_cleanup_errors=True) as td:
+      out, err = _io.StringIO(), _io.StringIO()
+      with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
+          _IN_SHELL = True
+          try:
+              rc = main(argv=[], root=td)
+          finally:
+              _IN_SHELL = False
+      if rc != 2 or "read no .tsx" not in (out.getvalue() + err.getvalue()):
+          bad.append("an empty corpus must refuse with exit 2 (rc=%d)" % rc)
+    return bad
 
+
+def self_test():
+    """Run SELF_TEST_CASES over scan_text; report every failure, not just the first."""
+    bad = _detector_and_verdict_failures() + _shell_case_failures()
     if bad:
         sys.stderr.write("SELF-TEST WRONG:\n" + "\n".join(bad) + "\n")
         return 2
@@ -354,24 +370,62 @@ def _shell_ladder_body():
                   "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
-        # rung 5 -- the refusal floor: no features tree under the fixture root.
+        # rung 5 -- strict argv: --self-test stands alone and nothing else is
+        # accepted. Every argument used to be searched past (only the exact
+        # --self-test string was read), so --bogus-flag, the typo --self-tes,
+        # a positional and --self-test with a companion all exited 0 on a
+        # clean tree, grading a surface nobody asked for. Each malformed
+        # shape must refuse rc 2 naming the offender before self-testing or
+        # sweeping; rungs 2 and 4 are the positive controls (bare, lone flag).
+        root = build(tmp, {"ui/src/features/x/Screen.tsx": GOOD})
+        for bad_argv in (("--bogus-flag",), ("--self-tes",), ("some-positional",),
+                         ("--self-test", "--bogus-flag"),
+                         ("--self-test", "--self-test")):
+            rc, said = run(root, *bad_argv)
+            unknown = [a for a in bad_argv if a != "--self-test"]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if rc != 2 or "unrecognised argument" not in said or offender not in said \
+                    or "SELF-TEST OK" in said or "candidate(s)" in said:
+                print("  x rung 5: argv %r must refuse rc 2 naming %r without "
+                      "grading (rc=%r said=%r)" % (bad_argv, offender, rc, said[-240:]),
+                      file=sys.stderr)
+                return 1
+        shell += 1
+        # rung 6 -- the refusal floor: no features tree under the fixture root.
         empty = tempfile.mkdtemp(dir=tmp, prefix="empty_")
         rc, said = run(empty)
         if rc != 2 or "read no .tsx" not in said:
-            print("  x rung 5: an empty corpus must refuse rc 2 "
+            print("  x rung 6: an empty corpus must refuse rc 2 "
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
 
-    print("DEAD-CONTROLS SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+    print("DEAD-CONTROLS SHELL LADDER OK (%d cases through argv and root: "
+          "inert, handled, design-exempt, nested --self-test, strict argv, "
+          "empty corpus; no repository file touched)" % shell)
     return 0
 
 
 def main(argv=None, root=None):
     """r175: argv and root parameterized, the r166..r174 contract -- root
     redirects the sweep, so a fixture cannot half-run against the real ui tree."""
-    if "--self-test" in (sys.argv[1:] if argv is None else argv):
+    args = list(sys.argv[1:] if argv is None else argv)
+    # Strict argv, never ignored: --self-test is the only flag and it stands
+    # alone. Searching argv for that one string let unknown flags, typos
+    # (--self-tes swept the tree), positionals and companions ride along
+    # silently to a green verdict. Refuse rc 2 naming the offender (the
+    # first unrecognised argument, or the companion/repeat when every
+    # argument is the known flag) before self-testing or sweeping.
+    if args and args != ["--self-test"]:
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        sys.stderr.write(
+            "check-dead-controls: REFUSED -- unrecognised argument %r. "
+            "This gate implements no such argument.\n" % offender)
+        sys.stderr.write(
+            "  usage: python3 scripts/checks/check-dead-controls.py [--self-test]\n")
+        return 2
+    if args == ["--self-test"]:
         return self_test()
     # Grade the detector before the tree: a BTN_RE or full_tag regression would make
     # every file report zero and this script would print a clean sweep over a deaf scan.

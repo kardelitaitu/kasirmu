@@ -1,5 +1,17 @@
 use super::*;
-use tauri::Manager as _;
+
+// ── CUR-05: field-level validation for exchange-rate creation ──
+//
+// These cases used to drive the unscoped `create_exchange_rate` door
+// directly. That door was defined but never registered -- no session,
+// no permission, a write to the global catalog database -- while the
+// UI only ever calls `create_exchange_rate_scoped`, whose bridge body
+// validates first and then gates on SETTINGS_EDIT. The dead door is
+// deleted (the shell-wide defined-vs-registered pin in
+// registration_gate_tests.rs keeps it deleted); the validation
+// behaviour it was exercising is pinned here against the adapter the
+// scoped path's rules are shared through, matching on `AppError` the
+// way this file always has.
 
 fn args(from: &str, to: &str, effective_date: Option<&str>) -> CreateExchangeRateArgs {
     CreateExchangeRateArgs {
@@ -11,64 +23,35 @@ fn args(from: &str, to: &str, effective_date: Option<&str>) -> CreateExchangeRat
     }
 }
 
-// ── CUR-05: field-level validation on create_exchange_rate ──
-
-#[tokio::test]
-async fn create_exchange_rate_rejects_same_currency_pair() {
-    let app = tauri::test::mock_builder()
-        .manage(AppState::for_test())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    let err = create_exchange_rate(args("USD", "USD", None), app.state())
-        .await
-        .unwrap_err();
+#[test]
+fn create_exchange_rate_rejects_same_currency_pair() {
+    let err = validate_create_rate_args(&args("USD", "USD", None)).unwrap_err();
     assert!(matches!(
         err,
         AppError::Invalid(msg) if msg.contains("from_currency")
     ));
 }
 
-#[tokio::test]
-async fn create_exchange_rate_rejects_non_iso_currency_code() {
-    let app = tauri::test::mock_builder()
-        .manage(AppState::for_test())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    let err = create_exchange_rate(args("US1", "IDR", None), app.state())
-        .await
-        .unwrap_err();
+#[test]
+fn create_exchange_rate_rejects_non_iso_currency_code() {
+    let err = validate_create_rate_args(&args("US1", "IDR", None)).unwrap_err();
     assert!(matches!(
         err,
         AppError::Invalid(msg) if msg.contains("from_currency")
     ));
 }
 
-#[tokio::test]
-async fn create_exchange_rate_rejects_malformed_effective_date() {
-    let app = tauri::test::mock_builder()
-        .manage(AppState::for_test())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    let err = create_exchange_rate(args("USD", "IDR", Some("2026-02-30")), app.state())
-        .await
-        .unwrap_err();
+#[test]
+fn create_exchange_rate_rejects_malformed_effective_date() {
+    let err = validate_create_rate_args(&args("USD", "IDR", Some("2026-02-30"))).unwrap_err();
     assert!(matches!(
         err,
         AppError::Invalid(msg) if msg.contains("effective_date")
     ));
 }
 
-#[tokio::test]
-async fn create_exchange_rate_accepts_valid_input() {
-    let conn = kasirmu_core::migrations::fresh_db();
-    let app = tauri::test::mock_builder()
-        .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    let dto = create_exchange_rate(args("USD", "IDR", Some("2026-08-11")), app.state())
-        .await
-        .unwrap();
-    assert_eq!(dto.from_currency, "USD");
-    assert_eq!(dto.to_currency, "IDR");
-    assert_eq!(dto.rate_millionths, 920_000);
+#[test]
+fn create_exchange_rate_accepts_valid_input() {
+    validate_create_rate_args(&args("USD", "IDR", Some("2026-08-11")))
+        .expect("valid pair, ISO codes and a real date pass validation");
 }

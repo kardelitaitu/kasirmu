@@ -108,6 +108,21 @@ pub(crate) async fn start_and_store(
         return Err(AppError::Internal("injected start failure".into()));
     }
     let (configured_port, secret, api_db, api_db_path, store_id) = prepare(state).await?;
+    // Persisted-port starts (Settings enable, boot auto-start)
+    // refuse an inherited collision before binding; explicit-port
+    // restarts skip this -- the set-port door already validated its
+    // port, and a restart onto the serving port must not be refused
+    // out from under a running server.
+    if port == 0 {
+        let lan_port = local_api::lan::read_lan_settings(&*state.db.lock().await)
+            .map_err(AppError::Internal)?
+            .port;
+        if let Some(msg) =
+            crate::setup_local_api::loopback_port_collision(configured_port, lan_port)
+        {
+            return Err(AppError::Invalid(msg));
+        }
+    }
     let port = if port == 0 { configured_port } else { port };
     let mut handle = local_api::start_with_audit_and_keys(
         api_db.clone(),
@@ -226,6 +241,19 @@ async fn run_set_enabled(
         // enabled intent: a server started without it (boot auto-start
         // race) would otherwise report success here and stay off next
         // boot. A persist failure here mutates nothing; it just errs.
+        // A diverged persisted port that collides (9180 / LAN)
+        // refuses first, like a stopped enable: persisting the
+        // intent over it would report success now and strand the
+        // next boot on the collision. Server untouched.
+        let db = state.db.lock().await;
+        let persisted = local_api::resolve_port(&db).map_err(AppError::Internal)?;
+        let lan_port = local_api::lan::read_lan_settings(&db)
+            .map_err(AppError::Internal)?
+            .port;
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+        if let Some(msg) = crate::setup_local_api::loopback_port_collision(persisted, lan_port) {
+            return Err(AppError::Invalid(msg));
+        }
         persist(state, local_api::SETTINGS_ENABLED, "1").await?;
     } else {
         start_and_store(state, image_dir, 0).await?;
@@ -257,6 +285,15 @@ async fn run_set_port(
         ));
     }
     let _op = state.local_api_op.lock().await;
+
+    // Collision refusal before any persist (and before the
+    // serving-port no-op); the LAN save holds this same op lock.
+    let lan_port = local_api::lan::read_lan_settings(&*state.db.lock().await)
+        .map_err(AppError::Internal)?
+        .port;
+    if let Some(msg) = crate::setup_local_api::loopback_port_collision(port, lan_port) {
+        return Err(AppError::Invalid(msg));
+    }
 
     // Already serving the requested port: persist (aligning a
     // diverged stored value for the next boot) and report status,

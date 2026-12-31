@@ -937,3 +937,50 @@ fn from_payload_preserves_every_merchant_slot_tag() {
         );
     }
 }
+
+#[test]
+fn builder_refuses_whitespace_only_known_fields_like_empty_ones() {
+    // Builder twin of the parser/validate rule: a whitespace-only
+    // known field is a missing value, refused where the caller can
+    // fix the input instead of emitting a blank identity/label.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(base().guid(" ").build().is_err(), "whitespace-only GUID");
+    assert!(
+        base().merchant_pan("   ").build().is_err(),
+        "whitespace-only PAN"
+    );
+    assert!(
+        base().criteria(" ").build().is_err(),
+        "whitespace-only criteria"
+    );
+    assert!(
+        base().postal_code("   ").build().is_err(),
+        "whitespace-only postal code"
+    );
+    assert!(
+        base().bill_number("   ").build().is_err(),
+        "whitespace-only bill number"
+    );
+    assert!(
+        base().terminal_label(" ").build().is_err(),
+        "whitespace-only terminal label"
+    );
+    let account = MerchantAccountInfo {
+        tag: 51,
+        guid: " ".to_string(),
+        merchant_pan: None,
+        nmid: "ID1020001234567".to_string(),
+        criteria: None,
+        extra_sub_tags: Vec::new(),
+    };
+    assert!(
+        base().extra_merchant_account(account).build().is_err(),
+        "whitespace-only extra-slot GUID"
+    );
+}

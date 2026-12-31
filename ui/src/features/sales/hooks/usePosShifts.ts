@@ -48,6 +48,123 @@ export interface UsePosShiftsParams {
   currency?: string;
 }
 
+type CloseShiftBlockKey = 'pos-close-shift-cart-error' | 'pos-close-shift-open-tab-error';
+
+/**
+ * Why a shift close must be refused right now, or null when it may proceed.
+ *
+ * Enforce: cart must be empty before closing shift. AND no open tab may be
+ * outstanding. `lines.length > 0` covers the local cart but says nothing
+ * about a table's tab: on restaurant POS a resumed tab leaves lines in the
+ * cart only while it is being worked on, so the cart reading empty is the
+ * normal state for "a customer has a tab on this terminal". Closing then
+ * orphans the tab with nothing on screen to say so.
+ *
+ * The open-tab message is its own string rather than the cart one: "empty
+ * the cart" is actionable, "you have an open tab" is what the operator
+ * actually needs to hear, and reusing the cart text would send them to
+ * clear a cart that is already clear.
+ *
+ * The ref variant is read at call time, so both the click guard and the
+ * confirm-time re-check see the CURRENT tab state, not a captured value.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function closeShiftBlockKey(
+  lines: CartLine[],
+  hasOpenTab: boolean,
+  hasOpenTabRef: { current: boolean } | undefined,
+): CloseShiftBlockKey | null {
+  if (lines.length > 0) return 'pos-close-shift-cart-error';
+  const openTab = hasOpenTabRef ? hasOpenTabRef.current : hasOpenTab;
+  return openTab ? 'pos-close-shift-open-tab-error' : null;
+}
+
+/**
+ * MONEY-02 + MONEY-05: exact decimal parse scaled to currency exponent,
+ * refusing anything unparseable or negative. `emptyBalance` is what a
+ * blank field means, and it differs by direction: closing requires a
+ * counted amount, so blank is refused (null); opening with a blank field
+ * means a zero float, which parseBalanceInput itself also returns for ''.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function shiftBalance(input: string, currency: string, emptyBalance: number | null): number | null {
+  const balance = input.trim() === '' ? emptyBalance : parseBalanceInput(input, currency);
+  return balance === null || balance < 0 ? null : balance;
+}
+
+/**
+ * How a confirm write ended, from the screen's point of view. A superseded
+ * write DID happen server-side under the old session; only its adoption by
+ * the new session's screen is refused (see sessionRef in the hook), so it
+ * is neither applied nor surfaced as an error.
+ */
+type ShiftWriteOutcome<T> =
+  | { kind: 'applied'; value: T }
+  | { kind: 'superseded' }
+  | { kind: 'failed'; error: unknown };
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function settleShiftWrite<T>(
+  write: () => Promise<T>,
+  superseded: () => boolean,
+): Promise<ShiftWriteOutcome<T>> {
+  try {
+    const value = await write();
+    return superseded() ? { kind: 'superseded' } : { kind: 'applied', value };
+  } catch (error) {
+    return superseded() ? { kind: 'superseded' } : { kind: 'failed', error };
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyCloseShiftOutcome(
+  outcome: ShiftWriteOutcome<ShiftDto>,
+  deps: {
+    setClosedShiftSummary: (summary: ShiftDto) => void;
+    setActiveShift: (shift: ShiftDto | null) => void;
+    setCloseShiftError: (message: string) => void;
+    l10nRef: L10nRef;
+  },
+): void {
+  if (outcome.kind === 'applied') {
+    deps.setClosedShiftSummary(outcome.value);
+    deps.setActiveShift(null); // no longer active
+  } else if (outcome.kind === 'failed') {
+    deps.setCloseShiftError(
+      l10nErrorMessage(outcome.error, deps.l10nRef.current, 'pos-close-shift-failed'),
+    );
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyOpenShiftOutcome(
+  outcome: ShiftWriteOutcome<ShiftDto>,
+  deps: {
+    setActiveShift: (shift: ShiftDto) => void;
+    requestClose: () => void;
+    setCloseShiftError: (message: string) => void;
+    l10nRef: L10nRef;
+  },
+): void {
+  if (outcome.kind === 'applied') {
+    deps.setActiveShift(outcome.value);
+    deps.requestClose();
+  } else if (outcome.kind === 'failed') {
+    // A refused open is NOT rare and was silently swallowed: the backend
+    // rejects a second open shift for the signed-in user
+    // (crates/kasirmu-core/src/db/shifts.rs:64-75), so before this line the click
+    // simply did nothing visible — no toast, no error, modal left standing.
+    // Same surfacing idiom the close path uses (setCloseShiftError +
+    // l10nErrorMessage), whose inline banner is role="alert" in CartPanel and
+    // renders while no close modal is open — so it shows on top of the
+    // open-shift modal, which deliberately STAYS open so the cashier can
+    // correct the balance and retry.
+    deps.setCloseShiftError(
+      l10nErrorMessage(outcome.error, deps.l10nRef.current, 'retail-toast-failed-open-shift'),
+    );
+  }
+}
+
 /**
  * Shift lifecycle for the POS screen: the active shift, its load-on-mount /
  * on-session-change fetch, the live elapsed-shift clock, and everything the
@@ -58,10 +175,28 @@ export interface UsePosShiftsParams {
  * Moved verbatim out of PosScreen.tsx — same names, same logic, same memo
  * dependencies, same 60s tick interval, same error text.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 'IDR', hasOpenTab = false, hasOpenTabRef }: UsePosShiftsParams) {
   const [activeShift, setActiveShift] = useState<ShiftDto | null>(null);
   const activeShiftRef = useRef(activeShift);
   activeShiftRef.current = activeShift;
+  // Identity of the session currently on screen, for the confirm writes
+  // below. The active-shift READ is sequence-guarded against a session
+  // switch (see shiftSeq), but a confirm write started under session A
+  // that resolves after a hot-swap to session B used to apply A's
+  // outcome to B's till: a late open installed A's shift as the gate
+  // for B's sales, a late close nulled B's genuinely open shift and
+  // showed A's summary, a late refusal bannered B with A's error. The
+  // write itself already happened server-side under A; only its
+  // adoption by B's screen is refused. The in-flight flags still clear
+  // in `finally` either way, so B's buttons re-arm.
+  const sessionRef = useRef({ sessionToken, userId });
+  sessionRef.current = { sessionToken, userId };
+  const writeSuperseded = useCallback(
+    (token: string, user: string) =>
+      sessionRef.current.sessionToken !== token || sessionRef.current.userId !== user,
+    [],
+  );
   const [shiftLoading, setShiftLoading] = useState(true);
   // -- Shift-service availability ------------------------------------
   // Whether the shift feature is reachable AT ALL on this shell. Shifts are
@@ -206,24 +341,10 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
   const handleCloseShiftClick = useCallback(() => {
     setCloseShiftError(null);
     setClosedShiftSummary(null);
-    // Enforce: cart must be empty before closing shift.
-    //
-    // AND no open tab may be outstanding. `lines.length > 0` covers the local cart
-    // but says nothing about a table's tab: on restaurant POS a resumed tab leaves
-    // lines in the cart only while it is being worked on, so the cart reading empty
-    // is the normal state for "a customer has a tab on this terminal". Closing then
-    // orphans the tab with nothing on screen to say so.
-    //
-    // The message is its own string rather than the cart one: "empty the cart" is
-    // actionable, "you have an open tab" is what the operator actually needs to hear,
-    // and reusing the cart text would send them to clear a cart that is already clear.
-    if (lines.length > 0) {
-      setCloseShiftError(l10nRef.current.getString('pos-close-shift-cart-error'));
-      return;
-    }
-    const openTab = hasOpenTabRef ? hasOpenTabRef.current : hasOpenTab;
-    if (openTab) {
-      setCloseShiftError(l10nRef.current.getString('pos-close-shift-open-tab-error'));
+    // Cart-empty + no-open-tab guard; see closeShiftBlockKey for why both.
+    const block = closeShiftBlockKey(lines, hasOpenTab, hasOpenTabRef);
+    if (block) {
+      setCloseShiftError(l10nRef.current.getString(block));
       return;
     }
     setClosingBalance('');
@@ -253,32 +374,32 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     // over an unsold cart or an unreconciled tab. Same messages as the
     // click path; the modal stays open so the operator can clear the
     // cart/tab and confirm again.
-    if (lines.length > 0) {
-      setCloseShiftError(l10nRef.current.getString('pos-close-shift-cart-error'));
+    const block = closeShiftBlockKey(lines, hasOpenTab, hasOpenTabRef);
+    if (block) {
+      setCloseShiftError(l10nRef.current.getString(block));
       return;
     }
-    const openTab = hasOpenTabRef ? hasOpenTabRef.current : hasOpenTab;
-    if (openTab) {
-      setCloseShiftError(l10nRef.current.getString('pos-close-shift-open-tab-error'));
-      return;
-    }
-    // MONEY-02 + MONEY-05: exact decimal parse scaled to currency exponent
-    const balance = closingBalance.trim() === '' ? null : parseBalanceInput(closingBalance, currency);
-    if (balance === null || balance < 0) return;
+    // Closing requires a counted amount: a blank field is refused.
+    const balance = shiftBalance(closingBalance, currency, null);
+    if (balance === null) return;
 
     setClosingShift(true);
     setCloseShiftError(null);
     try {
-      const closed = await closeShiftScoped(sessionToken, activeShift.id, balance, shiftNotes.trim() || null);
-      setClosedShiftSummary(closed);
-      setActiveShift(null); // no longer active
-    } catch (err) {
-      const msg = l10nErrorMessage(err, l10nRef.current, 'pos-close-shift-failed');
-      setCloseShiftError(msg);
+      const outcome = await settleShiftWrite(
+        () => closeShiftScoped(sessionToken, activeShift.id, balance, shiftNotes.trim() || null),
+        () => writeSuperseded(sessionToken, userId),
+      );
+      applyCloseShiftOutcome(outcome, {
+        setClosedShiftSummary,
+        setActiveShift,
+        setCloseShiftError,
+        l10nRef,
+      });
     } finally {
       setClosingShift(false);
     }
-  }, [activeShift, lines, hasOpenTab, hasOpenTabRef, closingBalance, shiftNotes, sessionToken, l10nRef, currency]); // l10n via ref - stable dep, see above
+  }, [activeShift, lines, hasOpenTab, hasOpenTabRef, closingBalance, shiftNotes, sessionToken, userId, writeSuperseded, l10nRef, currency]); // l10n via ref - stable dep, see above
 
   const handleOpenShiftClick = useCallback(() => {
     setOpeningBalance('');
@@ -286,30 +407,26 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
   }, []);
 
   const handleConfirmOpenShift = useCallback(async () => {
-    // MONEY-02 + MONEY-05: exact decimal parse scaled to currency exponent
-    const balance = parseBalanceInput(openingBalance, currency);
-    if (balance === null || balance < 0) return;
+    // Opening with a blank field means a zero float.
+    const balance = shiftBalance(openingBalance, currency, 0);
+    if (balance === null) return;
 
     setOpeningShift(true);
     try {
-      const shift = await openShiftScoped(sessionToken, balance);
-      setActiveShift(shift);
-      openShiftExit.requestClose();
-    } catch (err) {
-      // A refused open is NOT rare and was silently swallowed: the backend
-      // rejects a second open shift for the signed-in user
-      // (crates/kasirmu-core/src/db/shifts.rs:64-75), so before this line the click
-      // simply did nothing visible — no toast, no error, modal left standing.
-      // Same surfacing idiom the close path uses two callbacks above
-      // (setCloseShiftError + l10nErrorMessage), whose inline banner is
-      // role="alert" in CartPanel and renders while no close modal is open —
-      // so it shows on top of the open-shift modal, which deliberately STAYS
-      // open so the cashier can correct the balance and retry.
-      setCloseShiftError(l10nErrorMessage(err, l10nRef.current, 'retail-toast-failed-open-shift'));
+      const outcome = await settleShiftWrite(
+        () => openShiftScoped(sessionToken, balance),
+        () => writeSuperseded(sessionToken, userId),
+      );
+      applyOpenShiftOutcome(outcome, {
+        setActiveShift,
+        requestClose: () => openShiftExit.requestClose(),
+        setCloseShiftError,
+        l10nRef,
+      });
     } finally {
       setOpeningShift(false);
     }
-  }, [openingBalance, openShiftExit, sessionToken, l10nRef, setCloseShiftError, currency]);
+  }, [openingBalance, openShiftExit, sessionToken, userId, writeSuperseded, l10nRef, setCloseShiftError, currency]);
 
   return {
     activeShift,

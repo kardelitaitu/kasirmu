@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declares event fails foundation governance grant granted kernel kernelerror langganan lib lifecycle manifest modules namespace naming order path platform raw records registered required runs src startup store subscribe tests toko verify",
+   "keywords": "both calls contracts declare declares event fails foundation governance grant granted kernel kernelerror langganan lib lifecycle manifest modules namespace naming order path phase platform raw records runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -1112,7 +1112,7 @@
    "path": "docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md",
    "class": "claims",
    "title": "ADR #34: Topology Editor as the Business Logic Builder",
-   "lines": 674,
+   "lines": 676,
    "headings": [
     "ADR #34: Topology Editor as the Business Logic Builder",
     "Context",
@@ -1150,7 +1150,7 @@
     "Slice 2 — live validation badges",
     "Related decisions"
    ],
-   "keywords": "amplop backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed contains cycle data default diagram duplicate edge envelope error every exact existing explicit fails fan feed gate generic gudang hardware identity inbound invalid inventory kasir kds label load lokasi may missing multiple must needs never non operation opname outlet pengguna persisted pos primary remain requires room routing schema scope stable stok store target ticket toko top transfer user valid version visual wire workspace workspaces",
+   "keywords": "amplop backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed contains cycle data default diagram duplicate edge envelope error every exact existing explicit fails fan feed fields gate generic gudang hardware identity inbound invalid inventory kasir kds label load lokasi may missing multiple must needs never non operation opname outlet pengguna persisted pos remain requires room routing schema scope stable stok store target ticket toko top transfer user valid version visual wire workspace workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -1771,7 +1771,7 @@
    "path": "docs/decisions/2026-09-09-adr48-timezone-representation.md",
    "class": "claims",
    "title": "ADR #48: Location Timezone Representation & asof Semantics",
-   "lines": 146,
+   "lines": 148,
    "headings": [
     "ADR #48: Location Timezone Representation & asof Semantics",
     "1. Context & Motivation",
@@ -1780,7 +1780,7 @@
     "4. Decision 3 — asof semantics: business date in the location's zone",
     "5. Status & Follow-ups"
    ],
-   "keywords": "already apps asia boundary bridge cashier client commands core crates data decided desktop dst exchange future instant kasir kasirmu legacy lokasi migration must name pajak political pos rate regional resolve sites src table tax three write",
+   "keywords": "apps asia boundary bridge cashier client commands core crates data decided desktop dst exchange future instant kasir kasirmu legacy lokasi migration mobile must name pajak political pos rate regional resolve sites src table tax three write",
    "audited": "2026-09-29"
   },
   {
@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1667,
+   "lines": 1668,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 133,
+   "lines": 150,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2833,20 +2833,21 @@
     "Roles",
     "Shift Management",
     "Reporting",
+    "General ledger (opt-in)",
     "Backup & Restore",
     "Backup",
     "Restore",
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "again auditor auth automatically cadangan cart cash cashier check close columns core currency day dialog dmg end error features inventory karyawan open opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tab tenant toko v0 v1",
+   "keywords": "account automatically balance cadangan cart cash cashier check close day dialog dmg inventory karyawan mapping open opname owner payout pengguna pin pos preset report revenue sales screen server settings sinkronisasi src staff stays stock stok store tab tenant tender toko until v0 v1",
    "audited": "2026-10-19"
   },
   {
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1107,
+   "lines": 1126,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2877,6 +2878,7 @@
     "commands::kdsdevice (6)",
     "commands::kdsrouting (3)",
     "commands::lanpeers (3)",
+    "commands::ledger (8)",
     "commands::legalentities (4)",
     "commands::license (12)",
     "commands::localapi (10)",
@@ -2917,12 +2919,12 @@
     "commands::void (1)",
     "commands::workspaces (16)",
     "Names this page deliberately does not list",
-    "Retired unscoped twins (96 names)",
+    "Retired unscoped twins (100 names)",
     "Documented as non-commands before, moved here (8 names)",
     "Retired by a rename, with no unscoped twin (3 names)",
-    "Defined but in no handler (3 names)"
+    "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota rate rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set sinkronisasi specta status still stock stok store stored table token toko trashed update user validation variant windowed workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -2963,7 +2965,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 372,
+   "lines": 373,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2985,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply because bindings call cart cashier deadline dev diskon entry error every fail field function invocation kasirmu key load log lua must name never open pajak pos read refused refuses register scripts signature string tax v1 write",
+   "keywords": "any apply because bindings budget call cart cashier deadline dev diskon entry error every fail function kasirmu key load log lua mode must name never open pajak pos read refused refuses register scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -3449,7 +3451,7 @@
     "On-Features — Optional Paid Add-ons",
     "Dependency Graph"
    ],
-   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi sqlite src status step stock stok struk tablet targets tauri tests time toko tsx type v1 v2 v4 void windows yml",
+   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi sqlite src status step stock stok struk tablet targets tauri tests time toko tsx type v1 v2 v4 void windows",
    "audited": "2026-10-11"
   },
   {
@@ -3505,7 +3507,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 973,
+   "lines": 974,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -3607,7 +3609,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "add admin adr analytics audit both bundle cap cards cashier checkout client closed code contract count cta custom daily dashboard data default email end endpoints enforce every expiry fails grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather read resume row sales screen server sinkronisasi src staff still tenant terminal test unlimited until usd v1 warehouse webhook",
+   "keywords": "add admin adr analytics audit both bundle cap cards cashier checkout client closed code contract count cta custom daily dashboard data default email end endpoints enforce every expiry fails field grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather read resume row sales screen server sinkronisasi src staff still tenant terminal test unlimited until usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -4268,7 +4270,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1987,
+   "lines": 1988,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -16438,7 +16440,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 20639,
+   "lines": 20780,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16875,7 +16877,12 @@
     "Round 447 — the bind-failure arm and the tick log (2026-12-30)",
     "Round 448 — a rotation that cannot put its certificate back (2026-12-30)",
     "Round 449 — two boot skips that must be loud and harmless (2026-12-31)",
-    "Round 450 — a revocation that outlives its audit row (2026-12-31)"
+    "Round 450 — a revocation that outlives its audit row (2026-12-31)",
+    "Round 445 — the floor frozen, and the probe’s own limits written down (2026-12-31)",
+    "Round 446 — the tablet baseline: 76.88 %, and it is not a wall (2026-12-31)",
+    "Round 447 — a boot rehearsal for the restore seam (2026-12-31)",
+    "Round 448 — the boot rehearsal learns to survive a poisoned request (2026-12-31)",
+    "Round 449 — the pair behind the boot rehearsal, and a floor that already sits at the rung (2026-12-31)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },
@@ -18489,7 +18496,7 @@
    "path": "docs/records/journal/JOURNAL-part-15.md",
    "class": "records",
    "title": "Engineering Journal - part 15",
-   "lines": 270,
+   "lines": 288,
    "headings": [
     "Engineering Journal - part 15",
     "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened",
@@ -18523,9 +18530,10 @@
     "Coding Agent #3 2026-12-30 04:08 WIB run",
     "2026-12-30 — Registration floor 512 -> 514 (ADR-89 webhook delivery log and requeue doors)",
     "2026-12-30 04:16 WIB — Coding Agent #1 rotation (desktop recovery store-name / mobile lease-release key / UI LAN panel stale state)",
-    "2026-12-30 04:23 WIB — Coding Agent #3 bug hunt (terminal exact-id / media mutation / cartdeser oracle)"
+    "2026-12-30 04:23 WIB — Coding Agent #3 bug hunt (terminal exact-id / media mutation / cartdeser oracle)",
+    "2026-12-31 — Registration floor 514 -> 522 and gate census (general-ledger IPC doors)"
    ],
-   "keywords": "amplop bindings bridge cabang core jeda killed langganan lanjutkan lokasi next outlet pause pembayaran red refund residual resume retur scoped sinkronisasi toko v1 v2 verified"
+   "keywords": "amplop bindings bridge cabang commands jeda killed langganan lanjutkan lokasi next outlet pause pembayaran red refund residual resume retur scoped sinkronisasi toko v1 v2 verified"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",

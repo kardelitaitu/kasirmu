@@ -286,3 +286,167 @@ fn the_grant_check_names_the_first_offender_in_id_order() {
         other => panic!("expected UndeclaredNamespaceGrant, got {other:?}"),
     }
 }
+
+// ── Post-load capability declaration (Coding Agent #3, 2026-12-31) ──
+//
+// Charter: capability declaration is a boot-phase act, like module
+// registration. `load_all` verifies required ⊆ granted and hands each
+// module its granted set via `on_context`; a declaration made after
+// that point was never verified and never delivered, yet
+// `context_for`/`subscribe_gated` would honour its grants — a module
+// could appear granted a capability boot never approved. The
+// declaration in force at load must stay in force until `stop_all`
+// ends the cycle. A failed (incomplete) load does not block
+// re-declaration, so an ungranted requirement can still be fixed
+// and the load retried.
+
+#[test]
+fn declare_capabilities_after_load_does_not_replace_the_verified_declaration() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ProbingModule::new("inventory")))
+        .unwrap();
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none()
+            .require(cap("read:inventory"))
+            .grant(cap("read:inventory")),
+    );
+    kernel.load_all().expect("load succeeds");
+    assert!(kernel.is_loaded());
+
+    // A post-load re-declaration granting a capability boot never
+    // verified must not take effect — neither as an escalation nor
+    // as a replacement that drops the verified grant.
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none()
+            .require(cap("write:sales"))
+            .grant(cap("write:sales")),
+    );
+    let ctx = kernel.context_for("inventory");
+    assert!(
+        !ctx.has("write:sales"),
+        "a grant declared after load_all was never verified and must not be honoured"
+    );
+    assert!(
+        ctx.has("read:inventory"),
+        "the declaration verified at load must remain in force"
+    );
+    assert_eq!(ctx.granted(), vec!["read:inventory".to_string()]);
+    kernel
+        .verify_capabilities()
+        .expect("the verified declaration is still satisfied");
+
+    // The refusal also holds once started, not only while Loaded.
+    kernel.start_all().expect("start succeeds");
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none().grant(cap("write:sales")),
+    );
+    assert!(
+        !kernel.context_for("inventory").has("write:sales"),
+        "a grant declared after start_all must not be honoured either"
+    );
+    kernel.stop_all().expect("stop succeeds");
+}
+
+#[test]
+fn declare_from_manifest_after_load_is_refused_and_grants_nothing() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ProbingModule::new("inventory")))
+        .unwrap();
+    kernel.load_all().expect("load succeeds");
+
+    // The manifest twin returns a Result, so its post-load refusal
+    // is loud rather than a logged no-op.
+    let err = kernel
+        .declare_from_manifest("inventory", &["write:sales".to_string()])
+        .expect_err("declaring from a manifest after load_all must refuse");
+    assert!(
+        matches!(err, KernelError::Internal(_)),
+        "post-load declaration is an invalid-state refusal, got {err:?}"
+    );
+    assert!(
+        !kernel.context_for("inventory").has("write:sales"),
+        "a refused declaration must grant nothing"
+    );
+    assert!(
+        kernel.capabilities().get("inventory").is_none(),
+        "a refused declaration must leave no declaration behind"
+    );
+
+    // A malformed entry is still diagnosed as malformed, not masked
+    // by the post-load refusal.
+    let err = kernel
+        .declare_from_manifest("inventory", &["nonsense".to_string()])
+        .expect_err("a malformed capability must still refuse");
+    assert!(
+        matches!(err, KernelError::InvalidCapability { .. }),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn declare_capabilities_after_stop_all_applies_to_the_next_cycle() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ProbingModule::new("inventory")))
+        .unwrap();
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none().grant(cap("read:inventory")),
+    );
+    kernel.start_all().expect("first start succeeds");
+    kernel.stop_all().expect("stop succeeds");
+
+    // stop_all ends the boot cycle, so declaring for the next cycle
+    // is legitimate and the new declaration is what gets verified
+    // and delivered on the next load.
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none()
+            .require(cap("write:sales"))
+            .grant(cap("write:sales")),
+    );
+    kernel.load_all().expect("second load succeeds");
+    let ctx = kernel.context_for("inventory");
+    assert!(ctx.has("write:sales"));
+    assert!(
+        !ctx.has("read:inventory"),
+        "the next cycle sees the replacement declaration, not a merge"
+    );
+    kernel.stop_all().expect("second stop succeeds");
+}
+
+#[test]
+fn redeclare_after_a_failed_capability_load_still_recovers() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ProbingModule::new("inventory")))
+        .unwrap();
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none().require(cap("read:sales")),
+    );
+    let err = kernel
+        .load_all()
+        .expect_err("an ungranted requirement must fail the load");
+    assert!(
+        matches!(err, KernelError::MissingCapability { .. }),
+        "got {err:?}"
+    );
+    assert!(!kernel.is_loaded(), "a failed load is not a completed load");
+
+    // The load never completed, so fixing the declaration and
+    // retrying is recovery, not post-load declaration.
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none()
+            .require(cap("read:sales"))
+            .grant(cap("read:sales")),
+    );
+    kernel.load_all().expect("retry load succeeds");
+    assert!(kernel.context_for("inventory").has("read:sales"));
+}

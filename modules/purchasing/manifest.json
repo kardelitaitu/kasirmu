@@ -2,7 +2,7 @@
   "id": "purchasing",
   "name": "Purchasing",
   "version": "0.1.0",
-  "description": "Supplier records, purchase orders, goods receipt, and landed-cost updates. Stub: lifecycle only, domain logic not yet migrated.",
+  "description": "Supplier records, purchase orders, goods receipt, and landed-cost updates. Command DTOs and bodies below the bridge doors; supplier/PO tables stay in kasirmu-core.",
   "author": "kasir.mu contributors",
   "dependencies": [
     "inventory"

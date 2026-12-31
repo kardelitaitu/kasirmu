@@ -95,6 +95,503 @@ function validateForm(form: FormData, l10n: { getString: (id: string) => string 
 
 // ── Component ───────────────────────────────────────────────────────
 
+
+type CustomerL10n = ReturnType<typeof useLocalization>['l10n'];
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CustomerContent({ l10n, loading, loadError, customers, searchQuery, setSearchQuery, searchTotal, searching, customerPageItems, customerPage, customerTotal, setCustomerPage, openEdit, requestDelete, openHistory, setKasbonTarget, load, openCreate, deleting }: {
+  l10n: CustomerL10n;
+  loading: boolean;
+  loadError: string | null;
+  customers: CustomerDto[];
+  searchQuery: string;
+  setSearchQuery: (value: string) => void;
+  searchTotal: number | null;
+  searching: boolean;
+  customerPageItems: CustomerDto[];
+  customerPage: number;
+  customerTotal: number;
+  setCustomerPage: (updater: (p: number) => number) => void;
+  openEdit: (customer: CustomerDto) => void;
+  requestDelete: (customer: CustomerDto) => void;
+  openHistory: (customer: CustomerDto) => void;
+  setKasbonTarget: (value: CustomerDto | null) => void;
+  load: () => Promise<void>;
+  openCreate: () => void;
+  deleting: string | null;
+}) {
+  return (
+    <>
+  {/* Content */}
+  {loading ? (
+    <div className="customer-mgmt-loading-skeleton" aria-hidden="true">
+      {/* Header skeleton: title + button */}
+      <div className="customer-mgmt-header">
+        <Skeleton variant="block" width="10rem" height="1.75rem" />
+        <Skeleton variant="block" width="9rem" height="2.25rem" />
+      </div>
+      {/* Search bar skeleton */}
+      <div className="customer-mgmt-skeleton-search">
+        <Skeleton variant="circle" width="1rem" height="1rem" />
+        <Skeleton variant="text" width="100%" height="1.125rem" />
+      </div>
+      {/* Table skeleton: header + 4 rows with 5 columns */}
+      <div className="customer-mgmt-table-wrap">
+        <table className="customer-mgmt-table" aria-hidden="true">
+          <thead>
+            <tr>
+              {['Name', 'Email', 'Phone', 'Notes', ''].map((_, i) => (
+                <th key={i}><Skeleton variant="text" width={i < 4 ? '4rem' : '3rem'} height="0.75rem" /></th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>{[0, 1, 2, 3].map((r) => (
+              <tr key={r}>
+                <td>
+                  <div className="customer-mgmt-cell-name">
+                    <Skeleton variant="circle" width="2rem" height="2rem" />
+                    <Skeleton variant="text" width="6rem" height="0.875rem" />
+                  </div>
+                </td>
+                <td><Skeleton variant="text" width="8rem" height="0.75rem" /></td>
+                <td><Skeleton variant="text" width="6rem" height="0.75rem" /></td>
+                <td><Skeleton variant="text" width="5rem" height="0.75rem" /></td>
+                <td className="customer-mgmt-cell-actions">
+                  <Skeleton variant="block" width="3.5rem" height="1.375rem" />
+                  <Skeleton variant="block" width="3.5rem" height="1.375rem" />
+                </td>
+              </tr>
+            ))}
+</tbody>
+        </table>
+      </div>
+    </div>
+  ) : loadError && customers.length === 0 ? (
+    <Card shadow="sm">
+      <div className="customer-mgmt-empty" role="alert">
+        <Localized id="customer-mgmt-error-load">
+          <p className="customer-mgmt-load-error-title">Failed to load customers</p>
+        </Localized>
+        {loadError && loadError !== requiredLocalized(l10n, 'customer-mgmt-error-load') && (
+          <p className="customer-mgmt-load-error-detail">{loadError}</p>
+        )}
+        <Localized id="customer-mgmt-error-retry">
+          <Button variant="secondary" onClick={() => void load()}>
+            Retry
+          </Button>
+        </Localized>
+      </div>
+    </Card>
+  ) : customers.length === 0 && searchQuery.trim() ? (
+    // CUST-06: an active search that returned an empty page renders the
+    // no-match state (with Clear search) — never the "no customers yet"
+    // onboarding state, which is reserved for a genuinely empty store.
+    <Card shadow="sm">
+      <div className="customer-mgmt-empty">
+        <Localized id="customer-mgmt-search-empty">
+          <p>No customers match your search.</p>
+        </Localized>
+        <Localized id="customer-mgmt-search-clear">
+          <Button variant="ghost" onClick={() => setSearchQuery('')}>
+            Clear search
+          </Button>
+        </Localized>
+      </div>
+    </Card>
+  ) : customers.length === 0 && searchTotal === null ? (
+    // CUST-06: onboarding empty state is reserved for a genuinely empty
+    // store — never shown while a search is active or being cleared.
+    <Card shadow="sm">
+      <div className="customer-mgmt-empty">
+        <div className="customer-mgmt-empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="48" height="48">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+        </div>
+        <Localized id="customer-mgmt-empty">
+          <p>No customers yet.</p>
+        </Localized>
+        <Localized id="customer-mgmt-empty-cta">
+          <Button variant="secondary" onClick={openCreate}>
+            Add your first customer
+          </Button>
+        </Localized>
+      </div>
+    </Card>
+  ) : (
+    <div className="customer-mgmt-table-wrap">
+      {searching && (
+        <p className="customer-mgmt-search-status" role="status">
+          <Localized id="customer-mgmt-search-loading"><span>Searching…</span></Localized>
+        </p>
+      )}
+      {searchTotal !== null && !searching && (
+        <p className="customer-mgmt-search-status" role="status">
+          <Localized
+            id="customer-mgmt-search-results"
+            vars={{ shown: String(customers.length), total: String(searchTotal) }}
+          >
+            <span>Showing {customers.length} of {searchTotal} customers</span>
+          </Localized>
+        </p>
+      )}
+      <table className="customer-mgmt-table" aria-label={l10n.getString('customer-mgmt-table-aria')}>
+        <thead>
+          <tr>
+            <Localized id="customer-mgmt-col-name"><th>Name</th></Localized>
+            <Localized id="customer-mgmt-col-email"><th>Email</th></Localized>
+            <Localized id="customer-mgmt-col-phone"><th>Phone</th></Localized>
+            <Localized id="customer-mgmt-col-notes"><th>Notes</th></Localized>
+            <Localized id="customer-mgmt-col-actions" attrs={{ 'aria-label': true }}>
+              <th> </th>
+            </Localized>
+          </tr>
+        </thead>
+        <tbody>{customerPageItems.map((customer) => (
+            <tr key={customer.id}>
+              <td>
+                <div className="customer-mgmt-cell-name">
+                  <div className="customer-mgmt-avatar">
+                    {customer.name.charAt(0).toUpperCase()}
+                  </div>
+                  <span className="customer-mgmt-name-text">{customer.name}</span>
+                </div>
+              </td>
+              <td className="customer-mgmt-cell-email">
+                {customer.email ?? '\u2014'}
+              </td>
+              <td className="customer-mgmt-cell-phone">
+                {customer.phone ?? '\u2014'}
+              </td>
+              <td className="customer-mgmt-cell-notes">
+                {customer.notes || '\u2014'}
+              </td>
+              <td className="customer-mgmt-cell-actions">
+                <Localized id="customer-mgmt-kasbon-aria" attrs={{ 'aria-label': true }} vars={{ name: customer.name }}>
+                  <button
+                    type="button"
+                    className="customer-mgmt-action-btn"
+                    onClick={() => setKasbonTarget(customer)}
+                  >
+                    <Localized id="customer-mgmt-kasbon"><span>Kasbon</span></Localized>
+                  </button>
+                </Localized>
+                <Localized id="customer-mgmt-history-aria" attrs={{ 'aria-label': true }} vars={{ name: customer.name }}>
+                  <button
+                    type="button"
+                    className="customer-mgmt-action-btn"
+                    onClick={() => openHistory(customer)}
+                  >
+                    <Localized id="customer-mgmt-history"><span>History</span></Localized>
+                  </button>
+                </Localized>
+                <Localized id="customer-mgmt-edit-aria" attrs={{ 'aria-label': true }} vars={{ name: customer.name }}>
+                  <button
+                    type="button"
+                    className="customer-mgmt-action-btn"
+                    onClick={() => openEdit(customer)}
+                  >
+                    <Localized id="customer-mgmt-edit"><span>Edit</span></Localized>
+                  </button>
+                </Localized>
+                <Localized id="customer-mgmt-delete-aria" attrs={{ 'aria-label': true }} vars={{ name: customer.name }}>
+                  <button
+                    type="button"
+                    className="customer-mgmt-action-btn customer-mgmt-action-btn--danger"
+                    onClick={() => requestDelete(customer)}
+                    disabled={deleting !== null}
+                  >
+                    <Localized id="customer-mgmt-delete"><span>Delete</span></Localized>
+                  </button>
+                </Localized>
+              </td>
+            </tr>
+          ))}
+</tbody>
+      </table>
+      {/* R3: page navigation for the bounded table above. */}
+      {customerTotal > 1 && (
+        <nav className="pager-nav" aria-label={requiredLocalized(l10n, 'pagination-aria')}>
+          <Button
+            unstyled
+            className="pager-btn"
+            disabled={customerPage === 0}
+            onClick={() => setCustomerPage((p) => p - 1)}
+            aria-label={requiredLocalized(l10n, 'previous-page-aria')}
+          >
+            &lsaquo;
+          </Button>
+          <span className="pager-info" aria-current="true">{customerPage + 1} / {customerTotal}</span>
+          <Button
+            unstyled
+            className="pager-btn"
+            disabled={customerPage >= customerTotal - 1}
+            onClick={() => setCustomerPage((p) => p + 1)}
+            aria-label={requiredLocalized(l10n, 'next-page-aria')}
+          >
+            &rsaquo;
+          </Button>
+        </nav>
+      )}
+          </div>
+  )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CustomerFormPopup({ l10n, showModal, closeModal, editingId, saving, error, handleSave, form, fieldErrors, updateField }: {
+  l10n: CustomerL10n;
+  showModal: boolean;
+  closeModal: () => void;
+  editingId: string | null;
+  saving: boolean;
+  error: string | null;
+  handleSave: () => Promise<void>;
+  form: FormData;
+  fieldErrors: FieldErrors;
+  updateField: (field: keyof FormData, value: string) => void;
+}) {
+  return (
+  <SettingsPopup
+    open={showModal}
+    onClose={closeModal}
+    title={l10n.getString(editingId ? 'customer-mgmt-modal-edit-title' : 'customer-mgmt-modal-add-title')}
+    saving={saving}
+    error={error}
+    onSave={handleSave}
+    saveLabel={l10n.getString(editingId ? 'customer-mgmt-btn-update' : 'customer-mgmt-btn-create')}
+    saveDisabled={!form.name.trim()}
+    cancelLabel={l10n.getString('customer-mgmt-btn-cancel')}
+  >
+    <div className="customer-mgmt-field">
+      {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
+      <label htmlFor="customer-field-name" className="customer-mgmt-label">
+        <Localized id="customer-mgmt-field-name">
+          <span>Name *</span>
+        </Localized>
+      </label>
+      <Localized id="customer-mgmt-name-placeholder" attrs={{ placeholder: true }}>
+        <input
+          className="customer-mgmt-input"
+          type="text"
+          id="customer-field-name"
+          value={form.name}
+          onChange={(e) => updateField('name', e.target.value)}
+          placeholder="e.g. Jane Smith"
+          autoComplete="off"
+        />
+      </Localized>
+    </div>
+
+    <div className="customer-mgmt-field">
+      {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
+      <label htmlFor="customer-field-email" className="customer-mgmt-label">
+        <Localized id="customer-mgmt-field-email">
+          <span>Email</span>
+        </Localized>
+      </label>
+      <Localized id="customer-mgmt-email-placeholder" attrs={{ placeholder: true }}>
+        <input
+          className="customer-mgmt-input"
+          type="email"
+          id="customer-field-email"
+          value={form.email}
+          onChange={(e) => updateField('email', e.target.value)}
+          placeholder="jane@example.com"
+          autoComplete="off"
+          aria-invalid={fieldErrors.email ? true : undefined}
+          aria-describedby={fieldErrors.email ? 'customer-field-email-error' : undefined}
+        />
+      </Localized>
+      {fieldErrors.email && (
+        <p id="customer-field-email-error" className="customer-mgmt-field-error" role="alert">
+          {fieldErrors.email}
+        </p>
+      )}
+    </div>
+
+    <div className="customer-mgmt-field">
+      {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
+      <label htmlFor="customer-field-phone" className="customer-mgmt-label">
+        <Localized id="customer-mgmt-field-phone">
+          <span>Phone</span>
+        </Localized>
+      </label>
+      <Localized id="customer-mgmt-phone-placeholder" attrs={{ placeholder: true }}>
+        <input
+          className="customer-mgmt-input"
+          type="tel"
+          id="customer-field-phone"
+          value={form.phone}
+          onChange={(e) => updateField('phone', e.target.value)}
+          placeholder="+1-555-0100"
+          autoComplete="off"
+          aria-invalid={fieldErrors.phone ? true : undefined}
+          aria-describedby={fieldErrors.phone ? 'customer-field-phone-error' : undefined}
+        />
+      </Localized>
+      {fieldErrors.phone && (
+        <p id="customer-field-phone-error" className="customer-mgmt-field-error" role="alert">
+          {fieldErrors.phone}
+        </p>
+      )}
+    </div>
+
+    <div className="customer-mgmt-field">
+      {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
+      <label htmlFor="customer-field-notes" className="customer-mgmt-label">
+        <Localized id="customer-mgmt-field-notes">
+          <span>Notes</span>
+        </Localized>
+      </label>
+      <Localized id="customer-mgmt-notes-placeholder" attrs={{ placeholder: true }}>
+        <textarea
+          className="customer-mgmt-input customer-mgmt-textarea"
+          id="customer-field-notes"
+          value={form.notes}
+          onChange={(e) => updateField('notes', e.target.value)}
+          placeholder="Preferences, special notes…"
+          rows={3}
+          maxLength={NOTES_MAX_LENGTH}
+          aria-invalid={fieldErrors.notes ? true : undefined}
+          aria-describedby={fieldErrors.notes ? 'customer-field-notes-error' : undefined}
+        />
+      </Localized>
+      {fieldErrors.notes && (
+        <p id="customer-field-notes-error" className="customer-mgmt-field-error" role="alert">
+          {fieldErrors.notes}
+        </p>
+      )}
+    </div>
+  </SettingsPopup>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CustomerHistoryModal({ l10n, historyTarget, historyPanelRef, closeHistory, historyLoading, historyError, retryHistory, history, numLocale, storeTz }: {
+  l10n: CustomerL10n;
+  historyTarget: CustomerDto | null;
+  historyPanelRef: { current: HTMLDivElement | null };
+  closeHistory: () => void;
+  historyLoading: boolean;
+  historyError: boolean;
+  retryHistory: () => void;
+  history: CustomerHistory | null;
+  numLocale: string;
+  storeTz: string | null;
+}) {
+  return (
+    <>
+  {/* CUST-05: read-only customer history — profile, loyalty summary,
+      recent sales. Loaded scoped + permission-gated by the backend. */}
+  {historyTarget && (
+    <div className="customer-mgmt-overlay" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) closeHistory(); }}>
+      <div
+        ref={historyPanelRef}
+        className="customer-mgmt-history"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="customer-mgmt-history-title"
+      >
+        <div className="customer-mgmt-history-header">
+          <div>
+            <h2 id="customer-mgmt-history-title" className="customer-mgmt-history-title">
+              {requiredLocalized(l10n, 'customer-mgmt-history-title')}
+            </h2>
+            <p className="customer-mgmt-history-subtitle">{historyTarget.name}</p>
+          </div>
+          <button
+            type="button"
+            className="customer-mgmt-action-btn customer-mgmt-history-close"
+            onClick={closeHistory}
+            aria-label={requiredLocalized(l10n, 'customer-mgmt-history-close')}
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+
+        <div className="customer-mgmt-history-body">
+          {historyLoading && (
+            <div className="customer-mgmt-history-state" role="status">
+              <Localized id="customer-mgmt-history-loading"><p>Loading history…</p></Localized>
+            </div>
+          )}
+          {historyError && (
+            <div className="customer-mgmt-history-state" role="alert">
+              <Localized id="customer-mgmt-history-error">
+                <p>Failed to load history</p>
+              </Localized>
+              <Button variant="secondary" onClick={() => void retryHistory()}>
+                {requiredLocalized(l10n, 'customer-mgmt-error-retry')}
+              </Button>
+            </div>
+          )}
+          {!historyLoading && !historyError && history && (
+            <>
+              <section className="customer-mgmt-history-section">
+                <Localized id="customer-mgmt-history-loyalty-title">
+                  <h3 className="customer-mgmt-history-section-title">Loyalty</h3>
+                </Localized>
+                {history.loyalty ? (
+                  <dl className="customer-mgmt-history-grid">
+                    <div>
+                      <dt>{requiredLocalized(l10n, 'customer-mgmt-history-points')}</dt>
+                      <dd>{history.loyalty.points.toLocaleString(numLocale)}</dd>
+                    </div>
+                    <div>
+                      <dt>{requiredLocalized(l10n, 'customer-mgmt-history-lifetime')}</dt>
+                      <dd>{history.loyalty.lifetime_points.toLocaleString(numLocale)}</dd>
+                    </div>
+                    <div>
+                      <dt>{requiredLocalized(l10n, 'customer-mgmt-history-tier')}</dt>
+                      <dd>{history.loyalty.tier_name ?? requiredLocalized(l10n, 'customer-mgmt-history-no-tier')}</dd>
+                    </div>
+                  </dl>
+                ) : (
+                  <p className="customer-mgmt-history-empty-note">
+                    {requiredLocalized(l10n, 'customer-mgmt-history-no-tier')}
+                  </p>
+                )}
+              </section>
+
+              <section className="customer-mgmt-history-section">
+                <Localized id="customer-mgmt-history-sales-title">
+                  <h3 className="customer-mgmt-history-section-title">Recent sales</h3>
+                </Localized>
+                {history.sales.length === 0 ? (
+                  <p className="customer-mgmt-history-empty-note">
+                    {requiredLocalized(l10n, 'customer-mgmt-history-no-sales')}
+                  </p>
+                ) : (
+                  <ul className="customer-mgmt-history-sales">
+                    {history.sales.map((sale) => (
+                      <li key={sale.id} className="customer-mgmt-history-sale">
+                        <div className="customer-mgmt-history-sale-meta">
+                          <span className="customer-mgmt-history-sale-date">{formatDate(sale.created_at, numLocale, storeTz)}</span>
+                          <span className="customer-mgmt-history-sale-status">{sale.status}</span>
+                        </div>
+                        <div className="customer-mgmt-history-sale-amount">
+                          {formatSaleTotal(sale, numLocale)}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )}
+    </>
+  );
+}
+
 /** Customer management screen — list, search, create, edit, and delete customer records. */
 export default function CustomerManagementScreen() {
   const { l10n } = useLocalization();
@@ -479,335 +976,40 @@ export default function CustomerManagementScreen() {
         </Localized>
       </div>
 
-      {/* Content */}
-      {loading ? (
-        <div className="customer-mgmt-loading-skeleton" aria-hidden="true">
-          {/* Header skeleton: title + button */}
-          <div className="customer-mgmt-header">
-            <Skeleton variant="block" width="10rem" height="1.75rem" />
-            <Skeleton variant="block" width="9rem" height="2.25rem" />
-          </div>
-          {/* Search bar skeleton */}
-          <div className="customer-mgmt-skeleton-search">
-            <Skeleton variant="circle" width="1rem" height="1rem" />
-            <Skeleton variant="text" width="100%" height="1.125rem" />
-          </div>
-          {/* Table skeleton: header + 4 rows with 5 columns */}
-          <div className="customer-mgmt-table-wrap">
-            <table className="customer-mgmt-table" aria-hidden="true">
-              <thead>
-                <tr>
-                  {['Name', 'Email', 'Phone', 'Notes', ''].map((_, i) => (
-                    <th key={i}><Skeleton variant="text" width={i < 4 ? '4rem' : '3rem'} height="0.75rem" /></th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>{[0, 1, 2, 3].map((r) => (
-                  <tr key={r}>
-                    <td>
-                      <div className="customer-mgmt-cell-name">
-                        <Skeleton variant="circle" width="2rem" height="2rem" />
-                        <Skeleton variant="text" width="6rem" height="0.875rem" />
-                      </div>
-                    </td>
-                    <td><Skeleton variant="text" width="8rem" height="0.75rem" /></td>
-                    <td><Skeleton variant="text" width="6rem" height="0.75rem" /></td>
-                    <td><Skeleton variant="text" width="5rem" height="0.75rem" /></td>
-                    <td className="customer-mgmt-cell-actions">
-                      <Skeleton variant="block" width="3.5rem" height="1.375rem" />
-                      <Skeleton variant="block" width="3.5rem" height="1.375rem" />
-                    </td>
-                  </tr>
-                ))}
-</tbody>
-            </table>
-          </div>
-        </div>
-      ) : loadError && customers.length === 0 ? (
-        <Card shadow="sm">
-          <div className="customer-mgmt-empty" role="alert">
-            <Localized id="customer-mgmt-error-load">
-              <p className="customer-mgmt-load-error-title">Failed to load customers</p>
-            </Localized>
-            {loadError && loadError !== requiredLocalized(l10n, 'customer-mgmt-error-load') && (
-              <p className="customer-mgmt-load-error-detail">{loadError}</p>
-            )}
-            <Localized id="customer-mgmt-error-retry">
-              <Button variant="secondary" onClick={() => void load()}>
-                Retry
-              </Button>
-            </Localized>
-          </div>
-        </Card>
-      ) : customers.length === 0 && searchQuery.trim() ? (
-        // CUST-06: an active search that returned an empty page renders the
-        // no-match state (with Clear search) — never the "no customers yet"
-        // onboarding state, which is reserved for a genuinely empty store.
-        <Card shadow="sm">
-          <div className="customer-mgmt-empty">
-            <Localized id="customer-mgmt-search-empty">
-              <p>No customers match your search.</p>
-            </Localized>
-            <Localized id="customer-mgmt-search-clear">
-              <Button variant="ghost" onClick={() => setSearchQuery('')}>
-                Clear search
-              </Button>
-            </Localized>
-          </div>
-        </Card>
-      ) : customers.length === 0 && searchTotal === null ? (
-        // CUST-06: onboarding empty state is reserved for a genuinely empty
-        // store — never shown while a search is active or being cleared.
-        <Card shadow="sm">
-          <div className="customer-mgmt-empty">
-            <div className="customer-mgmt-empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="48" height="48">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-            </div>
-            <Localized id="customer-mgmt-empty">
-              <p>No customers yet.</p>
-            </Localized>
-            <Localized id="customer-mgmt-empty-cta">
-              <Button variant="secondary" onClick={openCreate}>
-                Add your first customer
-              </Button>
-            </Localized>
-          </div>
-        </Card>
-      ) : (
-        <div className="customer-mgmt-table-wrap">
-          {searching && (
-            <p className="customer-mgmt-search-status" role="status">
-              <Localized id="customer-mgmt-search-loading"><span>Searching…</span></Localized>
-            </p>
-          )}
-          {searchTotal !== null && !searching && (
-            <p className="customer-mgmt-search-status" role="status">
-              <Localized
-                id="customer-mgmt-search-results"
-                vars={{ shown: String(customers.length), total: String(searchTotal) }}
-              >
-                <span>Showing {customers.length} of {searchTotal} customers</span>
-              </Localized>
-            </p>
-          )}
-          <table className="customer-mgmt-table" aria-label={l10n.getString('customer-mgmt-table-aria')}>
-            <thead>
-              <tr>
-                <Localized id="customer-mgmt-col-name"><th>Name</th></Localized>
-                <Localized id="customer-mgmt-col-email"><th>Email</th></Localized>
-                <Localized id="customer-mgmt-col-phone"><th>Phone</th></Localized>
-                <Localized id="customer-mgmt-col-notes"><th>Notes</th></Localized>
-                <Localized id="customer-mgmt-col-actions" attrs={{ 'aria-label': true }}>
-                  <th> </th>
-                </Localized>
-              </tr>
-            </thead>
-            <tbody>{customerPageItems.map((customer) => (
-                <tr key={customer.id}>
-                  <td>
-                    <div className="customer-mgmt-cell-name">
-                      <div className="customer-mgmt-avatar">
-                        {customer.name.charAt(0).toUpperCase()}
-                      </div>
-                      <span className="customer-mgmt-name-text">{customer.name}</span>
-                    </div>
-                  </td>
-                  <td className="customer-mgmt-cell-email">
-                    {customer.email ?? '\u2014'}
-                  </td>
-                  <td className="customer-mgmt-cell-phone">
-                    {customer.phone ?? '\u2014'}
-                  </td>
-                  <td className="customer-mgmt-cell-notes">
-                    {customer.notes || '\u2014'}
-                  </td>
-                  <td className="customer-mgmt-cell-actions">
-                    <Localized id="customer-mgmt-kasbon-aria" attrs={{ 'aria-label': true }} vars={{ name: customer.name }}>
-                      <button
-                        type="button"
-                        className="customer-mgmt-action-btn"
-                        onClick={() => setKasbonTarget(customer)}
-                      >
-                        <Localized id="customer-mgmt-kasbon"><span>Kasbon</span></Localized>
-                      </button>
-                    </Localized>
-                    <Localized id="customer-mgmt-history-aria" attrs={{ 'aria-label': true }} vars={{ name: customer.name }}>
-                      <button
-                        type="button"
-                        className="customer-mgmt-action-btn"
-                        onClick={() => openHistory(customer)}
-                      >
-                        <Localized id="customer-mgmt-history"><span>History</span></Localized>
-                      </button>
-                    </Localized>
-                    <Localized id="customer-mgmt-edit-aria" attrs={{ 'aria-label': true }} vars={{ name: customer.name }}>
-                      <button
-                        type="button"
-                        className="customer-mgmt-action-btn"
-                        onClick={() => openEdit(customer)}
-                      >
-                        <Localized id="customer-mgmt-edit"><span>Edit</span></Localized>
-                      </button>
-                    </Localized>
-                    <Localized id="customer-mgmt-delete-aria" attrs={{ 'aria-label': true }} vars={{ name: customer.name }}>
-                      <button
-                        type="button"
-                        className="customer-mgmt-action-btn customer-mgmt-action-btn--danger"
-                        onClick={() => requestDelete(customer)}
-                        disabled={deleting !== null}
-                      >
-                        <Localized id="customer-mgmt-delete"><span>Delete</span></Localized>
-                      </button>
-                    </Localized>
-                  </td>
-                </tr>
-              ))}
-</tbody>
-          </table>
-          {/* R3: page navigation for the bounded table above. */}
-          {customerTotal > 1 && (
-            <nav className="pager-nav" aria-label={requiredLocalized(l10n, 'pagination-aria')}>
-              <Button
-                unstyled
-                className="pager-btn"
-                disabled={customerPage === 0}
-                onClick={() => setCustomerPage((p) => p - 1)}
-                aria-label={requiredLocalized(l10n, 'previous-page-aria')}
-              >
-                &lsaquo;
-              </Button>
-              <span className="pager-info" aria-current="true">{customerPage + 1} / {customerTotal}</span>
-              <Button
-                unstyled
-                className="pager-btn"
-                disabled={customerPage >= customerTotal - 1}
-                onClick={() => setCustomerPage((p) => p + 1)}
-                aria-label={requiredLocalized(l10n, 'next-page-aria')}
-              >
-                &rsaquo;
-              </Button>
-            </nav>
-          )}
-              </div>
-      )}
+      <CustomerContent
+        l10n={l10n}
+        loading={loading}
+        loadError={loadError}
+        customers={customers}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        searchTotal={searchTotal}
+        searching={searching}
+        customerPageItems={customerPageItems}
+        customerPage={customerPage}
+        customerTotal={customerTotal}
+        setCustomerPage={setCustomerPage}
+        openEdit={openEdit}
+        requestDelete={requestDelete}
+        openHistory={openHistory}
+        setKasbonTarget={setKasbonTarget}
+        load={load}
+        openCreate={openCreate}
+        deleting={deleting}
+      />
 
-      <SettingsPopup
-        open={showModal}
-        onClose={closeModal}
-        title={l10n.getString(editingId ? 'customer-mgmt-modal-edit-title' : 'customer-mgmt-modal-add-title')}
+      <CustomerFormPopup
+        l10n={l10n}
+        showModal={showModal}
+        closeModal={closeModal}
+        editingId={editingId}
         saving={saving}
         error={error}
-        onSave={handleSave}
-        saveLabel={l10n.getString(editingId ? 'customer-mgmt-btn-update' : 'customer-mgmt-btn-create')}
-        saveDisabled={!form.name.trim()}
-        cancelLabel={l10n.getString('customer-mgmt-btn-cancel')}
-      >
-        <div className="customer-mgmt-field">
-          {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
-          <label htmlFor="customer-field-name" className="customer-mgmt-label">
-            <Localized id="customer-mgmt-field-name">
-              <span>Name *</span>
-            </Localized>
-          </label>
-          <Localized id="customer-mgmt-name-placeholder" attrs={{ placeholder: true }}>
-            <input
-              className="customer-mgmt-input"
-              type="text"
-              id="customer-field-name"
-              value={form.name}
-              onChange={(e) => updateField('name', e.target.value)}
-              placeholder="e.g. Jane Smith"
-              autoComplete="off"
-            />
-          </Localized>
-        </div>
-
-        <div className="customer-mgmt-field">
-          {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
-          <label htmlFor="customer-field-email" className="customer-mgmt-label">
-            <Localized id="customer-mgmt-field-email">
-              <span>Email</span>
-            </Localized>
-          </label>
-          <Localized id="customer-mgmt-email-placeholder" attrs={{ placeholder: true }}>
-            <input
-              className="customer-mgmt-input"
-              type="email"
-              id="customer-field-email"
-              value={form.email}
-              onChange={(e) => updateField('email', e.target.value)}
-              placeholder="jane@example.com"
-              autoComplete="off"
-              aria-invalid={fieldErrors.email ? true : undefined}
-              aria-describedby={fieldErrors.email ? 'customer-field-email-error' : undefined}
-            />
-          </Localized>
-          {fieldErrors.email && (
-            <p id="customer-field-email-error" className="customer-mgmt-field-error" role="alert">
-              {fieldErrors.email}
-            </p>
-          )}
-        </div>
-
-        <div className="customer-mgmt-field">
-          {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
-          <label htmlFor="customer-field-phone" className="customer-mgmt-label">
-            <Localized id="customer-mgmt-field-phone">
-              <span>Phone</span>
-            </Localized>
-          </label>
-          <Localized id="customer-mgmt-phone-placeholder" attrs={{ placeholder: true }}>
-            <input
-              className="customer-mgmt-input"
-              type="tel"
-              id="customer-field-phone"
-              value={form.phone}
-              onChange={(e) => updateField('phone', e.target.value)}
-              placeholder="+1-555-0100"
-              autoComplete="off"
-              aria-invalid={fieldErrors.phone ? true : undefined}
-              aria-describedby={fieldErrors.phone ? 'customer-field-phone-error' : undefined}
-            />
-          </Localized>
-          {fieldErrors.phone && (
-            <p id="customer-field-phone-error" className="customer-mgmt-field-error" role="alert">
-              {fieldErrors.phone}
-            </p>
-          )}
-        </div>
-
-        <div className="customer-mgmt-field">
-          {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
-          <label htmlFor="customer-field-notes" className="customer-mgmt-label">
-            <Localized id="customer-mgmt-field-notes">
-              <span>Notes</span>
-            </Localized>
-          </label>
-          <Localized id="customer-mgmt-notes-placeholder" attrs={{ placeholder: true }}>
-            <textarea
-              className="customer-mgmt-input customer-mgmt-textarea"
-              id="customer-field-notes"
-              value={form.notes}
-              onChange={(e) => updateField('notes', e.target.value)}
-              placeholder="Preferences, special notes…"
-              rows={3}
-              maxLength={NOTES_MAX_LENGTH}
-              aria-invalid={fieldErrors.notes ? true : undefined}
-              aria-describedby={fieldErrors.notes ? 'customer-field-notes-error' : undefined}
-            />
-          </Localized>
-          {fieldErrors.notes && (
-            <p id="customer-field-notes-error" className="customer-mgmt-field-error" role="alert">
-              {fieldErrors.notes}
-            </p>
-          )}
-        </div>
-      </SettingsPopup>
+        handleSave={handleSave}
+        form={form}
+        fieldErrors={fieldErrors}
+        updateField={updateField}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}
@@ -823,108 +1025,18 @@ export default function CustomerManagementScreen() {
         cancelLabel={requiredLocalized(l10n, 'customer-mgmt-btn-cancel')}
       />
 
-      {/* CUST-05: read-only customer history — profile, loyalty summary,
-          recent sales. Loaded scoped + permission-gated by the backend. */}
-      {historyTarget && (
-        <div className="customer-mgmt-overlay" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) closeHistory(); }}>
-          <div
-            ref={historyPanelRef}
-            className="customer-mgmt-history"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="customer-mgmt-history-title"
-          >
-            <div className="customer-mgmt-history-header">
-              <div>
-                <h2 id="customer-mgmt-history-title" className="customer-mgmt-history-title">
-                  {requiredLocalized(l10n, 'customer-mgmt-history-title')}
-                </h2>
-                <p className="customer-mgmt-history-subtitle">{historyTarget.name}</p>
-              </div>
-              <button
-                type="button"
-                className="customer-mgmt-action-btn customer-mgmt-history-close"
-                onClick={closeHistory}
-                aria-label={requiredLocalized(l10n, 'customer-mgmt-history-close')}
-              >
-                <span aria-hidden="true">×</span>
-              </button>
-            </div>
-
-            <div className="customer-mgmt-history-body">
-              {historyLoading && (
-                <div className="customer-mgmt-history-state" role="status">
-                  <Localized id="customer-mgmt-history-loading"><p>Loading history…</p></Localized>
-                </div>
-              )}
-              {historyError && (
-                <div className="customer-mgmt-history-state" role="alert">
-                  <Localized id="customer-mgmt-history-error">
-                    <p>Failed to load history</p>
-                  </Localized>
-                  <Button variant="secondary" onClick={() => void retryHistory()}>
-                    {requiredLocalized(l10n, 'customer-mgmt-error-retry')}
-                  </Button>
-                </div>
-              )}
-              {!historyLoading && !historyError && history && (
-                <>
-                  <section className="customer-mgmt-history-section">
-                    <Localized id="customer-mgmt-history-loyalty-title">
-                      <h3 className="customer-mgmt-history-section-title">Loyalty</h3>
-                    </Localized>
-                    {history.loyalty ? (
-                      <dl className="customer-mgmt-history-grid">
-                        <div>
-                          <dt>{requiredLocalized(l10n, 'customer-mgmt-history-points')}</dt>
-                          <dd>{history.loyalty.points.toLocaleString(numLocale)}</dd>
-                        </div>
-                        <div>
-                          <dt>{requiredLocalized(l10n, 'customer-mgmt-history-lifetime')}</dt>
-                          <dd>{history.loyalty.lifetime_points.toLocaleString(numLocale)}</dd>
-                        </div>
-                        <div>
-                          <dt>{requiredLocalized(l10n, 'customer-mgmt-history-tier')}</dt>
-                          <dd>{history.loyalty.tier_name ?? requiredLocalized(l10n, 'customer-mgmt-history-no-tier')}</dd>
-                        </div>
-                      </dl>
-                    ) : (
-                      <p className="customer-mgmt-history-empty-note">
-                        {requiredLocalized(l10n, 'customer-mgmt-history-no-tier')}
-                      </p>
-                    )}
-                  </section>
-
-                  <section className="customer-mgmt-history-section">
-                    <Localized id="customer-mgmt-history-sales-title">
-                      <h3 className="customer-mgmt-history-section-title">Recent sales</h3>
-                    </Localized>
-                    {history.sales.length === 0 ? (
-                      <p className="customer-mgmt-history-empty-note">
-                        {requiredLocalized(l10n, 'customer-mgmt-history-no-sales')}
-                      </p>
-                    ) : (
-                      <ul className="customer-mgmt-history-sales">
-                        {history.sales.map((sale) => (
-                          <li key={sale.id} className="customer-mgmt-history-sale">
-                            <div className="customer-mgmt-history-sale-meta">
-                              <span className="customer-mgmt-history-sale-date">{formatDate(sale.created_at, numLocale, storeTz)}</span>
-                              <span className="customer-mgmt-history-sale-status">{sale.status}</span>
-                            </div>
-                            <div className="customer-mgmt-history-sale-amount">
-                              {formatSaleTotal(sale, numLocale)}
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </section>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <CustomerHistoryModal
+        l10n={l10n}
+        historyTarget={historyTarget}
+        historyPanelRef={historyPanelRef}
+        closeHistory={closeHistory}
+        historyLoading={historyLoading}
+        historyError={historyError}
+        retryHistory={retryHistory}
+        history={history}
+        numLocale={numLocale}
+        storeTz={storeTz}
+      />
 
       {kasbonTarget && (
         <KasbonSettlementModal

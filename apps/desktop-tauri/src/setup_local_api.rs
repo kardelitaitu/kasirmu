@@ -27,6 +27,55 @@ use tauri::Manager;
 /// is bounded by this interval; missed ticks skip, never burst.
 pub(crate) const WEBHOOK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The terminal channel's port: the LAN event forwarder binds
+/// `127.0.0.1:9180` by default and runs whether or not either
+/// local-API surface is enabled, so it is a third own listener a
+/// webhook must never target. The number is also spelled in
+/// `setup_lan::resolve_lan_bind_addr` and refused as a LAN-API
+/// port in `kasirmu_local_api::lan`; no crate exports it yet.
+pub(crate) const TERMINAL_CHANNEL_PORT: u16 = 9180;
+
+/// Refusal message when a loopback port collides with another own
+/// listener, `None` when the pair is clean. Shared by the set-port
+/// door (refusing before persist) and persisted-port starts --
+/// Settings enable and boot auto-start -- so a collision persisted
+/// before the set-port refusal existed (or restored from an older
+/// backup) is refused with the remedy named instead of binding
+/// 9180 over the terminal channel or sharing the LAN port. The
+/// configured LAN port stays reserved even while LAN is off: the
+/// LAN save validates the pair either way.
+pub(crate) fn loopback_port_collision(port: u16, lan_port: u16) -> Option<String> {
+    if port == TERMINAL_CHANNEL_PORT {
+        return Some(format!(
+            "port {port} refused: it is the terminal channel's port; \
+             the loopback API needs its own port"
+        ));
+    }
+    if port == lan_port {
+        return Some(format!(
+            "port {port} refused: it is the configured LAN API port; \
+             change the LAN port in Settings first, or choose another \
+             loopback port"
+        ));
+    }
+    None
+}
+
+/// Assemble the own-ports refusal set: order-preserving, each
+/// port once. A configured port can collide with another entry
+/// (loopback set onto the LAN or terminal-channel port), and
+/// both running handles can share a port number on different
+/// bind addresses, so every construction dedupes through here.
+pub(crate) fn merge_own_ports(ports: impl IntoIterator<Item = u16>) -> Vec<u16> {
+    let mut merged: Vec<u16> = Vec::new();
+    for port in ports {
+        if !merged.contains(&port) {
+            merged.push(port);
+        }
+    }
+    merged
+}
+
 /// One webhook tick outcome: per-store drain reports, None on cheap skip.
 pub(crate) type WebhookTickOutcome =
     Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, String>;
@@ -51,17 +100,17 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
         return Ok(None);
     }
     let store_ids = webhook_doors::registered_store_ids(&global).map_err(|e| e.to_string())?;
-    let mut own_ports = vec![
-        crate::local_api::resolve_port(&global).unwrap_or(crate::local_api::DEFAULT_PORT),
-        crate::local_api::lan::read_lan_settings(&global)
-            .map(|s| s.port)
-            .unwrap_or(crate::local_api::DEFAULT_LAN_PORT),
-    ];
-    for port in extra_own_ports {
-        if !own_ports.contains(&port) {
-            own_ports.push(port);
-        }
-    }
+    let own_ports = merge_own_ports(
+        [
+            crate::local_api::resolve_port(&global).unwrap_or(crate::local_api::DEFAULT_PORT),
+            crate::local_api::lan::read_lan_settings(&global)
+                .map(|s| s.port)
+                .unwrap_or(crate::local_api::DEFAULT_LAN_PORT),
+            TERMINAL_CHANNEL_PORT,
+        ]
+        .into_iter()
+        .chain(extra_own_ports),
+    );
     let ent_state = {
         let store = kasirmu_core::db::Store::new(&global);
         kasirmu_core::entitlements::build_entitlements(
@@ -96,8 +145,8 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
 ///
 /// They join the configured own-ports refusal set: a handle bound to a
 /// port the persisted setting does not name (port 0 or a restart race
-/// divergence) is still OUR server, so a webhook aimed at it must not be
-/// refused as an SSRF attempt. Split from the spawn so the projection can
+/// divergence) is still OUR server, so a webhook aimed at it must be
+/// refused as a self-loop. Split from the spawn so the projection can
 /// be driven without a real listener.
 async fn webhook_running_ports(state: &AppState) -> Vec<u16> {
     let mut ports = Vec::new();

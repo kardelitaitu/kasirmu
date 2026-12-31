@@ -254,6 +254,15 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("kds", 9, &["KDS_UPDATE", "KDS_VIEW"]),
     ("kds_device", 6, &["KDS_UPDATE", "KDS_VIEW"]),
     ("kds_routing", 3, &["KDS_UPDATE", "KDS_VIEW"]),
+    // New row (2026-12-31, PR #189 census repair): 37c04998f exposed the
+    // general-ledger settings and statements over IPC -- eight doors, each
+    // gated in kasirmu_bridge::ledger (the desktop census second root):
+    // five SETTINGS_READ reads (list accounts, list mappings, trial
+    // balance, income statement, balance sheet) and three SETTINGS_EDIT
+    // writes (seed chart, upsert mapping, set mapping active). The shell
+    // shim gates nothing; the tablet row stays (0, &[]) -- its census has
+    // no bridge root.
+    ("ledger", 8, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     ("legal_entities", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // LAN peer pin enrolment doors gate on settings:edit in the bridge.
     ("lan_peers", 3, &["SETTINGS_EDIT"]),
@@ -729,6 +738,10 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("kds_routing", 0, &[]),
     ("kds", 1, &["KDS_UPDATE"]),
     ("legal_entities", 0, &[]),
+    // 37c04998f registered the same eight ledger doors on the tablet; the
+    // bodies gate in kasirmu_bridge::ledger, pinned under the desktop
+    // ledger row (bridge root). Tablet census sees only the shell root.
+    ("ledger", 0, &[]),
     // Both walk into the census ungated and unpinned: the tablet's license.rs and
     // locations.rs hold no permission-gated command of their own (the bodies gate in
     // kasirmu-bridge), and the census walks every non-skipped .rs in the directory.
@@ -793,7 +806,12 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // census repair -- the gate moved, it did not disappear.
     ("qris_auto", 0, &[]),
     ("qris_listener", 1, &["SALES_PROCESS"]),
-    ("receipt_format", 2, &["SETTINGS_EDIT"]),
+    // 2 -> 0: b3b597bae delegated the tablet receipt-format bodies to
+    // kasirmu_bridge::receipt_format (resource-gating the writes there);
+    // the gates still run and are pinned under the desktop receipt_format
+    // row (6, bridge root). Tablet census sees only the shell root -- the
+    // gate moved, it did not disappear.
+    ("receipt_format", 0, &[]),
     ("receivables", 0, &[]),
     // 3 -> 0: tablet refund bodies delegate to kasirmu_bridge::refunds
     // (849438925); gates still run there and are pinned under the desktop

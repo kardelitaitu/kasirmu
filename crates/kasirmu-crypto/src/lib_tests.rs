@@ -509,6 +509,7 @@ fn selection_flag_tracks_the_derived_key() {
 fn valid_bytes(state: MasterKeyState) -> [u8; 32] {
     match state {
         MasterKeyState::Valid(key) => *key.as_array(),
+        MasterKeyState::KnownZero(..) => panic!("resolved as known-zero, expected a valid key"),
         MasterKeyState::Absent => panic!("resolved as absent, expected a valid key"),
         MasterKeyState::Malformed(err) => {
             panic!("resolved as malformed, expected a valid key: {err}")
@@ -522,6 +523,10 @@ fn malformed_var(state: MasterKeyState) -> &'static str {
         MasterKeyState::Malformed(MasterKeyError::Malformed { var }) => var,
         MasterKeyState::Absent => panic!("resolved as absent, expected malformed"),
         MasterKeyState::Valid(_) => panic!("resolved as valid, expected malformed"),
+        MasterKeyState::KnownZero(..) => panic!("resolved as known-zero, expected malformed"),
+        MasterKeyState::Malformed(MasterKeyError::KnownZero { .. }) => {
+            panic!("resolved as known-zero error, expected malformed")
+        }
     }
 }
 
@@ -3097,5 +3102,106 @@ fn candidate_try_order_is_install_previous_legacy_master() {
             hmac_key(&master, SMTP_AT_REST_DOMAIN),
         ],
         "candidate try order must stay install, previous, legacy, master"
+    );
+}
+
+/// All-zero key material is publicly known — the hex twin of a blank
+/// secret. The stored-install-key door in the security crate already
+/// refuses it; the master-key env door must refuse to SEAL under it too,
+/// while reads keep it as a candidate so rows already sealed under it
+/// stay readable for migration (the malformed-key asymmetry, extended).
+#[test]
+fn all_zero_master_key_refuses_writes_but_still_reads() {
+    let zero_hex = "00".repeat(32);
+    let state = master_key_state_from(Some(&zero_hex), None);
+
+    // Write refused, typed, naming the variable — even with an install
+    // key present, exactly like a malformed value (not masked).
+    let err = portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &state, derive_static_key)
+        .expect_err("the all-zero master key must refuse the write");
+    assert!(
+        matches!(err, CryptoError::MalformedMasterKey(_)),
+        "the refusal must be the typed master-key error: {err:?}"
+    );
+    assert!(err.to_string().contains(MASTER_KEY_ENV));
+    let install = [0x07u8; 32];
+    assert!(
+        portable_key_checked_from(
+            SMTP_AT_REST_DOMAIN,
+            Some(&install),
+            &state,
+            derive_static_key
+        )
+        .is_err(),
+        "an install key must not mask an all-zero master key"
+    );
+    // The legacy alias names itself.
+    let alias_state = master_key_state_from(None, Some(&zero_hex));
+    let alias_err =
+        portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &alias_state, derive_static_key)
+            .expect_err("the all-zero alias value must refuse the write");
+    assert!(alias_err.to_string().contains(MASTER_KEY_ENV_LEGACY));
+
+    // The boot/health probe refuses it too, with the typed variant.
+    assert_eq!(
+        master_key_checked_from(&state),
+        Err(MasterKeyError::KnownZero {
+            var: MASTER_KEY_ENV
+        })
+    );
+
+    // Reads preserved: the zero key stays a candidate, so a row sealed
+    // under it before this refusal still opens for migration.
+    assert_eq!(master_key_from_state(&state), Some([0u8; 32]));
+    let row = encrypt(
+        "sealed-under-zero",
+        &hmac_key(&[0u8; 32], SMTP_AT_REST_DOMAIN),
+    )
+    .unwrap();
+    let candidates = candidate_keys_from(
+        SMTP_AT_REST_DOMAIN,
+        None,
+        None,
+        master_key_from_state(&state).as_ref(),
+        derive_static_key,
+    );
+    assert_eq!(
+        decrypt_smtp_at_rest_under(&row, &candidates).expect("zero-sealed row must still read"),
+        "sealed-under-zero"
+    );
+
+    // Counter-pin: a single non-zero byte is a real key and seals.
+    let mut almost_zero = [0u8; 32];
+    almost_zero[31] = 1;
+    let real_state = master_key_state_from(Some(&hex::encode(almost_zero)), None);
+    assert_eq!(
+        portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &real_state, derive_static_key)
+            .expect("a key with any non-zero byte must seal"),
+        hmac_key(&almost_zero, SMTP_AT_REST_DOMAIN)
+    );
+}
+
+/// The install doors refuse the all-zero secret outright: installing it
+/// would make every at-rest family and the audit-chain MAC derive from
+/// publicly known material (a forged audit MAC would verify). Refusal
+/// installs nothing, so this case cannot poison the process globals for
+/// its siblings — and no other case in this binary installs a key.
+#[test]
+fn all_zero_install_keys_are_refused() {
+    assert!(
+        !set_install_key([0u8; 32]),
+        "the all-zero install key must be refused"
+    );
+    assert!(
+        !install_key_derivation_active(),
+        "a refused install must leave no key installed"
+    );
+    assert!(
+        !set_previous_install_key([0u8; 32]),
+        "the all-zero previous install key must be refused"
+    );
+    assert!(
+        !previous_install_key_derivation_active(),
+        "a refused previous install must leave the slot empty"
     );
 }

@@ -63,15 +63,15 @@ const WHITELISTED_RAW_PARSE: Array<{ file: string; anchor: RegExp; context: RegE
     anchor: /err instanceof Error \? err\.message : String\(err\)/,
     context: /plainErrorMessage\(err, errMsg\)/,
   },
-  {
-    // CreatePinScreen bootstrap: reads `message` to DETECT the "already exist"
-    // case and route to login instead. The value is tested with .includes() and
-    // never rendered — the screen shows localized copy. Bracket access because
-    // the error may arrive as a plain object rather than an Error.
-    file: path.join(SRC, 'features/auth/CreatePinScreen.tsx'),
-    anchor: /String\(\(err as Record<string, unknown>\)\['message'\]\)/,
-    context: /toLowerCase\(\)\.includes\('already exist'\)/,
-  },
+  // The CreatePinScreen bootstrap entry that used to live here is GONE, and
+  // its removal is the fix rather than a loss of coverage. It whitelisted the
+  // raw `['message']` read feeding the "already exist" redirect check. That
+  // read now goes through the SHARED normalizer `rejectionText()`
+  // (utils/app-error.ts), so CreatePinScreen no longer touches `.message`
+  // at all — the same migration the PaymentModal entry below records.
+  // `SCAN_DIRS` deliberately omits `utils`, so the helper is not a scan
+  // target. Leaving the entry in place would fail the sanity case below:
+  // its anchor matches nothing any more.
   {
     // SessionLockScreen unlock: the SAME raw read feeds parseRateLimitSeconds
     // (logic) but is no longer what is displayed — setError() routes through

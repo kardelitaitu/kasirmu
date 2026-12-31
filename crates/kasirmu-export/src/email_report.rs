@@ -508,7 +508,7 @@ impl ReportEmailBuilder {
                 sections.push_str(&format!(
                     r#"<tr><td style="padding:6px 12px;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;font-variant-numeric:tabular-nums;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td></tr>"#,
                     html_escape(&row.date),
-                    format_amount(row.total_minor, &row.currency),
+                    format_amount_html(row.total_minor, &row.currency),
                     row.sale_count,
                 ));
             }
@@ -530,7 +530,7 @@ impl ReportEmailBuilder {
                 sections.push_str(&format!(
                     r#"<tr><td style="padding:6px 12px;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;font-variant-numeric:tabular-nums;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td></tr>"#,
                     html_escape(&row.week_start),
-                    format_amount(row.total_minor, &row.currency),
+                    format_amount_html(row.total_minor, &row.currency),
                     row.sale_count,
                 ));
             }
@@ -552,7 +552,7 @@ impl ReportEmailBuilder {
                 sections.push_str(&format!(
                     r#"<tr><td style="padding:6px 12px;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;font-variant-numeric:tabular-nums;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td></tr>"#,
                     html_escape(&row.month),
-                    format_amount(row.total_minor, &row.currency),
+                    format_amount_html(row.total_minor, &row.currency),
                     row.sale_count,
                 ));
             }
@@ -580,8 +580,8 @@ impl ReportEmailBuilder {
                     html_escape(&row.sku),
                     html_escape(&row.name),
                     row.total_qty,
-                    format_amount(row.total_minor, &row.currency),
-                    format_amount(row.gross_profit_minor, &row.currency),
+                    format_amount_html(row.total_minor, &row.currency),
+                    format_amount_html(row.gross_profit_minor, &row.currency),
                     margin,
                 ));
             }
@@ -604,7 +604,7 @@ impl ReportEmailBuilder {
                 sections.push_str(&format!(
                     r#"<tr><td style="padding:6px 12px;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;">{:.1}%</td></tr>"#,
                     html_escape(&row.category_name),
-                    format_amount(row.total_minor, &row.currency),
+                    format_amount_html(row.total_minor, &row.currency),
                     row.percentage,
                 ));
             }
@@ -903,6 +903,15 @@ fn format_amount(minor: i64, currency: &str) -> String {
     } else {
         format!("{} {}", format_minor(minor, cur), currency)
     }
+}
+
+/// [`format_amount`] for the HTML body: the currency label is
+/// user-controlled text (unconstrained TEXT columns; import/sync can
+/// carry an unparseable value in), so the rendered amount is escaped
+/// like every other string cell in `render_html`. The plain-text twin
+/// keeps the label verbatim — it is not HTML.
+fn format_amount_html(minor: i64, currency: &str) -> String {
+    html_escape(&format_amount(minor, currency))
 }
 
 #[cfg(test)]

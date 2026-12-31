@@ -89,6 +89,81 @@ fn resolver_fails_closed_for_missing_inactive_and_cross_tenant_accounts() {
 }
 
 #[test]
+fn list_update_and_deactivate_mapping_lifecycle() {
+    let conn = connection();
+    upsert_ledger_account_mapping(&conn, &mapping(LedgerMappingKey::Revenue, "sales")).unwrap();
+    let mut replacement = mapping(LedgerMappingKey::Revenue, "cash");
+    replacement.id = "map-revenue-cash".into();
+    upsert_ledger_account_mapping(&conn, &replacement).unwrap();
+
+    let rows = list_ledger_account_mappings(&conn, " tenant-1 ", " usd ").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].account_id, "cash");
+    assert!(rows[0].active);
+
+    assert!(
+        set_ledger_account_mapping_active(
+            &conn,
+            "tenant-1",
+            "USD",
+            &LedgerMappingKey::Revenue,
+            false,
+        )
+        .unwrap()
+    );
+    let rows = list_ledger_account_mappings(&conn, "tenant-1", "USD").unwrap();
+    assert!(!rows[0].active);
+    let tx = conn.unchecked_transaction().unwrap();
+    assert!(matches!(
+        resolve_ledger_account_mapping(&tx, "tenant-1", "USD", &LedgerMappingKey::Revenue),
+        Err(LedgerMappingError::Missing { .. })
+    ));
+    tx.commit().unwrap();
+    assert!(
+        !set_ledger_account_mapping_active(
+            &conn,
+            "tenant-1",
+            "USD",
+            &LedgerMappingKey::Tender("cash".into()),
+            false,
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn mapping_management_rejects_blank_scope_and_isolates_tenant_currency() {
+    let conn = connection();
+    assert_eq!(
+        list_ledger_account_mappings(&conn, "  ", "USD").unwrap_err(),
+        LedgerMappingError::EmptyField { field: "tenant_id" }
+    );
+    assert_eq!(
+        list_ledger_account_mappings(&conn, "tenant-1", "  ").unwrap_err(),
+        LedgerMappingError::EmptyField { field: "currency" }
+    );
+    upsert_ledger_account_mapping(&conn, &mapping(LedgerMappingKey::Revenue, "sales")).unwrap();
+    assert_eq!(
+        list_ledger_account_mappings(&conn, "tenant-2", "USD").unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        list_ledger_account_mappings(&conn, "tenant-1", "EUR").unwrap(),
+        Vec::new()
+    );
+    assert!(
+        !set_ledger_account_mapping_active(
+            &conn,
+            "tenant-2",
+            "USD",
+            &LedgerMappingKey::Revenue,
+            false,
+        )
+        .unwrap()
+    );
+}
+
+#[test]
 fn invalid_mapping_does_not_write_a_row() {
     let conn = connection();
     let error = upsert_ledger_account_mapping(

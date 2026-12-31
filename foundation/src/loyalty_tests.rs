@@ -216,6 +216,64 @@ fn gift_card_transaction_serde_roundtrip() {
     assert_eq!(back.txn_type, "redeem");
 }
 
+#[test]
+fn gift_card_transaction_debug_redacts_notes() {
+    // Issue/top-up ledger notes embed the full card number (the sole
+    // bearer credential since PIN removal), including in rows stored
+    // before any note-format change. A derived Debug on the
+    // transaction -- or on a wrapper nesting it -- must therefore
+    // never print `notes`, while non-secret fields stay visible and
+    // serialization still carries the stored note verbatim.
+    let txn = GiftCardTransaction {
+        id: "gct-debug".into(),
+        gift_card_id: "gc-debug".into(),
+        sale_id: None,
+        txn_type: "issue".into(),
+        amount_minor: 50000,
+        balance_after_minor: 50000,
+        notes: "Issued gift card GC-SECRET-9876 with 500.00".into(),
+        created_at: "2025-06-01".into(),
+    };
+    let dbg = format!("{txn:?}");
+    assert!(
+        !dbg.contains("GC-SECRET-9876"),
+        "GiftCardTransaction Debug leaked card number from notes: {dbg}"
+    );
+    assert!(
+        !dbg.contains("Issued gift card"),
+        "GiftCardTransaction Debug printed notes: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+    assert!(dbg.contains("gct-debug"), "{dbg}");
+    assert!(dbg.contains("issue"), "{dbg}");
+    assert!(dbg.contains("50000"), "{dbg}");
+
+    let wrapped = GiftCardWithTransactions {
+        card: GiftCard {
+            id: "gc-debug".into(),
+            card_number: "GC-SECRET-9876".into(),
+            initial_balance_minor: 50000,
+            current_balance_minor: 50000,
+            currency: "IDR".into(),
+            status: "active".into(),
+            issued_to: String::new(),
+            issue_date: "2025-06-01".into(),
+            expiry_date: None,
+            created_by: None,
+            updated_at: "2025-06-01".into(),
+        },
+        transactions: vec![txn.clone()],
+    };
+    let dbg = format!("{wrapped:?}");
+    assert!(
+        !dbg.contains("GC-SECRET-9876"),
+        "GiftCardWithTransactions Debug leaked card number: {dbg}"
+    );
+
+    let json = serde_json::to_string(&txn).unwrap();
+    assert!(json.contains("GC-SECRET-9876"), "{json}");
+}
+
 // ── LoyaltyAccountWithDetails ───────────────────────────────────
 
 #[test]

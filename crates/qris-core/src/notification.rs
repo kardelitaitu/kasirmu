@@ -210,7 +210,8 @@ fn is_wallet_top_up(lower_text: &str) -> bool {
 /// OUTGOING_SUBJECT patterns. Subject-less direction ("Transfer
 /// Rp 50.000 ke BUDI berhasil", the owner paying a merchant by
 /// QRIS scan), spend with no destination ("Pembayaran PLN
-/// Rp 50.000 berhasil", "Belanja QRIS ...", "Isi ulang ..."),
+/// Rp 50.000 berhasil", "Belanja QRIS ...", "Isi ulang ...",
+/// debt repayment "Pembayaran pinjaman/kredit/utang/hutang ..."),
 /// anda/kamu with an auxiliary ("Anda sudah membayar ...",
 /// "Anda telah melakukan pembayaran ..."), and owner-as-payer
 /// forms with no destination at all (English "You paid ...",
@@ -235,7 +236,7 @@ fn is_wallet_top_up(lower_text: &str) -> bool {
 fn is_outgoing_payment(lower_text: &str) -> bool {
     let patterns = [
         r"\b(?:dana|uang|saldo) keluar\b|\bpayment sent\b",
-        r"\b(?:berbelanja|withdraw(?:al|n)?|cash[ -]?out|isi ulang|cicilan|angsuran)\b|\bbelanja (?:qris|online|di|rp\.?)(?:[^a-z]|$)|\bpembayaran (?:pln|listrik|bpjs|pdam|telkom|indihome|internet|telepon|pascabayar|pajak|kartu kredit)\b",
+        r"\b(?:berbelanja|withdraw(?:al|n)?|cash[ -]?out|isi ulang|cicilan|angsuran)\b|\bbelanja (?:qris|online|di|rp\.?)(?:[^a-z]|$)|\bpembayaran (?:pln|listrik|bpjs|pdam|telkom|indihome|internet|telepon|pascabayar|pajak|kartu kredit|pinjaman|kredit|utang|hutang)\b",
         // Owner-as-payer with no destination: you/your forms and
         // Indonesian possessives. You/your receiving and
         // destinations naming the owner's own account ("ke

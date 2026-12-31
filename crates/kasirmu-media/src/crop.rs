@@ -42,7 +42,9 @@ pub enum CropMode {
 /// # Errors
 ///
 /// [`MediaError::InvalidImage`] if the input cannot be decoded, or
-/// [`MediaError::InvalidDimensions`] if the source or target is degenerate.
+/// [`MediaError::InvalidDimensions`] if the source or target is
+/// degenerate, or the source exceeds the default ingestion limits
+/// ([`crate::MediaLimits::default`]).
 pub fn auto_crop(
     image_data: &[u8],
     mode: CropMode,
@@ -52,8 +54,10 @@ pub fn auto_crop(
     // the bound is known without touching the image.
     validate_crop_target(mode, target)?;
 
-    let img = image::load_from_memory(image_data)
-        .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
+    let img = crate::pipeline::decode_within_limits(
+        image_data,
+        &crate::pipeline::MediaLimits::default(),
+    )?;
 
     let cropped = auto_crop_img(img, mode, target)?;
     let (cw, ch) = (cropped.width(), cropped.height());

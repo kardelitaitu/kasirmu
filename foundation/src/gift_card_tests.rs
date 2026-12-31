@@ -260,9 +260,24 @@ fn freeze_unfreeze_and_standalone_refusals() {
 fn ledger_notes_and_currency_fallback() {
     assert_eq!(parse_currency_or_usd("IDR").to_string(), "IDR");
     assert_eq!(parse_currency_or_usd("garbage!").to_string(), "USD");
-    assert!(issue_ledger_note(" GC-1 ", 5_000, "IDR").starts_with("Issued gift card GC-1 with "));
+    assert!(issue_ledger_note(5_000, "IDR").starts_with("Issued gift card with "));
     assert!(redeem_ledger_note(5_000, "IDR", "s1").ends_with(" on sale s1"));
-    assert!(top_up_ledger_note(5_000, "IDR", "GC-1").ends_with(" on card GC-1"));
+    assert_eq!(top_up_ledger_note(5_000, "IDR"), "Top-up of 5000");
+}
+
+#[test]
+fn ledger_notes_never_embed_the_bearer_card_number() {
+    // The card number is the sole bearer credential (no PIN), and the
+    // transaction row already carries gift_card_id, so a newly created
+    // note must not copy the number into stored notes/logs.
+    // The helpers take no card number at all, so a note cannot embed
+    // one; pin the exact rendered notes so re-adding the number (or
+    // any suffix) is a deliberate, visible change.
+    assert_eq!(
+        issue_ledger_note(5_000, "USD"),
+        "Issued gift card with 50.00"
+    );
+    assert_eq!(top_up_ledger_note(5_000, "USD"), "Top-up of 50.00");
 }
 
 #[test]
@@ -696,17 +711,14 @@ fn expiry_offset_replay_sign_and_ledger_note_amounts() {
     // render in the card's own denomination exponent, with the USD
     // fallback for a malformed stored code.
     assert_eq!(
-        issue_ledger_note(" GC-1 ", 5_000, "IDR"),
-        "Issued gift card GC-1 with 5000"
+        issue_ledger_note(5_000, "IDR"),
+        "Issued gift card with 5000"
     );
     assert_eq!(
         redeem_ledger_note(5_000, "USD", "s1"),
         "Redeemed 50.00 on sale s1"
     );
-    assert_eq!(
-        top_up_ledger_note(5_000, "KWD", "GC-1"),
-        "Top-up of 5.000 on card GC-1"
-    );
+    assert_eq!(top_up_ledger_note(5_000, "KWD"), "Top-up of 5.000");
     assert_eq!(
         redeem_ledger_note(5_000, "garbage!", "s1"),
         "Redeemed 50.00 on sale s1"

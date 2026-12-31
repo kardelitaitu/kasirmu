@@ -95,7 +95,19 @@ next: none — crate stable | perf: N/A
 //!   budgets its format directive count before delegating: it is
 //!   the one door whose single in-flight call measured past the
 //!   hook budget (about 320 ms for 1.25M directives) before the
-//!   memory cap stopped it.
+//!   memory cap stopped it. `string.format` likewise budgets the
+//!   conversions one call performs: `%s` invokes an argument's
+//!   `__tostring` per conversion and every numeric conversion
+//!   coerces a string argument through the C number parser, so
+//!   repeating one host-`__tostring` table or one megabyte digit
+//!   string through `table.unpack` ran thousands of host calls
+//!   (about 2.5 s) or about a gigabyte of parsing (about 1.45 s)
+//!   inside a single call past a 50 ms budget; over-budget calls
+//!   refuse before the first conversion. The other variadic
+//!   doors that coerce every argument the same way
+//!   (`string.char`, `utf8.char`, `math.max`/`min`, and
+//!   `string.pack`'s numeric options) carry the same summed
+//!   coerced-bytes budget.
 //! - **Move range budget**: `table.move` copies element by
 //!   element in C, nils included, over a range no memory cap
 //!   bounds (measured about 310 ms for 10M nils, tens of seconds

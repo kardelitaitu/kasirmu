@@ -95,7 +95,7 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # entry point beside README.md, not a docs/ page.
     # SECURITY.md (same commit) is GitHub's name-resolved security-policy
     # contract: the Security tab / advisory flow resolves that exact name at
-    # the root, and both READMEs link ./SECURITY.md (README.md:210,
+    # the root, and both READMEs link ./SECURITY.md (README.md:216,
     # README-bahasa.md:167) for private vulnerability reporting. Moving it
     # would break the name contract and both links.
     "README.md", "README-bahasa.md", "README-technical.md", "CHANGELOG.md",

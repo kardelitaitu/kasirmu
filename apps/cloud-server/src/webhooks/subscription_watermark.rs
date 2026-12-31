@@ -290,3 +290,217 @@ pub(super) async fn reconcile_plan_with_watermark(
         "subscription plan did not settle against the ordering watermark".into(),
     ))
 }
+
+/// Synthetic `processed_webhooks` key holding one Stripe customer's
+/// mapping ordering watermark. The plan watermark above is per
+/// tenant, so it cannot order events for different tenants naming
+/// the same customer (a reassigned customer, or an older tenant's
+/// first event delivered late): without this claim the mapping
+/// upsert is unconditional last-writer-wins and an older event can
+/// remap the customer back, sending every later customer-only event
+/// to the wrong tenant. The row's `event_type` carries
+/// `"<created>:<tenant_id>"` for the newest event that named the
+/// customer.
+pub(super) fn customer_mapping_watermark_key(customer: &str) -> String {
+    format!("stripe-customer-mapping-watermark:{customer}")
+}
+
+/// Parse a stored customer-mapping watermark `"<created>:<tenant>"`.
+/// Anything else is corrupt and parses to `None`; callers fail
+/// closed rather than guessing an order that could bind the
+/// customer to the wrong tenant.
+fn parse_customer_mapping_watermark(value: &str) -> Option<(i64, String)> {
+    let (created, tenant) = value.split_once(':')?;
+    if created.is_empty() || !created.bytes().all(|b| b.is_ascii_digit()) || tenant.is_empty() {
+        return None;
+    }
+    Some((created.parse::<i64>().ok()?, tenant.to_owned()))
+}
+
+/// Read the customer's mapping ordering watermark: `Ok(None)` when
+/// no metadata-carrying event has ever named the customer, a 500
+/// when the stored row is unreadable.
+pub(super) async fn read_customer_mapping_watermark(
+    state: &CloudServerState,
+    customer: &str,
+) -> Result<Option<(i64, String)>, (StatusCode, String)> {
+    let key = customer_mapping_watermark_key(customer);
+    let stored: Option<Option<String>> = if let Some(pool) = &state.pg {
+        let client = pool.get().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read the customer mapping watermark: {e}"),
+            )
+        })?;
+        client
+            .query_opt(
+                "SELECT event_type FROM processed_webhooks WHERE event_id = $1",
+                &[&key],
+            )
+            .await
+            .map(|row| row.map(|r| r.get::<_, Option<String>>(0)))
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to read the customer mapping watermark: {e}"),
+                )
+            })?
+    } else {
+        let conn = state.db.lock().await;
+        conn.query_row(
+            "SELECT event_type FROM processed_webhooks WHERE event_id = ?1",
+            rusqlite::params![key],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read the customer mapping watermark: {other}"),
+            )),
+        })?
+    };
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    stored
+        .as_deref()
+        .and_then(parse_customer_mapping_watermark)
+        .map(Some)
+        .ok_or_else(|| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "customer mapping watermark is unreadable".into(),
+            )
+        })
+}
+
+/// Atomically claim the customer's mapping ordering watermark for
+/// the event naming `(customer, tenant)` at `created`, returning
+/// whether the claim won. One conditional upsert, mirroring
+/// [`claim_subscription_watermark`]: it overwrites only an older
+/// stamp, or its own identical stamp (a retry of an event that
+/// claimed and then failed before acknowledging). A newer stamp --
+/// including a same-second event naming a different tenant, where
+/// the first claim wins the tie -- refuses, and no mapping write
+/// follows. A refused claim re-reads only to tell stale from
+/// corrupt (500).
+pub(super) async fn claim_customer_mapping_watermark(
+    state: &CloudServerState,
+    customer: &str,
+    tenant: &str,
+    created: i64,
+) -> Result<bool, (StatusCode, String)> {
+    let key = customer_mapping_watermark_key(customer);
+    let value = format!("{created}:{tenant}");
+    let claimed: Option<String> = if let Some(pool) = &state.pg {
+        let client = pool.get().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to record the customer mapping watermark: {e}"),
+            )
+        })?;
+        client
+            .query_opt(
+                "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES ($1, 'stripe', $2)
+                 ON CONFLICT (event_id) DO UPDATE SET event_type = EXCLUDED.event_type
+                 WHERE processed_webhooks.event_type ~ '^[0-9]+:'
+                   AND length(processed_webhooks.event_type)
+                       > length(split_part(processed_webhooks.event_type, ':', 1)) + 1
+                   AND (split_part(processed_webhooks.event_type, ':', 1)::bigint < $3
+                        OR (split_part(processed_webhooks.event_type, ':', 1)::bigint = $3
+                            AND processed_webhooks.event_type = $2))
+                 RETURNING event_type",
+                &[&key, &value, &created],
+            )
+            .await
+            .map(|row| row.map(|r| r.get::<_, String>(0)))
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to record the customer mapping watermark: {e}"),
+                )
+            })?
+    } else {
+        let conn = state.db.lock().await;
+        conn.query_row(
+            "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES (?1, 'stripe', ?2)
+             ON CONFLICT(event_id) DO UPDATE SET event_type = excluded.event_type
+             WHERE instr(processed_webhooks.event_type, ':') > 1
+               AND substr(processed_webhooks.event_type, 1, instr(processed_webhooks.event_type, ':') - 1)
+                   NOT GLOB '*[^0-9]*'
+               AND substr(processed_webhooks.event_type, instr(processed_webhooks.event_type, ':') + 1) <> ''
+               AND (CAST(substr(processed_webhooks.event_type, 1, instr(processed_webhooks.event_type, ':') - 1) AS INTEGER) < ?3
+                    OR (CAST(substr(processed_webhooks.event_type, 1, instr(processed_webhooks.event_type, ':') - 1) AS INTEGER) = ?3
+                        AND processed_webhooks.event_type = ?2))
+             RETURNING event_type",
+            rusqlite::params![key, value, created],
+            |row| row.get::<_, String>(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to record the customer mapping watermark: {other}"),
+            )),
+        })?
+    };
+    if claimed.is_some() {
+        return Ok(true);
+    }
+    match read_customer_mapping_watermark(state, customer).await? {
+        Some(_) => Ok(false),
+        None => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "customer mapping watermark is unreadable".into(),
+        )),
+    }
+}
+
+/// Record the `stripe_customers` mapping an event named, ordered
+/// by the event's `created` stamp across tenants: claim the
+/// per-customer watermark first, write the mapping only when the
+/// claim wins, then reconcile -- a newer event may have claimed
+/// while this one was writing, in which case this write may have
+/// landed after the newer event's, so re-apply the watermark's
+/// tenant and re-check (mirroring [`reconcile_plan_with_watermark`]).
+/// A refused claim is an older event naming a customer a newer
+/// event already bound: the mapping is left untouched and the
+/// caller proceeds with its own tenant's plan handling.
+pub(super) async fn record_customer_mapping_ordered(
+    state: &CloudServerState,
+    customer: &str,
+    tenant: &str,
+    created: i64,
+) -> Result<(), (StatusCode, String)> {
+    if !claim_customer_mapping_watermark(state, customer, tenant, created).await? {
+        tracing::warn!(
+            customer,
+            tenant,
+            created,
+            "older stripe event named a customer a newer event already bound -- mapping left unchanged"
+        );
+        return Ok(());
+    }
+    super::record_stripe_customer_mapping(state, customer, tenant).await?;
+    let mut applied = (created, tenant.to_owned());
+    for _ in 0..16 {
+        let Some(watermark) = read_customer_mapping_watermark(state, customer).await? else {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "customer mapping watermark is unreadable".into(),
+            ));
+        };
+        if watermark == applied {
+            return Ok(());
+        }
+        super::record_stripe_customer_mapping(state, customer, &watermark.1).await?;
+        applied = watermark;
+    }
+    Err((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "customer mapping did not settle against its ordering watermark".into(),
+    ))
+}

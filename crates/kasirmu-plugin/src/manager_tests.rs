@@ -907,7 +907,7 @@ fn binding_apply_discount_allowed_with_cart_write() {
 // ── PLG-QUEUEMONEY-01: the target spelling is the guide's contract ──────
 
 /// Every target spelling the plugin guide documents, and the malformed ones
-/// this round closes. `docs/guides/developer/plugin-guide.md:231` is the
+/// this round closes. `docs/guides/developer/plugin-guide.md:236` is the
 /// published contract: `"cart"` or `"line:<SKU>"`.
 const UNDOCUMENTED_TARGETS: &[&str] =
     &["", " ", "cartt", "Cart", "carts", "line", "line:", "line: "];

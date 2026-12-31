@@ -129,7 +129,7 @@ scanner.push(Barcode::new("ABC123"));
 
 ## Identity rules
 
-Saved profile IDs, ports, and addresses are tolerant profile values: padding trims and blank means unconfigured, while a control character makes the value unusable. Loopback EDC transaction IDs are strict minted identities: blank, padded, interior-whitespace, or control-bearing IDs refuse rather than being trimmed into the real transaction.
+Saved profile IDs, ports, and addresses are tolerant profile values: padding trims and blank means unconfigured, while a control character makes the value unusable. Loopback EDC transaction IDs are strict minted identities: blank, padded, interior-whitespace, or control-bearing IDs refuse rather than being trimmed into the real transaction. A loopback sale mints only ids those doors accept: a trimmed reference that is itself a strict identity and carries no `|` is spliced in as `LOOPBACK-{reference}-{attempt:04}` (the attempt suffix keeps same-reference retries distinct within the terminal instance); a blank, whitespace/control-bearing, or `|`-carrying reference is not spliced and the sale keeps its attempts-derived `LOOPBACK-{attempt:04}` id, so a minted id is always capturable/refundable verbatim.
 
 ## Conventions
 

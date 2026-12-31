@@ -1,4 +1,4 @@
-//! Tests for the desktop exchange-rate commands (global + session-scoped).
+//! Tests for the desktop exchange-rate commands (session-scoped).
 
 use super::*;
 
@@ -102,20 +102,6 @@ fn validate_adapter_refuses_the_three_cur05_cases() {
     validate_create_rate_args(&args("USD", "IDR", 1_000_000, Some("2026-12-31"))).unwrap();
     let zero = validate_create_rate_args(&args("USD", "IDR", 0, None));
     assert!(matches!(zero, Err(AppError::Invalid(_))));
-}
-
-#[tokio::test]
-async fn legacy_door_writes_the_global_catalog() {
-    let app = seeded_state();
-    let created = create_exchange_rate(
-        args("USD", "IDR", 16_250_000, Some("2026-12-01")),
-        app.state(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(created.from_currency, "USD");
-    assert_eq!(created.to_currency, "IDR");
-    assert_eq!(created.rate_millionths, 16_250_000);
 }
 
 #[tokio::test]

@@ -151,44 +151,63 @@ interface StringLiteral {
  * interpolation nesting -- adequate here because a class name never lives inside
  * a `${…}` expression, only beside one.
  */
+/** Blank `out[from..to)` with spaces, preserving newlines (and so length). */
+function blankRange(out: string[], from: number, to: number): void {
+  for (let k = from; k < to && k < out.length; k++) if (out[k] !== '\n') out[k] = ' ';
+}
+
+/** Blank a `//` comment starting at `i`; returns the index of its newline. */
+function blankLineComment(text: string, out: string[], i: number): number {
+  let j = i + 2;
+  while (j < text.length && text[j] !== '\n') j++;
+  blankRange(out, i, j);
+  return j;
+}
+
+/** Blank a block comment starting at `i`; returns the index just past it. */
+function blankBlockComment(text: string, out: string[], i: number): number {
+  let j = i + 2;
+  while (j < text.length && !(text[j] === '*' && text[j + 1] === '/')) j++;
+  const end = Math.min(j + 2, text.length);
+  blankRange(out, i, end);
+  return end;
+}
+
+/** Collect the string/template literal opening at `i`; returns the index
+ *  just past its closing quote. */
+function collectStringLiteral(text: string, i: number, literals: StringLiteral[]): number {
+  const ch = text[i];
+  const start = i + 1;
+  let j = i + 1;
+  while (j < text.length) {
+    if (text[j] === '\\') {
+      j += 2;
+      continue;
+    }
+    if (text[j] === ch) break;
+    j++;
+  }
+  literals.push({ text: text.slice(start, Math.min(j, text.length)), line: lineAt(text, i) });
+  return Math.min(j + 1, text.length);
+}
+
 function scanTs(text: string): { masked: string; literals: StringLiteral[] } {
   const out = text.split('');
   const literals: StringLiteral[] = [];
-  const blank = (from: number, to: number): void => {
-    for (let k = from; k < to && k < out.length; k++) if (out[k] !== '\n') out[k] = ' ';
-  };
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
     const next = i + 1 < text.length ? text[i + 1] : '';
     if (ch === '/' && next === '/') {
-      let j = i + 2;
-      while (j < text.length && text[j] !== '\n') j++;
-      blank(i, j);
-      i = j;
+      i = blankLineComment(text, out, i);
       continue;
     }
     if (ch === '/' && next === '*') {
-      let j = i + 2;
-      while (j < text.length && !(text[j] === '*' && text[j + 1] === '/')) j++;
-      const end = Math.min(j + 2, text.length);
-      blank(i, end);
-      i = end;
+      i = blankBlockComment(text, out, i);
       continue;
     }
     if (ch === '"' || ch === "'" || ch === '`') {
-      const start = i + 1;
-      let j = i + 1;
-      while (j < text.length) {
-        if (text[j] === '\\') {
-          j += 2;
-          continue;
-        }
-        if (text[j] === ch) break;
-        j++;
-      }
-      literals.push({ text: text.slice(start, Math.min(j, text.length)), line: lineAt(text, i) });
-      i = Math.min(j + 1, text.length);
+      i = collectStringLiteral(text, i, literals);
       continue;
     }
     i++;

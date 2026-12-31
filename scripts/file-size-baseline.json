@@ -3,10 +3,5 @@
   "description": "Per-file production line budget (AGENTS.md §6.2: production .rs files under 1,000 lines, preferably < 600). scripts/verify/verify-core-size.py fails when a production file exceeds its limit, or the limit recorded for it under 'files'. An exception must name its reason. cfg(test)-only module files (testing.rs, test_helpers.rs, *_proptests.rs and kin, reached only through test-gated declarations) are excluded by the same reachability rule as the whole-crate ratchet (owner ruling 2026-12-28).",
   "measure": "non-blank lines per production .rs file, masked and test-stripped, cfg(test)-only module files excluded (same classifier as the whole-crate ratchet)",
   "limit": 1000,
-  "files": {
-    "crates/kasirmu-core/src/ledger_store.rs": {
-      "limit": 1327,
-      "reason": "DEBT, NOT ACCEPTANCE (2026-12-30): the general-ledger slices (e9981cb85 and predecessors) landed this file above the 1000-line section 6.2 limit; the composable sale posting boundary added 24 production lines, the persisted payment adapter added 51 measured lines, the caller-owned refund posting helper added 23 measured lines, and the mapped sale resolver added 33 measured lines. The exception exists only to keep these verified transaction-coupled slices from blocking the tree while extraction remains owed; the ledger lane must split this file into account/journals/lines modules and lower this exception plus the raised whole-crate ceilings in that extraction commit."
-    }
-  }
+  "files": {}
 }

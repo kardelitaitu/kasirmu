@@ -57,7 +57,7 @@ use rsa::traits::PublicKeyParts as _;
 use sha2::{Digest, Sha256};
 
 use crate::error::PluginError;
-use crate::manifest::read_sidecar_bounded;
+use crate::manifest::{path_entry_present, read_sidecar_bounded};
 
 /// File name of a plugin's detached signature, beside its `plugin.toml`.
 pub const SIGNATURE_FILE_NAME: &str = "plugin.toml.sig";
@@ -221,11 +221,15 @@ pub fn verify_plugin(
     policy: SigningPolicy,
 ) -> Result<bool, PluginError> {
     let sig_path = plugin_dir.join(SIGNATURE_FILE_NAME);
-    // Absent is the policy question below; present is read bounded.
-    let signature = match if sig_path.exists() {
-        read_sidecar_bounded(&sig_path, "plugin signature file").map(Some)
-    } else {
-        Ok(None)
+    // Absent is the policy question below; present -- including a
+    // dangling symlink, a present-but-unreadable signature dev mode
+    // must not waive as absence -- is read bounded.
+    let signature = match match path_entry_present(&sig_path) {
+        Ok(true) => read_sidecar_bounded(&sig_path, "plugin signature file").map(Some),
+        Ok(false) => Ok(None),
+        Err(e) => Err(PluginError::Manifest(format!(
+            "cannot read plugin signature file {sig_path:?}: {e}"
+        ))),
     } {
         Ok(Some(s)) => s,
         Ok(None) => {

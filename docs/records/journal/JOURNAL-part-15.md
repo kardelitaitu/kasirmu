@@ -267,3 +267,21 @@ Three disjoint slices, coordinator-verified git show --stat (560dc8be4/c9eaddf5b
 - C fuzz cart_deser 8ebf5fcb5: refusal-side structural oracle (duplicate keys, seq extras), +12 seeds corpus 73/73, 6/6 sabotages, no prod bug.
 Register 3 closed + this entry appended uncommitted insertions-only; targets agent3-0423-{a,b,c} deleted verified absent; nothing pushed.
 Next ranked: 1 land restore fix once ceiling re-banked / PO receive replay once core clean 2 twin/failure rotate away terminal/media/cart-fuzz 3 mutation fresh. Anti-repeat: terminal exact-id, media mutation, cart_deser oracle. Licence attestation P0 + post-finalize reversal + checkout nested-row open.
+
+## 2026-12-31 — Registration floor 514 -> 522 and gate census (general-ledger IPC doors)
+
+**Problem:** Coverage Floors shards 1, 5 and 6 of PR #189 run 52912969684 each failed on one test, before any floor grading: `desktop_command_census_matches_pin` (the `ledger` module gates permissions on disk but was not in the pinned census: 8 gate calls, keys SETTINGS_EDIT/SETTINGS_READ), `drift_pin_registration_floor_is_met` (the handler list registers 522 commands, the floor said 514), and `tablet_command_census_matches_pin` (tablet `receipt_format` pinned 2/SETTINGS_EDIT against source 0, and tablet `ledger` absent from the pinned census). The eight additions are `37c04998f` ("feat(bridge): expose ledger settings and statements over ipc", 2026-12-31), registered on both shells:
+
+- `commands::ledger::list_ledger_accounts_scoped` (SETTINGS_READ)
+- `commands::ledger::seed_ledger_chart_scoped` (SETTINGS_EDIT)
+- `commands::ledger::list_ledger_mappings_scoped` (SETTINGS_READ)
+- `commands::ledger::upsert_ledger_mapping_scoped` (SETTINGS_EDIT)
+- `commands::ledger::set_ledger_mapping_active_scoped` (SETTINGS_EDIT)
+- `commands::ledger::get_ledger_trial_balance_scoped` (SETTINGS_READ)
+- `commands::ledger::get_ledger_income_statement_scoped` (SETTINGS_READ)
+- `commands::ledger::get_ledger_balance_sheet_scoped` (SETTINGS_READ)
+
+All eight arrived already gated in `kasirmu_bridge::ledger`, so they moved no debt row — which is exactly the blind spot the floor and census exist for. The tablet `receipt_format` drift is `b3b597bae` delegating the tablet bodies to `kasirmu_bridge::receipt_format`: the gates moved to the bridge (pinned under the desktop row, 6 calls), they did not disappear.
+**Solution:** raised `REGISTERED_FLOOR` 514 -> 522 with a dated doc paragraph naming all eight; regenerated the generated debt ledger in the same pass (`REGISTERED_TOTAL` 497 -> 522, debt rows unchanged) because 522 - 497 exceeds `REGISTERED_SLACK`; pinned desktop census `ledger` at (8, SETTINGS_EDIT/SETTINGS_READ), tablet `ledger` at (0, &[]) and tablet `receipt_format` at (0, &[]), each with its provenance comment. Raising the floor records what landed; it does not approve it. No coverage floor was lowered and no production code changed.
+The tablet registration floor was the same drift one shell over and no shard had reached it yet (fail-fast cancelled first): measured red locally at 436 registered against `REGISTERED_FLOOR` 428 in `apps/mobile-tauri/src/commands/registration_gate_tests.rs`, exactly the eight ledger doors. Pre-cleared in the same pass: floor 428 -> 436 with a dated history paragraph naming all eight, generated ledger regenerated (`REGISTERED_TOTAL` 428 -> 436, 50 debt rows unchanged).
+**Commits:** none yet — edit-only repair in the pr-189-reconcile worktree, awaiting the parent lane's pathspec commit.

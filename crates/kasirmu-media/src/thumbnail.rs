@@ -48,8 +48,9 @@ const MAX_THUMBNAIL_SIDE: u32 = 8192;
 ///
 /// [`MediaError::InvalidImage`] if the input cannot be decoded, or
 /// [`MediaError::InvalidDimensions`] if the source is degenerate
-/// (zero width or height) or `max_dimensions` is zero or exceeds
-/// the 8192px side cap.
+/// (zero width or height), exceeds the default ingestion limits
+/// ([`crate::MediaLimits::default`]), or `max_dimensions` is zero or
+/// exceeds the 8192px side cap.
 pub fn generate_thumbnail(
     image_data: &[u8],
     max_dimensions: ImageDimensions,
@@ -58,8 +59,10 @@ pub fn generate_thumbnail(
     // bytes: the bound is known without touching the image.
     validate_max_dimensions(max_dimensions)?;
 
-    let img = image::load_from_memory(image_data)
-        .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
+    let img = crate::pipeline::decode_within_limits(
+        image_data,
+        &crate::pipeline::MediaLimits::default(),
+    )?;
 
     let (thumb, dims) = thumbnail_img(&img, max_dimensions)?;
     let rgb = thumb.to_rgb8();

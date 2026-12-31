@@ -587,15 +587,15 @@ async fn export_eod_report_scoped_requires_reports_export() {
 /// (C5b, this file's sibling), so this pin asserts the CORRECTED behaviour:
 /// a voided sale is excluded from revenue and reported once, as a void.
 ///
-/// `Store::export_daily_summary` (crates/kasirmu-core/src/db/sales.rs:439)
+/// `Store::export_daily_summary` (crates/kasirmu-core/src/db/sales.rs:436)
 /// filters on DATE only — no status predicate at all — and consumers
 /// then sum or count what comes back: the dashboard tile
 /// (ui/src/features/sales/widgets/DailyTotalWidget.tsx), the tablet
-/// scoped path (apps/mobile-tauri/src/commands/history.rs:176), and
+/// scoped path (apps/mobile-tauri/src/commands/history.rs:80), and
 /// the desktop bridge path (crates/kasirmu-bridge/src/history.rs:203) which
 /// feeds the same daily rows into total_sales and total_revenue at
-/// crates/kasirmu-reporting/src/eod.rs:244-245. `void_sale`
-/// (crates/kasirmu-core/src/db/sales_lifecycle.rs:1254) sets status to
+/// crates/kasirmu-reporting/src/eod.rs:273-274. `void_sale`
+/// (crates/kasirmu-core/src/db/sales_lifecycle.rs:1389) sets status to
 /// voided and never touches total_minor, so cancelled money stays in.
 ///
 /// The contamination is status `voided` plus anything still open: `active`

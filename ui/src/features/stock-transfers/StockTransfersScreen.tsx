@@ -1,4 +1,7 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import {
+  useState, useCallback, useEffect, useRef,
+  type Dispatch, type RefObject, type SetStateAction,
+} from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import {
   listStockTransfers,
@@ -85,6 +88,765 @@ interface LineFormEntry {
   sku: string;
   productName: string;
   qty: string;
+}
+
+
+// ── Presentational sections ───────────────────────────────────────
+// Extracted from StockTransfersScreen so each section's branching is
+// readable on its own; state and handlers stay in the screen and arrive
+// as props. Markup is unchanged from the inline version.
+
+type L10n = ReturnType<typeof useLocalization>['l10n'];
+type ExitAnimation = ReturnType<typeof useExitAnimation>;
+type TransferDetail = { transfer: StockTransfer; lines: StockTransferLine[] };
+
+interface TransferListSectionProps {
+  l10n: L10n;
+  openCreate: () => void;
+  statusFilter: string;
+  setStatusFilter: (value: string) => void;
+  loading: boolean;
+  error: string | null;
+  load: () => Promise<void>;
+  filtered: StockTransfer[];
+  transitCount: number;
+  openDetail: (id: string) => Promise<void>;
+  cancelling: string | null;
+  handleCancel: (id: string) => Promise<void>;
+  storeTz: string | null;
+  numLocale: string;
+}
+
+function TransferListSection({
+  l10n, openCreate, statusFilter, setStatusFilter, loading, error, load,
+  filtered, transitCount, openDetail, cancelling, handleCancel, storeTz,
+  numLocale,
+}: TransferListSectionProps) {
+  return (
+    <>
+  <div className="stock-transfers-header">
+    <Localized id="stock-transfers-title">
+      <h1 className="stock-transfers-title">Stock Transfers</h1>
+    </Localized>
+    <Localized id="stock-transfers-create">
+      <Button onClick={openCreate}>New Transfer</Button>
+    </Localized>
+  </div>
+
+  <SegmentedTabs
+    className="stock-transfers-filters"
+    ariaLabel={l10n.getString('stock-transfers-filter-aria')}
+    items={STATUS_FILTERS.map((s) => ({
+      value: s,
+      label: (
+        <Localized id={`stock-transfers-status-${s}`}>
+          <span>{statusLabel(s)}</span>
+        </Localized>
+      ),
+      ariaLabel: l10n.getString(`stock-transfers-status-${s}`),
+    }))}
+    activeValue={statusFilter}
+    onSelect={setStatusFilter}
+  />
+
+  {loading ? (
+    <div className="stock-transfers-loading-skeleton" aria-hidden="true">
+      <div className="stock-transfers-header">
+        <Skeleton variant="block" width="12rem" height="1.75rem" />
+        <Skeleton variant="block" width="8rem" height="2.25rem" />
+      </div>
+      <div className="stock-transfers-filters-skeleton">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <Skeleton key={i} variant="block" width="5rem" height="1.75rem" style={{ borderRadius: 'var(--radius-full)' }} />
+        ))}
+      </div>
+      <div className="stock-transfers-table-wrap">
+        <table className="stock-transfers-table" aria-hidden="true">
+          <thead>
+            <tr>
+              {['Transfer #', 'Status', 'Source', 'Destination', 'Created', ''].map((_, i) => (
+                <th key={i}><Skeleton variant="text" width={i < 5 ? '5rem' : '3rem'} height="0.75rem" /></th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>{[0, 1, 2, 3].map((r) => (
+              <tr key={r}>
+                <td><Skeleton variant="text" width="5rem" height="0.875rem" /></td>
+                <td><Skeleton variant="block" width="4.5rem" height="1.125rem" style={{ borderRadius: 'var(--radius-full)' }} /></td>
+                <td><Skeleton variant="text" width="7rem" height="0.875rem" /></td>
+                <td><Skeleton variant="text" width="7rem" height="0.875rem" /></td>
+                <td><Skeleton variant="text" width="8rem" height="0.75rem" /></td>
+                <td className="stock-transfers-cell-actions">
+                  <Skeleton variant="block" width="3.5rem" height="1.375rem" />
+                  <Skeleton variant="block" width="3.5rem" height="1.375rem" />
+                </td>
+              </tr>
+            ))}
+</tbody>
+        </table>
+      </div>
+    </div>
+  ) : error ? (
+    <Card shadow="sm">
+      <div className="stock-transfers-empty">
+        <p className="stock-transfers-error-text">{error}</p>
+        <Button variant="secondary" onClick={load}>
+          <Localized id="retry">Retry</Localized>
+        </Button>
+      </div>
+    </Card>
+  ) : filtered.length === 0 ? (
+    <Card shadow="sm">
+      <div className="stock-transfers-empty">
+        <Localized id="stock-transfers-empty">
+          <p>No stock transfers found</p>
+        </Localized>
+        {transitCount > 0 && (
+          <Localized id="stock-transfers-empty-in-transit" vars={{ count: transitCount }}>
+            <p className="stock-transfers-empty-hint">
+              {'{ $count }'} transfer(s) are still in transit — see Transit Stock Audit below.
+            </p>
+          </Localized>
+        )}
+      </div>
+    </Card>
+  ) : (
+    <div className="stock-transfers-table-wrap">
+      <table className="stock-transfers-table" aria-label={l10n.getString('stock-transfers-table-aria')}>
+        <thead>
+          <tr>
+            <Localized id="stock-transfers-number"><th>Transfer #</th></Localized>
+            <Localized id="stock-transfers-status"><th>Status</th></Localized>
+            <Localized id="stock-transfers-source"><th>Source</th></Localized>
+            <Localized id="stock-transfers-destination"><th>Destination</th></Localized>
+            <Localized id="stock-transfers-created"><th>Created</th></Localized>
+            <Localized id="stock-transfers-actions" attrs={{ 'aria-label': true }}>
+              <th aria-label={l10n.getString('actions-aria')}> </th>
+            </Localized>
+          </tr>
+        </thead>
+        <tbody>{filtered.map((t) => (
+            <tr key={t.id}>
+              <td className="stock-transfers-cell-number">
+                <button
+                  type="button"
+                  className="stock-transfers-link"
+                  onClick={() => openDetail(t.id)}
+                >
+                  {t.transfer_number}
+                </button>
+              </td>
+              <td>
+                <span className={`stock-transfers-badge stock-transfers-badge--${t.status}`}>
+                  {localizedStatusLabel(l10n, t.status)}
+                </span>
+              </td>
+              <td>{t.source_location ?? t.source_terminal_id ?? '—'}</td>
+              <td>{t.destination_location ?? t.destination_terminal_id ?? '—'}</td>
+              <td className="stock-transfers-cell-date">{formatTransferDate(t.created_at, storeTz, numLocale)}</td>
+              <td className="stock-transfers-cell-actions">
+                <Localized id="stock-transfers-view">
+                  <button
+                    type="button"
+                    className="stock-transfers-action-btn"
+                    onClick={() => openDetail(t.id)}
+                  >
+                    View
+                  </button>
+                </Localized>
+                {(t.status === 'draft' || t.status === 'pending') && (
+                  <button
+                    type="button"
+                    className="stock-transfers-action-btn stock-transfers-action-btn--danger"
+                    disabled={cancelling === t.id}
+                    aria-label={l10n.getString('stock-transfers-cancel')}
+                    onClick={() => handleCancel(t.id)}
+                  >
+                    <Localized id="stock-transfers-cancel">
+                      <span>Cancel</span>
+                    </Localized>
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+</tbody>
+      </table>
+    </div>
+  )}
+    </>
+  );
+}
+
+interface TransitAuditPanelProps {
+  l10n: L10n;
+  loading: boolean;
+  transit: TransferWithLines[];
+  transitError: string | null;
+  transitNow: number;
+  storeTz: string | null;
+  numLocale: string;
+  cancelling: string | null;
+  loadTransit: () => Promise<void>;
+  openDetail: (id: string) => Promise<void>;
+  setReverseConfirmId: (id: string) => void;
+}
+
+function TransitAuditPanel({
+  l10n, loading, transit, transitError, transitNow, storeTz, numLocale,
+  cancelling, loadTransit, openDetail, setReverseConfirmId,
+}: TransitAuditPanelProps) {
+  return (
+    <>
+  {/* ── In-transit audit ──────────────────────────────────────────
+      The transfer table answers "what was created". This panel answers "what is
+      still out there, and for how long" — the one question the retired
+      TransitAuditScreen asked and nothing else in the app asked. It reads the
+      enriched in-transit IPC (`list_in_transit_transfers_scoped`), so a card
+      renders the goods, not just a transfer id. */}
+  {!loading && (
+    <section className="stock-transfers-transit" aria-labelledby="stock-transfers-transit-heading">
+      <div className="stock-transfers-transit-header">
+        <Localized id="inv-transit-title">
+          <h2 id="stock-transfers-transit-heading" className="stock-transfers-transit-heading">
+            Transit Stock Audit
+          </h2>
+        </Localized>
+        <span className="stock-transfers-transit-count">
+          {transit.length}
+        </span>
+      </div>
+      {transitError ? (
+        <Card shadow="sm">
+          <div className="stock-transfers-empty">
+            <p className="stock-transfers-error-text" role="alert">{transitError}</p>
+            <Button variant="secondary" onClick={loadTransit}>
+              <Localized id="retry">Retry</Localized>
+            </Button>
+          </div>
+        </Card>
+      ) : transit.length === 0 ? (
+        <Card shadow="sm">
+          <div className="stock-transfers-empty">
+            <Localized id="inv-transit-no-overdue">
+              <p>No transfers in transit.</p>
+            </Localized>
+          </div>
+        </Card>
+      ) : (
+        <div className="stock-transfers-transit-grid">
+          {transit.map(({ transfer, lines }) => {
+            const overdue = isOverdue(transfer.sent_at, transitNow);
+            return (
+              <div
+                key={transfer.id}
+                className={`stock-transfers-transit-card${overdue ? ' stock-transfers-transit-card--overdue' : ''}`}
+                data-testid={`transit-card-${transfer.transfer_number}`}
+              >
+                <div className="stock-transfers-transit-meta">
+                  <div>
+                    <Localized id="inv-transit-transfer-label">
+                      <span className="stock-transfers-transit-label">Transfer #</span>
+                    </Localized>
+                    <button type="button" className="stock-transfers-link" onClick={() => openDetail(transfer.id)}>
+                      {transfer.transfer_number}
+                    </button>
+                  </div>
+                  <div>
+                    <Localized id="inv-transit-col-source">
+                      <span className="stock-transfers-transit-label">Source</span>
+                    </Localized>
+                    <span>{transfer.source_location ?? '—'}</span>
+                  </div>
+                  <div>
+                    <Localized id="inv-transit-col-dest">
+                      <span className="stock-transfers-transit-label">Destination</span>
+                    </Localized>
+                    <span>{transfer.destination_location ?? '—'}</span>
+                  </div>
+                  <div>
+                    <Localized id="inv-transit-col-sent">
+                      <span className="stock-transfers-transit-label">Sent At</span>
+                    </Localized>
+                    <span>{formatTransferDate(transfer.sent_at, storeTz, numLocale)}</span>
+                  </div>
+                  {overdue && (
+                    <span className="stock-transfers-transit-overdue">
+                      <Localized id="inv-transit-overdue">
+                        <span>Over 24 h in transit</span>
+                      </Localized>
+                    </span>
+                  )}
+                </div>
+                <table className="stock-transfers-lines-table" aria-label={l10n.getString('inv-transit-lines-aria')}>
+                  <thead>
+                    <tr>
+                      <Localized id="inv-transit-col-sku"><th>SKU</th></Localized>
+                      <Localized id="inv-transit-col-product"><th>Product</th></Localized>
+                      <Localized id="inv-transit-col-qty"><th>Qty</th></Localized>
+                    </tr>
+                  </thead>
+                  <tbody>{lines.map((line) => (
+                      <tr key={line.id}>
+                        <td>{line.sku}</td>
+                        <td>{line.product_name}</td>
+                        <td>{line.qty}</td>
+                      </tr>
+                    ))}
+</tbody>
+                </table>
+                <div className="stock-transfers-transit-actions">
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={cancelling === transfer.id}
+                    onClick={() => setReverseConfirmId(transfer.id)}
+                  >
+                    <Localized id="inv-transit-reverse-btn">
+                      <span>Reverse Transfer</span>
+                    </Localized>
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  )}
+    </>
+  );
+}
+
+interface TransferDetailModalProps {
+  l10n: L10n;
+  detailExit: ExitAnimation;
+  detailPanelRef: RefObject<HTMLDivElement | null>;
+  detail: TransferDetail | null;
+  detailLoading: boolean;
+  storeTz: string | null;
+  numLocale: string;
+  closeDetail: () => void;
+  openSend: () => Promise<void>;
+  handleCancel: (id: string) => Promise<void>;
+  openReceiveModal: () => void;
+}
+
+function TransferDetailModal({
+  l10n, detailExit, detailPanelRef, detail, detailLoading, storeTz,
+  numLocale, closeDetail, openSend, handleCancel, openReceiveModal,
+}: TransferDetailModalProps) {
+  return (
+    <>
+  {/* ── Detail Modal ─────────────────────────────────────────── */}
+  {detailExit.shouldRender && (
+    <div className={`stock-transfers-overlay${detailExit.exiting ? ' stock-transfers-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('stock-transfers-detail-aria')}>
+      <div className={`stock-transfers-modal stock-transfers-modal--wide${detailExit.exiting ? ' stock-transfers-modal--exiting' : ''}`} ref={detailPanelRef}>
+        <div className="stock-transfers-modal-header">
+          <Localized id="stock-transfers-detail-title">
+            <h2>Transfer Details</h2>
+          </Localized>
+          <button type="button" className="stock-transfers-modal-close" onClick={closeDetail} aria-label={l10n.getString('close')}>&times;</button>
+        </div>
+        {detailLoading ? (
+          <div className="stock-transfers-detail-skeleton" aria-hidden="true">
+            <div className="stock-transfers-detail-info">
+              {Array.from({ length: 6 }, (_, i) => (
+                <div key={i} className="stock-transfers-detail-field">
+                  <Skeleton width="3rem" height="0.75rem" />
+                  <Skeleton width="80%" height="0.875rem" />
+                </div>
+              ))}
+            </div>
+            <table className="stock-transfers-lines-table" aria-hidden="true">
+              <thead>
+                <tr>
+                  {['SKU', 'Product', 'Qty', 'Received'].map((_, i) => (
+                    <th key={i}><Skeleton width="3rem" height="0.75rem" /></th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>{Array.from({ length: 4 }, (_, r) => (
+                  <tr key={r}>
+                    <td><Skeleton width="4rem" height="0.875rem" /></td>
+                    <td><Skeleton width="6rem" height="0.875rem" /></td>
+                    <td><Skeleton width="2rem" height="0.875rem" /></td>
+                    <td><Skeleton width="2rem" height="0.875rem" /></td>
+                  </tr>
+                ))}
+</tbody>
+            </table>
+            <div className="stock-transfers-detail-actions">
+              <Skeleton variant="block" width="7rem" height="2rem" style={{ borderRadius: 'var(--radius-lg)' }} />
+            </div>
+          </div>
+        ) : detail ? (
+          <div className="stock-transfers-detail">
+            <div className="stock-transfers-detail-info">
+              <div className="stock-transfers-detail-field">
+                <Localized id="stock-transfers-number"><span className="stock-transfers-detail-label">Transfer #</span></Localized>
+                <span>{detail.transfer.transfer_number}</span>
+              </div>
+              <div className="stock-transfers-detail-field">
+                <Localized id="stock-transfers-status"><span className="stock-transfers-detail-label">Status</span></Localized>
+                <span className={`stock-transfers-badge stock-transfers-badge--${detail.transfer.status}`}>{localizedStatusLabel(l10n, detail.transfer.status)}</span>
+              </div>
+              <div className="stock-transfers-detail-field">
+                <Localized id="stock-transfers-source"><span className="stock-transfers-detail-label">Source</span></Localized>
+                <span>{detail.transfer.source_location ?? detail.transfer.source_terminal_id ?? '—'}</span>
+              </div>
+              <div className="stock-transfers-detail-field">
+                <Localized id="stock-transfers-destination"><span className="stock-transfers-detail-label">Destination</span></Localized>
+                {/* Testid on the value, not the wrapper: it is the only part that
+                    differs between transfers, so it is what pins the stale-read
+                    guard in openDetail (the id is set before the await, so a slow
+                    earlier read can otherwise put one transfer's contents under
+                    another transfer's heading -- and openReceiveModal prefills the
+                    received quantities from these lines). */}
+                <span data-testid="stock-transfer-detail-destination">{detail.transfer.destination_location ?? detail.transfer.destination_terminal_id ?? '—'}</span>
+              </div>
+              <div className="stock-transfers-detail-field">
+                <Localized id="stock-transfers-notes"><span className="stock-transfers-detail-label">Notes</span></Localized>
+                <span>{detail.transfer.notes || '—'}</span>
+              </div>
+              <div className="stock-transfers-detail-field">
+                <Localized id="stock-transfers-created"><span className="stock-transfers-detail-label">Created</span></Localized>
+                <span>{formatTransferDate(detail.transfer.created_at, storeTz, numLocale)}</span>
+              </div>
+              {detail.transfer.sent_at && (
+                <div className="stock-transfers-detail-field">
+                  <Localized id="stock-transfers-sent-at"><span className="stock-transfers-detail-label">Sent</span></Localized>
+                  <span>{formatTransferDate(detail.transfer.sent_at, storeTz, numLocale)}</span>
+                </div>
+              )}
+              {detail.transfer.received_at && (
+                <div className="stock-transfers-detail-field">
+                  <Localized id="stock-transfers-received-at"><span className="stock-transfers-detail-label">Received</span></Localized>
+                  <span>{formatTransferDate(detail.transfer.received_at, storeTz, numLocale)}</span>
+                </div>
+              )}
+            </div>
+
+            <table className="stock-transfers-lines-table" aria-label={l10n.getString('stock-transfers-lines-aria')}>
+              <thead>
+                <tr>
+                  <Localized id="stock-transfers-sku"><th>SKU</th></Localized>
+                  <Localized id="stock-transfers-product"><th>Product</th></Localized>
+                  <Localized id="stock-transfers-qty"><th>Qty</th></Localized>
+                  <Localized id="stock-transfers-received"><th>Received</th></Localized>
+                </tr>
+              </thead>
+              <tbody>{detail.lines.map((l) => (
+                  <tr key={l.id}>
+                    <td>{l.sku}</td>
+                    <td>{l.product_name}</td>
+                    <td>{l.qty}</td>
+                    <td>{l.received_qty}</td>
+                  </tr>
+                ))}
+</tbody>
+            </table>
+
+            <TransferDetailActions
+              detail={detail}
+              closeDetail={closeDetail}
+              openSend={openSend}
+              handleCancel={handleCancel}
+              openReceiveModal={openReceiveModal}
+            />
+          </div>
+        ) : (
+          <Localized id="stock-transfers-not-found">
+            <p>Transfer not found</p>
+          </Localized>
+        )}
+      </div>
+    </div>
+  )}
+    </>
+  );
+}
+
+
+interface TransferDetailActionsProps {
+  detail: TransferDetail;
+  closeDetail: () => void;
+  openSend: () => Promise<void>;
+  handleCancel: (id: string) => Promise<void>;
+  openReceiveModal: () => void;
+}
+
+function TransferDetailActions({
+  detail, closeDetail, openSend, handleCancel, openReceiveModal,
+}: TransferDetailActionsProps) {
+  return (
+    <div className="stock-transfers-detail-actions">
+      {(detail.transfer.status === 'draft' || detail.transfer.status === 'pending') && (
+        <>
+          <Localized id="stock-transfers-send">
+            <Button variant="primary" onClick={openSend}>Send Transfer</Button>
+          </Localized>
+          <Localized id="stock-transfers-cancel">
+            <Button variant="danger" onClick={() => handleCancel(detail.transfer.id)}>Cancel Transfer</Button>
+          </Localized>
+        </>
+      )}
+      {/* A received_partial transfer is mid-shipment, not finished: the
+          store's receive path claims in_transit OR received_partial and
+          writes received_partial itself when a drop is short. Gating this
+          button on in_transit alone left the rest of the shipment with no
+          way to be booked in — and cancel refuses a received_partial row,
+          so the transfer could never be closed either. */}
+      {(detail.transfer.status === 'in_transit' || detail.transfer.status === 'received_partial') && (
+        <Localized id="stock-transfers-receive">
+          <Button variant="primary" onClick={openReceiveModal}>Receive Transfer</Button>
+        </Localized>
+      )}
+      <Localized id="close">
+        <Button variant="ghost" onClick={closeDetail}>Close</Button>
+      </Localized>
+    </div>
+  );
+}
+
+interface CreateTransferModalProps {
+  l10n: L10n;
+  createExit: ExitAnimation;
+  createPanelRef: RefObject<HTMLDivElement | null>;
+  loading: boolean;
+  terminals: TerminalDto[] | null;
+  products: ProductDto[] | null;
+  createSourceLoc: string;
+  setCreateSourceLoc: (value: string) => void;
+  createDestLoc: string;
+  setCreateDestLoc: (value: string) => void;
+  createSourceTerminalId: string;
+  setCreateSourceTerminalId: (value: string) => void;
+  createDestTerminalId: string;
+  setCreateDestTerminalId: (value: string) => void;
+  createNotes: string;
+  setCreateNotes: (value: string) => void;
+  createLines: LineFormEntry[];
+  createError: string | null;
+  createSaving: boolean;
+  closeCreate: () => void;
+  handleCreate: () => Promise<void>;
+  addLineEntry: () => void;
+  updateLineEntry: (index: number, field: keyof LineFormEntry, value: string) => void;
+  removeLineEntry: (index: number) => void;
+}
+
+function CreateTransferModal({
+  l10n, createExit, createPanelRef, loading, terminals, products,
+  createSourceLoc, setCreateSourceLoc, createDestLoc, setCreateDestLoc,
+  createSourceTerminalId, setCreateSourceTerminalId, createDestTerminalId,
+  setCreateDestTerminalId, createNotes, setCreateNotes, createLines,
+  createError, createSaving, closeCreate, handleCreate, addLineEntry,
+  updateLineEntry, removeLineEntry,
+}: CreateTransferModalProps) {
+  return (
+    <>
+  {/* ── Create Modal ─────────────────────────────────────────── */}
+  {createExit.shouldRender && (
+    <div className={`stock-transfers-overlay${createExit.exiting ? ' stock-transfers-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('stock-transfers-create-aria')}>
+      <div className={`stock-transfers-modal stock-transfers-modal--wide${createExit.exiting ? ' stock-transfers-modal--exiting' : ''}`} ref={createPanelRef}>
+        <div className="stock-transfers-modal-header">
+          <Localized id="stock-transfers-create-title">
+            <h2>New Stock Transfer</h2>
+          </Localized>
+          <button type="button" className="stock-transfers-modal-close" onClick={closeCreate} aria-label={l10n.getString('close')}>&times;</button>
+        </div>
+        <div className="stock-transfers-modal-body">
+          <div className="stock-transfers-form-row">
+            <div className="stock-transfers-field">
+              <Localized id="stock-transfers-source"><span className="stock-transfers-label">Source</span></Localized>
+              <input id="st-source-location" className="stock-transfers-input" type="text" value={createSourceLoc} onChange={(e) => setCreateSourceLoc(e.target.value)} placeholder={l10n.getString('stock-transfers-source-placeholder')} aria-label={l10n.getString('stock-transfers-source')} />
+            </div>
+            <div className="stock-transfers-field">
+              <Localized id="stock-transfers-destination"><span className="stock-transfers-label">Destination</span></Localized>
+              <input id="st-dest-location" className="stock-transfers-input" type="text" value={createDestLoc} onChange={(e) => setCreateDestLoc(e.target.value)} placeholder={l10n.getString('stock-transfers-destination-placeholder')} aria-label={l10n.getString('stock-transfers-destination')} />
+            </div>
+          </div>
+          <div className="stock-transfers-form-row">
+            <label className="stock-transfers-field" htmlFor="st-source-terminal">
+              <Localized id="stock-transfers-source-terminal"><span className="stock-transfers-label">Source Terminal (optional)</span></Localized>
+              <select id="st-source-terminal" className="stock-transfers-input" value={createSourceTerminalId} onChange={(e) => setCreateSourceTerminalId(e.target.value)}>
+                <option value="">—</option>
+                {(terminals ?? []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+            </label>
+            <label className="stock-transfers-field" htmlFor="st-dest-terminal">
+              <Localized id="stock-transfers-destination-terminal"><span className="stock-transfers-label">Destination Terminal (optional)</span></Localized>
+              <select id="st-dest-terminal" className="stock-transfers-input" value={createDestTerminalId} onChange={(e) => setCreateDestTerminalId(e.target.value)}>
+                <option value="">—</option>
+                {(terminals ?? []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+            </label>
+          </div>
+          {terminals === null && !loading && (
+            // NOT an empty terminal list — a terminal list nobody read.
+            <div className="stock-transfers-error" role="alert">
+              {requiredLocalized(l10n, 'terminal-error-load')}
+            </div>
+          )}
+          <div className="stock-transfers-field">
+            <Localized id="stock-transfers-notes"><span className="stock-transfers-label">Notes</span></Localized>
+            <textarea id="st-notes" className="stock-transfers-input stock-transfers-textarea" value={createNotes} onChange={(e) => setCreateNotes(e.target.value)} rows={2} aria-label={l10n.getString('stock-transfers-notes')} />
+          </div>
+
+          <div className="stock-transfers-lines-section">
+            <div className="stock-transfers-lines-header">
+              <Localized id="stock-transfers-lines">
+                <span className="stock-transfers-label">Line Items</span>
+              </Localized>
+              <Localized id="stock-transfers-add-line">
+                <Button variant="secondary" size="sm" onClick={addLineEntry}>Add Line</Button>
+              </Localized>
+            </div>
+            {createLines.map((line, i) => (
+              <div key={i} className="stock-transfers-line-row">
+                <input
+                  className="stock-transfers-input stock-transfers-line-sku"
+                  type="text"
+                  list="product-skus"
+                  value={line.sku}
+                  onChange={(e) => updateLineEntry(i, 'sku', e.target.value)}
+                  placeholder={l10n.getString('stock-transfers-sku-placeholder')}
+                  aria-label={l10n.getString('stock-transfers-sku')}
+                />
+                <input
+                  className="stock-transfers-input stock-transfers-line-name"
+                  type="text"
+                  value={line.productName}
+                  onChange={(e) => updateLineEntry(i, 'productName', e.target.value)}
+                  placeholder={l10n.getString('stock-transfers-product-placeholder')}
+                  aria-label={l10n.getString('stock-transfers-product')}
+                />
+                <input
+                  className="stock-transfers-input stock-transfers-line-qty"
+                  type="number"
+                  min="1"
+                  value={line.qty}
+                  onChange={(e) => updateLineEntry(i, 'qty', e.target.value)}
+                  aria-label={l10n.getString('stock-transfers-qty')}
+                />
+                <button type="button" className="stock-transfers-line-remove" onClick={() => removeLineEntry(i)} aria-label={l10n.getString('stock-transfers-remove-line')}>&times;</button>
+              </div>
+            ))}
+            <datalist id="product-skus">
+              {(products ?? []).map((p) => <option key={p.sku} value={p.sku} />)}
+            </datalist>
+            {products === null && !loading && (
+              // The SKU box looks the same whether this store has no
+              // products or the catalogue was unreachable. Say which.
+              <div className="stock-transfers-error" role="alert">
+                {requiredLocalized(l10n, 'retail-load-error-unavailable')}
+              </div>
+            )}
+          </div>
+
+          {createError && <div className="stock-transfers-error" role="alert">{createError}</div>}
+        </div>
+        <div className="stock-transfers-modal-actions">
+          <Localized id="cancel">
+            <Button variant="ghost" onClick={closeCreate} disabled={createSaving}>Cancel</Button>
+          </Localized>
+          <Button variant="primary" loading={createSaving} onClick={handleCreate}>
+            <Localized id="stock-transfers-create-action"><span>Create Transfer</span></Localized>
+          </Button>
+        </div>
+      </div>
+    </div>
+  )}
+    </>
+  );
+}
+
+interface ReceiveTransferModalProps {
+  l10n: L10n;
+  receiveExit: ExitAnimation;
+  receivePanelRef: RefObject<HTMLDivElement | null>;
+  detail: TransferDetail | null;
+  receiveLines: Record<string, string>;
+  setReceiveLines: Dispatch<SetStateAction<Record<string, string>>>;
+  receiveError: string | null;
+  receiveSaving: boolean;
+  closeReceive: () => void;
+  handleReceive: () => Promise<void>;
+}
+
+function ReceiveTransferModal({
+  l10n, receiveExit, receivePanelRef, detail, receiveLines, setReceiveLines,
+  receiveError, receiveSaving, closeReceive, handleReceive,
+}: ReceiveTransferModalProps) {
+  return (
+    <>
+  {/* ── Receive Modal ────────────────────────────────────────── */}
+  {receiveExit.shouldRender && detail && (
+    <div className={`stock-transfers-overlay${receiveExit.exiting ? ' stock-transfers-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('stock-transfers-receive-aria')}>
+      <div className={`stock-transfers-modal${receiveExit.exiting ? ' stock-transfers-modal--exiting' : ''}`} ref={receivePanelRef}>
+        <div className="stock-transfers-modal-header">
+          <Localized id="stock-transfers-receive-title">
+            <h2>Receive Transfer</h2>
+          </Localized>
+          <button type="button" className="stock-transfers-modal-close" onClick={closeReceive} aria-label={l10n.getString('close')}>&times;</button>
+        </div>
+        <div className="stock-transfers-modal-body">
+          <Localized id="stock-transfers-receive-instruction">
+            <p>Enter the quantity received for each line item.</p>
+          </Localized>
+          {receiveError && <div className="stock-transfers-error" role="alert">{receiveError}</div>}
+          {detail.lines.map((l) => (
+            <label key={l.id} className="stock-transfers-field">
+              {l.received_qty > 0 ? (
+                <Localized
+                  id="stock-transfers-receive-line-partial"
+                  vars={{
+                    sku: l.sku,
+                    product: l.product_name,
+                    received: String(l.received_qty),
+                    remaining: String(Math.max(0, l.qty - l.received_qty)),
+                    qty: String(l.qty),
+                  }}
+                >
+                  <span className="stock-transfers-label">
+                    {l.sku} — {l.product_name} (already received: {l.received_qty} of {l.qty}
+                    {", remaining: "}
+                    {Math.max(0, l.qty - l.received_qty)})
+                  </span>
+                </Localized>
+              ) : (
+                <Localized id="stock-transfers-receive-line" vars={{ sku: l.sku, product: l.product_name, qty: String(l.qty) }}>
+                  <span className="stock-transfers-label">{l.sku} — {l.product_name} (ordered: {l.qty})</span>
+                </Localized>
+              )}
+              <Localized id="stock-transfers-received-qty-aria" attrs={{ 'aria-label': true }} vars={{ sku: l.sku }}>
+                <input
+                  className="stock-transfers-input"
+                  type="number"
+                  min="0"
+                  max={Math.max(0, l.qty - l.received_qty)}
+                  value={receiveLines[l.id] ?? String(l.qty)}
+                  onChange={(e) => setReceiveLines((prev) => ({ ...prev, [l.id]: e.target.value }))}
+                  aria-label={`${l.sku} received quantity`}
+                />
+              </Localized>
+            </label>
+          ))}
+        </div>
+        <div className="stock-transfers-modal-actions">
+          <Localized id="cancel">
+            <Button variant="ghost" onClick={closeReceive} disabled={receiveSaving}>Cancel</Button>
+          </Localized>
+          <Button variant="primary" loading={receiveSaving} onClick={handleReceive}>
+            <Localized id="stock-transfers-receive-action"><span>Confirm Receipt</span></Localized>
+          </Button>
+        </div>
+      </div>
+    </div>
+  )}
+    </>
+  );
 }
 
 /** Stock transfers screen — create, send, receive, and cancel stock transfers between store locations or terminals. */
@@ -262,14 +1024,27 @@ export default function StockTransfersScreen() {
     detailExit.requestClose();
   }, [detailExit]);
 
+  // Re-entry guard for the send, same shape as create/receive below. The
+  // Send button has no disabled state, so it stays live for the whole IPC
+  // round trip and a double tap dispatches this handler twice. The backend
+  // refuses the replay (send deducts the source exactly once; a second send
+  // is a Validation refusal), so the second tap landed in the catch and
+  // reported stock-transfers-error-send over a send that had succeeded --
+  // and both taps raced load/openDetail. Released in `finally` so a failed
+  // send can still be retried deliberately.
+  const sendPendingRef = useRef(false);
   const openSend = useCallback(async () => {
     if (!detailId) return;
+    if (sendPendingRef.current) return;
+    sendPendingRef.current = true;
     try {
       await sendStockTransfer(sessionToken, detailId);
       await load();
       if (detailId) openDetail(detailId);
     } catch {
       setError(l10n.getString('stock-transfers-error-send'));
+    } finally {
+      sendPendingRef.current = false;
     }
   }, [detailId, load, openDetail, l10n, sessionToken]);
 
@@ -519,273 +1294,36 @@ export default function StockTransfersScreen() {
 
   return (
     <div className="stock-transfers">
-      <div className="stock-transfers-header">
-        <Localized id="stock-transfers-title">
-          <h1 className="stock-transfers-title">Stock Transfers</h1>
-        </Localized>
-        <Localized id="stock-transfers-create">
-          <Button onClick={openCreate}>New Transfer</Button>
-        </Localized>
-      </div>
-
-      <SegmentedTabs
-        className="stock-transfers-filters"
-        ariaLabel={l10n.getString('stock-transfers-filter-aria')}
-        items={STATUS_FILTERS.map((s) => ({
-          value: s,
-          label: (
-            <Localized id={`stock-transfers-status-${s}`}>
-              <span>{statusLabel(s)}</span>
-            </Localized>
-          ),
-          ariaLabel: l10n.getString(`stock-transfers-status-${s}`),
-        }))}
-        activeValue={statusFilter}
-        onSelect={setStatusFilter}
+      <TransferListSection
+        l10n={l10n}
+        openCreate={openCreate}
+        statusFilter={statusFilter}
+        setStatusFilter={setStatusFilter}
+        loading={loading}
+        error={error}
+        load={load}
+        filtered={filtered}
+        transitCount={transit.length}
+        openDetail={openDetail}
+        cancelling={cancelling}
+        handleCancel={handleCancel}
+        storeTz={storeTz}
+        numLocale={numLocale}
       />
 
-      {loading ? (
-        <div className="stock-transfers-loading-skeleton" aria-hidden="true">
-          <div className="stock-transfers-header">
-            <Skeleton variant="block" width="12rem" height="1.75rem" />
-            <Skeleton variant="block" width="8rem" height="2.25rem" />
-          </div>
-          <div className="stock-transfers-filters-skeleton">
-            {[0, 1, 2, 3, 4, 5].map((i) => (
-              <Skeleton key={i} variant="block" width="5rem" height="1.75rem" style={{ borderRadius: 'var(--radius-full)' }} />
-            ))}
-          </div>
-          <div className="stock-transfers-table-wrap">
-            <table className="stock-transfers-table" aria-hidden="true">
-              <thead>
-                <tr>
-                  {['Transfer #', 'Status', 'Source', 'Destination', 'Created', ''].map((_, i) => (
-                    <th key={i}><Skeleton variant="text" width={i < 5 ? '5rem' : '3rem'} height="0.75rem" /></th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>{[0, 1, 2, 3].map((r) => (
-                  <tr key={r}>
-                    <td><Skeleton variant="text" width="5rem" height="0.875rem" /></td>
-                    <td><Skeleton variant="block" width="4.5rem" height="1.125rem" style={{ borderRadius: 'var(--radius-full)' }} /></td>
-                    <td><Skeleton variant="text" width="7rem" height="0.875rem" /></td>
-                    <td><Skeleton variant="text" width="7rem" height="0.875rem" /></td>
-                    <td><Skeleton variant="text" width="8rem" height="0.75rem" /></td>
-                    <td className="stock-transfers-cell-actions">
-                      <Skeleton variant="block" width="3.5rem" height="1.375rem" />
-                      <Skeleton variant="block" width="3.5rem" height="1.375rem" />
-                    </td>
-                  </tr>
-                ))}
-</tbody>
-            </table>
-          </div>
-        </div>
-      ) : error ? (
-        <Card shadow="sm">
-          <div className="stock-transfers-empty">
-            <p className="stock-transfers-error-text">{error}</p>
-            <Button variant="secondary" onClick={load}>
-              <Localized id="retry">Retry</Localized>
-            </Button>
-          </div>
-        </Card>
-      ) : filtered.length === 0 ? (
-        <Card shadow="sm">
-          <div className="stock-transfers-empty">
-            <Localized id="stock-transfers-empty">
-              <p>No stock transfers found</p>
-            </Localized>
-            {transit.length > 0 && (
-              <Localized id="stock-transfers-empty-in-transit" vars={{ count: transit.length }}>
-                <p className="stock-transfers-empty-hint">
-                  {'{ $count }'} transfer(s) are still in transit — see Transit Stock Audit below.
-                </p>
-              </Localized>
-            )}
-          </div>
-        </Card>
-      ) : (
-        <div className="stock-transfers-table-wrap">
-          <table className="stock-transfers-table" aria-label={l10n.getString('stock-transfers-table-aria')}>
-            <thead>
-              <tr>
-                <Localized id="stock-transfers-number"><th>Transfer #</th></Localized>
-                <Localized id="stock-transfers-status"><th>Status</th></Localized>
-                <Localized id="stock-transfers-source"><th>Source</th></Localized>
-                <Localized id="stock-transfers-destination"><th>Destination</th></Localized>
-                <Localized id="stock-transfers-created"><th>Created</th></Localized>
-                <Localized id="stock-transfers-actions" attrs={{ 'aria-label': true }}>
-                  <th aria-label={l10n.getString('actions-aria')}> </th>
-                </Localized>
-              </tr>
-            </thead>
-            <tbody>{filtered.map((t) => (
-                <tr key={t.id}>
-                  <td className="stock-transfers-cell-number">
-                    <button
-                      type="button"
-                      className="stock-transfers-link"
-                      onClick={() => openDetail(t.id)}
-                    >
-                      {t.transfer_number}
-                    </button>
-                  </td>
-                  <td>
-                    <span className={`stock-transfers-badge stock-transfers-badge--${t.status}`}>
-                      {localizedStatusLabel(l10n, t.status)}
-                    </span>
-                  </td>
-                  <td>{t.source_location ?? t.source_terminal_id ?? '—'}</td>
-                  <td>{t.destination_location ?? t.destination_terminal_id ?? '—'}</td>
-                  <td className="stock-transfers-cell-date">{formatTransferDate(t.created_at, storeTz, numLocale)}</td>
-                  <td className="stock-transfers-cell-actions">
-                    <Localized id="stock-transfers-view">
-                      <button
-                        type="button"
-                        className="stock-transfers-action-btn"
-                        onClick={() => openDetail(t.id)}
-                      >
-                        View
-                      </button>
-                    </Localized>
-                    {(t.status === 'draft' || t.status === 'pending') && (
-                      <button
-                        type="button"
-                        className="stock-transfers-action-btn stock-transfers-action-btn--danger"
-                        disabled={cancelling === t.id}
-                        aria-label={l10n.getString('stock-transfers-cancel')}
-                        onClick={() => handleCancel(t.id)}
-                      >
-                        <Localized id="stock-transfers-cancel">
-                          <span>Cancel</span>
-                        </Localized>
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-</tbody>
-          </table>
-        </div>
-      )}
-
-      {/* ── In-transit audit ──────────────────────────────────────────
-          The transfer table answers "what was created". This panel answers "what is
-          still out there, and for how long" — the one question the retired
-          TransitAuditScreen asked and nothing else in the app asked. It reads the
-          enriched in-transit IPC (`list_in_transit_transfers_scoped`), so a card
-          renders the goods, not just a transfer id. */}
-      {!loading && (
-        <section className="stock-transfers-transit" aria-labelledby="stock-transfers-transit-heading">
-          <div className="stock-transfers-transit-header">
-            <Localized id="inv-transit-title">
-              <h2 id="stock-transfers-transit-heading" className="stock-transfers-transit-heading">
-                Transit Stock Audit
-              </h2>
-            </Localized>
-            <span className="stock-transfers-transit-count">
-              {transit.length}
-            </span>
-          </div>
-          {transitError ? (
-            <Card shadow="sm">
-              <div className="stock-transfers-empty">
-                <p className="stock-transfers-error-text" role="alert">{transitError}</p>
-                <Button variant="secondary" onClick={loadTransit}>
-                  <Localized id="retry">Retry</Localized>
-                </Button>
-              </div>
-            </Card>
-          ) : transit.length === 0 ? (
-            <Card shadow="sm">
-              <div className="stock-transfers-empty">
-                <Localized id="inv-transit-no-overdue">
-                  <p>No transfers in transit.</p>
-                </Localized>
-              </div>
-            </Card>
-          ) : (
-            <div className="stock-transfers-transit-grid">
-              {transit.map(({ transfer, lines }) => {
-                const overdue = isOverdue(transfer.sent_at, transitNow);
-                return (
-                  <div
-                    key={transfer.id}
-                    className={`stock-transfers-transit-card${overdue ? ' stock-transfers-transit-card--overdue' : ''}`}
-                    data-testid={`transit-card-${transfer.transfer_number}`}
-                  >
-                    <div className="stock-transfers-transit-meta">
-                      <div>
-                        <Localized id="inv-transit-transfer-label">
-                          <span className="stock-transfers-transit-label">Transfer #</span>
-                        </Localized>
-                        <button type="button" className="stock-transfers-link" onClick={() => openDetail(transfer.id)}>
-                          {transfer.transfer_number}
-                        </button>
-                      </div>
-                      <div>
-                        <Localized id="inv-transit-col-source">
-                          <span className="stock-transfers-transit-label">Source</span>
-                        </Localized>
-                        <span>{transfer.source_location ?? '—'}</span>
-                      </div>
-                      <div>
-                        <Localized id="inv-transit-col-dest">
-                          <span className="stock-transfers-transit-label">Destination</span>
-                        </Localized>
-                        <span>{transfer.destination_location ?? '—'}</span>
-                      </div>
-                      <div>
-                        <Localized id="inv-transit-col-sent">
-                          <span className="stock-transfers-transit-label">Sent At</span>
-                        </Localized>
-                        <span>{formatTransferDate(transfer.sent_at, storeTz, numLocale)}</span>
-                      </div>
-                      {overdue && (
-                        <span className="stock-transfers-transit-overdue">
-                          <Localized id="inv-transit-overdue">
-                            <span>Over 24 h in transit</span>
-                          </Localized>
-                        </span>
-                      )}
-                    </div>
-                    <table className="stock-transfers-lines-table" aria-label={l10n.getString('inv-transit-lines-aria')}>
-                      <thead>
-                        <tr>
-                          <Localized id="inv-transit-col-sku"><th>SKU</th></Localized>
-                          <Localized id="inv-transit-col-product"><th>Product</th></Localized>
-                          <Localized id="inv-transit-col-qty"><th>Qty</th></Localized>
-                        </tr>
-                      </thead>
-                      <tbody>{lines.map((line) => (
-                          <tr key={line.id}>
-                            <td>{line.sku}</td>
-                            <td>{line.product_name}</td>
-                            <td>{line.qty}</td>
-                          </tr>
-                        ))}
-</tbody>
-                    </table>
-                    <div className="stock-transfers-transit-actions">
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        disabled={cancelling === transfer.id}
-                        onClick={() => setReverseConfirmId(transfer.id)}
-                      >
-                        <Localized id="inv-transit-reverse-btn">
-                          <span>Reverse Transfer</span>
-                        </Localized>
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
+      <TransitAuditPanel
+        l10n={l10n}
+        loading={loading}
+        transit={transit}
+        transitError={transitError}
+        transitNow={transitNow}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        cancelling={cancelling}
+        loadTransit={loadTransit}
+        openDetail={openDetail}
+        setReverseConfirmId={setReverseConfirmId}
+      />
 
       <ConfirmDialog
         open={reverseConfirmId !== null}
@@ -797,328 +1335,59 @@ export default function StockTransfersScreen() {
         confirmLabel={requiredLocalized(l10n, 'inv-transit-reverse-confirm')}
       />
 
-      {/* ── Detail Modal ─────────────────────────────────────────── */}
-      {detailExit.shouldRender && (
-        <div className={`stock-transfers-overlay${detailExit.exiting ? ' stock-transfers-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('stock-transfers-detail-aria')}>
-          <div className={`stock-transfers-modal stock-transfers-modal--wide${detailExit.exiting ? ' stock-transfers-modal--exiting' : ''}`} ref={detailPanelRef}>
-            <div className="stock-transfers-modal-header">
-              <Localized id="stock-transfers-detail-title">
-                <h2>Transfer Details</h2>
-              </Localized>
-              <button type="button" className="stock-transfers-modal-close" onClick={closeDetail} aria-label={l10n.getString('close')}>&times;</button>
-            </div>
-            {detailLoading ? (
-              <div className="stock-transfers-detail-skeleton" aria-hidden="true">
-                <div className="stock-transfers-detail-info">
-                  {Array.from({ length: 6 }, (_, i) => (
-                    <div key={i} className="stock-transfers-detail-field">
-                      <Skeleton width="3rem" height="0.75rem" />
-                      <Skeleton width="80%" height="0.875rem" />
-                    </div>
-                  ))}
-                </div>
-                <table className="stock-transfers-lines-table" aria-hidden="true">
-                  <thead>
-                    <tr>
-                      {['SKU', 'Product', 'Qty', 'Received'].map((_, i) => (
-                        <th key={i}><Skeleton width="3rem" height="0.75rem" /></th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>{Array.from({ length: 4 }, (_, r) => (
-                      <tr key={r}>
-                        <td><Skeleton width="4rem" height="0.875rem" /></td>
-                        <td><Skeleton width="6rem" height="0.875rem" /></td>
-                        <td><Skeleton width="2rem" height="0.875rem" /></td>
-                        <td><Skeleton width="2rem" height="0.875rem" /></td>
-                      </tr>
-                    ))}
-</tbody>
-                </table>
-                <div className="stock-transfers-detail-actions">
-                  <Skeleton variant="block" width="7rem" height="2rem" style={{ borderRadius: 'var(--radius-lg)' }} />
-                </div>
-              </div>
-            ) : detail ? (
-              <div className="stock-transfers-detail">
-                <div className="stock-transfers-detail-info">
-                  <div className="stock-transfers-detail-field">
-                    <Localized id="stock-transfers-number"><span className="stock-transfers-detail-label">Transfer #</span></Localized>
-                    <span>{detail.transfer.transfer_number}</span>
-                  </div>
-                  <div className="stock-transfers-detail-field">
-                    <Localized id="stock-transfers-status"><span className="stock-transfers-detail-label">Status</span></Localized>
-                    <span className={`stock-transfers-badge stock-transfers-badge--${detail.transfer.status}`}>{localizedStatusLabel(l10n, detail.transfer.status)}</span>
-                  </div>
-                  <div className="stock-transfers-detail-field">
-                    <Localized id="stock-transfers-source"><span className="stock-transfers-detail-label">Source</span></Localized>
-                    <span>{detail.transfer.source_location ?? detail.transfer.source_terminal_id ?? '—'}</span>
-                  </div>
-                  <div className="stock-transfers-detail-field">
-                    <Localized id="stock-transfers-destination"><span className="stock-transfers-detail-label">Destination</span></Localized>
-                    {/* Testid on the value, not the wrapper: it is the only part that
-                        differs between transfers, so it is what pins the stale-read
-                        guard in openDetail (the id is set before the await, so a slow
-                        earlier read can otherwise put one transfer's contents under
-                        another transfer's heading -- and openReceiveModal prefills the
-                        received quantities from these lines). */}
-                    <span data-testid="stock-transfer-detail-destination">{detail.transfer.destination_location ?? detail.transfer.destination_terminal_id ?? '—'}</span>
-                  </div>
-                  <div className="stock-transfers-detail-field">
-                    <Localized id="stock-transfers-notes"><span className="stock-transfers-detail-label">Notes</span></Localized>
-                    <span>{detail.transfer.notes || '—'}</span>
-                  </div>
-                  <div className="stock-transfers-detail-field">
-                    <Localized id="stock-transfers-created"><span className="stock-transfers-detail-label">Created</span></Localized>
-                    <span>{formatTransferDate(detail.transfer.created_at, storeTz, numLocale)}</span>
-                  </div>
-                  {detail.transfer.sent_at && (
-                    <div className="stock-transfers-detail-field">
-                      <Localized id="stock-transfers-sent-at"><span className="stock-transfers-detail-label">Sent</span></Localized>
-                      <span>{formatTransferDate(detail.transfer.sent_at, storeTz, numLocale)}</span>
-                    </div>
-                  )}
-                  {detail.transfer.received_at && (
-                    <div className="stock-transfers-detail-field">
-                      <Localized id="stock-transfers-received-at"><span className="stock-transfers-detail-label">Received</span></Localized>
-                      <span>{formatTransferDate(detail.transfer.received_at, storeTz, numLocale)}</span>
-                    </div>
-                  )}
-                </div>
+      <TransferDetailModal
+        l10n={l10n}
+        detailExit={detailExit}
+        detailPanelRef={detailPanelRef}
+        detail={detail}
+        detailLoading={detailLoading}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        closeDetail={closeDetail}
+        openSend={openSend}
+        handleCancel={handleCancel}
+        openReceiveModal={openReceiveModal}
+      />
 
-                <table className="stock-transfers-lines-table" aria-label={l10n.getString('stock-transfers-lines-aria')}>
-                  <thead>
-                    <tr>
-                      <Localized id="stock-transfers-sku"><th>SKU</th></Localized>
-                      <Localized id="stock-transfers-product"><th>Product</th></Localized>
-                      <Localized id="stock-transfers-qty"><th>Qty</th></Localized>
-                      <Localized id="stock-transfers-received"><th>Received</th></Localized>
-                    </tr>
-                  </thead>
-                  <tbody>{detail.lines.map((l) => (
-                      <tr key={l.id}>
-                        <td>{l.sku}</td>
-                        <td>{l.product_name}</td>
-                        <td>{l.qty}</td>
-                        <td>{l.received_qty}</td>
-                      </tr>
-                    ))}
-</tbody>
-                </table>
+      <CreateTransferModal
+        l10n={l10n}
+        createExit={createExit}
+        createPanelRef={createPanelRef}
+        loading={loading}
+        terminals={terminals}
+        products={products}
+        createSourceLoc={createSourceLoc}
+        setCreateSourceLoc={setCreateSourceLoc}
+        createDestLoc={createDestLoc}
+        setCreateDestLoc={setCreateDestLoc}
+        createSourceTerminalId={createSourceTerminalId}
+        setCreateSourceTerminalId={setCreateSourceTerminalId}
+        createDestTerminalId={createDestTerminalId}
+        setCreateDestTerminalId={setCreateDestTerminalId}
+        createNotes={createNotes}
+        setCreateNotes={setCreateNotes}
+        createLines={createLines}
+        createError={createError}
+        createSaving={createSaving}
+        closeCreate={closeCreate}
+        handleCreate={handleCreate}
+        addLineEntry={addLineEntry}
+        updateLineEntry={updateLineEntry}
+        removeLineEntry={removeLineEntry}
+      />
 
-                <div className="stock-transfers-detail-actions">
-                  {(detail.transfer.status === 'draft' || detail.transfer.status === 'pending') && (
-                    <>
-                      <Localized id="stock-transfers-send">
-                        <Button variant="primary" onClick={openSend}>Send Transfer</Button>
-                      </Localized>
-                      <Localized id="stock-transfers-cancel">
-                        <Button variant="danger" onClick={() => handleCancel(detail.transfer.id)}>Cancel Transfer</Button>
-                      </Localized>
-                    </>
-                  )}
-                  {/* A received_partial transfer is mid-shipment, not finished: the
-                      store's receive path claims in_transit OR received_partial and
-                      writes received_partial itself when a drop is short. Gating this
-                      button on in_transit alone left the rest of the shipment with no
-                      way to be booked in — and cancel refuses a received_partial row,
-                      so the transfer could never be closed either. */}
-                  {(detail.transfer.status === 'in_transit' || detail.transfer.status === 'received_partial') && (
-                    <Localized id="stock-transfers-receive">
-                      <Button variant="primary" onClick={openReceiveModal}>Receive Transfer</Button>
-                    </Localized>
-                  )}
-                  <Localized id="close">
-                    <Button variant="ghost" onClick={closeDetail}>Close</Button>
-                  </Localized>
-                </div>
-              </div>
-            ) : (
-              <Localized id="stock-transfers-not-found">
-                <p>Transfer not found</p>
-              </Localized>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ── Create Modal ─────────────────────────────────────────── */}
-      {createExit.shouldRender && (
-        <div className={`stock-transfers-overlay${createExit.exiting ? ' stock-transfers-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('stock-transfers-create-aria')}>
-          <div className={`stock-transfers-modal stock-transfers-modal--wide${createExit.exiting ? ' stock-transfers-modal--exiting' : ''}`} ref={createPanelRef}>
-            <div className="stock-transfers-modal-header">
-              <Localized id="stock-transfers-create-title">
-                <h2>New Stock Transfer</h2>
-              </Localized>
-              <button type="button" className="stock-transfers-modal-close" onClick={closeCreate} aria-label={l10n.getString('close')}>&times;</button>
-            </div>
-            <div className="stock-transfers-modal-body">
-              <div className="stock-transfers-form-row">
-                <div className="stock-transfers-field">
-                  <Localized id="stock-transfers-source"><span className="stock-transfers-label">Source</span></Localized>
-                  <input id="st-source-location" className="stock-transfers-input" type="text" value={createSourceLoc} onChange={(e) => setCreateSourceLoc(e.target.value)} placeholder={l10n.getString('stock-transfers-source-placeholder')} aria-label={l10n.getString('stock-transfers-source')} />
-                </div>
-                <div className="stock-transfers-field">
-                  <Localized id="stock-transfers-destination"><span className="stock-transfers-label">Destination</span></Localized>
-                  <input id="st-dest-location" className="stock-transfers-input" type="text" value={createDestLoc} onChange={(e) => setCreateDestLoc(e.target.value)} placeholder={l10n.getString('stock-transfers-destination-placeholder')} aria-label={l10n.getString('stock-transfers-destination')} />
-                </div>
-              </div>
-              <div className="stock-transfers-form-row">
-                <label className="stock-transfers-field" htmlFor="st-source-terminal">
-                  <Localized id="stock-transfers-source-terminal"><span className="stock-transfers-label">Source Terminal (optional)</span></Localized>
-                  <select id="st-source-terminal" className="stock-transfers-input" value={createSourceTerminalId} onChange={(e) => setCreateSourceTerminalId(e.target.value)}>
-                    <option value="">—</option>
-                    {(terminals ?? []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                  </select>
-                </label>
-                <label className="stock-transfers-field" htmlFor="st-dest-terminal">
-                  <Localized id="stock-transfers-destination-terminal"><span className="stock-transfers-label">Destination Terminal (optional)</span></Localized>
-                  <select id="st-dest-terminal" className="stock-transfers-input" value={createDestTerminalId} onChange={(e) => setCreateDestTerminalId(e.target.value)}>
-                    <option value="">—</option>
-                    {(terminals ?? []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                  </select>
-                </label>
-              </div>
-              {terminals === null && !loading && (
-                // NOT an empty terminal list — a terminal list nobody read.
-                <div className="stock-transfers-error" role="alert">
-                  {requiredLocalized(l10n, 'terminal-error-load')}
-                </div>
-              )}
-              <div className="stock-transfers-field">
-                <Localized id="stock-transfers-notes"><span className="stock-transfers-label">Notes</span></Localized>
-                <textarea id="st-notes" className="stock-transfers-input stock-transfers-textarea" value={createNotes} onChange={(e) => setCreateNotes(e.target.value)} rows={2} aria-label={l10n.getString('stock-transfers-notes')} />
-              </div>
-
-              <div className="stock-transfers-lines-section">
-                <div className="stock-transfers-lines-header">
-                  <Localized id="stock-transfers-lines">
-                    <span className="stock-transfers-label">Line Items</span>
-                  </Localized>
-                  <Localized id="stock-transfers-add-line">
-                    <Button variant="secondary" size="sm" onClick={addLineEntry}>Add Line</Button>
-                  </Localized>
-                </div>
-                {createLines.map((line, i) => (
-                  <div key={i} className="stock-transfers-line-row">
-                    <input
-                      className="stock-transfers-input stock-transfers-line-sku"
-                      type="text"
-                      list="product-skus"
-                      value={line.sku}
-                      onChange={(e) => updateLineEntry(i, 'sku', e.target.value)}
-                      placeholder={l10n.getString('stock-transfers-sku-placeholder')}
-                      aria-label={l10n.getString('stock-transfers-sku')}
-                    />
-                    <input
-                      className="stock-transfers-input stock-transfers-line-name"
-                      type="text"
-                      value={line.productName}
-                      onChange={(e) => updateLineEntry(i, 'productName', e.target.value)}
-                      placeholder={l10n.getString('stock-transfers-product-placeholder')}
-                      aria-label={l10n.getString('stock-transfers-product')}
-                    />
-                    <input
-                      className="stock-transfers-input stock-transfers-line-qty"
-                      type="number"
-                      min="1"
-                      value={line.qty}
-                      onChange={(e) => updateLineEntry(i, 'qty', e.target.value)}
-                      aria-label={l10n.getString('stock-transfers-qty')}
-                    />
-                    <button type="button" className="stock-transfers-line-remove" onClick={() => removeLineEntry(i)} aria-label={l10n.getString('stock-transfers-remove-line')}>&times;</button>
-                  </div>
-                ))}
-                <datalist id="product-skus">
-                  {(products ?? []).map((p) => <option key={p.sku} value={p.sku} />)}
-                </datalist>
-                {products === null && !loading && (
-                  // The SKU box looks the same whether this store has no
-                  // products or the catalogue was unreachable. Say which.
-                  <div className="stock-transfers-error" role="alert">
-                    {requiredLocalized(l10n, 'retail-load-error-unavailable')}
-                  </div>
-                )}
-              </div>
-
-              {createError && <div className="stock-transfers-error" role="alert">{createError}</div>}
-            </div>
-            <div className="stock-transfers-modal-actions">
-              <Localized id="cancel">
-                <Button variant="ghost" onClick={closeCreate} disabled={createSaving}>Cancel</Button>
-              </Localized>
-              <Button variant="primary" loading={createSaving} onClick={handleCreate}>
-                <Localized id="stock-transfers-create-action"><span>Create Transfer</span></Localized>
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Receive Modal ────────────────────────────────────────── */}
-      {receiveExit.shouldRender && detail && (
-        <div className={`stock-transfers-overlay${receiveExit.exiting ? ' stock-transfers-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('stock-transfers-receive-aria')}>
-          <div className={`stock-transfers-modal${receiveExit.exiting ? ' stock-transfers-modal--exiting' : ''}`} ref={receivePanelRef}>
-            <div className="stock-transfers-modal-header">
-              <Localized id="stock-transfers-receive-title">
-                <h2>Receive Transfer</h2>
-              </Localized>
-              <button type="button" className="stock-transfers-modal-close" onClick={closeReceive} aria-label={l10n.getString('close')}>&times;</button>
-            </div>
-            <div className="stock-transfers-modal-body">
-              <Localized id="stock-transfers-receive-instruction">
-                <p>Enter the quantity received for each line item.</p>
-              </Localized>
-              {receiveError && <div className="stock-transfers-error" role="alert">{receiveError}</div>}
-              {detail.lines.map((l) => (
-                <label key={l.id} className="stock-transfers-field">
-                  {l.received_qty > 0 ? (
-                    <Localized
-                      id="stock-transfers-receive-line-partial"
-                      vars={{
-                        sku: l.sku,
-                        product: l.product_name,
-                        received: String(l.received_qty),
-                        remaining: String(Math.max(0, l.qty - l.received_qty)),
-                        qty: String(l.qty),
-                      }}
-                    >
-                      <span className="stock-transfers-label">
-                        {l.sku} — {l.product_name} (already received: {l.received_qty} of {l.qty}
-                        {", remaining: "}
-                        {Math.max(0, l.qty - l.received_qty)})
-                      </span>
-                    </Localized>
-                  ) : (
-                    <Localized id="stock-transfers-receive-line" vars={{ sku: l.sku, product: l.product_name, qty: String(l.qty) }}>
-                      <span className="stock-transfers-label">{l.sku} — {l.product_name} (ordered: {l.qty})</span>
-                    </Localized>
-                  )}
-                  <Localized id="stock-transfers-received-qty-aria" attrs={{ 'aria-label': true }} vars={{ sku: l.sku }}>
-                    <input
-                      className="stock-transfers-input"
-                      type="number"
-                      min="0"
-                      max={Math.max(0, l.qty - l.received_qty)}
-                      value={receiveLines[l.id] ?? String(l.qty)}
-                      onChange={(e) => setReceiveLines((prev) => ({ ...prev, [l.id]: e.target.value }))}
-                      aria-label={`${l.sku} received quantity`}
-                    />
-                  </Localized>
-                </label>
-              ))}
-            </div>
-            <div className="stock-transfers-modal-actions">
-              <Localized id="cancel">
-                <Button variant="ghost" onClick={closeReceive} disabled={receiveSaving}>Cancel</Button>
-              </Localized>
-              <Button variant="primary" loading={receiveSaving} onClick={handleReceive}>
-                <Localized id="stock-transfers-receive-action"><span>Confirm Receipt</span></Localized>
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ReceiveTransferModal
+        l10n={l10n}
+        receiveExit={receiveExit}
+        receivePanelRef={receivePanelRef}
+        detail={detail}
+        receiveLines={receiveLines}
+        setReceiveLines={setReceiveLines}
+        receiveError={receiveError}
+        receiveSaving={receiveSaving}
+        closeReceive={closeReceive}
+        handleReceive={handleReceive}
+      />
     </div>
   );
 }

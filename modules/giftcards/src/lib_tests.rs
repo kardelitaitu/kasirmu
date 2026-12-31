@@ -638,21 +638,21 @@ fn ledger_notes_carry_amount_and_currency_fallback() {
     assert_eq!(models::parse_currency_or_usd("garbage!").to_string(), "USD");
     assert_eq!(models::parse_currency_or_usd("").to_string(), "USD");
 
-    let issue = models::issue_ledger_note(" GC-1 ", 5_000, "IDR");
-    assert!(issue.starts_with("Issued gift card GC-1 with "), "{issue}");
+    let issue = models::issue_ledger_note(5_000, "IDR");
+    assert!(issue.starts_with("Issued gift card with "), "{issue}");
     assert_ne!(
         issue,
-        models::issue_ledger_note(" GC-1 ", 6_000, "IDR"),
+        models::issue_ledger_note(6_000, "IDR"),
         "note must carry the issued amount"
     );
     let redeem = models::redeem_ledger_note(5_000, "IDR", "sale-1");
     assert!(redeem.starts_with("Redeemed "), "{redeem}");
     assert!(redeem.ends_with(" on sale sale-1"), "{redeem}");
     assert_ne!(redeem, models::redeem_ledger_note(6_000, "IDR", "sale-1"));
-    let top_up = models::top_up_ledger_note(5_000, "IDR", "GC-1");
+    let top_up = models::top_up_ledger_note(5_000, "IDR");
     assert!(top_up.starts_with("Top-up of "), "{top_up}");
-    assert!(top_up.ends_with(" on card GC-1"), "{top_up}");
-    assert_ne!(top_up, models::top_up_ledger_note(6_000, "IDR", "GC-1"));
+    assert_eq!(top_up, "Top-up of 5000");
+    assert_ne!(top_up, models::top_up_ledger_note(6_000, "IDR"));
 }
 
 #[test]
@@ -729,4 +729,74 @@ fn redemption_result_types_carry_balance_after() {
     };
     assert_eq!(with_transactions.transactions.len(), 1);
     assert_eq!(with_transactions.transactions[0].txn_type, "redeem");
+}
+
+#[test]
+fn nested_debug_never_prints_the_bearer_card_number() {
+    // Twin/parity with the foundation redaction (73e721cc6): since the
+    // PIN was removed the card number is the sole bearer credential
+    // for the balance. `GiftCard` and `IssueGiftCardInput` redact it
+    // in their hand-written `Debug`, but the wrappers this vertical
+    // re-exports (`RedeemGiftCardResult`, `GiftCardWithTransactions`)
+    // DERIVE `Debug` — a derive that ever stopped delegating to the
+    // card's redacting impl, or a new field carrying the number,
+    // would hand a redeemable card to any stray `{:?}` log line.
+    // Pin the whole nested rendering at this owning surface, with
+    // the log-safe handles (id, balance, status) still visible.
+    const BEARER: &str = "GC-BEARER-987654321";
+    let mut card = gift_card(3_000, "active", None);
+    card.card_number = BEARER.into();
+    let transaction = GiftCardTransaction {
+        id: "txn-1".into(),
+        gift_card_id: card.id.clone(),
+        sale_id: Some("sale-1".into()),
+        txn_type: "redeem".into(),
+        amount_minor: -2_000,
+        balance_after_minor: 3_000,
+        notes: models::redeem_ledger_note(2_000, "IDR", "sale-1"),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+    };
+
+    let result = RedeemGiftCardResult {
+        card: card.clone(),
+        transaction: transaction.clone(),
+    };
+    let dbg = format!("{result:?}");
+    assert!(
+        !dbg.contains(BEARER),
+        "RedeemGiftCardResult Debug leaked card_number: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+    assert!(
+        dbg.contains("card-1"),
+        "id stays the log-safe handle: {dbg}"
+    );
+    assert!(dbg.contains("3000"), "balance stays visible: {dbg}");
+
+    let with_transactions = GiftCardWithTransactions {
+        card: card.clone(),
+        transactions: vec![transaction],
+    };
+    let dbg = format!("{with_transactions:?}");
+    assert!(
+        !dbg.contains(BEARER),
+        "GiftCardWithTransactions Debug leaked card_number: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+
+    let issue = IssueGiftCardInput {
+        card_number: BEARER.into(),
+        initial_amount_minor: 5_000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    let dbg = format!("{issue:?}");
+    assert!(
+        !dbg.contains(BEARER),
+        "IssueGiftCardInput Debug leaked card_number: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+    assert!(dbg.contains("5000"), "issued amount stays visible: {dbg}");
 }

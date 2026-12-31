@@ -39,10 +39,10 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 2. Click **+ Add Staff** to create a new user. Usernames refuse blank, padded, or control-character spellings; updates also enforce the 100-character cap.
 3. Set **role** (owner, admin, manager, staff, auditor — the five preset roles)
 4. Assign a **PIN** (**4–8 digits**) for quick login. The minimum is 4, enforced twice:
-   `ui/src/features/auth/CreatePinScreen.tsx:75` (`cleanPin.length < 4`) and again
-   server-side at `crates/kasirmu-core/src/db/provisioning.rs:853`
+   `ui/src/features/auth/CreatePinScreen.tsx:55` (`cleanPin.length < PIN_MIN_LENGTH`) and again
+   server-side at `crates/kasirmu-core/src/db/provisioning.rs:852`
    (`args.owner_pin.chars().count() < 4`). The maximum is 8, and it is not an
-   error — `digitsOnly()` at `CreatePinScreen.tsx:67` does `.slice(0, 8)`, so a longer
+   error — `digitsOnly()` at `CreatePinScreen.tsx:49` does `.slice(0, PIN_MAX_LENGTH)` (8), so a longer
    paste is silently truncated rather than rejected. "4-6" was wrong at the top end and
    described a bound nothing enforces. (Coordinates corrected 2026-10-11: the file had
    cited `:44` and `:36` for the client and `apps/desktop-tauri/src/commands/auth.rs:192` <!-- dead-ref: ok: a prose span in a doc comment, not a symbol -->
@@ -80,6 +80,23 @@ Navigate to **Admin → Reports** for:
 - **Menu Engineering**: Profitability vs popularity analysis
 - **Custom Report**: Build your own reports by selecting columns and date ranges. Money columns carry a selectable Currency column beside them — include it whenever the store trades in more than one currency
 - **Inventory Report**: Stock levels, low stock alerts, stock value
+
+### General ledger (opt-in)
+
+**Settings → General Ledger** seeds a standard 16-account chart of accounts
+and wires posting mappings (revenue, returns, and one tender mapping per
+payment method). Seeding is idempotent and never overwrites an existing
+account. Posting stays off — checkout behaves exactly as before — until an
+**active revenue mapping** exists. From then on, every completed sale writes
+a balanced journal (debit each tender account, credit revenue for the gross
+total; tax and cost of goods are not split out yet), and a sale paid by a
+method with no active tender mapping is refused and stays pending until the
+mapping is added — configure every tender method you accept before enabling
+the revenue mapping. Refunds, voids, and cash payouts do not post journals
+automatically yet. The screen shows the chart, mappings and trial balance;
+income-statement and balance-sheet queries exist over IPC but have no screen
+yet. The trial balance must show debits equal to credits; if it does not,
+inspect the journals before relying on the figures.
 
 ## Backup & Restore
 

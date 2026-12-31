@@ -187,6 +187,28 @@ impl EventDedupe {
             .seen
             .retain(|(k, _, c)| !(k == key && *c == claim));
     }
+
+    /// Restart the suppression window for the claim identified by
+    /// `claim` from `now`, when its send is accepted. The claim
+    /// timestamp is taken before the send queues and backs off, so
+    /// a send accepted after the window elapsed since the claim
+    /// would otherwise leave no suppression behind and the next
+    /// redelivery would duplicate a message already taken.
+    /// Token-scoped like [`Self::release`]: a stale acceptance must
+    /// not extend a newer claim for the same key, and a claim that
+    /// is already gone (released or evicted) is never resurrected
+    /// into the bounded set.
+    fn refresh(&self, key: &str, claim: u64, now: Instant) {
+        // INVARIANT: lock poison is a bug in this crate, not input.
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state
+            .seen
+            .iter_mut()
+            .find(|(k, _, c)| k == key && *c == claim)
+        {
+            entry.1 = now;
+        }
+    }
 }
 
 /// Releases a dedupe claim on drop unless disarmed by an accepted
@@ -217,9 +239,17 @@ impl ClaimGuard {
     }
 
     /// The provider accepted the message: keep the claim so a
-    /// redelivery inside the window stays suppressed.
+    /// redelivery inside the window stays suppressed, restarting
+    /// the window from acceptance (see [`EventDedupe::refresh`]).
     fn disarm(&mut self) {
-        self.armed = false;
+        self.disarm_at(Instant::now());
+    }
+
+    fn disarm_at(&mut self, now: Instant) {
+        if self.armed {
+            self.armed = false;
+            self.dedupe.refresh(&self.key, self.claim, now);
+        }
     }
 }
 

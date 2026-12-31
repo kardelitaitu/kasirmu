@@ -273,7 +273,7 @@ impl std::fmt::Debug for GiftCard {
 }
 
 /// A single gift card transaction — issue, redeem, topup, refund.
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Serialize, Deserialize, specta::Type)]
 pub struct GiftCardTransaction {
     /// Unique identifier.
     pub id: String,
@@ -291,6 +291,27 @@ pub struct GiftCardTransaction {
     pub notes: String,
     /// ISO-8601 creation timestamp.
     pub created_at: String,
+}
+
+impl std::fmt::Debug for GiftCardTransaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Manual: issue/top-up ledger notes embed the full card
+        // number -- the sole bearer credential since the PIN was
+        // removed -- including in rows stored before any note-format
+        // change, so `notes` must never reach a log line through a
+        // stray `{:?}` (directly or via a wrapper nesting this type).
+        // The remaining fields stay visible for diagnosis.
+        f.debug_struct("GiftCardTransaction")
+            .field("id", &self.id)
+            .field("gift_card_id", &self.gift_card_id)
+            .field("sale_id", &self.sale_id)
+            .field("txn_type", &self.txn_type)
+            .field("amount_minor", &self.amount_minor)
+            .field("balance_after_minor", &self.balance_after_minor)
+            .field("notes", &"<redacted>")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
 }
 
 /// Gift card with recent transactions (returned by detail API).

@@ -1,0 +1,114 @@
+/* GeneralLedgerScreen — Settings → General Ledger.
+ * Every colour is a CSS custom property so the screen tracks the app theme;
+ * the table scrolls horizontally on the tablet instead of clipping columns. */
+
+.general-ledger {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 1rem);
+}
+
+.general-ledger-intro {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--color-fg-secondary);
+  font-size: var(--text-base);
+}
+
+.general-ledger-banner {
+  margin: 0;
+  padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+  border-radius: 6px;
+  font-size: var(--text-base);
+}
+
+.general-ledger-banner--error {
+  border: 1px solid var(--color-danger);
+  color: var(--color-danger);
+}
+
+.general-ledger-banner--ok {
+  border: 1px solid var(--color-border);
+  color: var(--color-fg-primary);
+}
+
+.general-ledger-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 0.75rem);
+  margin-bottom: var(--space-3, 0.75rem);
+}
+
+.general-ledger-hint {
+  margin: 0 0 var(--space-2, 0.5rem);
+  color: var(--color-fg-secondary);
+  font-size: var(--text-sm, 0.875rem);
+}
+
+.general-ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm, 0.875rem);
+  display: block;
+  overflow-x: auto;
+}
+
+.general-ledger-table th,
+.general-ledger-table td {
+  padding: var(--space-2, 0.5rem);
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.general-ledger-table thead th {
+  color: var(--color-fg-secondary);
+  font-weight: 600;
+}
+
+.general-ledger-table tfoot th,
+.general-ledger-table tfoot td {
+  border-top: 1px solid var(--color-border);
+  border-bottom: none;
+  font-weight: 600;
+}
+
+.general-ledger-code {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-secondary);
+}
+
+.general-ledger-amount {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.general-ledger-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3, 0.75rem);
+  margin-top: var(--space-4, 1rem);
+  padding-top: var(--space-3, 0.75rem);
+  border-top: 1px solid var(--color-border);
+}
+
+.general-ledger-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: var(--text-sm, 0.875rem);
+  color: var(--color-fg-secondary);
+}
+
+.general-ledger-field select,
+.general-ledger-field input {
+  min-width: 10rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg-primary);
+  color: var(--color-fg-primary);
+}

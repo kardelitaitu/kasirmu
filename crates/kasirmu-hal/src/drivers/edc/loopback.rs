@@ -482,9 +482,20 @@ impl EdcTerminal for LoopbackEdcTerminal {
         require_positive_amount(amount)?;
         self.apply_delay().await;
         let mut res = self.result()?;
-        // A blank reference is no reference; a padded one is trimmed, so
-        // neither leaks whitespace into the transaction id.
-        let reference = reference.map(str::trim).filter(|r| !r.is_empty());
+        // A blank reference is no reference; a padded one is trimmed.
+        // Only a reference that is itself a strict identity (no
+        // whitespace or control characters — the discipline the
+        // capture/refund/void doors enforce verbatim) and carries no
+        // codec delimiter is spliced into the minted id: splicing
+        // anything else mints an id those doors then refuse, leaving
+        // the charge unreconcilable. An unusable reference keeps the
+        // attempts-derived id, the way a real terminal mints its own
+        // id regardless of the invoice reference. The attempt suffix
+        // keeps two charges against the same reference (a retry)
+        // distinct, as the no-reference ids already are.
+        let reference = reference
+            .map(str::trim)
+            .filter(|r| classify_identity(r).is_ok() && !r.contains('|'));
         if let Some(ref_str) = reference
             && res.success
             && res
@@ -493,7 +504,8 @@ impl EdcTerminal for LoopbackEdcTerminal {
                 .unwrap_or("")
                 .starts_with("LOOPBACK-")
         {
-            res.transaction_id = Some(format!("LOOPBACK-{ref_str}"));
+            let attempt = self.attempts.load(Ordering::SeqCst);
+            res.transaction_id = Some(format!("LOOPBACK-{ref_str}-{attempt:04}"));
         }
         Ok(res)
     }

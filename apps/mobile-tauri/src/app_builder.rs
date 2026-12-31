@@ -405,6 +405,15 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::receipt_format::get_receipt_format_scoped,
             commands::receipt_format::set_receipt_layout_scoped,
             commands::receipt_format::set_receipt_content_scoped,
+            // General ledger (chart of accounts, mappings, statements).
+            commands::ledger::list_ledger_accounts_scoped,
+            commands::ledger::seed_ledger_chart_scoped,
+            commands::ledger::list_ledger_mappings_scoped,
+            commands::ledger::upsert_ledger_mapping_scoped,
+            commands::ledger::set_ledger_mapping_active_scoped,
+            commands::ledger::get_ledger_trial_balance_scoped,
+            commands::ledger::get_ledger_income_statement_scoped,
+            commands::ledger::get_ledger_balance_sheet_scoped,
             // Accounts Receivable (Piutang / Kasbon — Phase 3).
             commands::receivables::list_receivables_scoped,
             commands::receivables::list_customer_receivables_scoped,

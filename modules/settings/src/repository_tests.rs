@@ -659,3 +659,170 @@ fn set_degrades_on_a_pre_origin_stamp_table_shape() {
         Some("Toko Baru")
     );
 }
+
+/// Mutation (2026-12-31): trimming the origin terminal id with SQLite's
+/// default `TRIM` (spaces only) survived — every padded fixture used
+/// spaces. The canonical stamp trims the full ASCII whitespace set
+/// (`char(9, 10, 11, 12, 13, 32)`), because a stored identity padded
+/// with tabs or newlines still names the same terminal; stamping the
+/// padding would mint a pseudo-terminal no reader recognises, and a
+/// stale remote write could then win over this edit.
+#[test]
+fn set_stamps_terminal_id_trimmed_of_ascii_whitespace() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '')",
+        rusqlite::params!["sync_terminal_id", "\t\n term-a \r\n"],
+    )
+    .unwrap();
+    repo.set("store.name", "Toko").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some("term-a"),
+        "tab/newline padding must not reach the origin stamp"
+    );
+
+    // Whitespace-only in the same charset reads as unpaired: empty id.
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'sync_terminal_id'",
+        rusqlite::params!["\t\n\r"],
+    )
+    .unwrap();
+    repo.set("store.city", "Kediri").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.city'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "a control-whitespace-only identity stamps as unpaired"
+    );
+}
+
+/// Mutation (2026-12-31): broadening the degrade arm to any storage
+/// error survived — the only failure fixtures were a dropped table
+/// (where the fallback fails too) and the pre-stamp shape (where it
+/// must succeed). The fallback is for that one shape only: a stamped
+/// write refused for any other reason must surface, never silently
+/// land unstamped and lose the origin a stale remote write must beat.
+#[test]
+fn set_degrade_arm_is_only_for_the_pre_stamp_shape() {
+    let conn = fresh();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_stamped BEFORE INSERT ON settings \
+         WHEN NEW.origin_created_at IS NOT NULL \
+         BEGIN SELECT RAISE(ABORT, 'stamped writes refused'); END;",
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .set("store.name", "Toko")
+        .expect_err("a non-shape refusal must surface, not degrade");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0, "the refused write must not land unstamped");
+
+    conn.execute_batch("DROP TRIGGER refuse_stamped").unwrap();
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}
+
+/// Mutation (2026-12-31): the degrade fallback writing an empty
+/// `updated_at` on insert, or keeping the old stamp on overwrite, both
+/// survived — the shape test only read the value back. The fallback
+/// is still a write door: its stamp is the freshness signal on a
+/// pre-stamp database exactly as on a migrated one.
+#[test]
+fn set_degrade_fallback_stamps_updated_at_on_insert_and_overwrite() {
+    let conn = fresh();
+    conn.execute_batch(
+        "ALTER TABLE settings DROP COLUMN origin_created_at; \
+         ALTER TABLE settings DROP COLUMN origin_terminal_id;",
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let stamp = |conn: &Connection| -> String {
+        conn.query_row(
+            "SELECT updated_at FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let earliest = chrono::Utc::now().timestamp() - 60;
+
+    repo.set("store.name", "Toko").unwrap();
+    let inserted = stamp(&conn);
+    assert!(
+        inserted.len() == 24 && inserted.ends_with('Z') && inserted.as_bytes()[19] == b'.',
+        "fallback insert must stamp canonical millis-Z, got {inserted:?}"
+    );
+    let parsed = chrono::DateTime::parse_from_rfc3339(&inserted).unwrap();
+    assert!(parsed.timestamp() >= earliest, "stamp must be current");
+
+    conn.execute(
+        "UPDATE settings SET updated_at = '2000-01-01T00:00:00.000Z' WHERE key = 'store.name'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    let restamped = stamp(&conn);
+    assert_ne!(
+        restamped, "2000-01-01T00:00:00.000Z",
+        "fallback overwrite must restamp, not keep the old stamp"
+    );
+    let parsed = chrono::DateTime::parse_from_rfc3339(&restamped).unwrap();
+    assert!(parsed.timestamp() >= earliest, "restamp must be current");
+}
+
+/// Mutation (2026-12-31): weakening the `rows == 0` guard survived —
+/// it was documented unreachable, so nothing exercised it. It is
+/// reachable: a `RAISE(IGNORE)` trigger makes the UPSERT match no
+/// row without erroring. The guard is what stops that from reporting
+/// a write that never landed; pin the refusal and the empty table.
+#[test]
+fn set_refuses_when_the_write_matches_no_row() {
+    let conn = fresh();
+    conn.execute_batch(
+        "CREATE TRIGGER ignore_writes BEFORE INSERT ON settings \
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .set("store.name", "Toko")
+        .expect_err("a zero-row write must refuse, not report success");
+    assert!(
+        matches!(err, SettingsError::Validation { field: "key", .. }),
+        "expected the no-row validation refusal, got {err:?}"
+    );
+    assert!(
+        repo.get("store.name").unwrap().is_none(),
+        "nothing may land behind the refusal"
+    );
+
+    conn.execute_batch("DROP TRIGGER ignore_writes").unwrap();
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}

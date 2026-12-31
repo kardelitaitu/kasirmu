@@ -352,3 +352,30 @@ fn thumbnail_scaled_side_may_exceed_the_other_box_side() {
     assert_eq!(dims, ImageDimensions::new(100, 50));
     assert_eq!((thumb.width(), thumb.height()), (100, 50));
 }
+
+#[test]
+fn over_wide_source_refused_before_decode() {
+    // 8193x1 is one pixel past the pipeline default max_side (8192).
+    // The byte-level entry point must apply the same header-probe
+    // decompression-bomb guard as MediaPipeline::transform instead
+    // of decoding the frame first.
+    let img = RgbImage::from_pixel(8193, 1, image::Rgb([1, 2, 3]));
+    let mut buf = Vec::new();
+    img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+        .unwrap();
+    let result = generate_thumbnail(&buf, ImageDimensions::new(64, 64));
+    assert!(matches!(result, Err(MediaError::InvalidDimensions(_))));
+}
+
+#[test]
+fn source_at_max_side_is_accepted() {
+    // Boundary twin of the refusal above: exactly 8192 wide is inside
+    // the cap, so a >= mutant on the guard fails here.
+    let img = RgbImage::from_pixel(8192, 1, image::Rgb([1, 2, 3]));
+    let mut buf = Vec::new();
+    img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+        .unwrap();
+    let (_out, dims) = generate_thumbnail(&buf, ImageDimensions::new(64, 64)).unwrap();
+    assert_eq!(dims.width, 64);
+    assert_eq!(dims.height, 1);
+}

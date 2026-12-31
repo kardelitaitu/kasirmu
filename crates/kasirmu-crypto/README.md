@@ -46,6 +46,14 @@ a key scheme changes.
   pre-v2 binary after v2 rows exist fails closed on those rows.
 - **The master key is `KASIRMU_MASTER_KEY`** (64 hex characters). `OZ_MASTER_KEY`
   is read as the legacy alias (AGENTS.md §4).
+- **All-zero key material is refused as publicly known.** `KASIRMU_MASTER_KEY`
+  (or the `OZ_MASTER_KEY` alias) set to 64 zeros is
+  `MasterKeyError::KnownZero`: sealing refuses, even when an install key is
+  present, but reads keep the zero key as a candidate so rows already sealed
+  under it stay readable for migration. `set_install_key([0u8; 32])` and
+  `set_previous_install_key([0u8; 32])` return `false` and install nothing —
+  the previous-key slot does not keep zero as a read candidate either. Any
+  key with a non-zero byte is unaffected.
 - **Portable derivation is obfuscation, not confidentiality.** It is documented
   as such in the source; the master key is opt-in.
 - `#![deny(unsafe_code)]` at the crate root.

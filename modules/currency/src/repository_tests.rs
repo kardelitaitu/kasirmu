@@ -1646,3 +1646,100 @@ fn sign_prefixed_effective_date_parts_are_refused() {
         "refused dates store nothing"
     );
 }
+
+#[test]
+fn latest_rate_selection_matches_brute_force_oracle_over_generated_history() {
+    // Property pin: point cases pin on-or-before, exact-date, and the
+    // forward fallback separately, but selection must agree with a
+    // brute-force oracle over a whole shuffled history -- newest
+    // effective date on or before as-of, else the earliest future
+    // rate, never another pair's row. list_latest must likewise
+    // return exactly the oracle's per-pair maximum.
+    use std::collections::BTreeMap;
+
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+
+    // Deterministic generated history: unique dates (day <= 28 keeps
+    // every month valid), distinct rates, inserted in shuffled order.
+    let mut eur_by_date: BTreeMap<String, i64> = BTreeMap::new();
+    let mut jpy_by_date: BTreeMap<String, i64> = BTreeMap::new();
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state >> 33
+    };
+    while eur_by_date.len() < 40 {
+        let year = 2024 + next() % 4;
+        let month = 1 + next() % 12;
+        let day = 1 + next() % 28;
+        let date = format!("{year:04}-{month:02}-{day:02}");
+        let rate = 500_000 + (next() % 900_000) as i64;
+        eur_by_date.entry(date).or_insert(rate);
+    }
+    while jpy_by_date.len() < 15 {
+        let year = 2024 + next() % 4;
+        let month = 1 + next() % 12;
+        let day = 1 + next() % 28;
+        let date = format!("{year:04}-{month:02}-{day:02}");
+        let rate = 100_000_000 + (next() % 80_000_000) as i64;
+        jpy_by_date.entry(date).or_insert(rate);
+    }
+    let mut inserts: Vec<(&str, &String, i64)> = eur_by_date
+        .iter()
+        .map(|(date, rate)| ("EUR", date, *rate))
+        .chain(jpy_by_date.iter().map(|(date, rate)| ("JPY", date, *rate)))
+        .collect();
+    // Fisher-Yates with the same deterministic generator.
+    for i in (1..inserts.len()).rev() {
+        let j = (next() % (i as u64 + 1)) as usize;
+        inserts.swap(i, j);
+    }
+    for (to, date, rate) in &inserts {
+        repo.create_exchange_rate("USD", to, *rate, "oracle", date)
+            .unwrap();
+    }
+
+    // Probe before the first rate, on every stored date, between
+    // stored dates, and after the last rate.
+    let mut probes: Vec<String> = vec!["2020-01-01".into(), "2030-12-31".into()];
+    for date in eur_by_date.keys() {
+        probes.push(date.clone());
+        // A mid-month probe in the same month as a stored date.
+        probes.push(format!("{}-15", &date[..7]));
+    }
+    for as_of in &probes {
+        let expected = eur_by_date
+            .range(..=as_of.clone())
+            .next_back()
+            .or_else(|| eur_by_date.range(as_of.clone()..).next())
+            .expect("history is non-empty");
+        let got = repo
+            .get_latest_exchange_rate("USD", "EUR", as_of)
+            .unwrap()
+            .expect("a rate must be selected");
+        assert_eq!(
+            (&got.effective_date, got.rate_millionths),
+            (expected.0, *expected.1),
+            "as-of {as_of} must select the oracle rate"
+        );
+        assert_eq!(got.to_currency, "EUR", "selection must stay in-pair");
+    }
+
+    let latest = repo.list_latest_exchange_rates().unwrap();
+    assert_eq!(latest.len(), 2, "exactly one row per pair");
+    for (to, history) in [("EUR", &eur_by_date), ("JPY", &jpy_by_date)] {
+        let expected = history.iter().next_back().unwrap();
+        let got = latest.iter().find(|r| r.to_currency == to).unwrap();
+        assert_eq!(
+            (&got.effective_date, got.rate_millionths),
+            (expected.0, *expected.1),
+            "list_latest {to} must be the pair maximum"
+        );
+    }
+}

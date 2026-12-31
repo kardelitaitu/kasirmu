@@ -603,3 +603,45 @@ fn fifo_script_skips_only_that_plugin_instead_of_blocking() {
     assert_eq!(registry.len(), 1, "only the healthy plugin loads");
     assert_eq!(registry.plugins[0].manifest.plugin.name, "good-one");
 }
+
+/// A manifest entry that is a dangling symlink is a broken install,
+/// not an absent manifest: `Path::exists` follows the link and reads
+/// it as "no manifest here", so the plugin silently vanished and
+/// checkout proceeded without its merchant rules -- the healthy-empty
+/// state a missing directory legitimately produces. Presence must be
+/// judged on the directory entry itself, and the broken manifest
+/// must fail the load loudly like any other unreadable manifest.
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_manifest_fails_the_load_instead_of_skipping_the_plugin() {
+    let dir = kasirmu_test_support::tempdir();
+    let plugin_dir = dir.path().join("broken-one");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::os::unix::fs::symlink(
+        plugin_dir.join("no-such-manifest.toml"),
+        plugin_dir.join("plugin.toml"),
+    )
+    .unwrap();
+    let err = load_plugins(dir.path())
+        .expect_err("a dangling manifest symlink must refuse, not skip the plugin");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}
+
+/// The same broken-install shape one level up: a plugins root that
+/// is a dangling symlink is not a missing directory. Reading it as
+/// absent produced a healthy empty registry, indistinguishable from
+/// "no plugins installed".
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_plugins_root_errors_instead_of_empty_registry() {
+    let dir = kasirmu_test_support::tempdir();
+    let root = dir.path().join("plugins");
+    std::os::unix::fs::symlink(dir.path().join("no-such-root"), &root).unwrap();
+    assert!(
+        load_plugins(&root).is_err(),
+        "a dangling plugins-root symlink must refuse, not read as no plugins"
+    );
+}

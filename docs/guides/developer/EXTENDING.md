@@ -1129,7 +1129,8 @@ documentation/benchmark, reserved, unspecified, `0.0.0.0/8`,
 `192.0.0.0/24`, `192.88.99.2/32`, IPv6 outside the `2000::/3` global-unicast allocation (including the `3fff::/20` documentation and `2001:2::/48` benchmarking prefixes), and transition prefixes judged by the IPv4 they
 embed. Userinfo and fragments are refused; query strings are
 allowed but never logged. Loopback destinations on the desktop's
-own listener ports are refused. Enforcement is **per send, every
+own listener ports — the configured/running loopback and LAN ports and the
+terminal channel's 9180 — are refused. Enforcement is **per send, every
 attempt**: resolve fresh (5 s DNS bound; a lookup that exceeds it
 fails as `unresolvable` and retries like any resolution failure),
 classify every answer (mixed answers refuse), pin the vetted

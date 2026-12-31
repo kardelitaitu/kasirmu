@@ -768,11 +768,11 @@ Doc under audit: `docs/guides/developer/api-reference.md` — heading "Sessions"
 rg -n "fn create_shift" apps/desktop-tauri/src/commands/ ui/src/api/
 
 # 2. Confirm the total field and its type on the actual struct
-rg -n "struct Shift" crates/kasirmu-core/src/
-rg -n "total:" crates/kasirmu-core/src/shift.rs
+rg -n "struct Shift" foundation/src/
+rg -n "total:" foundation/src/shift.rs
 
 # 3. Trace when this API last changed (was the doc written before a refactor?)
-git log -S "struct Shift" --oneline -- crates/kasirmu-core/src/
+git log -S "struct Shift" --oneline -- foundation/src/
 ```
 
 Resulting finding:
@@ -782,7 +782,7 @@ Resulting finding:
 1. Sessions — "create_shift returns a Shift with a Money total"
    Doc says: returns `total: Money`
    Code has: `total: i64` (minor units) — `Money` was flattened during the 0.0.21
-   money-safety refactor; `crates/kasirmu-core/src/shift.rs:41`
+   money-safety refactor; `foundation/src/shift.rs:39`
    Fix: change the doc to "`total: i64` minor units"
 ```
 

@@ -311,11 +311,11 @@ function isLegalPortId(value: string | undefined): value is string {
   return value !== undefined && SEMANTIC_PORT_IDS.has(value);
 }
 
-function inferredWire(
-  wire: TopologyWireInput,
-  fromNode: SemanticTopologyNode | undefined,
-  toNode: SemanticTopologyNode | undefined,
-): Pick<SemanticTopologyWire, 'fromPortId' | 'toPortId' | 'relationshipType' | 'legacyInferred'> {
+
+type InferredWire = Pick<SemanticTopologyWire, 'fromPortId' | 'toPortId' | 'relationshipType' | 'legacyInferred'>;
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function wellFormedWire(wire: TopologyWireInput): InferredWire | undefined {
   // The early-return only trusts well-formed semantic fields: port ids
   // must be members of the closed SemanticPortId union and the type a
   // member of SemanticRelationshipType. Corrupt values (manual edits,
@@ -334,7 +334,25 @@ function inferredWire(
       legacyInferred: false,
     };
   }
+  return undefined;
+}
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function isRestaurantPosToKds(
+  fromNode: SemanticTopologyNode | undefined,
+  toNode: SemanticTopologyNode | undefined,
+): boolean {
+  return fromNode?.kind === 'workspace'
+    && fromNode.typeKey === 'restaurant-pos'
+    && toNode?.kind === 'workspace'
+    && toNode.typeKey === 'kds';
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function legacyKindWire(
+  fromNode: SemanticTopologyNode | undefined,
+  toNode: SemanticTopologyNode | undefined,
+): InferredWire | undefined {
   // Legacy geometric Store -> Workspace edges are migrated by node identity,
   // never by proximity or by the old right/left anchor names.
   if (fromNode?.kind === 'branch-location' && toNode?.kind === 'workspace') {
@@ -351,12 +369,7 @@ function inferredWire(
   // stable workspace type keys instead of folding it to legacy-out/legacy-in;
   // otherwise the KDS appears connected but still reports a missing
   // Operation In requirement after reload.
-  if (
-    fromNode?.kind === 'workspace'
-    && fromNode.typeKey === 'restaurant-pos'
-    && toNode?.kind === 'workspace'
-    && toNode.typeKey === 'kds'
-  ) {
+  if (isRestaurantPosToKds(fromNode, toNode)) {
     return {
       fromPortId: 'operation-out',
       toPortId: 'operation-in',
@@ -373,18 +386,36 @@ function inferredWire(
       legacyInferred: true,
     };
   }
+  return undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function workspaceWarehouseWire(wire: TopologyWireInput): InferredWire {
+  return {
+    // Same closed-union discipline: a truthy-but-corrupt port or type
+    // folds to the identity-derived default, never the garbage value.
+    fromPortId: isLegalPortId(wire.fromPortId) ? wire.fromPortId : 'stock-out',
+    toPortId: isLegalPortId(wire.toPortId) ? wire.toPortId : 'stock-in',
+    relationshipType: RELATIONSHIP_TYPES.has(wire.relationshipType as SemanticRelationshipType)
+      ? wire.relationshipType!
+      : 'stock-routing',
+    legacyInferred: true,
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function inferredWire(
+  wire: TopologyWireInput,
+  fromNode: SemanticTopologyNode | undefined,
+  toNode: SemanticTopologyNode | undefined,
+): InferredWire {
+  const wellFormed = wellFormedWire(wire);
+  if (wellFormed) return wellFormed;
+  const byKind = legacyKindWire(fromNode, toNode);
+  if (byKind) return byKind;
 
   if (fromNode?.kind === 'workspace' && toNode?.kind === 'warehouse') {
-    return {
-      // Same closed-union discipline: a truthy-but-corrupt port or type
-      // folds to the identity-derived default, never the garbage value.
-      fromPortId: isLegalPortId(wire.fromPortId) ? wire.fromPortId : 'stock-out',
-      toPortId: isLegalPortId(wire.toPortId) ? wire.toPortId : 'stock-in',
-      relationshipType: RELATIONSHIP_TYPES.has(wire.relationshipType as SemanticRelationshipType)
-        ? wire.relationshipType!
-        : 'stock-routing',
-      legacyInferred: true,
-    };
+    return workspaceWarehouseWire(wire);
   }
 
   return {
@@ -520,41 +551,8 @@ function findDirectedCycleNode(graph: SemanticTopologyGraph): string | undefined
   return undefined;
 }
 
-/**
- * Validate the first vertical slice: one Branch Location owns ordinary
- * workspaces, while a KDS inherits its store scope through exactly one
- * Restaurant POS operation feed.
- *
- * This is pure and deterministic so the same contract can be mirrored by the
- * Rust Apply boundary. It deliberately does not resolve display names,
- * primary stores, or a `default` store.
- */
-export function validateTopologyGraph(
-  graph: SemanticTopologyGraph,
-  tier?: string,
-): TopologyValidationError[] {
-  const errors: TopologyValidationError[] = [];
-  // The warehouse capacity guards AND the warehouse tier cap are PREMIUM-AND-UP
-  // business features (owner ruling 2026-09-29: the warehouse workspace is
-  // Premium-only, so `max_warehouses()` is 0 on Free/Plus/Pro — the same zeros
-  // the website's pricing row publishes). `tier` is optional so the pure
-  // contract stays strict by default: with no tier context the CAPACITY guards
-  // are enforced (a capacity number that lies about a full warehouse is wrong
-  // on any tier) but the tier cap is NOT, because an absent tier cannot be read
-  // as "below Premium". The UI gates pass their license tier, so free/plus/pro
-  // installs hit the warehouse-tier-limit cap instead of the capacity checks.
-  // One source of truth for both, so the editor's live gate and the screen's
-  // Apply boundary can never disagree (round 87).
-  const capacityEnforced = tier === undefined || ['premium', 'enterprise'].includes(tier);
-  const tierLimitEnforced = tier !== undefined && !['premium', 'enterprise'].includes(tier);
-  if (graph.schemaVersion !== TOPOLOGY_SCHEMA_VERSION) {
-    errors.push({
-      code: 'unsupported-schema-version',
-      messageId: 'topology-validation-unsupported-schema',
-    });
-    return errors;
-  }
-
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateStructuralIntegrity(graph: SemanticTopologyGraph, errors: TopologyValidationError[]): void {
   const seenNodeIds = new Set<string>();
   for (const node of graph.nodes) {
     if (seenNodeIds.has(node.id)) {
@@ -613,13 +611,35 @@ export function validateTopologyGraph(
       nodeId: cycleNode,
     });
   }
+}
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function isWorkspaceOperationFeedWire(
+  wire: SemanticTopologyWire,
+  fromNode: SemanticTopologyNode | undefined,
+  toNode: SemanticTopologyNode | undefined,
+): boolean {
+  return wire.fromPortId === 'operation-out'
+    && wire.toPortId === 'operation-in'
+    && wire.relationshipType === 'generic'
+    && fromNode?.kind === 'workspace'
+    && toNode?.kind === 'workspace'
+    && toNode.typeKey === 'kds';
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function isAmbiguousLegacyWire(wire: SemanticTopologyWire): boolean {
+  return wire.legacyInferred && wire.fromPortId === 'legacy-out' && wire.toPortId === 'legacy-in';
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateSemanticWires(graph: SemanticTopologyGraph, errors: TopologyValidationError[]): void {
   // Every non-location wire must match the same closed pairing matrix used
   // by the editor. Location wires have additional endpoint/cardinality rules
   // below, and KDS operation wires have a source-node rule in the workspace
   // loop, so those checks remain specialized rather than duplicated here.
   for (const wire of graph.wires) {
-    if (wire.legacyInferred && wire.fromPortId === 'legacy-out' && wire.toPortId === 'legacy-in') {
+    if (isAmbiguousLegacyWire(wire)) {
       errors.push({
         code: 'ambiguous-legacy-wire',
         messageId: 'topology-validation-ambiguous-legacy-wire',
@@ -634,12 +654,7 @@ export function validateTopologyGraph(
     // replacing it with the broader semantic-connection error — but only for a
     // feed whose SOURCE is a workspace. Skipping on the target alone meant any
     // node type could drop an operation-in wire past this gate (ADR #45).
-    const isWorkspaceOperationFeed = wire.fromPortId === 'operation-out'
-      && wire.toPortId === 'operation-in'
-      && wire.relationshipType === 'generic'
-      && fromNode?.kind === 'workspace'
-      && toNode?.kind === 'workspace'
-      && toNode.typeKey === 'kds';
+    const isWorkspaceOperationFeed = isWorkspaceOperationFeedWire(wire, fromNode, toNode);
     if (isWorkspaceOperationFeed || !fromNode || !toNode) continue;
     if (!isSemanticWireCompatible(wire.fromPortId, wire.toPortId, wire.relationshipType)
       || !semanticNodesMatchWire(wire, fromNode, toNode)) {
@@ -650,69 +665,89 @@ export function validateTopologyGraph(
       });
     }
   }
+}
 
-  // Warehouse capacity guard: a stock-bearing wire into a Stock Room
-  // (stock-routing, or inventory-transfer — round 83, hub-and-spoke) is
-  // only routable while the target has room. Only wires landing on the
-  // shared operational input ports (stock-in/transfer-in) count — the
-  // backend capacity guard filters on the same set, and a stock-bearing
-  // wire on the ownership port (location-in) is an invalid connection, not
-  // a capacity event (round 135). The design-time metadata numbers
-  // (rounds 70-71) drive it — no capacity metadata means no check, so
-  // legacy graphs with no numbers stay unflagged.
-  if (capacityEnforced) {
-    // Round 89: the at-capacity error is a property of the TARGET warehouse,
-    // not of each inbound wire — a full room fed by two stock-bearing wires
-    // (stock-routing AND inventory-transfer) reports ONCE, keyed to the
-    // first inbound wire so the marker renders on that wire only.
-    const flaggedTargets = new Set<string>();
-    for (const wire of graph.wires) {
-      if (wire.relationshipType !== 'stock-routing'
-        && wire.relationshipType !== 'inventory-transfer') continue;
-      if (!isWarehouseOperationalInputPort(wire.toPortId)) continue;
-      const target = graph.nodes.find((node) => node.id === wire.toNodeId);
-      if (!target || target.kind !== 'warehouse') continue;
-      if (target.capacity === undefined || target.stock === undefined) continue;
-      if (target.stock >= target.capacity) {
-        if (flaggedTargets.has(target.id)) continue;
-        flaggedTargets.add(target.id);
-        errors.push({
-          code: 'warehouse-at-capacity',
-          messageId: 'topology-validation-warehouse-at-capacity',
-          nodeId: target.id,
-          wireId: wire.id,
-        });
-      }
-    }
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function isStockBearingWire(wire: SemanticTopologyWire): boolean {
+  return wire.relationshipType === 'stock-routing' || wire.relationshipType === 'inventory-transfer';
+}
 
-    // Reverse guard: a warehouse configured with room but NO incoming
-    // stock-bearing wire is an unserviced Stock Room — prompt the user to
-    // route stock in. Only an inbound stock-bearing wire on an operational
-    // input port (stock-in/transfer-in) services the prompt — a stock wire
-    // on the ownership port is an invalid connection, not a route (round
-    // 135, mirroring the backend servicing guard). Skipped when the
-    // warehouse is full (stock >= capacity; nothing should route in then)
-    // or has no capacity metadata (legacy graphs with no design-time
-    // numbers stay unflagged).
-    for (const node of graph.nodes) {
-      if (node.kind !== 'warehouse') continue;
-      if (node.capacity === undefined) continue;
-      if (node.stock !== undefined && node.stock >= node.capacity) continue;
-      const hasStockInbound = graph.wires.some(
-        (wire) =>
-          (wire.relationshipType === 'stock-routing' || wire.relationshipType === 'inventory-transfer')
-          && wire.toNodeId === node.id
-          && isWarehouseOperationalInputPort(wire.toPortId),
-      );
-      if (hasStockInbound) continue;
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateWarehouseAtCapacity(graph: SemanticTopologyGraph, errors: TopologyValidationError[]): void {
+  // Round 89: the at-capacity error is a property of the TARGET warehouse,
+  // not of each inbound wire — a full room fed by two stock-bearing wires
+  // (stock-routing AND inventory-transfer) reports ONCE, keyed to the
+  // first inbound wire so the marker renders on that wire only.
+  const flaggedTargets = new Set<string>();
+  for (const wire of graph.wires) {
+    if (!isStockBearingWire(wire)) continue;
+    if (!isWarehouseOperationalInputPort(wire.toPortId)) continue;
+    const target = graph.nodes.find((node) => node.id === wire.toNodeId);
+    if (!target || target.kind !== 'warehouse') continue;
+    if (target.capacity === undefined || target.stock === undefined) continue;
+    if (target.stock >= target.capacity) {
+      if (flaggedTargets.has(target.id)) continue;
+      flaggedTargets.add(target.id);
       errors.push({
-        code: 'warehouse-missing-stock-routing',
-        messageId: 'topology-validation-warehouse-missing-stock-routing',
-        nodeId: node.id,
+        code: 'warehouse-at-capacity',
+        messageId: 'topology-validation-warehouse-at-capacity',
+        nodeId: target.id,
+        wireId: wire.id,
       });
     }
   }
+}
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateWarehouseStockRouting(graph: SemanticTopologyGraph, errors: TopologyValidationError[]): void {
+  // Reverse guard: a warehouse configured with room but NO incoming
+  // stock-bearing wire is an unserviced Stock Room — prompt the user to
+  // route stock in. Only an inbound stock-bearing wire on an operational
+  // input port (stock-in/transfer-in) services the prompt — a stock wire
+  // on the ownership port is an invalid connection, not a route (round
+  // 135, mirroring the backend servicing guard). Skipped when the
+  // warehouse is full (stock >= capacity; nothing should route in then)
+  // or has no capacity metadata (legacy graphs with no design-time
+  // numbers stay unflagged).
+  for (const node of graph.nodes) {
+    if (node.kind !== 'warehouse') continue;
+    if (node.capacity === undefined) continue;
+    if (node.stock !== undefined && node.stock >= node.capacity) continue;
+    const hasStockInbound = graph.wires.some(
+      (wire) =>
+        isStockBearingWire(wire)
+        && wire.toNodeId === node.id
+        && isWarehouseOperationalInputPort(wire.toPortId),
+    );
+    if (hasStockInbound) continue;
+    errors.push({
+      code: 'warehouse-missing-stock-routing',
+      messageId: 'topology-validation-warehouse-missing-stock-routing',
+      nodeId: node.id,
+    });
+  }
+}
+
+// Warehouse capacity guard: a stock-bearing wire into a Stock Room
+// (stock-routing, or inventory-transfer — round 83, hub-and-spoke) is
+// only routable while the target has room. Only wires landing on the
+// shared operational input ports (stock-in/transfer-in) count — the
+// backend capacity guard filters on the same set, and a stock-bearing
+// wire on the ownership port (location-in) is an invalid connection, not
+// a capacity event (round 135). The design-time metadata numbers
+// (rounds 70-71) drive it — no capacity metadata means no check, so
+// legacy graphs with no numbers stay unflagged.
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateWarehouseCapacity(graph: SemanticTopologyGraph, errors: TopologyValidationError[]): void {
+  validateWarehouseAtCapacity(graph, errors);
+  validateWarehouseStockRouting(graph, errors);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateBranchesAndPurposes(
+  graph: SemanticTopologyGraph,
+  errors: TopologyValidationError[],
+): { branchIds: Set<string>; workspaceIds: Set<string> } {
   const branches = graph.nodes.filter((node) => node.kind === 'branch-location');
   if (branches.length === 0) {
     // No branch exists — there is nothing to jump to; the banner is the
@@ -755,7 +790,11 @@ export function validateTopologyGraph(
       });
     }
   }
-  const ownership = locationWires(graph);
+  return { branchIds, workspaceIds };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateOwnershipWires(graph: SemanticTopologyGraph, errors: TopologyValidationError[], branchIds: Set<string>, workspaceIds: Set<string>, ownership: SemanticTopologyWire[]): void {
   const seenOwnership = new Set<string>();
 
   for (const wire of ownership) {
@@ -783,84 +822,98 @@ export function validateTopologyGraph(
       });
     }
   }
+}
 
-  for (const workspaceId of workspaceIds) {
-    const workspace = graph.nodes.find((node) => node.id === workspaceId);
-    const isKds = workspace?.typeKey === 'kds';
-    if (isKds) {
-      // KDS is operationally owned by the Restaurant POS feed. Its single
-      // left socket is operation-in, so a valid operation wire satisfies the
-      // KDS requirement; it must not also require a second Location wire on
-      // the same socket.
-      const operationInputs = graph.wires.filter(
-        (wire) => wire.toNodeId === workspaceId
-          && wire.toPortId === 'operation-in'
-          && wire.relationshipType === 'generic',
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateKdsOperationInput(graph: SemanticTopologyGraph, errors: TopologyValidationError[], workspaceId: string, workspace: SemanticTopologyNode | undefined): void {
+  // KDS is operationally owned by the Restaurant POS feed. Its single
+  // left socket is operation-in, so a valid operation wire satisfies the
+  // KDS requirement; it must not also require a second Location wire on
+  // the same socket.
+  const operationInputs = graph.wires.filter(
+    (wire) => wire.toNodeId === workspaceId
+      && wire.toPortId === 'operation-in'
+      && wire.relationshipType === 'generic',
+  );
+  if (operationInputs.length === 0) {
+    errors.push({
+      code: 'missing-operation-input',
+      messageId: 'topology-validation-missing-operation',
+      nodeId: workspaceId,
+      portId: 'operation-in',
+    });
+  } else if (operationInputs.length > 1) {
+    errors.push({
+      code: 'multiple-operation-inputs',
+      messageId: 'topology-validation-multiple-operation',
+      nodeId: workspaceId,
+      portId: 'operation-in',
+    });
+  } else {
+    const operationInput = operationInputs[0]!;
+    const source = graph.nodes.find((node) => node.id === operationInput.fromNodeId);
+    // ADR #45 follow-up #2: ask the contract which kinds may feed
+    // `operation-in` rather than re-stating "restaurant-pos" here. The port
+    // check stays, because this branch reports a wire-level problem with a
+    // specific message; only the kind test moves to the shared rule. The
+    // old predicate also looked at `source?.typeKey` alone, so a non-
+    // workspace node carrying a `restaurant-pos` typeKey would have passed.
+    const feedAdmitted = source !== undefined
+      && workspace !== undefined
+      && pairingAdmitsKinds(
+        'operation-out',
+        'operation-in',
+        nodeKindToken(source.kind, source.typeKey),
+        nodeKindToken(workspace.kind, workspace.typeKey),
       );
-      if (operationInputs.length === 0) {
-        errors.push({
-          code: 'missing-operation-input',
-          messageId: 'topology-validation-missing-operation',
-          nodeId: workspaceId,
-          portId: 'operation-in',
-        });
-      } else if (operationInputs.length > 1) {
-        errors.push({
-          code: 'multiple-operation-inputs',
-          messageId: 'topology-validation-multiple-operation',
-          nodeId: workspaceId,
-          portId: 'operation-in',
-        });
-      } else {
-        const operationInput = operationInputs[0]!;
-        const source = graph.nodes.find((node) => node.id === operationInput.fromNodeId);
-        // ADR #45 follow-up #2: ask the contract which kinds may feed
-        // `operation-in` rather than re-stating "restaurant-pos" here. The port
-        // check stays, because this branch reports a wire-level problem with a
-        // specific message; only the kind test moves to the shared rule. The
-        // old predicate also looked at `source?.typeKey` alone, so a non-
-        // workspace node carrying a `restaurant-pos` typeKey would have passed.
-        const feedAdmitted = source !== undefined
-          && workspace !== undefined
-          && pairingAdmitsKinds(
-            'operation-out',
-            'operation-in',
-            nodeKindToken(source.kind, source.typeKey),
-            nodeKindToken(workspace.kind, workspace.typeKey),
-          );
-        if (operationInput.fromPortId !== 'operation-out' || !feedAdmitted) {
-          errors.push({
-            code: 'invalid-operation-source',
-            messageId: 'topology-validation-invalid-operation-source',
-            nodeId: workspaceId,
-            wireId: operationInput.id,
-            portId: 'operation-in',
-          });
-        }
-      }
-      continue;
-    }
-
-    const incoming = ownership.filter(
-      (wire) => wire.toNodeId === workspaceId && wire.toPortId === 'location-in',
-    );
-    if (incoming.length === 0) {
+    if (operationInput.fromPortId !== 'operation-out' || !feedAdmitted) {
       errors.push({
-        code: 'missing-location-input',
-        messageId: 'topology-validation-missing-location',
+        code: 'invalid-operation-source',
+        messageId: 'topology-validation-invalid-operation-source',
         nodeId: workspaceId,
-        portId: 'location-in',
-      });
-    } else if (incoming.length > 1) {
-      errors.push({
-        code: 'multiple-location-inputs',
-        messageId: 'topology-validation-multiple-location',
-        nodeId: workspaceId,
-        portId: 'location-in',
+        wireId: operationInput.id,
+        portId: 'operation-in',
       });
     }
   }
+}
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateWorkspaceLocationInput(errors: TopologyValidationError[], workspaceId: string, ownership: SemanticTopologyWire[]): void {
+  const incoming = ownership.filter(
+    (wire) => wire.toNodeId === workspaceId && wire.toPortId === 'location-in',
+  );
+  if (incoming.length === 0) {
+    errors.push({
+      code: 'missing-location-input',
+      messageId: 'topology-validation-missing-location',
+      nodeId: workspaceId,
+      portId: 'location-in',
+    });
+  } else if (incoming.length > 1) {
+    errors.push({
+      code: 'multiple-location-inputs',
+      messageId: 'topology-validation-multiple-location',
+      nodeId: workspaceId,
+      portId: 'location-in',
+    });
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateWorkspaceInputs(graph: SemanticTopologyGraph, errors: TopologyValidationError[], workspaceIds: Set<string>, ownership: SemanticTopologyWire[]): void {
+  for (const workspaceId of workspaceIds) {
+    const workspace = graph.nodes.find((node) => node.id === workspaceId);
+    if (workspace?.typeKey === 'kds') {
+      validateKdsOperationInput(graph, errors, workspaceId, workspace);
+      continue;
+    }
+    validateWorkspaceLocationInput(errors, workspaceId, ownership);
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateWarehousePrimaryInputs(graph: SemanticTopologyGraph, errors: TopologyValidationError[], ownership: SemanticTopologyWire[]): void {
   // A Stock Room has exactly one primary inbound scope. It may be attached
   // directly to the Branch Location, or receive an Operation feed from Retail
   // POS, but never both and never more than one of either kind. Operational
@@ -922,7 +975,10 @@ export function validateTopologyGraph(
       }
     }
   }
+}
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateTicketInputs(graph: SemanticTopologyGraph, errors: TopologyValidationError[]): void {
   // Ticket-routing input cardinality (ADR #34 decision): a ticket device
   // (hardware) accepts tickets from exactly ONE source — the same
   // exactly-one input rule the ownership ports enforce. Two KDS feeding one
@@ -956,30 +1012,77 @@ export function validateTopologyGraph(
       });
     }
   }
-
-  // Warehouse tier cap (round 87). Below Premium the cap is ZERO — not one —
-  // since the workspace moved to Premium+ on 2026-09-29, so EVERY Stock Room is
-  // excess, exactly as `validate_warehouse_quota` refuses any warehouse count
-  // above `max_warehouses()`. Appended LAST so semantic/integrity errors keep
-  // their precedence — a broken diagram reports the break first, the license
-  // cap only after the graph itself is sound. Scoped per excess node: one
-  // jumpable error each, so a downgraded diagram with several Stock Rooms
-  // reports each one in the panel instead of a single banner with nowhere to
-  // go. Deterministic by node order.
-  if (tierLimitEnforced) {
-    const warehouses = graph.nodes.filter((node) => node.kind === 'warehouse');
-    for (const excess of warehouses) {
-      errors.push({
-        code: 'warehouse-tier-limit',
-        messageId: 'topology-toast-multi-warehouse',
-        nodeId: excess.id,
-      });
-    }
-  }
-
-  return errors;
 }
 
+// Warehouse tier cap (round 87). Below Premium the cap is ZERO — not one —
+// since the workspace moved to Premium+ on 2026-09-29, so EVERY Stock Room is
+// excess, exactly as `validate_warehouse_quota` refuses any warehouse count
+// above `max_warehouses()`. Appended LAST so semantic/integrity errors keep
+// their precedence — a broken diagram reports the break first, the license
+// cap only after the graph itself is sound. Scoped per excess node: one
+// jumpable error each, so a downgraded diagram with several Stock Rooms
+// reports each one in the panel instead of a single banner with nowhere to
+// go. Deterministic by node order.
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateWarehouseTierLimit(graph: SemanticTopologyGraph, errors: TopologyValidationError[]): void {
+  const warehouses = graph.nodes.filter((node) => node.kind === 'warehouse');
+  for (const excess of warehouses) {
+    errors.push({
+      code: 'warehouse-tier-limit',
+      messageId: 'topology-toast-multi-warehouse',
+      nodeId: excess.id,
+    });
+  }
+}
+
+/**
+ * Validate the first vertical slice: one Branch Location owns ordinary
+ * workspaces, while a KDS inherits its store scope through exactly one
+ * Restaurant POS operation feed.
+ *
+ * This is pure and deterministic so the same contract can be mirrored by the
+ * Rust Apply boundary. It deliberately does not resolve display names,
+ * primary stores, or a `default` store.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+export function validateTopologyGraph(
+  graph: SemanticTopologyGraph,
+  tier?: string,
+): TopologyValidationError[] {
+  const errors: TopologyValidationError[] = [];
+  // The warehouse capacity guards AND the warehouse tier cap are PREMIUM-AND-UP
+  // business features (owner ruling 2026-09-29: the warehouse workspace is
+  // Premium-only, so `max_warehouses()` is 0 on Free/Plus/Pro — the same zeros
+  // the website's pricing row publishes). `tier` is optional so the pure
+  // contract stays strict by default: with no tier context the CAPACITY guards
+  // are enforced (a capacity number that lies about a full warehouse is wrong
+  // on any tier) but the tier cap is NOT, because an absent tier cannot be read
+  // as "below Premium". The UI gates pass their license tier, so free/plus/pro
+  // installs hit the warehouse-tier-limit cap instead of the capacity checks.
+  // One source of truth for both, so the editor's live gate and the screen's
+  // Apply boundary can never disagree (round 87).
+  const capacityEnforced = tier === undefined || ['premium', 'enterprise'].includes(tier);
+  const tierLimitEnforced = tier !== undefined && !['premium', 'enterprise'].includes(tier);
+  if (graph.schemaVersion !== TOPOLOGY_SCHEMA_VERSION) {
+    errors.push({
+      code: 'unsupported-schema-version',
+      messageId: 'topology-validation-unsupported-schema',
+    });
+    return errors;
+  }
+
+  validateStructuralIntegrity(graph, errors);
+  validateSemanticWires(graph, errors);
+  if (capacityEnforced) validateWarehouseCapacity(graph, errors);
+  const { branchIds, workspaceIds } = validateBranchesAndPurposes(graph, errors);
+  const ownership = locationWires(graph);
+  validateOwnershipWires(graph, errors, branchIds, workspaceIds, ownership);
+  validateWorkspaceInputs(graph, errors, workspaceIds, ownership);
+  validateWarehousePrimaryInputs(graph, errors, ownership);
+  validateTicketInputs(graph, errors);
+  if (tierLimitEnforced) validateWarehouseTierLimit(graph, errors);
+  return errors;
+}
 /** Return a concise localized message descriptor for the first failure. */
 export function firstTopologyValidationError(
   errors: TopologyValidationError[],

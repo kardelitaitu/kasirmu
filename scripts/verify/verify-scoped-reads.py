@@ -621,8 +621,8 @@ WRAPPER_RE = re.compile(
 # A null default is the opposite of a test: it guarantees the call happens, with '' or null, on
 # the shell that must not make it. Measured before this comment was written: the classifier
 # returned True for 'sessionToken ?? null' three times in the real tree, at
-# WorkspaceInventorySettings.tsx:97, WorkspaceKdsSettings.tsx:136 and
-# WorkspaceRestaurantPosSettings.tsx:114, and each of those calls is now reported. The same fix
+# WorkspaceInventorySettings.tsx:122, WorkspaceKdsSettings.tsx:184 and
+# WorkspaceRestaurantPosSettings.tsx:345, and each of those calls is now reported. The same fix
 # in the other direction is the bail arm below, which is why both changes are in this one regex
 # group and NOT in one behaviour: a '?', a bail and a Scoped call are three different facts.
 GUARD_RE = re.compile(

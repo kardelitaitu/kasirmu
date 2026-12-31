@@ -33,6 +33,12 @@ custom-report SQL builder, and the `Store` inherent methods.
 
 ## Invariants
 
+- Report-email HTML escapes every user-controlled cell, including the
+  currency label inside amount cells: currency columns are unconstrained
+  TEXT that import/sync can fill with an unparseable value, so a hostile
+  label must render as text in the HTML body, never as live markup. The
+  plain-text twin carries the label verbatim — it is not HTML.
+
 - `write_analytics_bundle_csv` stages the complete bundle in a temporary
   sibling directory and swaps it into place by rename, `metadata.json` last
   as the completeness marker: a failed write leaves the previous bundle

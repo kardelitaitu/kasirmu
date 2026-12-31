@@ -160,8 +160,9 @@ that merely implies something about it, so the check runs **before** the inferre
    (`active`, `grace_period`, or `paused`); expired/revoked rows never graft.
    Tenant renew also persists the grants onto the replacement subscription row
    (the old row is expired by the renew), so they survive the renewal after
-   that too, and a grace-period renew or resume-from-paused keeps its withholds. What is NOT authorable is the quota half: the wire field is
-   `map[string]bool`, so `sales_history_days`, `locations`, `staff_users`, `pos_instances`
+   that too, and a grace-period renew or resume-from-paused keeps its withholds. What is NOT authorable is the quota half: the request wire field is
+   `map[string]*bool` (so missing/null `grants` and null values refuse 400
+   instead of reading as a clear or a withhold; only explicit `{}` clears), so `sales_history_days`, `locations`, `staff_users`, `pos_instances`
    and `warehouses` are rejected by name as a separate unspecced surface
    (`FeatureGrantKeys` in `apps/license-server/feature_grants.go`). The field stays
    `omitempty`, so a tenant with no grants still marshals byte-identically to a pre-D2
@@ -267,18 +268,18 @@ prevents revenue leakage from unlimited Free/Plus team accounts"). Counts live s
 a trashed-but-active row consumes no quota and does not count toward
 last-owner protection.
 
-\*\* Sales history cap — **enforced in BOTH clients**, and the mechanism is shared rather
-than duplicated per shell. `list_sales_scoped` in both shells
-(`list_sales_scoped` at `apps/desktop-tauri/src/commands/history.rs:36`, `apps/mobile-tauri/src/commands/history.rs:108`)
-applies it: the tier window is read from the
-tenant subscription **after signature verification** and applied by
-`list_sales_with_history_cap_bounded(days, limit, offset)`, which returns the rows plus a
-`capped` flag instead of erroring — the blurred-preview-with-CTA behaviour this note asked for.
-The desktop shell delegates to `kasirmu_bridge::history::list_sales_scoped_bounded`
-(`crates/kasirmu-bridge/src/history.rs:78-105`), which loads the subscription, verifies the
-signature, resolves the tier **ledger-aware** (effective time is `max(wall clock, ledger)`; MSL-36: no clock-rollback path to the paid window)
-and calls the capped store method at `:105`; the tablet shell keeps its own body but calls the
-same `list_sales_with_history_cap_bounded` (`apps/mobile-tauri/src/commands/history.rs:139`).
+\*\* Sales history cap — **enforced in BOTH clients** through one shared mechanism.
+`list_sales_scoped` in both shells (`apps/desktop-tauri/src/commands/history.rs:37`,
+`apps/mobile-tauri/src/commands/history.rs:49`): the tablet shell also names its
+`SALES_VIEW` gate locally before delegating, the desktop shell delegates directly
+and the bridge gate applies; both delegate to `kasirmu_bridge::history::list_sales_scoped_bounded`
+(`crates/kasirmu-bridge/src/history.rs:39`), which loads the tenant subscription, verifies
+the signature, resolves the tier **ledger-aware** (effective time is
+`max(wall clock, ledger)`; MSL-36: no clock-rollback path to the paid window), and applies
+the window via `list_sales_with_history_cap_bounded(days, limit, offset)`, returning the
+rows plus a `capped` flag instead of erroring — the blurred-preview-with-CTA behaviour
+this note asked for. List rows on both shells carry the frozen receipt `displayCode` and,
+when stamped, the DJP `fakturPajak` string.
 
 > **Corrected 2026-10-19, and the correction is the interesting part.** This note briefly said
 > the cap was "enforced in the TABLET client only" and that the desktop shell did not apply it.

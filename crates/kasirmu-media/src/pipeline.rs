@@ -129,50 +129,15 @@ impl<S: MediaStorage> MediaPipeline<S> {
         quality: Quality,
         presets: &[ThumbnailPreset],
     ) -> Result<Vec<MediaVariant>, MediaError> {
-        if input_bytes.len() as u64 > self.limits.max_input_bytes {
-            return Err(MediaError::InvalidDimensions(format!(
-                "input exceeds {} bytes",
-                self.limits.max_input_bytes
-            )));
-        }
-
-        // M-1 fix: enforce the decompression-bomb dimension caps BEFORE any
-        // full decode. `max_input_bytes` alone left dimension bombs to the
-        // image crate's default allocation cap; this header-only probe
-        // (`ImageReader::into_dimensions` reads no pixel data) rejects
-        // oversized frames without allocating the pixel buffer.
-        {
-            let cursor = std::io::Cursor::new(input_bytes);
-            let (width, height) = image::ImageReader::new(cursor)
-                .with_guessed_format()
-                .map_err(|e| MediaError::InvalidImage(format!("reading format: {e}")))?
-                .into_dimensions()
-                .map_err(|e| MediaError::InvalidImage(format!("reading dimensions: {e}")))?;
-            if width > self.limits.max_side || height > self.limits.max_side {
-                return Err(MediaError::InvalidDimensions(format!(
-                    "image dimensions {width}x{height} exceed max_side {}",
-                    self.limits.max_side
-                )));
-            }
-            let pixels = width as u64 * height as u64;
-            if pixels > self.limits.max_pixels {
-                return Err(MediaError::InvalidDimensions(format!(
-                    "image has {pixels} pixels, exceeding max_pixels {}",
-                    self.limits.max_pixels
-                )));
-            }
-        }
-
         // M-2 fix: decode the source exactly ONCE into a `DynamicImage`
         // and run every stage on in-memory frames — the pre-fix flow
         // re-encoded each stage to JPEG and re-decoded it in the next
         // (crop 1×, compress 1×, dims 1×, then 2× per preset), wasting
         // CPU and quantising the frame through repeated JPEG cycles.
-        // The M-1 header-only probe above still runs first, so the full
-        // decode only happens on frames that already passed the
-        // decompression-bomb guardrails.
-        let img = image::load_from_memory(input_bytes)
-            .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
+        // The M-1 header-only probe inside `decode_within_limits` runs
+        // first, so the full decode only happens on frames that already
+        // passed the decompression-bomb guardrails.
+        let img = decode_within_limits(input_bytes, &self.limits)?;
 
         // 1. Crop (normalise the frame first — cheap when no crop needed).
         // MED-A: thread the caller's crop target through instead of hard-coding
@@ -244,6 +209,57 @@ impl<S: MediaStorage> MediaPipeline<S> {
             presets,
         )
     }
+}
+
+/// Decode `bytes` only after the ingestion guardrails pass.
+///
+/// M-1: `max_input_bytes` alone left dimension bombs to the image
+/// crate's default allocation cap, so a header-only probe
+/// (`ImageReader::into_dimensions` reads no pixel data) enforces
+/// `max_side` and `max_pixels` BEFORE any full decode allocates the
+/// pixel buffer.
+///
+/// This is the single decode door for the crate: the pipeline passes
+/// its configured limits and the byte-level transform entry points
+/// ([`crate::thumbnail::generate_thumbnail`], [`crate::crop::auto_crop`],
+/// [`crate::compress::compress`]) pass [`MediaLimits::default`], so no
+/// public entry point decodes untrusted bytes unguarded.
+///
+/// # Errors
+///
+/// [`MediaError::InvalidDimensions`] if the input exceeds any limit,
+/// or [`MediaError::InvalidImage`] if the format/dimensions cannot be
+/// read or the decode fails.
+pub(crate) fn decode_within_limits(
+    bytes: &[u8],
+    limits: &MediaLimits,
+) -> Result<image::DynamicImage, MediaError> {
+    if bytes.len() as u64 > limits.max_input_bytes {
+        return Err(MediaError::InvalidDimensions(format!(
+            "input exceeds {} bytes",
+            limits.max_input_bytes
+        )));
+    }
+    let cursor = std::io::Cursor::new(bytes);
+    let (width, height) = image::ImageReader::new(cursor)
+        .with_guessed_format()
+        .map_err(|e| MediaError::InvalidImage(format!("reading format: {e}")))?
+        .into_dimensions()
+        .map_err(|e| MediaError::InvalidImage(format!("reading dimensions: {e}")))?;
+    if width > limits.max_side || height > limits.max_side {
+        return Err(MediaError::InvalidDimensions(format!(
+            "image dimensions {width}x{height} exceed max_side {}",
+            limits.max_side
+        )));
+    }
+    let pixels = width as u64 * height as u64;
+    if pixels > limits.max_pixels {
+        return Err(MediaError::InvalidDimensions(format!(
+            "image has {pixels} pixels, exceeding max_pixels {}",
+            limits.max_pixels
+        )));
+    }
+    image::load_from_memory(bytes).map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))
 }
 
 /// Map a preset to its file-name suffix.

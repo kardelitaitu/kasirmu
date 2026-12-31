@@ -1634,3 +1634,271 @@ fn load_all_after_start_does_not_re_run_on_load() {
         "a stray load_all must not demote a started module"
     );
 }
+
+// ── Late registration (Coding Agent #3, 2026-12-31) ──────────
+//
+// Charter: registration is a boot-phase act. Once `load_all` has
+// completed, a newly registered module would sit in `Registered`
+// while `is_loaded`/`is_started` claim the kernel is up: it never
+// receives `on_load`/`on_start`, `start_all` then fails partway
+// through its loop (after starting earlier modules), and
+// `stop_all` calls its `on_stop` despite it never having loaded
+// or started. Registration must refuse loudly instead, leaving
+// nothing behind. The refusal lifts after `stop_all` (a fresh
+// boot cycle) and never applies while a load is still incomplete
+// (registering a missing dependency to retry a failed load is
+// the sanctioned recovery).
+
+#[test]
+fn register_after_load_all_is_refused_and_registers_nothing() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    kernel.load_all().expect("load succeeds");
+
+    let err = kernel
+        .register(Box::new(TestModule::new("late")))
+        .expect_err("registering after load_all must refuse, not silently queue");
+    assert!(
+        matches!(err, KernelError::Internal(_)),
+        "late registration is an invalid-state refusal, got {err:?}"
+    );
+    assert!(!kernel.is_registered("late"), "nothing may be left behind");
+    assert_eq!(kernel.module_count(), 1);
+    assert_eq!(kernel.module_status("sales"), Some(ModuleStatus::Loaded));
+
+    // The refused registration must not poison the start sequence:
+    // before the fix, `start_all` started earlier modules and then
+    // failed on the `Registered` latecomer, leaving a partial start.
+    kernel.start_all().expect("start still succeeds cleanly");
+    assert_eq!(kernel.module_status("sales"), Some(ModuleStatus::Started));
+}
+
+#[test]
+fn register_after_start_all_is_refused_and_duplicate_still_names_duplicate() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    kernel.start_all().expect("start succeeds");
+    assert!(kernel.is_started());
+
+    let err = kernel
+        .register(Box::new(TestModule::new("late")))
+        .expect_err("registering after start_all must refuse");
+    assert!(matches!(err, KernelError::Internal(_)), "got {err:?}");
+    assert!(!kernel.is_registered("late"));
+
+    // The manifest twin delegates to `register`, so it refuses too.
+    let err = kernel
+        .register_with_manifest(Box::new(TestModule::new("late")), &manifest_for("late"))
+        .expect_err("register_with_manifest after start_all must refuse");
+    assert!(matches!(err, KernelError::Internal(_)), "got {err:?}");
+    assert!(!kernel.is_registered("late"));
+
+    // A duplicate id is still diagnosed as a duplicate, not masked
+    // by the late-registration refusal.
+    let err = kernel
+        .register(Box::new(TestModule::new("sales")))
+        .expect_err("duplicate registration must refuse");
+    assert!(
+        matches!(err, KernelError::DuplicateModule("sales")),
+        "got {err:?}"
+    );
+    assert_eq!(kernel.module_count(), 1);
+
+    kernel.stop_all().expect("stop succeeds");
+    assert_eq!(kernel.module_status("sales"), Some(ModuleStatus::Stopped));
+}
+
+#[test]
+fn register_after_stop_all_is_allowed_and_starts_on_the_next_cycle() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    kernel.start_all().expect("first start succeeds");
+    kernel.stop_all().expect("stop succeeds");
+
+    // stop_all ends the boot cycle, so registering for the next
+    // cycle is legitimate and the module must really run.
+    kernel
+        .register(Box::new(TestModule::new("inventory")))
+        .expect("registration after stop_all is a fresh boot cycle");
+    kernel.start_all().expect("second start succeeds");
+    assert_eq!(kernel.module_status("sales"), Some(ModuleStatus::Started));
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(ModuleStatus::Started)
+    );
+    kernel.stop_all().expect("second stop succeeds");
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(ModuleStatus::Stopped)
+    );
+}
+
+#[test]
+fn register_missing_dependency_after_a_failed_load_still_recovers() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(DepModule::new("gamma", &["beta"])))
+        .unwrap();
+    let err = kernel
+        .load_all()
+        .expect_err("a missing dependency must fail the load");
+    assert!(
+        matches!(err, KernelError::MissingDependency { .. }),
+        "got {err:?}"
+    );
+    assert!(!kernel.is_loaded(), "a failed load is not a completed load");
+
+    // The load never completed, so supplying the missing module
+    // and retrying is recovery, not late registration.
+    kernel
+        .register(Box::new(DepModule::new("beta", &[])))
+        .expect("registering the missing dependency must be allowed");
+    kernel.load_all().expect("retry load succeeds");
+    kernel.start_all().expect("start succeeds after recovery");
+    assert_eq!(kernel.module_status("gamma"), Some(ModuleStatus::Started));
+    assert_eq!(kernel.module_status("beta"), Some(ModuleStatus::Started));
+}
+
+/// A service whose start/stop calls stay observable after boxing.
+#[derive(Debug)]
+struct LateService {
+    id: &'static str,
+    fail_start: bool,
+    started: std::sync::Arc<AtomicBool>,
+    stopped: std::sync::Arc<AtomicBool>,
+}
+
+impl LateService {
+    fn new(id: &'static str) -> Self {
+        Self {
+            id,
+            fail_start: false,
+            started: std::sync::Arc::new(AtomicBool::new(false)),
+            stopped: std::sync::Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn with_fail_start(mut self) -> Self {
+        self.fail_start = true;
+        self
+    }
+}
+
+impl Service for LateService {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn start(&mut self) -> ModuleResult {
+        if self.fail_start {
+            return Err(anyhow::anyhow!("service start failed"));
+        }
+        self.started.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> ModuleResult {
+        self.stopped.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Started-service tracking must identify the service *instance*
+/// that started, not merely its id. A second service registered
+/// under an already-started id after `start_all` never started,
+/// so `stop_all` must not stop it (Service contract: `stop()`
+/// only after a successful `start()`). Before the fix the
+/// id-keyed started set matched the late duplicate and stopped
+/// a service that had never run.
+#[test]
+fn stop_all_does_not_stop_a_late_duplicate_id_service() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    let first = LateService::new("sync");
+    let first_started = std::sync::Arc::clone(&first.started);
+    let first_stopped = std::sync::Arc::clone(&first.stopped);
+    kernel.register_service(Box::new(first));
+    kernel.start_all().expect("start succeeds");
+    assert!(first_started.load(Ordering::SeqCst));
+
+    let late = LateService::new("sync");
+    let late_started = std::sync::Arc::clone(&late.started);
+    let late_stopped = std::sync::Arc::clone(&late.stopped);
+    kernel.register_service(Box::new(late));
+
+    kernel.stop_all().expect("stop succeeds");
+    assert!(
+        first_stopped.load(Ordering::SeqCst),
+        "the service that started must be stopped"
+    );
+    assert!(!late_started.load(Ordering::SeqCst));
+    assert!(
+        !late_stopped.load(Ordering::SeqCst),
+        "a never-started late duplicate must not receive stop()"
+    );
+}
+
+/// Same identity requirement on the partial-start path: when two
+/// services share an id and the second fails to start, the failed
+/// instance must not be stopped just because its id twin started.
+#[test]
+fn stop_all_does_not_stop_a_failed_duplicate_id_service() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    let first = LateService::new("sync");
+    let first_stopped = std::sync::Arc::clone(&first.stopped);
+    kernel.register_service(Box::new(first));
+    let failing = LateService::new("sync").with_fail_start();
+    let failing_stopped = std::sync::Arc::clone(&failing.stopped);
+    kernel.register_service(Box::new(failing));
+
+    kernel
+        .start_all()
+        .expect_err("the second service fails to start");
+    kernel.stop_all().expect("stop succeeds");
+    assert!(
+        first_stopped.load(Ordering::SeqCst),
+        "the started twin must be stopped"
+    );
+    assert!(
+        !failing_stopped.load(Ordering::SeqCst),
+        "the instance whose start() failed must not receive stop()"
+    );
+}
+
+/// A uniquely-id service registered after `start_all` is queued
+/// for the next cycle: it is not started mid-cycle, not stopped
+/// by the current cycle's `stop_all`, and really starts (and
+/// stops) on the next cycle.
+#[test]
+fn late_service_waits_for_the_next_cycle() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    kernel.start_all().expect("start succeeds");
+
+    let late = LateService::new("sync");
+    let late_started = std::sync::Arc::clone(&late.started);
+    let late_stopped = std::sync::Arc::clone(&late.stopped);
+    kernel.register_service(Box::new(late));
+    assert!(
+        !late_started.load(Ordering::SeqCst),
+        "a late service must not start mid-cycle"
+    );
+
+    kernel.stop_all().expect("stop succeeds");
+    assert!(
+        !late_stopped.load(Ordering::SeqCst),
+        "a service that never started must not be stopped"
+    );
+
+    kernel.start_all().expect("second start succeeds");
+    assert!(
+        late_started.load(Ordering::SeqCst),
+        "the queued service starts on the next cycle"
+    );
+    kernel.stop_all().expect("second stop succeeds");
+    assert!(
+        late_stopped.load(Ordering::SeqCst),
+        "and is stopped with that cycle"
+    );
+}

@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::error::PluginError;
-use crate::manifest::{Permission, permission_from_str, read_sidecar_bounded};
+use crate::manifest::{Permission, path_entry_present, permission_from_str, read_sidecar_bounded};
 
 /// File name of the operator grant store, resolved inside the plugins dir.
 pub const GRANTS_FILE_NAME: &str = "plugin-grants.json";
@@ -184,9 +184,18 @@ pub fn ungranted(declared: &[Permission], granted: &[Permission]) -> Vec<Permiss
 pub fn load(plugins_dir: &Path) -> Result<PluginGrants, PluginError> {
     let path = PluginGrants::path_in(plugins_dir);
 
-    // Absent is legitimate (no grants recorded); present is read bounded.
-    if !path.exists() {
-        return Ok(PluginGrants::empty());
+    // Absent is legitimate (no grants recorded); present -- including
+    // a dangling symlink, which is a broken approval store rather
+    // than an absent one -- is read bounded and refuses on failure.
+    match path_entry_present(&path) {
+        Ok(true) => {}
+        Ok(false) => return Ok(PluginGrants::empty()),
+        Err(e) => {
+            return Err(PluginError::Manifest(format!(
+                "cannot read plugin grants file {}: {e}",
+                path.display()
+            )));
+        }
     }
     let content = read_sidecar_bounded(&path, "plugin grants file").map_err(|e| match e {
         PluginError::Manifest(msg) => PluginError::Manifest(msg.replace(

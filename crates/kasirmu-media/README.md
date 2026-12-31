@@ -31,9 +31,13 @@ extraction of the pure WebP pipeline the honest move.
 ## Invariants
 
 - **Caller-supplied dimensions are validated before decoding.** A degenerate crop target (centre/smart modes) or a degenerate/over-cap thumbnail box (positive, at most 8192 px per side) refuses as `InvalidDimensions` without touching the untrusted bytes, so that refusal takes precedence over a decode failure.
-- **Decompression bombs are capped before decode.** `max_pixels`, `max_side` and
-  `max_input_bytes` are enforced with a header-only probe. Zero-size sources are
-  rejected.
+- **Decompression bombs are capped before decode, at every byte-level door.**
+  The pipeline enforces its configured `MediaLimits`; `compress`, `auto_crop`
+  and `generate_thumbnail` enforce `MediaLimits::default()` (20 MiB input,
+  8192 px max side, 40 MP) via a header-only probe before any decode
+  allocation, refusing excess as `InvalidDimensions`. The one exception is
+  `compress` to WebP, a byte pass-through that decodes nothing and applies no
+  limit. Zero-size sources are rejected.
 - **Crop math is saturating**, with a solid-colour trim guard.
 - **Border trim is alpha-aware.** A pixel is border only when it equals the
   corner pixel exactly, alpha included, or when both are fully transparent

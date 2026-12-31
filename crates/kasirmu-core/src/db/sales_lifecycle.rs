@@ -337,6 +337,12 @@ impl Store<'_> {
         // `changed == 1` guarantees exactly one award per sale even if the
         // caller retries finalize.
         if changed == 1 {
+            crate::ledger_store::post_sale_journal_if_configured_in_tx(&tx, sale_id).map_err(
+                |error| CoreError::Validation {
+                    field: "ledger",
+                    message: error.to_string(),
+                },
+            )?;
             apply_customer_stats_on_completion(&tx, sale_id);
             Self::log_sale_completed_on_finalize(&tx, sale_id, "finalize")?;
         }
@@ -362,6 +368,12 @@ impl Store<'_> {
         )?;
         // LOY-06: same atomic award inside the caller's transaction.
         if changed == 1 {
+            crate::ledger_store::post_sale_journal_if_configured_in_tx(tx, sale_id).map_err(
+                |error| CoreError::Validation {
+                    field: "ledger",
+                    message: error.to_string(),
+                },
+            )?;
             apply_customer_stats_on_completion(tx, sale_id);
             Self::log_sale_completed_on_finalize(tx, sale_id, "finalize_in_tx")?;
         }
@@ -1043,6 +1055,17 @@ impl Store<'_> {
         // compute_checkout_promotions; the audit rows commit atomically
         // with the sale (guards documented on the helper).
         crate::db::promotions::persist_checkout_applications(&tx, &sale.id, checkout_applications)?;
+
+        // ── General ledger (opt-in per tenant) ────────────────────
+        // Same seat as the main checkout door: needed when a configured
+        // tenant takes the shortfall-retry path. Unconfigured tenants
+        // post nothing and keep today's behaviour exactly.
+        crate::ledger_store::post_sale_journal_if_configured_in_tx(&tx, &sale.id).map_err(
+            |error| CoreError::Validation {
+                field: "ledger",
+                message: error.to_string(),
+            },
+        )?;
 
         // ── Statutory numbering (regional slice 5) ────────────────
         // Same in-transaction contract as complete_sale_deduction_with_locations:

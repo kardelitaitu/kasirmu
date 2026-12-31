@@ -77,6 +77,377 @@ function warehouseModeAvailable(mode: WarehouseMode): boolean {
   return true;
 }
 
+
+type WarehouseL10n = ReturnType<typeof useLocalization>['l10n'];
+type WarehouseSession = ReturnType<typeof useWarehouseSession>;
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function WarehouseGridPanel({ mode, l10n, sessionToken, locationId, setRefreshKey, loading, loadUnavailable, loadError, grid, session }: {
+  mode: WarehouseMode;
+  l10n: WarehouseL10n;
+  sessionToken: string;
+  locationId: string;
+  setRefreshKey: (updater: (k: number) => number) => void;
+  loading: boolean;
+  loadUnavailable: boolean;
+  loadError: string | null;
+  grid: ProductDto[];
+  session: WarehouseSession;
+}) {
+  return (
+    <>
+      {/* Left: product grid (fallback) or count/stock content */}
+      <div className="warehouse-grid-panel">
+        {mode === 'stock' ? (
+          <div className="warehouse-empty-panel">
+            {requiredLocalized(l10n, 'warehouse-mode-stock-desc')} — Phase 1 shell
+          </div>
+        ) : mode === 'count' ? (
+          <WarehouseCountFlow
+            sessionToken={sessionToken}
+            locationId={locationId}
+            onCompleted={() => setRefreshKey((k) => k + 1)}
+          />
+        ) : loading ? (
+          <>
+            <Skeleton variant="block" width="100%" height="2.5rem" />
+            <Skeleton variant="block" width="100%" height="2.5rem" />
+            <Skeleton variant="block" width="100%" height="2.5rem" />
+          </>
+        ) : loadUnavailable ? (
+          // Not an error: this shell has no per-location stock read, so there is
+          // nothing to show and nothing to retry. A distinct state from loadError
+          // keeps a shell limitation out of the failure path.
+          <div className="warehouse-empty-panel" data-testid="warehouse-stock-unavailable">
+            {requiredLocalized(l10n, 'warehouse-stock-desktop-only')}
+          </div>
+        ) : loadError ? (
+          <div className="warehouse-error" role="alert">{loadError}</div>
+        ) : grid.length === 0 ? (
+          <div className="warehouse-empty-panel">{requiredLocalized(l10n, 'warehouse-empty-title')}</div>
+        ) : (
+          <div className="warehouse-grid">
+            {grid.map((p) => (
+              <button
+                key={p.sku}
+                type="button"
+                className="warehouse-grid-card"
+                onClick={() => session.addLine(p.sku, p.name, p.rack_location ?? null)}
+              >
+                <span className="warehouse-grid-sku">{p.sku}</span>
+                <span className="warehouse-grid-name">{p.name}</span>
+                {p.rack_location && (
+                  <span className="warehouse-grid-bin">
+                    {requiredLocalized(l10n, 'warehouse-bin', { bin: p.rack_location })}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function WarehouseSessionPanel({ l10n, session, completeReceive, completeReceivePo, completeSend }: {
+  l10n: WarehouseL10n;
+  session: WarehouseSession;
+  completeReceive: () => Promise<void>;
+  completeReceivePo: () => Promise<void>;
+  completeSend: () => Promise<void>;
+}) {
+  return (
+    <>
+      {/* Right: session panel */}
+      <div className="warehouse-session-panel">
+        <div className="warehouse-session-lines">
+          {session.isEmpty ? (
+            <div className="warehouse-session-empty">
+              {requiredLocalized(l10n, 'warehouse-session-empty')}
+            </div>
+          ) : (
+            session.lines.map((line) => (
+              <div key={line.id} className="warehouse-session-line">
+                <div className="warehouse-session-line-info">
+                  <span className="warehouse-session-line-sku">{line.sku}</span>
+                  <span className="warehouse-session-line-name">{line.productName}</span>
+                  {line.bin && (
+                    <span className="warehouse-session-line-bin">
+                      {requiredLocalized(l10n, 'warehouse-bin', { bin: line.bin })}
+                    </span>
+                  )}
+                </div>
+                <div className="warehouse-session-line-actions">
+                  <span className="warehouse-session-line-qty">× {line.qty}</span>
+                  {session.mode === 'send' && (
+                    <button
+                      type="button"
+                      className="warehouse-session-pick-btn"
+                      onClick={() => session.pickLine(line.id, Math.min(line.qty, line.pickedQty + 1))}
+                    >
+                      {requiredLocalized(l10n, 'warehouse-session-line-picked')}: {line.pickedQty}/{line.qty}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="warehouse-session-remove"
+                    aria-label={`Remove ${line.sku}`}
+                    onClick={() => session.removeLine(line.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {!session.isEmpty && (
+          <div className="warehouse-session-footer">
+            <span className="warehouse-session-count">
+              {requiredLocalized(l10n, 'warehouse-session-items', { count: String(session.itemCount) })}
+            </span>
+            {session.mode === 'receive' && (
+              <>
+                {session.transferId && (
+                  <Button variant="primary" onClick={completeReceive} disabled={!session.transferId}>
+                    {requiredLocalized(l10n, 'warehouse-session-complete-receive')}
+                  </Button>
+                )}
+                {session.poId && (
+                  <Button variant="primary" onClick={completeReceivePo} disabled={!session.poId}>
+                    {requiredLocalized(l10n, 'warehouse-session-complete-receive')}
+                  </Button>
+                )}
+              </>
+            )}
+            {session.mode === 'send' && (
+              <Button
+                variant="primary"
+                onClick={completeSend}
+                disabled={!session.destinationLocationId || !session.fullyPicked}
+              >
+                {requiredLocalized(l10n, 'warehouse-session-complete-send')}
+              </Button>
+            )}
+            <Button variant="secondary" onClick={session.clear}>
+              {requiredLocalized(l10n, 'warehouse-session-clear')}
+            </Button>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function WarehousePopups({ l10n, session, receivePopupOpen, setReceivePopupOpen, sendPopupOpen, setSendPopupOpen, openTransferList, openPoList, pendingTransfer, pendingPo, completeReceive, completeReceivePo, completeSend, setDestinationOpen }: {
+  l10n: WarehouseL10n;
+  session: WarehouseSession;
+  receivePopupOpen: boolean;
+  setReceivePopupOpen: (value: boolean) => void;
+  sendPopupOpen: boolean;
+  setSendPopupOpen: (value: boolean) => void;
+  openTransferList: () => void;
+  openPoList: () => void;
+  pendingTransfer: PendingTransferPick | null;
+  pendingPo: PurchaseOrderDto | null;
+  completeReceive: () => Promise<void>;
+  completeReceivePo: () => Promise<void>;
+  completeSend: () => Promise<void>;
+  setDestinationOpen: (value: boolean) => void;
+}) {
+  return (
+    <>
+  {/* ── Receive popup (F1) ── */}
+  {receivePopupOpen && (
+    <div className="warehouse-popup">
+      <div className="warehouse-popup-head">
+        <h2>{requiredLocalized(l10n, 'warehouse-popup-receive-title')}</h2>
+        <button type="button" className="warehouse-popup-close" onClick={() => setReceivePopupOpen(false)}>
+          {requiredLocalized(l10n, 'warehouse-popup-close')}
+        </button>
+      </div>
+      <div className="warehouse-popup-body">
+        <div className="warehouse-popup-source-row">
+          <Button variant="secondary" onClick={openTransferList}>
+            {requiredLocalized(l10n, 'warehouse-receive-source-transfer')}
+          </Button>
+          <Button variant="secondary" onClick={openPoList}>
+            {requiredLocalized(l10n, 'warehouse-receive-source-po')}
+          </Button>
+        </div>
+        {(pendingTransfer || pendingPo) && (
+          <div className="warehouse-popup-session">
+            <div className="warehouse-session-lines">
+              {session.lines.map((line) => (
+                <div key={line.id} className="warehouse-session-line">
+                  <span>{line.sku}</span>
+                  <span>× {line.qty}</span>
+                  {pendingPo && line.poLineId && (
+                    <label className="warehouse-damage-field">
+                      {requiredLocalized(l10n, 'warehouse-receive-damaged')}:
+                      <input
+                        type="number"
+                        min={0}
+                        max={line.qty}
+                        value={line.damagedQty}
+                        aria-label={`Damaged ${line.sku}`}
+                        onChange={(e) => session.setDamagedQty(line.id, parseInt(e.target.value, 10) || 0)}
+                      />
+                    </label>
+                  )}
+                </div>
+              ))}
+            </div>
+            {pendingTransfer && (
+              <Button variant="primary" onClick={completeReceive}>
+                {requiredLocalized(l10n, 'warehouse-session-complete-receive')}
+              </Button>
+            )}
+            {pendingPo && (
+              <Button variant="primary" onClick={completeReceivePo}>
+                {requiredLocalized(l10n, 'warehouse-session-complete-receive')}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )}
+
+  {/* ── Send popup (F2) ── */}
+  {sendPopupOpen && (
+    <div className="warehouse-popup">
+      <div className="warehouse-popup-head">
+        <h2>{requiredLocalized(l10n, 'warehouse-popup-send-title')}</h2>
+        <button type="button" className="warehouse-popup-close" onClick={() => setSendPopupOpen(false)}>
+          {requiredLocalized(l10n, 'warehouse-popup-close')}
+        </button>
+      </div>
+      <div className="warehouse-popup-body">
+        <Button variant="secondary" onClick={() => setDestinationOpen(true)}>
+          {requiredLocalized(l10n, 'warehouse-send-destination')}
+        </Button>
+        <div className="warehouse-session-lines">
+          {session.lines.map((line) => (
+            <div key={line.id} className="warehouse-session-line">
+              <span>{line.sku}</span>
+              <span>× {line.qty}</span>
+            </div>
+          ))}
+        </div>
+        {/* Same two guards as the popup's copy: fully picked AND a destination.
+            The footer used to check only `fullyPicked`, so it offered a send
+            that `completeSend` cannot perform — no destination id to send to. */}
+        <Button
+          variant="primary"
+          onClick={completeSend}
+          disabled={!session.destinationLocationId || !session.fullyPicked}
+        >
+          {requiredLocalized(l10n, 'warehouse-session-complete-send')}
+        </Button>
+      </div>
+    </div>
+  )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function WarehouseDialogs({ l10n, transferListOpen, setTransferListOpen, inTransitFailed, inTransit, pickTransfer, poListOpen, setPoListOpen, poListFailed, poList, pickPo, destinationOpen, setDestinationOpen }: {
+  l10n: WarehouseL10n;
+  transferListOpen: boolean;
+  setTransferListOpen: (value: boolean) => void;
+  inTransitFailed: boolean;
+  inTransit: PendingTransferPick[];
+  pickTransfer: (t: PendingTransferPick) => void;
+  poListOpen: boolean;
+  setPoListOpen: (value: boolean) => void;
+  poListFailed: boolean;
+  poList: PurchaseOrderDto[];
+  pickPo: (po: PurchaseOrderDto) => void;
+  destinationOpen: boolean;
+  setDestinationOpen: (value: boolean) => void;
+}) {
+  return (
+    <>
+  {/* ── Transfer picker dialog ── */}
+  {transferListOpen && (
+    <ConfirmDialog
+      open
+      title={requiredLocalized(l10n, 'warehouse-receive-source-transfer')}
+      message={
+        inTransitFailed ? (
+          <p role="alert">{requiredLocalized(l10n, 'warehouse-receive-load-failed')}</p>
+        ) : inTransit.length === 0 ? (
+          <p>{requiredLocalized(l10n, 'warehouse-receive-no-transfers')}</p>
+        ) : (
+          <ul className="warehouse-transfer-list">
+            {inTransit.map((t) => (
+              <li key={t.id}>
+                <button type="button" className="warehouse-transfer-item" onClick={() => pickTransfer(t)}>
+                  {t.number} · {t.lines.length} lines
+                </button>
+              </li>
+            ))}
+          </ul>
+        )
+      }
+      confirmLabel={requiredLocalized(l10n, 'warehouse-popup-close')}
+      cancelLabel={requiredLocalized(l10n, 'warehouse-adjust-cancel')}
+      onConfirm={() => setTransferListOpen(false)}
+      onCancel={() => setTransferListOpen(false)}
+    />
+  )}
+
+  {/* ── PO picker dialog (Phase 2) ── */}
+  {poListOpen && (
+    <ConfirmDialog
+      open
+      title={requiredLocalized(l10n, 'warehouse-receive-source-po')}
+      message={
+        poListFailed ? (
+          <p role="alert">{requiredLocalized(l10n, 'warehouse-receive-load-failed')}</p>
+        ) : poList.length === 0 ? (
+          <p>{requiredLocalized(l10n, 'warehouse-receive-no-pos')}</p>
+        ) : (
+          <ul className="warehouse-transfer-list">
+            {poList.map((po) => (
+              <li key={po.id}>
+                <button type="button" className="warehouse-transfer-item" onClick={() => pickPo(po)}>
+                  {po.po_number} · {po.supplier_name ?? '—'} · {po.lines.length} lines
+                </button>
+              </li>
+            ))}
+          </ul>
+        )
+      }
+      confirmLabel={requiredLocalized(l10n, 'warehouse-popup-close')}
+      cancelLabel={requiredLocalized(l10n, 'warehouse-adjust-cancel')}
+      onConfirm={() => setPoListOpen(false)}
+      onCancel={() => setPoListOpen(false)}
+    />
+  )}
+
+  {/* ── Destination dialog ── */}
+  {destinationOpen && (
+    <ConfirmDialog
+      open
+      title={requiredLocalized(l10n, 'warehouse-send-destination')}
+      message={<p>{requiredLocalized(l10n, 'warehouse-send-destination-aria')} — Phase 1 shell</p>}
+      confirmLabel={requiredLocalized(l10n, 'warehouse-popup-close')}
+      cancelLabel={requiredLocalized(l10n, 'warehouse-adjust-cancel')}
+      onConfirm={() => setDestinationOpen(false)}
+      onCancel={() => setDestinationOpen(false)}
+    />
+  )}
+    </>
+  );
+}
+
 export default function WarehouseConsole() {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
@@ -539,135 +910,26 @@ export default function WarehouseConsole() {
       {/* ── Main two-panel body ── */}
       {locationId && (
         <div className="warehouse-body">
-          {/* Left: product grid (fallback) or count/stock content */}
-          <div className="warehouse-grid-panel">
-            {mode === 'stock' ? (
-              <div className="warehouse-empty-panel">
-                {requiredLocalized(l10n, 'warehouse-mode-stock-desc')} — Phase 1 shell
-              </div>
-            ) : mode === 'count' ? (
-              <WarehouseCountFlow
-                sessionToken={sessionToken}
-                locationId={locationId}
-                onCompleted={() => setRefreshKey((k) => k + 1)}
-              />
-            ) : loading ? (
-              <>
-                <Skeleton variant="block" width="100%" height="2.5rem" />
-                <Skeleton variant="block" width="100%" height="2.5rem" />
-                <Skeleton variant="block" width="100%" height="2.5rem" />
-              </>
-            ) : loadUnavailable ? (
-              // Not an error: this shell has no per-location stock read, so there is
-              // nothing to show and nothing to retry. A distinct state from loadError
-              // keeps a shell limitation out of the failure path.
-              <div className="warehouse-empty-panel" data-testid="warehouse-stock-unavailable">
-                {requiredLocalized(l10n, 'warehouse-stock-desktop-only')}
-              </div>
-            ) : loadError ? (
-              <div className="warehouse-error" role="alert">{loadError}</div>
-            ) : grid.length === 0 ? (
-              <div className="warehouse-empty-panel">{requiredLocalized(l10n, 'warehouse-empty-title')}</div>
-            ) : (
-              <div className="warehouse-grid">
-                {grid.map((p) => (
-                  <button
-                    key={p.sku}
-                    type="button"
-                    className="warehouse-grid-card"
-                    onClick={() => session.addLine(p.sku, p.name, p.rack_location ?? null)}
-                  >
-                    <span className="warehouse-grid-sku">{p.sku}</span>
-                    <span className="warehouse-grid-name">{p.name}</span>
-                    {p.rack_location && (
-                      <span className="warehouse-grid-bin">
-                        {requiredLocalized(l10n, 'warehouse-bin', { bin: p.rack_location })}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <WarehouseGridPanel
+            mode={mode}
+            l10n={l10n}
+            sessionToken={sessionToken}
+            locationId={locationId}
+            setRefreshKey={setRefreshKey}
+            loading={loading}
+            loadUnavailable={loadUnavailable}
+            loadError={loadError}
+            grid={grid}
+            session={session}
+          />
 
-          {/* Right: session panel */}
-          <div className="warehouse-session-panel">
-            <div className="warehouse-session-lines">
-              {session.isEmpty ? (
-                <div className="warehouse-session-empty">
-                  {requiredLocalized(l10n, 'warehouse-session-empty')}
-                </div>
-              ) : (
-                session.lines.map((line) => (
-                  <div key={line.id} className="warehouse-session-line">
-                    <div className="warehouse-session-line-info">
-                      <span className="warehouse-session-line-sku">{line.sku}</span>
-                      <span className="warehouse-session-line-name">{line.productName}</span>
-                      {line.bin && (
-                        <span className="warehouse-session-line-bin">
-                          {requiredLocalized(l10n, 'warehouse-bin', { bin: line.bin })}
-                        </span>
-                      )}
-                    </div>
-                    <div className="warehouse-session-line-actions">
-                      <span className="warehouse-session-line-qty">× {line.qty}</span>
-                      {session.mode === 'send' && (
-                        <button
-                          type="button"
-                          className="warehouse-session-pick-btn"
-                          onClick={() => session.pickLine(line.id, Math.min(line.qty, line.pickedQty + 1))}
-                        >
-                          {requiredLocalized(l10n, 'warehouse-session-line-picked')}: {line.pickedQty}/{line.qty}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="warehouse-session-remove"
-                        aria-label={`Remove ${line.sku}`}
-                        onClick={() => session.removeLine(line.id)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {!session.isEmpty && (
-              <div className="warehouse-session-footer">
-                <span className="warehouse-session-count">
-                  {requiredLocalized(l10n, 'warehouse-session-items', { count: String(session.itemCount) })}
-                </span>
-                {session.mode === 'receive' && (
-                  <>
-                    {session.transferId && (
-                      <Button variant="primary" onClick={completeReceive} disabled={!session.transferId}>
-                        {requiredLocalized(l10n, 'warehouse-session-complete-receive')}
-                      </Button>
-                    )}
-                    {session.poId && (
-                      <Button variant="primary" onClick={completeReceivePo} disabled={!session.poId}>
-                        {requiredLocalized(l10n, 'warehouse-session-complete-receive')}
-                      </Button>
-                    )}
-                  </>
-                )}
-                {session.mode === 'send' && (
-                  <Button
-                    variant="primary"
-                    onClick={completeSend}
-                    disabled={!session.destinationLocationId || !session.fullyPicked}
-                  >
-                    {requiredLocalized(l10n, 'warehouse-session-complete-send')}
-                  </Button>
-                )}
-                <Button variant="secondary" onClick={session.clear}>
-                  {requiredLocalized(l10n, 'warehouse-session-clear')}
-                </Button>
-              </div>
-            )}
-          </div>
+          <WarehouseSessionPanel
+            l10n={l10n}
+            session={session}
+            completeReceive={completeReceive}
+            completeReceivePo={completeReceivePo}
+            completeSend={completeSend}
+          />
         </div>
       )}
 
@@ -682,168 +944,38 @@ export default function WarehouseConsole() {
         onShowHelp={handleShowHelp}
       />
 
-      {/* ── Receive popup (F1) ── */}
-      {receivePopupOpen && (
-        <div className="warehouse-popup">
-          <div className="warehouse-popup-head">
-            <h2>{requiredLocalized(l10n, 'warehouse-popup-receive-title')}</h2>
-            <button type="button" className="warehouse-popup-close" onClick={() => setReceivePopupOpen(false)}>
-              {requiredLocalized(l10n, 'warehouse-popup-close')}
-            </button>
-          </div>
-          <div className="warehouse-popup-body">
-            <div className="warehouse-popup-source-row">
-              <Button variant="secondary" onClick={openTransferList}>
-                {requiredLocalized(l10n, 'warehouse-receive-source-transfer')}
-              </Button>
-              <Button variant="secondary" onClick={openPoList}>
-                {requiredLocalized(l10n, 'warehouse-receive-source-po')}
-              </Button>
-            </div>
-            {(pendingTransfer || pendingPo) && (
-              <div className="warehouse-popup-session">
-                <div className="warehouse-session-lines">
-                  {session.lines.map((line) => (
-                    <div key={line.id} className="warehouse-session-line">
-                      <span>{line.sku}</span>
-                      <span>× {line.qty}</span>
-                      {pendingPo && line.poLineId && (
-                        <label className="warehouse-damage-field">
-                          {requiredLocalized(l10n, 'warehouse-receive-damaged')}:
-                          <input
-                            type="number"
-                            min={0}
-                            max={line.qty}
-                            value={line.damagedQty}
-                            aria-label={`Damaged ${line.sku}`}
-                            onChange={(e) => session.setDamagedQty(line.id, parseInt(e.target.value, 10) || 0)}
-                          />
-                        </label>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                {pendingTransfer && (
-                  <Button variant="primary" onClick={completeReceive}>
-                    {requiredLocalized(l10n, 'warehouse-session-complete-receive')}
-                  </Button>
-                )}
-                {pendingPo && (
-                  <Button variant="primary" onClick={completeReceivePo}>
-                    {requiredLocalized(l10n, 'warehouse-session-complete-receive')}
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      <WarehousePopups
+        l10n={l10n}
+        session={session}
+        receivePopupOpen={receivePopupOpen}
+        setReceivePopupOpen={setReceivePopupOpen}
+        sendPopupOpen={sendPopupOpen}
+        setSendPopupOpen={setSendPopupOpen}
+        openTransferList={openTransferList}
+        openPoList={openPoList}
+        pendingTransfer={pendingTransfer}
+        pendingPo={pendingPo}
+        completeReceive={completeReceive}
+        completeReceivePo={completeReceivePo}
+        completeSend={completeSend}
+        setDestinationOpen={setDestinationOpen}
+      />
 
-      {/* ── Send popup (F2) ── */}
-      {sendPopupOpen && (
-        <div className="warehouse-popup">
-          <div className="warehouse-popup-head">
-            <h2>{requiredLocalized(l10n, 'warehouse-popup-send-title')}</h2>
-            <button type="button" className="warehouse-popup-close" onClick={() => setSendPopupOpen(false)}>
-              {requiredLocalized(l10n, 'warehouse-popup-close')}
-            </button>
-          </div>
-          <div className="warehouse-popup-body">
-            <Button variant="secondary" onClick={() => setDestinationOpen(true)}>
-              {requiredLocalized(l10n, 'warehouse-send-destination')}
-            </Button>
-            <div className="warehouse-session-lines">
-              {session.lines.map((line) => (
-                <div key={line.id} className="warehouse-session-line">
-                  <span>{line.sku}</span>
-                  <span>× {line.qty}</span>
-                </div>
-              ))}
-            </div>
-            {/* Same two guards as the popup's copy: fully picked AND a destination.
-                The footer used to check only `fullyPicked`, so it offered a send
-                that `completeSend` cannot perform — no destination id to send to. */}
-            <Button
-              variant="primary"
-              onClick={completeSend}
-              disabled={!session.destinationLocationId || !session.fullyPicked}
-            >
-              {requiredLocalized(l10n, 'warehouse-session-complete-send')}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* ── Transfer picker dialog ── */}
-      {transferListOpen && (
-        <ConfirmDialog
-          open
-          title={requiredLocalized(l10n, 'warehouse-receive-source-transfer')}
-          message={
-            inTransitFailed ? (
-              <p role="alert">{requiredLocalized(l10n, 'warehouse-receive-load-failed')}</p>
-            ) : inTransit.length === 0 ? (
-              <p>{requiredLocalized(l10n, 'warehouse-receive-no-transfers')}</p>
-            ) : (
-              <ul className="warehouse-transfer-list">
-                {inTransit.map((t) => (
-                  <li key={t.id}>
-                    <button type="button" className="warehouse-transfer-item" onClick={() => pickTransfer(t)}>
-                      {t.number} · {t.lines.length} lines
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )
-          }
-          confirmLabel={requiredLocalized(l10n, 'warehouse-popup-close')}
-          cancelLabel={requiredLocalized(l10n, 'warehouse-adjust-cancel')}
-          onConfirm={() => setTransferListOpen(false)}
-          onCancel={() => setTransferListOpen(false)}
-        />
-      )}
-
-      {/* ── PO picker dialog (Phase 2) ── */}
-      {poListOpen && (
-        <ConfirmDialog
-          open
-          title={requiredLocalized(l10n, 'warehouse-receive-source-po')}
-          message={
-            poListFailed ? (
-              <p role="alert">{requiredLocalized(l10n, 'warehouse-receive-load-failed')}</p>
-            ) : poList.length === 0 ? (
-              <p>{requiredLocalized(l10n, 'warehouse-receive-no-pos')}</p>
-            ) : (
-              <ul className="warehouse-transfer-list">
-                {poList.map((po) => (
-                  <li key={po.id}>
-                    <button type="button" className="warehouse-transfer-item" onClick={() => pickPo(po)}>
-                      {po.po_number} · {po.supplier_name ?? '—'} · {po.lines.length} lines
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )
-          }
-          confirmLabel={requiredLocalized(l10n, 'warehouse-popup-close')}
-          cancelLabel={requiredLocalized(l10n, 'warehouse-adjust-cancel')}
-          onConfirm={() => setPoListOpen(false)}
-          onCancel={() => setPoListOpen(false)}
-        />
-      )}
-
-      {/* ── Destination dialog ── */}
-      {destinationOpen && (
-        <ConfirmDialog
-          open
-          title={requiredLocalized(l10n, 'warehouse-send-destination')}
-          message={<p>{requiredLocalized(l10n, 'warehouse-send-destination-aria')} — Phase 1 shell</p>}
-          confirmLabel={requiredLocalized(l10n, 'warehouse-popup-close')}
-          cancelLabel={requiredLocalized(l10n, 'warehouse-adjust-cancel')}
-          onConfirm={() => setDestinationOpen(false)}
-          onCancel={() => setDestinationOpen(false)}
-        />
-      )}
+      <WarehouseDialogs
+        l10n={l10n}
+        transferListOpen={transferListOpen}
+        setTransferListOpen={setTransferListOpen}
+        inTransitFailed={inTransitFailed}
+        inTransit={inTransit}
+        pickTransfer={pickTransfer}
+        poListOpen={poListOpen}
+        setPoListOpen={setPoListOpen}
+        poListFailed={poListFailed}
+        poList={poList}
+        pickPo={pickPo}
+        destinationOpen={destinationOpen}
+        setDestinationOpen={setDestinationOpen}
+      />
     </div>
   );
 }

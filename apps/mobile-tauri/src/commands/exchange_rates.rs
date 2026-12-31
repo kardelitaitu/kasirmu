@@ -20,33 +20,13 @@ use modules_currency::commands::{CreateExchangeRateArgs, ExchangeRateDto};
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// Shared validation for exchange-rate creation (CUR-05), used by both the
-/// legacy and scoped command paths so the two cannot drift.
+/// Validation for exchange-rate creation (CUR-05) on the scoped path.
 ///
 /// The rules live in `kasirmu_bridge::currency::validate_create_rate_args`;
 /// this adapter exists so the shell and its tests keep seeing `AppError`.
 #[allow(dead_code)] // called directly by exchange_rates_tests.rs
 fn validate_create_rate_args(args: &CreateExchangeRateArgs) -> Result<(), AppError> {
     kasirmu_bridge::currency::validate_create_rate_args(args).map_err(AppError::from)
-}
-
-#[command]
-/// Create a global exchange rate.
-///
-/// Legacy compatibility command: it operates on the global catalog database,
-/// which carries no store or location context, so `effective_date` defaults to
-/// the UTC business date — the deliberate, documented contract for the global
-/// path (ADR #48 Decision 3). Location-scoped callers must use
-/// `create_exchange_rate_scoped`, which resolves the business date in the
-/// store's IANA zone.
-pub async fn create_exchange_rate(
-    args: CreateExchangeRateArgs,
-    state: State<'_, AppState>,
-) -> Result<ExchangeRateDto, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::currency::create_exchange_rate(&ctx, &args)
-        .await
-        .map_err(Into::into)
 }
 
 #[command]

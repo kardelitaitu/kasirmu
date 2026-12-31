@@ -1373,7 +1373,8 @@ async fn requeue_skips_a_store_whose_database_cannot_be_opened() {
 async fn own_ports_carries_a_bound_port_that_diverged_from_the_setting() {
     let app = webhook_app().await;
     let state = app.state::<crate::state::AppState>();
-    // No listeners yet: the configured loopback and LAN ports only.
+    // No listeners yet: the configured loopback and LAN ports
+    // plus the always-running terminal channel.
     let configured = own_ports(&state).await;
     let (loopback_port, lan_port) = {
         let db = state.db.lock().await;
@@ -1384,7 +1385,7 @@ async fn own_ports_carries_a_bound_port_that_diverged_from_the_setting() {
                 .unwrap_or(local_api::DEFAULT_LAN_PORT),
         )
     };
-    assert_eq!(configured, vec![loopback_port, lan_port]);
+    assert_eq!(configured, vec![loopback_port, lan_port, 9180]);
     // A listener bound on port 0 answers a port the setting does not
     // name (the restart race the refusal list exists for).
     let image_dir = state
@@ -1408,7 +1409,7 @@ async fn own_ports_carries_a_bound_port_that_diverged_from_the_setting() {
     *state.local_api.lock().await = Some(handle);
     let ports = own_ports(&state).await;
     assert!(ports.contains(&bound), "{ports:?}");
-    assert_eq!(ports.len(), 3);
+    assert_eq!(ports.len(), 4);
 }
 
 #[tokio::test]
@@ -1515,8 +1516,8 @@ async fn own_ports_includes_a_running_listener_that_diverged_from_the_configured
     }
 }
 
-/// With no listener running there is nothing to add: the refused set is just
-/// the configured loopback and LAN ports, each once.
+/// With no listener running there is nothing to add: the refused set is the
+/// configured loopback and LAN ports plus the terminal channel, each once.
 #[tokio::test]
 async fn own_ports_without_a_listener_is_the_configured_pair() {
     let app = webhook_app().await;
@@ -1528,6 +1529,36 @@ async fn own_ports_without_a_listener_is_the_configured_pair() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), ports.len(), "no duplicates: {ports:?}");
+}
+
+/// The terminal channel is a third own listener: the LAN event
+/// forwarder binds 127.0.0.1:9180 by default and runs whether or
+/// not either local-API surface is enabled. A private-class
+/// webhook aimed at loopback:9180 must be refused like one aimed
+/// at the API ports, or the daemon POSTs signed sale payloads
+/// into the register's own terminal channel.
+#[tokio::test]
+async fn own_ports_refuses_the_terminal_channel_port() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let ports = own_ports(&state).await;
+    assert_eq!(
+        ports.iter().filter(|p| **p == 9180).count(),
+        1,
+        "the terminal channel port must join the refusal set exactly once: {ports:?}"
+    );
+    // A loopback port configured onto the terminal channel's port
+    // is the same listener number, not a second entry.
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, local_api::SETTINGS_PORT, "9180").unwrap();
+    }
+    let ports = own_ports(&state).await;
+    assert_eq!(
+        ports.iter().filter(|p| **p == 9180).count(),
+        1,
+        "a configured port colliding with the terminal channel must not duplicate: {ports:?}"
+    );
 }
 
 #[tokio::test]

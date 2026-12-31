@@ -214,3 +214,289 @@ fn topology_structure_identities_must_classify() {
         "{err:?}"
     );
 }
+
+// ── Warehouse quota / capacity pins ────────────────────────────
+// Manual-mutant survivors (2026-12-31): the quota boundary and the
+// whole capacity gate could be inverted or deleted arm by arm
+// without any test in this crate noticing. These pins assert the
+// exact refusal variant/code/ids at each boundary.
+
+fn quota_node(id: &str, node_type: &str) -> Value {
+    serde_json::json!({"id": id, "type": node_type})
+}
+
+#[test]
+fn warehouse_quota_boundary_is_exactly_the_tier_limit() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    // Free allows zero warehouses: zero is inside the quota, one is
+    // over it, and non-warehouse nodes never count toward it.
+    assert!(validate_warehouse_quota(&[], &SubscriptionTier::Free).is_ok());
+    let stores = vec![quota_node("s1", "store"), quota_node("s2", "workspace")];
+    assert!(validate_warehouse_quota(&stores, &SubscriptionTier::Free).is_ok());
+    let one = vec![quota_node("s1", "store"), quota_node("w1", "warehouse")];
+    let err = validate_warehouse_quota(&one, &SubscriptionTier::Free).unwrap_err();
+    assert!(matches!(err, TopologyError::PermissionDenied(_)), "{err:?}");
+    // Unlimited tiers admit any count.
+    let many: Vec<Value> = (0..5)
+        .map(|i| quota_node(&format!("w{i}"), "warehouse"))
+        .collect();
+    assert!(validate_warehouse_quota(&many, &SubscriptionTier::Premium).is_ok());
+    assert!(validate_warehouse_quota(&many, &SubscriptionTier::Enterprise).is_ok());
+}
+
+fn capacity_warehouse(id: &str, stock: f64, capacity: f64) -> Value {
+    serde_json::json!({
+        "id": id,
+        "type": "warehouse",
+        "metadata": {"stock": stock, "capacity": capacity},
+    })
+}
+
+fn route_wire(id: &str, to: &str, port: &str, relationship: &str) -> Value {
+    serde_json::json!({
+        "id": id,
+        "to_node_id": to,
+        "to_port_id": port,
+        "relationship_type": relationship,
+    })
+}
+
+fn capacity_err(nodes: &[Value], wires: &[Value]) -> TopologyError {
+    use kasirmu_core::subscription::SubscriptionTier;
+    validate_warehouse_capacity(nodes, wires, &SubscriptionTier::Premium, &[]).unwrap_err()
+}
+
+#[test]
+fn warehouse_at_or_over_capacity_refuses_an_operational_route() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    // Exactly at capacity is full: an operational route into it
+    // refuses, naming the warehouse, wire and port.
+    for stock in [10.0, 11.0] {
+        let nodes = vec![capacity_warehouse("w1", stock, 10.0)];
+        for (port, relationship) in [
+            ("stock-in", "stock-routing"),
+            ("transfer-in", "inventory-transfer"),
+        ] {
+            let wires = vec![route_wire("wire-1", "w1", port, relationship)];
+            let err = capacity_err(&nodes, &wires);
+            assert!(
+                matches!(
+                    err,
+                    TopologyError::TopologyValidation {
+                        ref code,
+                        ref node_id,
+                        ref wire_id,
+                        ref port_id,
+                        ..
+                    } if code == "warehouse-at-capacity"
+                        && node_id.as_deref() == Some("w1")
+                        && wire_id.as_deref() == Some("wire-1")
+                        && port_id.as_deref() == Some(port)
+                ),
+                "stock {stock} via {port}/{relationship}: {err:?}"
+            );
+        }
+    }
+    // Full but unrouted is not a refusal, and neither is a route
+    // that is not operational (wrong port, wrong relationship, or
+    // addressed to a different warehouse).
+    let nodes = vec![capacity_warehouse("w1", 10.0, 10.0)];
+    assert!(validate_warehouse_capacity(&nodes, &[], &SubscriptionTier::Premium, &[]).is_ok());
+    for wires in [
+        vec![route_wire("wire-1", "w1", "location-in", "stock-routing")],
+        vec![route_wire("wire-1", "w1", "stock-in", "location")],
+        vec![route_wire("wire-1", "w2", "stock-in", "stock-routing")],
+    ] {
+        assert!(
+            validate_warehouse_capacity(&nodes, &wires, &SubscriptionTier::Premium, &[]).is_ok(),
+            "{wires:?}"
+        );
+    }
+}
+
+#[test]
+fn warehouse_below_capacity_requires_an_operational_route() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    let nodes = vec![capacity_warehouse("w1", 5.0, 10.0)];
+    // No route at all refuses as missing stock routing.
+    let err = capacity_err(&nodes, &[]);
+    assert!(
+        matches!(
+            err,
+            TopologyError::TopologyValidation {
+                ref code,
+                ref node_id,
+                wire_id: None,
+                port_id: None,
+                ..
+            } if code == "warehouse-missing-stock-routing"
+                && node_id.as_deref() == Some("w1")
+        ),
+        "{err:?}"
+    );
+    // Either operational pairing satisfies the requirement.
+    for (port, relationship) in [
+        ("stock-in", "stock-routing"),
+        ("transfer-in", "inventory-transfer"),
+    ] {
+        let wires = vec![route_wire("wire-1", "w1", port, relationship)];
+        assert!(
+            validate_warehouse_capacity(&nodes, &wires, &SubscriptionTier::Premium, &[]).is_ok(),
+            "{port}/{relationship}"
+        );
+    }
+    // A non-operational wire, or one addressed elsewhere, does not.
+    for wires in [
+        vec![route_wire("wire-1", "w1", "location-in", "stock-routing")],
+        vec![route_wire("wire-1", "w1", "stock-in", "location")],
+        vec![route_wire("wire-1", "w2", "stock-in", "stock-routing")],
+    ] {
+        let err = capacity_err(&nodes, &wires);
+        assert!(
+            matches!(
+                err,
+                TopologyError::TopologyValidation { ref code, .. }
+                    if code == "warehouse-missing-stock-routing"
+            ),
+            "{wires:?}: {err:?}"
+        );
+    }
+    // The branch-scoped dismissal suppresses only its own warehouse.
+    let dismissed = vec!["node:w1:topology-validation-warehouse-missing-stock-routing".to_string()];
+    assert!(
+        validate_warehouse_capacity(&nodes, &[], &SubscriptionTier::Premium, &dismissed).is_ok()
+    );
+    let other = vec!["node:w2:topology-validation-warehouse-missing-stock-routing".to_string()];
+    assert!(validate_warehouse_capacity(&nodes, &[], &SubscriptionTier::Premium, &other).is_err());
+}
+
+#[test]
+fn warehouse_capacity_gate_applies_only_to_capacity_aware_tiers() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    let nodes = vec![capacity_warehouse("w1", 5.0, 10.0)];
+    for tier in [SubscriptionTier::Free, SubscriptionTier::Plus] {
+        assert!(
+            validate_warehouse_capacity(&nodes, &[], &tier, &[]).is_ok(),
+            "{tier:?}"
+        );
+    }
+    for tier in [
+        SubscriptionTier::Pro,
+        SubscriptionTier::Premium,
+        SubscriptionTier::Enterprise,
+    ] {
+        assert!(
+            validate_warehouse_capacity(&nodes, &[], &tier, &[]).is_err(),
+            "{tier:?}"
+        );
+    }
+    // No stock/capacity metadata, and non-warehouse nodes, are
+    // outside the gate even on a capacity-aware tier.
+    let bare = vec![
+        serde_json::json!({"id": "w1", "type": "warehouse"}),
+        serde_json::json!({"id": "w2", "type": "warehouse", "metadata": {"stock": 5}}),
+        serde_json::json!({"id": "w3", "type": "warehouse", "metadata": {"capacity": 10}}),
+        serde_json::json!({
+            "id": "s1", "type": "store",
+            "metadata": {"stock": 5, "capacity": 10},
+        }),
+    ];
+    assert!(validate_warehouse_capacity(&bare, &[], &SubscriptionTier::Premium, &[]).is_ok());
+}
+
+#[test]
+fn warehouse_negative_stock_metadata_refuses_on_every_tier() {
+    use kasirmu_core::subscription::SubscriptionTier;
+    // The editor inputs refuse negative stock/capacity/threshold
+    // (whole numbers >= 0), but a direct IPC caller bypasses the
+    // editor: negative stock fabricates room (a route is admitted
+    // into a warehouse whose real stock is unknown), a negative
+    // capacity paired with a more-negative stock does the same, and
+    // a negative low-stock threshold silently disables the low-stock
+    // warning. Present numeric metadata must therefore be finite and
+    // non-negative at this backend door, on every tier and even when
+    // only one of the fields is carried; routing enforcement itself
+    // stays Pro+.
+    let route = vec![route_wire("wire-1", "w1", "stock-in", "stock-routing")];
+    let invalid = [
+        // Negative stock fabricates room under a real capacity.
+        capacity_warehouse("w1", -1.0, 10.0),
+        // Both negative: stock < capacity reads as "has room".
+        capacity_warehouse("w1", -10.0, -5.0),
+        // Negative capacity alone is an impossible warehouse.
+        capacity_warehouse("w1", 5.0, -10.0),
+        // A single carried field is still validated on its own.
+        serde_json::json!({"id": "w1", "type": "warehouse", "metadata": {"stock": -1}}),
+        serde_json::json!({"id": "w1", "type": "warehouse", "metadata": {"capacity": -1}}),
+        // Negative threshold disables the low-stock warning.
+        serde_json::json!({
+            "id": "w1", "type": "warehouse",
+            "metadata": {"stock": 5, "capacity": 10, "lowStockThreshold": -1},
+        }),
+    ];
+    for node in &invalid {
+        for tier in [SubscriptionTier::Free, SubscriptionTier::Premium] {
+            let err = validate_warehouse_capacity(std::slice::from_ref(node), &route, &tier, &[])
+                .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    TopologyError::TopologyValidation {
+                        ref code,
+                        ref node_id,
+                        ..
+                    } if code == "warehouse-invalid-capacity-metadata"
+                        && node_id.as_deref() == Some("w1")
+                ),
+                "{node} on {tier:?}: {err:?}"
+            );
+        }
+    }
+
+    // Zero is a legitimate value, not an invalid one: an empty
+    // warehouse with room routes fine, a zero-capacity warehouse is
+    // simply full, and a zero threshold is a real setting.
+    let empty = vec![serde_json::json!({
+        "id": "w1", "type": "warehouse",
+        "metadata": {"stock": 0, "capacity": 10, "lowStockThreshold": 0},
+    })];
+    assert!(validate_warehouse_capacity(&empty, &route, &SubscriptionTier::Premium, &[]).is_ok());
+    let zero_capacity = vec![capacity_warehouse("w1", 0.0, 0.0)];
+    let err = capacity_err(&zero_capacity, &route);
+    assert!(
+        matches!(
+            err,
+            TopologyError::TopologyValidation { ref code, .. }
+                if code == "warehouse-at-capacity"
+        ),
+        "{err:?}"
+    );
+    assert!(
+        validate_warehouse_capacity(&zero_capacity, &[], &SubscriptionTier::Premium, &[]).is_ok()
+    );
+
+    // Non-warehouse metadata is arbitrary and stays outside the gate.
+    let store = vec![serde_json::json!({
+        "id": "s1", "type": "store",
+        "metadata": {"stock": -1, "capacity": -1},
+    })];
+    assert!(validate_warehouse_capacity(&store, &route, &SubscriptionTier::Premium, &[]).is_ok());
+
+    // Non-finite numbers have no JSON spelling: an overflowing
+    // exponent either refuses at parse or must refuse at this gate,
+    // never read as room. (A JS Infinity arrives as null, which is
+    // the deliberate non-numeric skip pinned at the bridge door.)
+    let raw = r#"{"id":"w1","type":"warehouse","metadata":{"stock":1e999,"capacity":10}}"#;
+    if let Ok(node) = serde_json::from_str::<Value>(raw) {
+        let err = validate_warehouse_capacity(&[node], &route, &SubscriptionTier::Premium, &[])
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TopologyError::TopologyValidation { ref code, .. }
+                    if code == "warehouse-invalid-capacity-metadata"
+            ),
+            "{err:?}"
+        );
+    }
+}

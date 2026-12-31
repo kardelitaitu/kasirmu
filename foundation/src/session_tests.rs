@@ -9,7 +9,7 @@ fn session_context_creation() {
         "store-downtown".into(),
         "default-restaurant-pos".into(),
         "restaurant-pos".into(),
-        Some(9999999999), // far future, never expires
+        Some(9_999_999_999), // far future, never expires
         100,
     );
     assert_eq!(ctx.user_id, "user-1");
@@ -18,7 +18,7 @@ fn session_context_creation() {
     assert_eq!(ctx.store_id, "store-downtown");
     assert_eq!(ctx.instance_id, "default-restaurant-pos");
     assert_eq!(ctx.type_key, "restaurant-pos");
-    assert_eq!(ctx.expires_at, Some(9999999999));
+    assert_eq!(ctx.expires_at, Some(9_999_999_999));
     assert_eq!(ctx.created_at, 100);
     assert!(!ctx.is_expired());
 }
@@ -217,7 +217,7 @@ fn expiry_never_reports_live_for_a_timestamp_it_cannot_rank() {
 
 #[test]
 fn session_context_future_expiry_not_expired() {
-    // 9999999999 is epoch + ~317 years — always in the future.
+    // 9_999_999_999 is epoch + ~317 years — always in the future.
     let ctx = SessionContext::new(
         "u1".into(),
         "r1".into(),
@@ -225,7 +225,7 @@ fn session_context_future_expiry_not_expired() {
         "s1".into(),
         "i1".into(),
         "pos".into(),
-        Some(9999999999),
+        Some(9_999_999_999),
         0,
     );
     assert!(!ctx.is_expired());

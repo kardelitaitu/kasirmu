@@ -744,6 +744,22 @@ export const commands = {
 	 *  the original receipt instead of ringing up a second sale.
 	 */
 	completeSaleScoped: (sessionToken: string, args: CompleteSaleScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_scoped", { sessionToken, args }, options),
+	/**  List the chart of accounts for the session store. Requires settings:read. */
+	listLedgerAccountsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerAccountDto_Serialize[]>("list_ledger_accounts_scoped", { sessionToken }, options),
+	/**  Seed the standard chart of accounts; returns the number created. Requires settings:edit. */
+	seedLedgerChartScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("seed_ledger_chart_scoped", { sessionToken }, options),
+	/**  List posting mappings for the session store, inactive included. Requires settings:read. */
+	listLedgerMappingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerMappingDto[]>("list_ledger_mappings_scoped", { sessionToken }, options),
+	/**  Create or replace one posting mapping. Requires settings:edit. */
+	upsertLedgerMappingScoped: (args: UpsertLedgerMappingArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerMappingDto>("upsert_ledger_mapping_scoped", { args, sessionToken }, options),
+	/**  Enable or disable one posting mapping. Requires settings:edit. */
+	setLedgerMappingActiveScoped: (args: SetLedgerMappingActiveArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_ledger_mapping_active_scoped", { args, sessionToken }, options),
+	/**  Debit and credit totals per account. Requires settings:read. */
+	getLedgerTrialBalanceScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<TrialBalanceDto[]>("get_ledger_trial_balance_scoped", { sessionToken }, options),
+	/**  Income statement for an inclusive date period. Requires settings:read. */
+	getLedgerIncomeStatementScoped: (startDate: string, endDate: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerIncomeStatementDto>("get_ledger_income_statement_scoped", { startDate, endDate, sessionToken }, options),
+	/**  Balance sheet as of an inclusive date. Requires settings:read. */
+	getLedgerBalanceSheetScoped: (asOfDate: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerBalanceSheetDto>("get_ledger_balance_sheet_scoped", { asOfDate, sessionToken }, options),
 	/**  List receivables. Requires `receivables:view`. */
 	listReceivablesScoped: (status: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_receivables_scoped", { status, sessionToken }, options),
 	/**  List receivables for a single customer. Requires `receivables:view`. */
@@ -1231,48 +1247,20 @@ export const commands = {
 	productsClearImageScoped: (sessionToken: string, productId: string, slot: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("products_clear_image_scoped", { sessionToken, productId, slot }, options),
 	/**  List all images assigned to slots for a product. */
 	productsListImagesScoped: (sessionToken: string, productId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProductImageDto[]>("products_list_images_scoped", { sessionToken, productId }, options),
-	/**
-	 *  Read the effective receipt format for the session's terminal.
-	 * 
-	 *  # ADR #49 — ported 2026-09-16
-	 * 
-	 *  Delegates to [`kasirmu_bridge::receipt_format::get_receipt_format_scoped`]. The
-	 *  body was statement-identical and the gate is `SETTINGS_READ` on both sides, so
-	 *  the move is ledger-neutral. Argument order follows the twin: `terminal_id`,
-	 *  `workspace_id`, then `session_token`.
-	 */
+	/**  Read the effective receipt format for the session's terminal. */
 	getReceiptFormatScoped: (terminalId: string | null, workspaceId: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("get_receipt_format_scoped", { terminalId, workspaceId, sessionToken }, options),
 	/**
-	 *  Replace the workspace-layer layout record for the session's store db
-	 *  and return the freshly effective format.
-	 * 
-	 *  # ADR #49 NOT APPLIED, deliberately — delegating would ADD a gate
-	 * 
-	 *  Refused 2026-09-16. This shell gates on the session alone (`SETTINGS_EDIT`).
-	 *  The bridge twin adds an ADR #47 location-resource check —
-	 *  `require_permission_for_session_resource(&session, SETTINGS_EDIT,
-	 *  ScopeType::Location, workspace_id)`
-	 *  (`crates/kasirmu-bridge/src/receipt_format.rs:65-70`) — which has never run here.
-	 *  §4 forbids adding a gate inside an extraction, and the added check can start
-	 *  refusing writes this shell accepts today.
+	 *  Replace the workspace-layer layout record for the session's store
+	 *  db and return the freshly effective format. Gates `SETTINGS_EDIT`
+	 *  plus the ADR #47 location-resource check on `workspace_id`, in
+	 *  the bridge body.
 	 */
 	setReceiptLayoutScoped: (layout: ReceiptLayoutArgs_Deserialize, workspaceId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("set_receipt_layout_scoped", { layout, workspaceId, sessionToken }, options),
 	/**
 	 *  Replace the primary legal entity's statutory content record and
-	 *  return the freshly effective format. The tablet shell checks
-	 *  `settings:edit` on the session (no location-resource helper here,
-	 *  matching this shell's other scoped write commands); the entity is
-	 *  resolved server-side through the store's primary location and the
-	 *  write fails closed without one.
-	 * 
-	 *  # ADR #49 NOT APPLIED, deliberately — delegating would ADD a gate
-	 * 
-	 *  Refused 2026-09-16, on the same ground as [`set_receipt_layout_scoped`]: the
-	 *  bridge twin adds an ADR #47 location-resource check —
-	 *  `require_permission_for_session_resource(&session, SETTINGS_EDIT,
-	 *  ScopeType::Location, &primary_location_id(&conn)?)`
-	 *  (`crates/kasirmu-bridge/src/receipt_format.rs:150-155`) — which this shell has
-	 *  never enforced, and §4 forbids adding a gate inside an extraction.
+	 *  return the freshly effective format. Gates `SETTINGS_EDIT` plus
+	 *  the ADR #47 location-resource check on the primary location, in
+	 *  the bridge body; no linked entity fails closed.
 	 */
 	setReceiptContentScoped: (content: ReceiptContentArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("set_receipt_content_scoped", { content, sessionToken }, options),
 	/**
@@ -1581,39 +1569,9 @@ export const commands = {
 	 * 
 	 *  R3: `limit` and `offset` are **optional and additive**, mirroring
 	 *  `list_products_scoped`. A caller that passes neither gets every sale in
-	 *  the tier window, exactly as before. The return type stays
-	 *  `SaleListResponse` — the shape `ui/src/api/sales.ts` declares and the
-	 *  desktop shell shares — and only the `sales` array is windowed, so no
-	 *  existing consumer's contract moves.
-	 * 
-	 *  `sales_history_capped` is reported for the TIER window, not the page, so
-	 *  a paged caller still sees the upgrade teaser.
-	 * 
-	 *  # KNOWN LIMITATION — the DB read is unbounded (DEFERRED)
-	 * 
-	 *  The window is applied in Rust, AFTER `Store::list_sales_with_history_cap`
-	 *  has read and materialised every sale in the tier window. **The IPC payload
-	 *  and the renderer are bounded; the query is not.** Deferred because the
-	 *  bound does not exist in `kasirmu-core`:
-	 * 
-	 *  * `Store::list_sales_with_history_cap(&self, days: Option<i64>)
-	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:504`)
-	 *    builds its clause from a `FROM …` fragment and forwards to the private
-	 *    `list_sales_sql` (`:548`), which appends no LIMIT. Its callers are
-	 *    `crates/kasirmu-bridge/src/history.rs:66` (the DESKTOP path, now the
-	 *    bounded form), this file at `:140`, and `crates/kasirmu-core/src/db/sales_tests.rs:178,187`.
-	 *    Five call sites, so adding `Option<u64>` bounds is feasible here — but it
-	 *    is still a signature change on a shared bridge path, so the safe form is
-	 *    the same sibling method (`…_paged`) rather than a param change.
-	 *  * The precedent to mirror already exists: `Store::list_sales_for_customer`
-	 *    runs a real `ORDER BY created_at DESC LIMIT ?2 OFFSET ?3`
-	 *    (`crates/kasirmu-core/src/db/sales_crud.rs:652`).
-	 * 
-	 *  What bounds the read TODAY is the tier's history window
-	 *  (`sales_history_days()`: Free 3 months, Plus 1 year, Pro 5 years), which
-	 *  caps the row set by DATE, not by count — on an unlimited-history tier the
-	 *  materialised list is the whole history, and that is the case this deferral
-	 *  does not cover.
+	 *  the tier window. `sales_history_capped` is reported for the TIER
+	 *  window, not the page, so a paged caller still sees the upgrade teaser.
+	 *  The bridge pushes the bound down to the SQLite query.
 	 */
 	listSalesScoped: (sessionToken: string, limit: number | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SaleListResponse_Serialize>("list_sales_scoped", { sessionToken, limit, offset }, options),
 	/**  Session-scoped variant of `get_sale`. */
@@ -1624,21 +1582,9 @@ export const commands = {
 	exportSalesByHourScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<SalesByHourRow[]>("export_sales_by_hour_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of `export_eod_report`. */
 	exportEodReportScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EodReport_Serialize>("export_eod_report_scoped", { sessionToken }, options),
-	/**
-	 *  Stamp a DJP-approved NSFP onto a completed sale.
-	 * 
-	 *  `needless_borrow` is allowed to match the five other `*_scoped` bodies above,
-	 *  which all pass `&db` where `db` is already `&Connection` (`let db = &*db_guard`).
-	 *  The non-scoped twins are NOT allowed the same lint: they hold a `MutexGuard`, so
-	 *  `&db` there is a genuine deref. `dropping_references` accompanies it because the
-	 *  guard is dropped explicitly on the scoped paths.
-	 */
+	/**  Stamp a DJP-approved NSFP onto a completed sale. */
 	stampFakturPajakScoped: (sessionToken: string, args: StampFakturPajakArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<FakturPajakInfo>("stamp_faktur_pajak_scoped", { sessionToken, args }, options),
-	/**
-	 *  Create a Faktur Pengganti for an existing e-Faktur on a completed sale.
-	 * 
-	 *  Same `allow` as the sibling scoped bodies — see `stamp_faktur_pajak_scoped`.
-	 */
+	/**  Create a Faktur Pengganti for an existing e-Faktur on a completed sale. */
 	createFakturPenggantiScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<FakturPajakInfo>("create_faktur_pengganti_scoped", { sessionToken, saleId }, options),
 	/**  Session-scoped variant of `get_brand_settings`. */
 	getBrandSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BrandSettingsDto_Serialize>("get_brand_settings_scoped", { sessionToken }, options),
@@ -2239,6 +2185,19 @@ export const commands = {
 	 *  ADR #7 variant: the session token binds the caller instead of a
 	 *  client-supplied `user_id`. The binding row still lives in the GLOBAL
 	 *  identity DB where the tablet's `resolve_boot_store` reads it.
+	 * 
+	 *  Gate parity with the bridge door the desktop shell delegates to
+	 *  (`kasirmu_bridge::terminals::set_device_binding_scoped`): identities
+	 *  are validated first, then the scope-aware `TERMINALS_EDIT` gate runs
+	 *  on BOTH the session store and the caller-supplied bound store — the
+	 *  signed binding steers boot into that store, so the session-store
+	 *  gate alone cannot answer for another store — and only then is the
+	 *  named terminal read. This door used to read the terminal first and
+	 *  gate with the plain non-scope-aware helper afterwards, so a scoped
+	 *  editor could bind the device into a store outside their assignment
+	 *  and any session holder could probe terminal existence ahead of the
+	 *  gate. Global assignments and legacy users without an assignment
+	 *  stay unrestricted, as in the bridge.
 	 */
 	setDeviceBindingScoped: (sessionToken: string, args: SetDeviceBindingArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_device_binding_scoped", { sessionToken, args }, options),
 	/**
@@ -7600,6 +7559,127 @@ export type KdsRuleMatcher =
 /**  Match against a product tag — NOT MODELED in the catalog; never matches. */
 "tag";
 
+/**  One chart-of-accounts entry on the wire. */
+export type LedgerAccountDto = LedgerAccountDto_Serialize | LedgerAccountDto_Deserialize;
+
+/**  One chart-of-accounts entry on the wire. */
+export type LedgerAccountDto_Deserialize = {
+	/**  Stable account identifier. */
+	id: string,
+	/**  Human-facing account code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Accounting class as stored (asset, revenue, …). */
+	accountType: string,
+	/**  Currency of the account. */
+	currency: string,
+	/**  Optional parent account for hierarchy. */
+	parentId?: string | null,
+	/**  Whether the account may receive postings. */
+	active: boolean,
+};
+
+/**  One chart-of-accounts entry on the wire. */
+export type LedgerAccountDto_Serialize = {
+	/**  Stable account identifier. */
+	id: string,
+	/**  Human-facing account code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Accounting class as stored (asset, revenue, …). */
+	accountType: string,
+	/**  Currency of the account. */
+	currency: string,
+	/**  Optional parent account for hierarchy. */
+	parentId: string | null,
+	/**  Whether the account may receive postings. */
+	active: boolean,
+};
+
+/**  Balance-sheet totals on the wire. */
+export type LedgerBalanceSheetDto = {
+	/**  Per-account rows. */
+	rows: LedgerBalanceSheetRowDto[],
+	/**  Total assets in minor units. */
+	totalAssetsMinor: number,
+	/**  Total liabilities in minor units. */
+	totalLiabilitiesMinor: number,
+	/**  Total posted equity in minor units. */
+	totalEquityMinor: number,
+	/**  Net income earned in the period, in minor units. */
+	currentNetIncomeMinor: number,
+	/**  Liabilities plus equity plus net income, in minor units. */
+	totalLiabilitiesAndEquityMinor: number,
+	/**  Reporting currency. */
+	currency: string,
+};
+
+/**  One balance-sheet row on the wire. */
+export type LedgerBalanceSheetRowDto = {
+	/**  Account identifier. */
+	accountId: string,
+	/**  Human-facing account code. */
+	accountCode: string,
+	/**  Display name. */
+	accountName: string,
+	/**  Asset, liability, or equity. */
+	accountType: string,
+	/**  Currency of the total. */
+	currency: string,
+	/**  Balance in the account's normal direction, in minor units. */
+	balanceMinor: number,
+};
+
+/**  Income statement totals on the wire. */
+export type LedgerIncomeStatementDto = {
+	/**  Per-account rows. */
+	rows: LedgerIncomeStatementRowDto[],
+	/**  Total revenue in minor units. */
+	totalRevenueMinor: number,
+	/**  Total cost of goods sold in minor units. */
+	totalCostOfGoodsSoldMinor: number,
+	/**  Total operating expenses in minor units. */
+	totalExpenseMinor: number,
+	/**  Revenue less COGS and expenses in minor units. */
+	netIncomeMinor: number,
+	/**  Reporting currency. */
+	currency: string,
+};
+
+/**  One income-statement row on the wire. */
+export type LedgerIncomeStatementRowDto = {
+	/**  Account identifier. */
+	accountId: string,
+	/**  Human-facing account code. */
+	accountCode: string,
+	/**  Display name. */
+	accountName: string,
+	/**  Revenue, cost of goods sold, or expense. */
+	accountType: string,
+	/**  Currency of the total. */
+	currency: string,
+	/**  Balance in the account's normal direction, in minor units. */
+	balanceMinor: number,
+};
+
+/**  One persisted posting mapping on the wire. */
+export type LedgerMappingDto = {
+	/**  Stable mapping identifier. */
+	id: string,
+	/**  Currency the mapping applies to. */
+	currency: string,
+	/**  Stored purpose (revenue, returns, tender). */
+	purpose: string,
+	/**  Tender method for tender mappings; empty otherwise. */
+	method: string,
+	/**  Referenced account identifier. */
+	accountId: string,
+	/**  Whether the mapping may be used for automatic posting. */
+	active: boolean,
+};
+
 /**  JSON representation of a Legal Entity returned to the front-end. */
 export type LegalEntityDto = {
 	/**  Stable entity identifier. */
@@ -10549,10 +10629,16 @@ export type QuotaUsage_Serialize = {
 /**  The statutory content half of the receipt format (legal-entity scope). */
 export type ReceiptContent = ReceiptContent_Serialize | ReceiptContent_Deserialize;
 
-/**  One statutory-content submission from the card. */
+/**
+ *  One statutory-content submission from the card (whole-record write;
+ *  `required_fields` is validated against the closed element enum in core).
+ */
 export type ReceiptContentArgs = ReceiptContentArgs_Serialize | ReceiptContentArgs_Deserialize;
 
-/**  One statutory-content submission from the card. */
+/**
+ *  One statutory-content submission from the card (whole-record write;
+ *  `required_fields` is validated against the closed element enum in core).
+ */
 export type ReceiptContentArgs_Deserialize = {
 	/**  Market-mandated element codes (closed enum). */
 	requiredFields: string[],
@@ -10570,7 +10656,10 @@ export type ReceiptContentArgs_Deserialize = {
 	taxRegime?: string | null,
 };
 
-/**  One statutory-content submission from the card. */
+/**
+ *  One statutory-content submission from the card (whole-record write;
+ *  `required_fields` is validated against the closed element enum in core).
+ */
 export type ReceiptContentArgs_Serialize = {
 	/**  Market-mandated element codes (closed enum). */
 	requiredFields: string[],
@@ -10637,10 +10726,16 @@ export type ReceiptContent_Serialize = {
  */
 export type ReceiptLayout = ReceiptLayout_Serialize | ReceiptLayout_Deserialize;
 
-/**  One layout submission from the card. */
+/**
+ *  One layout submission from the card (all fields optional — the card
+ *  edits the whole record).
+ */
 export type ReceiptLayoutArgs = ReceiptLayoutArgs_Serialize | ReceiptLayoutArgs_Deserialize;
 
-/**  One layout submission from the card. */
+/**
+ *  One layout submission from the card (all fields optional — the card
+ *  edits the whole record).
+ */
 export type ReceiptLayoutArgs_Deserialize = {
 	/**  Paper width in mm (20–120). */
 	paperWidthMm?: number | null,
@@ -10662,7 +10757,10 @@ export type ReceiptLayoutArgs_Deserialize = {
 	footerNote?: string | null,
 };
 
-/**  One layout submission from the card. */
+/**
+ *  One layout submission from the card (all fields optional — the card
+ *  edits the whole record).
+ */
 export type ReceiptLayoutArgs_Serialize = {
 	/**  Paper width in mm (20–120). */
 	paperWidthMm: number | null,
@@ -11971,6 +12069,17 @@ export type SaleListItem_Deserialize = {
 	userId?: string | null,
 	/**  ISO-8601 creation timestamp. */
 	createdAt: string,
+	/**
+	 *  Frozen 22-char receipt hierarchy code (`location-terminal-YYMMDD-staff-seq`),
+	 *  or `None` for sales predating the code / sales with no known terminal.
+	 *  Surfaced read-only; the code is immutable once issued (plan §4.5).
+	 */
+	displayCode?: string | null,
+	/**
+	 *  Phase 6: 17-digit DJP Faktur Pajak string (`{kode_transaksi}{status}{nsfp}`)
+	 *  when the sale has been approved and stamped with an NSFP, or `None`.
+	 */
+	fakturPajak?: string | null,
 };
 
 /**  Salelistitem. */
@@ -11989,6 +12098,17 @@ export type SaleListItem_Serialize = {
 	userId: string | null,
 	/**  ISO-8601 creation timestamp. */
 	createdAt: string,
+	/**
+	 *  Frozen 22-char receipt hierarchy code (`location-terminal-YYMMDD-staff-seq`),
+	 *  or `None` for sales predating the code / sales with no known terminal.
+	 *  Surfaced read-only; the code is immutable once issued (plan §4.5).
+	 */
+	displayCode: string | null,
+	/**
+	 *  Phase 6: 17-digit DJP Faktur Pajak string (`{kode_transaksi}{status}{nsfp}`)
+	 *  when the sale has been approved and stamped with an NSFP, or `None`.
+	 */
+	fakturPajak: string | null,
 };
 
 /**
@@ -12453,6 +12573,29 @@ export type SetFeaturesBulkArgs = {
 	keys: string[],
 	/**  Whether to enable (`true`) or disable (`false`) all given features. */
 	enabled: boolean,
+};
+
+/**  Arguments for enabling or disabling one mapping. */
+export type SetLedgerMappingActiveArgs = SetLedgerMappingActiveArgs_Serialize | SetLedgerMappingActiveArgs_Deserialize;
+
+/**  Arguments for enabling or disabling one mapping. */
+export type SetLedgerMappingActiveArgs_Deserialize = {
+	/**  Journal purpose: revenue, returns, or tender. */
+	purpose: string,
+	/**  Tender method; required for tender and refused otherwise. */
+	method?: string | null,
+	/**  Desired active flag. */
+	active: boolean,
+};
+
+/**  Arguments for enabling or disabling one mapping. */
+export type SetLedgerMappingActiveArgs_Serialize = {
+	/**  Journal purpose: revenue, returns, or tender. */
+	purpose: string,
+	/**  Tender method; required for tender and refused otherwise. */
+	method: string | null,
+	/**  Desired active flag. */
+	active: boolean,
 };
 
 /**  Setlinecourseargs. */
@@ -14447,6 +14590,22 @@ export type TransferWithLines_Serialize = {
 	lines: StockTransferLine[],
 };
 
+/**  One trial-balance row on the wire. */
+export type TrialBalanceDto = {
+	/**  Account identifier. */
+	accountId: string,
+	/**  Human-facing account code. */
+	accountCode: string,
+	/**  Display name. */
+	accountName: string,
+	/**  Currency of the totals. */
+	currency: string,
+	/**  Total debits in minor units. */
+	debitMinor: number,
+	/**  Total credits in minor units. */
+	creditMinor: number,
+};
+
 /**  Arguments for updating an existing category. */
 export type UpdateCategoryArgs = {
 	/**  Existing category id (immutable). */
@@ -15262,6 +15421,29 @@ export type UpsertDocumentNumberSequenceArgs = {
 	 *  refused by the core).
 	 */
 	padding: number,
+};
+
+/**  Arguments for creating or replacing one mapping. */
+export type UpsertLedgerMappingArgs = UpsertLedgerMappingArgs_Serialize | UpsertLedgerMappingArgs_Deserialize;
+
+/**  Arguments for creating or replacing one mapping. */
+export type UpsertLedgerMappingArgs_Deserialize = {
+	/**  Journal purpose: revenue, returns, or tender. */
+	purpose: string,
+	/**  Tender method; required for tender and refused otherwise. */
+	method?: string | null,
+	/**  Ledger account the purpose posts to. */
+	accountId: string,
+};
+
+/**  Arguments for creating or replacing one mapping. */
+export type UpsertLedgerMappingArgs_Serialize = {
+	/**  Journal purpose: revenue, returns, or tender. */
+	purpose: string,
+	/**  Tender method; required for tender and refused otherwise. */
+	method: string | null,
+	/**  Ledger account the purpose posts to. */
+	accountId: string,
 };
 
 /**  Static metadata about a discovered USB device. */
