@@ -108,6 +108,8 @@ fn sale_list_item_debug() {
         payment_method: Some("cash".into()),
         user_id: Some("u1".into()),
         created_at: "2025-01-01".into(),
+        display_code: None,
+        faktur_pajak: None,
     };
     let d = format!("{item:?}");
     assert!(d.contains("s1"));
@@ -126,6 +128,8 @@ fn sale_list_item_serialize() {
         payment_method: None,
         user_id: None,
         created_at: "2025-06-01".into(),
+        display_code: None,
+        faktur_pajak: None,
     };
     let json = serde_json::to_value(&item).unwrap();
     assert_eq!(json["id"], "s2");
@@ -317,6 +321,7 @@ fn eod_report_serialize() {
 // permission is named by constant, never by a copy of the wire string, and
 // the refusal text is checked for what it must not carry.
 
+use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use platform_core::StoreDatabaseManager;
 use tauri::Manager as _;
@@ -907,4 +912,53 @@ fn unscoped_history_doors_are_not_registered() {
             "{door} is registered without a session; use the scoped twin"
         );
     }
+}
+
+// ── List rows carry display code + faktur pajak (Red-first) ─────────
+//
+// The desktop list door delegates to the bridge, which batch-attaches
+// the frozen receipt hierarchy code and the DJP e-Faktur string to
+// every row. The tablet carried a native copy with its own DTO that
+// had neither field, so a stamped sale listed on the tablet showed
+// no display code and no faktur pajak even though both are stored on
+// the sale row — and its tier window read the wall clock
+// (`effective_tier`) where the bridge reads the monotonic licence
+// ledger (`effective_tier_for_connection`, MSL-36), so a clock
+// rollback could re-open a lapsed paid history window on the tablet
+// alone. Delegating the body closes both drifts at once.
+#[tokio::test]
+async fn list_sales_scoped_rows_carry_display_code_and_faktur_pajak() {
+    let (mut state, _dir) = history_state();
+    mint(&mut state, GRANTED_TOKEN, "user-full", "role-full");
+    {
+        let conn = state.db_manager.open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "UPDATE sales SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), \
+             display_code = 'loc-term-261231-staff-0001', \
+             faktur_pajak_nsfp = '1234567890123', \
+             faktur_pajak_kode_transaksi = '01', \
+             faktur_pajak_status = '00' WHERE id = 's-hist-1';",
+        )
+        .unwrap();
+    }
+    let app = mock_app(state);
+
+    let allowed = list_sales_scoped(GRANTED_TOKEN.into(), None, None, app.state())
+        .await
+        .expect("granted session must list sales");
+    let row = allowed
+        .sales
+        .iter()
+        .find(|s| s.id == HIST_SALE)
+        .expect("the seeded sale must be inside the tier window");
+    let json = serde_json::to_value(row).unwrap();
+    assert_eq!(
+        json["displayCode"], "loc-term-261231-staff-0001",
+        "tablet list rows must carry the frozen receipt code like desktop"
+    );
+    assert_eq!(
+        json["fakturPajak"], "01001234567890123",
+        "tablet list rows must carry the stamped e-Faktur string like desktop"
+    );
 }
