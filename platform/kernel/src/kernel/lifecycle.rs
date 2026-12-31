@@ -463,7 +463,10 @@ impl Kernel {
     /// `start_all`) have `stop()` called on them — services skipped
     /// after a partial `start_all` failure are left untouched, honoring
     /// the `Service` contract that `stop()` only runs after a successful
-    /// `start()`.
+    /// `start()`. Modules get the same at-most-once-per-cycle treatment:
+    /// a module already in [`Stopped`](ModuleStatus::Stopped) state (by
+    /// an earlier `stop_all` or `stop_module`) is not stopped again, so
+    /// shutdown is idempotent; its handlers are still unsubscribed.
     ///
     /// # Errors
     ///
@@ -496,6 +499,13 @@ impl Kernel {
             }
         }
 
+        let already_stopped: HashSet<&'static str> = self
+            .statuses
+            .iter()
+            .filter(|(_, status)| **status == ModuleStatus::Stopped)
+            .map(|(id, _)| *id)
+            .collect();
+
         // Stop modules in reverse dependency order. If dependency
         // resolution fails (e.g. circular dependency or missing dep),
         // fall back to stopping all modules in arbitrary order rather
@@ -503,7 +513,9 @@ impl Kernel {
         match self.resolve_dependencies() {
             Ok(order) => {
                 for &id in order.iter().rev() {
-                    if let Some(module) = self.modules.get_mut(id) {
+                    if !already_stopped.contains(id)
+                        && let Some(module) = self.modules.get_mut(id)
+                    {
                         debug!(module = id, "stopping module");
                         if let Err(e) = module.on_stop() {
                             error!(module = id, error = %e, "failed to stop module");
@@ -531,6 +543,10 @@ impl Kernel {
                 // that becomes the first error since it's more specific.
                 first_error.get_or_insert(e);
                 for (id, module) in &mut self.modules {
+                    if already_stopped.contains(id) {
+                        self.event_bus.unsubscribe_module(id);
+                        continue;
+                    }
                     debug!(module = id, "stopping module (fallback)");
                     if let Err(stop_err) = module.on_stop() {
                         error!(module = id, error = %stop_err, "failed to stop module (fallback)");

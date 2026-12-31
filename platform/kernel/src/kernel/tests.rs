@@ -1966,3 +1966,59 @@ fn resolve_dependencies_names_first_missing_dependency_in_id_order() {
         other => panic!("expected MissingDependency, got {other:?}"),
     }
 }
+
+/// `on_stop` runs at most once per cycle: a second `stop_all`, and a
+/// `stop_all` after `stop_module`, must not stop an already-stopped
+/// module again. Services already honour this (only started instances
+/// receive `stop()`); modules did not — every `stop_all` re-ran
+/// `on_stop` on `Stopped` modules, so shutdown was not idempotent for
+/// any module whose `on_stop` releases a resource or records a
+/// transition. Restarting the module begins a new cycle, whose stop
+/// runs `on_stop` again.
+#[test]
+fn stop_all_does_not_re_stop_an_already_stopped_module() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug)]
+    struct CountingStop {
+        stops: Arc<AtomicI32>,
+    }
+    impl Module for CountingStop {
+        fn id(&self) -> &'static str {
+            "counter"
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let stops = Arc::new(AtomicI32::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(CountingStop {
+            stops: Arc::clone(&stops),
+        }))
+        .unwrap();
+    kernel.start_all().unwrap();
+    kernel.stop_all().unwrap();
+    assert_eq!(stops.load(Ordering::SeqCst), 1, "first stop_all stops it");
+    kernel.stop_all().unwrap();
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "a second stop_all must not re-stop a Stopped module"
+    );
+
+    // stop_module, then stop_all: still one on_stop for the cycle.
+    kernel.start_module("counter").unwrap();
+    kernel.stop_module("counter").unwrap();
+    assert_eq!(stops.load(Ordering::SeqCst), 2, "the new cycle stops once");
+    kernel.stop_all().unwrap();
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        2,
+        "stop_all after stop_module must not re-stop it"
+    );
+}
