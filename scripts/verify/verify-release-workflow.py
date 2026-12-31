@@ -1778,8 +1778,32 @@ def _shell_ladder_body() -> int:
             return 1
         shell += 1
 
+        # rung 5 -- strict argv: --self-test stands alone and nothing else is
+        # accepted. An unknown flag, a typo (--self-tset, which used to fall
+        # through to a normal validation exiting 0 -- the self-test silently
+        # never ran), a positional and companions must each refuse rc 2
+        # naming the offender without validating or self-testing; rungs 3
+        # and 4 are the positive controls for the accepted shapes.
+        for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                         ("some-positional",),
+                         ("--self-test", "--bogus-flag"),
+                         ("--self-test", "--self-test")):
+            rc, said = grade(three, bad_argv)
+            unknown = [a for a in bad_argv if a != "--self-test"]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if (rc != 2 or "unrecognised argument" not in said
+                    or offender not in said
+                    or "validates" in said
+                    or "self-test: all" in said):
+                print("  x rung 5: argv %r must refuse rc 2 naming %r "
+                      "without validating (rc=%r said=%r)"
+                      % (bad_argv, offender, rc, said[-400:]), file=sys.stderr)
+                return 1
+        shell += 1
+
     print("LADDER OK (%d shell rungs through main(): fixture-only inventory verdict, "
-          "fixture-only stale-word verdict, clean fixture, nested --self-test)" % shell)
+          "fixture-only stale-word verdict, clean fixture, nested --self-test, "
+          "strict argv)" % shell)
     return 0
 
 
@@ -1790,9 +1814,26 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
     root_path = None if root is None else Path(root).resolve()
     base = ROOT if root_path is None else root_path
     wf = WF if root_path is None else root_path / ".github" / "workflows" / "release.yml"
-    args = sys.argv[1:] if argv is None else argv
-    if "--self-test" in args:
+    args = list(sys.argv[1:] if argv is None else argv)
+
+    # Strict argv, never ignored: --self-test is the only flag and it stands
+    # alone. Searching argv for it anywhere let an unknown flag and a typo
+    # (--self-tset) fall through to a normal validation run that exited 0 on
+    # a clean tree -- a self-test that silently never ran -- and let
+    # companions ride along with --self-test. Refuse rc 2 naming the
+    # offender (the first unrecognised argument, or the companion when every
+    # argument is the known flag) before validating or self-testing.
+    if args == ["--self-test"]:
         return self_test(_ladder_owner=True)
+    if args:
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        print("verify-release-workflow: REFUSED -- unrecognised argument "
+              "%r. This gate implements no such argument." % offender,
+              file=sys.stderr)
+        print("  usage: python3 scripts/verify/verify-release-workflow.py "
+              "[--self-test]", file=sys.stderr)
+        return 2
     if not wf.is_file():
         print(f"FAIL: {wf} not found")
         return 1
