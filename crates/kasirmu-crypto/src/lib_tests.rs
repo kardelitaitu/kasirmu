@@ -3205,3 +3205,124 @@ fn all_zero_install_keys_are_refused() {
         "a refused previous install must leave the slot empty"
     );
 }
+
+/// Twin of the all-zero refusal: the CURRENT-writer predicates must not
+/// call a row "current" when the checked writer would refuse. Through the
+/// tolerant read selector a row sealed under the all-zero key (or a legacy
+/// row under a malformed master) answered current, so a licence rewrap /
+/// rotation sweep reported a clean no-op over publicly known material
+/// instead of refusing — the exact shortcut `rewrap_resumable` already
+/// guards against for the generic families.
+#[test]
+fn current_writer_predicates_refuse_when_the_writer_refuses() {
+    let zero_state = master_key_state_from(Some(&"00".repeat(32)), None);
+    let malformed_state = MasterKeyState::Malformed(MasterKeyError::Malformed {
+        var: MASTER_KEY_ENV,
+    });
+
+    // A licence row sealed under the all-zero key before the refusal: it
+    // still READS (candidate preserved) but is never current.
+    let zero_licence = encrypt(
+        "oz-live-sealed-under-zero",
+        &hmac_key(&[0u8; 32], LICENSE_API_KEY_DOMAIN),
+    )
+    .unwrap();
+    assert!(
+        !is_current_license_api_key_seal_from(&zero_licence, None, &zero_state, false),
+        "a zero-sealed licence row must not report current"
+    );
+    // An install key does not mask the all-zero master for the predicate
+    // either, exactly as it does not mask the writer.
+    assert!(
+        !is_current_license_api_key_seal_from(
+            &zero_licence,
+            Some(&[0x07u8; 32]),
+            &zero_state,
+            false
+        ),
+        "an install key must not mask an all-zero master key"
+    );
+
+    // A legacy licence row under a malformed master: the read selector
+    // falls back to legacy and would call it current; the writer refuses.
+    let legacy_licence = encrypt(
+        "oz-live-legacy",
+        &derive_key(LICENSE_API_KEY_DOMAIN, "static"),
+    )
+    .unwrap();
+    assert!(
+        !is_current_license_api_key_seal_from(&legacy_licence, None, &malformed_state, false),
+        "a legacy licence row is not current under a malformed master"
+    );
+    // Confidential writes required with only legacy available: same.
+    assert!(
+        !is_current_license_api_key_seal_from(&legacy_licence, None, &MasterKeyState::Absent, true),
+        "a legacy licence row is not current when confidential writes are required"
+    );
+
+    // Generic family predicates: zero-sealed sync row, refusing states.
+    let zero_sync = encrypt(
+        "sealed-under-zero",
+        &hmac_key(&[0u8; 32], SYNC_API_KEY_DOMAIN),
+    )
+    .unwrap();
+    for state in [&zero_state, &malformed_state] {
+        assert!(
+            !opens_under_current_key_only_from(
+                AtRestFamily::SyncApiKey,
+                &zero_sync,
+                None,
+                state,
+                false
+            ),
+            "no current key exists when the writer refuses"
+        );
+        assert_eq!(
+            current_key_id_from(AtRestFamily::SyncApiKey, None, state, false),
+            "",
+            "a refusing writer stamps no key id"
+        );
+    }
+    assert_eq!(
+        current_key_id_from(
+            AtRestFamily::SyncApiKey,
+            None,
+            &MasterKeyState::Absent,
+            true
+        ),
+        "",
+        "confidential-required legacy-only also stamps no key id"
+    );
+
+    // Counter-pins: a real master key still reports its rows current and
+    // stamps its key id, and absent-without-confidential keeps the
+    // documented legacy writer current.
+    let real = [0x0au8; 32];
+    let real_state = master_key_state_from(Some(&hex::encode(real)), None);
+    let real_licence = encrypt("oz-live-real", &hmac_key(&real, LICENSE_API_KEY_DOMAIN)).unwrap();
+    assert!(is_current_license_api_key_seal_from(
+        &real_licence,
+        None,
+        &real_state,
+        false
+    ));
+    assert_eq!(
+        current_key_id_from(AtRestFamily::SyncApiKey, None, &real_state, false),
+        key_id_for(&hmac_key(&real, SYNC_API_KEY_DOMAIN))
+    );
+    assert!(is_current_license_api_key_seal_from(
+        &legacy_licence,
+        None,
+        &MasterKeyState::Absent,
+        false
+    ));
+    assert_eq!(
+        current_key_id_from(
+            AtRestFamily::SyncApiKey,
+            None,
+            &MasterKeyState::Absent,
+            false
+        ),
+        key_id_for(&derive_key(SYNC_API_KEY_DOMAIN, "static"))
+    );
+}

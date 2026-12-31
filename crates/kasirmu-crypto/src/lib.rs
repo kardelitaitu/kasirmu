@@ -522,6 +522,7 @@ fn hmac_key(master: &[u8; 32], domain: &[u8]) -> [u8; 32] {
 /// what keeps pre-existing legacy rows readable; a writer that accepted that
 /// `None` would put new rows under the public constant. Every `encrypt_*` and
 /// every rewrap calls [`portable_key_checked`] instead, which refuses.
+#[cfg(test)]
 fn portable_key(domain: &[u8], legacy: impl FnOnce(&[u8]) -> [u8; 32]) -> [u8; 32] {
     let install = install_key_from_process();
     let master = master_key_from_env();
@@ -535,6 +536,7 @@ fn portable_key(domain: &[u8], legacy: impl FnOnce(&[u8]) -> [u8; 32]) -> [u8; 3
 /// global that cannot be un-set, so a test that installed one to observe the
 /// precedence would race every other case in this binary. Injecting the
 /// candidate sources makes the ordering observable without touching the global.
+#[cfg(test)]
 fn portable_key_from(
     domain: &[u8],
     install: Option<&[u8; 32]>,
@@ -560,12 +562,15 @@ fn portable_key_from(
 /// nothing else: not whether the setting is correct, not whether the deployment is
 /// secure, and never the key material.
 ///
-/// Reads the same [`master_key_from_env`] the derivation itself reads, so the
-/// answer cannot drift from the code path it describes: a set-but-malformed value
-/// reports `false` here because no master derivation is usable.
+/// Reads the same resolved state the derivation itself reads, so the
+/// answer cannot drift from the code path it describes: a set-but-malformed
+/// value reports `false` here because no master derivation is usable, and
+/// so does the all-zero key — reads keep it as a candidate so sealed rows
+/// stay migratable, but no writer may seal under publicly known material,
+/// so it is not an active derivation.
 ///
-/// `false` therefore covers two different situations — unset, and set-but-broken —
-/// and this report deliberately does not distinguish them. A caller that must tell
+/// `false` therefore covers unset and set-but-unusable alike, and this
+/// report deliberately does not distinguish them. A caller that must tell
 /// them apart (a boot path, a health probe) calls
 /// [`master_key_from_env_checked`], which returns an error for the malformed case
 /// instead of folding it into "not active".
@@ -576,7 +581,7 @@ fn portable_key_from(
 /// discloses nothing they do not know; omitting it is what leaves them unable to explain
 /// why five credential families stopped decrypting.
 pub fn master_key_derivation_active() -> bool {
-    master_key_from_env().is_some()
+    matches!(master_key_state(), MasterKeyState::Valid(_))
 }
 
 /// [`portable_key`] with an injected master and NO install key (test seam).
@@ -1045,19 +1050,43 @@ pub fn decrypt_license_api_key(
 /// A value without the crate's ciphertext shape (a pre-sealing plaintext) answers
 /// `false`: it needs sealing too.
 ///
-/// The tolerance asymmetry is deliberate: this uses [`portable_key`], the
-/// read-side selector, because it is only asked about a value that already
-/// DECRYPTED. A malformed master key therefore answers `false` here and the
-/// re-seal attempt that follows is refused by the checked writer — logged by the
-/// caller, never raised as a read error.
+/// This asks the CHECKED writer ([`portable_key_checked`]), never the
+/// tolerant read-side selector: when the writer would refuse — a malformed
+/// or all-zero master key, or confidential writes required with only the
+/// legacy derivation available — there is no current key, so every row
+/// answers `false` and the re-seal attempt that follows is refused by the
+/// checked writer, logged by the caller and never raised as a read error.
+/// Answering through the read selector instead would call a legacy row
+/// (malformed master) or a row sealed under the all-zero key "current"
+/// and a sweep would report a clean no-op over publicly known material.
 #[must_use]
 pub fn is_current_license_api_key_seal(value: &str) -> bool {
+    is_current_license_api_key_seal_from(
+        value,
+        install_key_from_process().as_ref(),
+        master_key_state(),
+        confidential_at_rest_writes_required(),
+    )
+}
+
+/// [`is_current_license_api_key_seal`] with every key source injected
+/// (test seam, for the same process-global reason as
+/// [`portable_key_checked_from`]).
+fn is_current_license_api_key_seal_from(
+    value: &str,
+    install: Option<&[u8; 32]>,
+    state: &MasterKeyState,
+    require_confidential: bool,
+) -> bool {
     has_ciphertext_shape(value)
-        && decrypt(
-            value,
-            &portable_key(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static")),
+        && portable_key_checked_policy_from(
+            LICENSE_API_KEY_DOMAIN,
+            install,
+            state,
+            require_confidential,
+            |d| derive_key(d, "static"),
         )
-        .is_ok()
+        .is_ok_and(|key| decrypt(value, &key).is_ok())
 }
 
 /// Re-wrap one stored licence api_key under the CURRENT install/master key, for a
@@ -1097,6 +1126,12 @@ pub fn rewrap_license_api_key(
     value: &str,
     machine_id: Option<&str>,
 ) -> Result<Option<String>, CryptoError> {
+    // Resolve the WRITE key before any no-op shortcut, exactly as
+    // `rewrap_resumable` does: a sweep whose writer would refuse (malformed
+    // or all-zero master, confidential writes with only legacy available)
+    // must say so at once instead of reporting a clean sweep over rows it
+    // cannot seal — including an already-current-looking or empty row.
+    portable_key_checked(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static"))?;
     if value.is_empty() {
         return Ok(None);
     }
@@ -1602,10 +1637,33 @@ pub fn is_legacy_local_api_secret(value: &str) -> bool {
 /// Lets a sweep survey which rows already sit under the current key
 /// without decrypting anything: compare each row's [`survey_envelope`]
 /// key-id against this. It identifies a derivation, never key material.
+///
+/// Empty when the writer would refuse (malformed or all-zero master key,
+/// or confidential writes required with only the legacy derivation
+/// available): a refusing writer stamps nothing, and no envelope carries
+/// an empty key-id, so every survey comparison fails closed instead of
+/// naming the legacy or all-zero derivation as current.
 #[must_use]
 pub fn current_key_id(family: AtRestFamily) -> String {
+    current_key_id_from(
+        family,
+        install_key_from_process().as_ref(),
+        master_key_state(),
+        confidential_at_rest_writes_required(),
+    )
+}
+
+/// [`current_key_id`] with every key source injected (test seam).
+fn current_key_id_from(
+    family: AtRestFamily,
+    install: Option<&[u8; 32]>,
+    state: &MasterKeyState,
+    require_confidential: bool,
+) -> String {
     let (domain, legacy) = family.derivation();
-    key_id_for(&portable_key(domain, legacy))
+    portable_key_checked_policy_from(domain, install, state, require_confidential, legacy)
+        .map(|key| key_id_for(&key))
+        .unwrap_or_default()
 }
 
 /// Whether `value` is already a v2 envelope under `family`'s current key.
@@ -1700,10 +1758,33 @@ pub fn rewrap(family: AtRestFamily, value: &str) -> Result<Option<String>, Crypt
 /// must block the retirement. Envelope version is not asked here: a v1 row
 /// under the current key answers `true` (retirement is safe) even though
 /// [`is_current_envelope`] answers `false` (conversion is incomplete).
+///
+/// A writer that would refuse has no current key, so this answers
+/// `false` for every row in that state — retirement must not proceed on
+/// the strength of a legacy or all-zero derivation the writer rejects.
 #[must_use]
 pub fn opens_under_current_key_only(family: AtRestFamily, value: &str) -> bool {
+    opens_under_current_key_only_from(
+        family,
+        value,
+        install_key_from_process().as_ref(),
+        master_key_state(),
+        confidential_at_rest_writes_required(),
+    )
+}
+
+/// [`opens_under_current_key_only`] with every key source injected
+/// (test seam).
+fn opens_under_current_key_only_from(
+    family: AtRestFamily,
+    value: &str,
+    install: Option<&[u8; 32]>,
+    state: &MasterKeyState,
+    require_confidential: bool,
+) -> bool {
     let (domain, legacy) = family.derivation();
-    decrypt(value, &portable_key(domain, legacy)).is_ok()
+    portable_key_checked_policy_from(domain, install, state, require_confidential, legacy)
+        .is_ok_and(|key| decrypt(value, &key).is_ok())
 }
 
 // ── Internal encrypt / decrypt ───────────────────────────────────────
