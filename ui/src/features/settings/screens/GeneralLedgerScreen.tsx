@@ -21,6 +21,8 @@ import { Localized, useLocalization } from '@fluent/react';
 import { Card } from '@/components/Card';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import {
+  getLedgerBalanceSheetScoped,
+  getLedgerIncomeStatementScoped,
   getLedgerTrialBalanceScoped,
   listLedgerAccountsScoped,
   listLedgerMappingsScoped,
@@ -28,6 +30,8 @@ import {
   setLedgerMappingActiveScoped,
   upsertLedgerMappingScoped,
   type LedgerAccount,
+  type LedgerBalanceSheet,
+  type LedgerIncomeStatement,
   type LedgerMapping,
   type TrialBalanceRow,
 } from '@/api/ledger';
@@ -60,6 +64,14 @@ const ACCOUNT_TYPE_LABEL: Record<string, string> = {
   expense: 'settings-ledger-type-expense',
 };
 
+/** Today as a `YYYY-MM-DD` string in the machine's local zone. */
+function todayIso(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
 /** Format one minor-unit amount in the account's own currency. */
 function money(minor: number, currency: string): string {
   return formatMoney({ minor_units: minor, currency } as Money);
@@ -73,6 +85,12 @@ export function GeneralLedgerScreen() {
   const [accounts, setAccounts] = useState<LedgerAccount[]>([]);
   const [mappings, setMappings] = useState<LedgerMapping[]>([]);
   const [trialBalance, setTrialBalance] = useState<TrialBalanceRow[]>([]);
+  const [incomeStatement, setIncomeStatement] = useState<LedgerIncomeStatement | null>(null);
+  const [balanceSheet, setBalanceSheet] = useState<LedgerBalanceSheet | null>(null);
+  const today = todayIso();
+  const [startDate, setStartDate] = useState(`${today.slice(0, 8)}01`);
+  const [endDate, setEndDate] = useState(today);
+  const [asOfDate, setAsOfDate] = useState(today);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,6 +133,27 @@ export function GeneralLedgerScreen() {
       cancelled = true;
     };
   }, [sessionToken, load, l10n]);
+
+  const loadStatements = useCallback(
+    async (token: string, start: string, end: string, asOf: string) => {
+      const [income, balance] = await Promise.all([
+        getLedgerIncomeStatementScoped(token, start, end),
+        getLedgerBalanceSheetScoped(token, asOf),
+      ]);
+      // The shared IPC mock answers unknown commands with `undefined`, so a
+      // non-object answer is "no statement yet", never a crash.
+      setIncomeStatement(income && Array.isArray(income.rows) ? income : null);
+      setBalanceSheet(balance && Array.isArray(balance.rows) ? balance : null);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!sessionToken) return;
+    void loadStatements(sessionToken, startDate, endDate, asOfDate).catch((err) => {
+      setError(l10nErrorMessage(err, l10n));
+    });
+  }, [sessionToken, loadStatements, startDate, endDate, asOfDate, l10n]);
 
   const totals = useMemo(() => {
     let debit = 0;
@@ -411,6 +450,167 @@ export function GeneralLedgerScreen() {
                 <Localized id="settings-ledger-balanced">Debits equal credits.</Localized>
               ) : (
                 <Localized id="settings-ledger-unbalanced">Debits and credits differ — inspect the journals.</Localized>
+              )}
+            </p>
+          </>
+        )}
+      </Card>
+
+      <Card shadow="sm" header={<h2><Localized id="settings-ledger-statements-title">Financial statements</Localized></h2>}>
+        <div className="general-ledger-form general-ledger-dates">
+          <label className="general-ledger-field">
+            <span><Localized id="settings-ledger-period-start">Period start</Localized></span>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(event) => setStartDate(event.target.value)}
+              aria-label={l10n.getString('settings-ledger-period-start')}
+            />
+          </label>
+          <label className="general-ledger-field">
+            <span><Localized id="settings-ledger-period-end">Period end</Localized></span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(event) => setEndDate(event.target.value)}
+              aria-label={l10n.getString('settings-ledger-period-end')}
+            />
+          </label>
+          <label className="general-ledger-field">
+            <span><Localized id="settings-ledger-as-of">Balance sheet as of</Localized></span>
+            <input
+              type="date"
+              value={asOfDate}
+              onChange={(event) => setAsOfDate(event.target.value)}
+              aria-label={l10n.getString('settings-ledger-as-of')}
+            />
+          </label>
+        </div>
+
+        <h3 className="general-ledger-subtitle">
+          <Localized id="settings-ledger-income-title">Income statement</Localized>
+        </h3>
+        {!incomeStatement || incomeStatement.rows.length === 0 ? (
+          <p className="general-ledger-hint">
+            <Localized id="settings-ledger-income-empty">No revenue or expense postings in this period.</Localized>
+          </p>
+        ) : (
+          <table className="general-ledger-table">
+            <thead>
+              <tr>
+                <th scope="col"><Localized id="settings-ledger-col-code">Code</Localized></th>
+                <th scope="col"><Localized id="settings-ledger-col-name">Name</Localized></th>
+                <th scope="col"><Localized id="settings-ledger-col-amount">Amount</Localized></th>
+              </tr>
+            </thead>
+            <tbody>
+              {incomeStatement.rows.map((row) => (
+                <tr key={row.accountId}>
+                  <td className="general-ledger-code">{row.accountCode}</td>
+                  <td>{row.accountName}</td>
+                  <td className="general-ledger-amount">{money(row.balanceMinor, row.currency)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th scope="row" colSpan={2}><Localized id="settings-ledger-revenue-total">Revenue</Localized></th>
+                <td className="general-ledger-amount">
+                  {money(incomeStatement.totalRevenueMinor, incomeStatement.currency)}
+                </td>
+              </tr>
+              <tr>
+                <th scope="row" colSpan={2}><Localized id="settings-ledger-cogs-total">Cost of goods sold</Localized></th>
+                <td className="general-ledger-amount">
+                  {money(incomeStatement.totalCostOfGoodsSoldMinor, incomeStatement.currency)}
+                </td>
+              </tr>
+              <tr>
+                <th scope="row" colSpan={2}><Localized id="settings-ledger-expense-total">Expenses</Localized></th>
+                <td className="general-ledger-amount">
+                  {money(incomeStatement.totalExpenseMinor, incomeStatement.currency)}
+                </td>
+              </tr>
+              <tr>
+                <th scope="row" colSpan={2}><Localized id="settings-ledger-net-income">Net income</Localized></th>
+                <td className="general-ledger-amount">
+                  {money(incomeStatement.netIncomeMinor, incomeStatement.currency)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        )}
+
+        <h3 className="general-ledger-subtitle">
+          <Localized id="settings-ledger-balance-title">Balance sheet</Localized>
+        </h3>
+        {!balanceSheet || balanceSheet.rows.length === 0 ? (
+          <p className="general-ledger-hint">
+            <Localized id="settings-ledger-balance-empty">No asset, liability, or equity postings yet.</Localized>
+          </p>
+        ) : (
+          <>
+            <table className="general-ledger-table">
+              <thead>
+                <tr>
+                  <th scope="col"><Localized id="settings-ledger-col-code">Code</Localized></th>
+                  <th scope="col"><Localized id="settings-ledger-col-name">Name</Localized></th>
+                  <th scope="col"><Localized id="settings-ledger-col-type">Class</Localized></th>
+                  <th scope="col"><Localized id="settings-ledger-col-amount">Amount</Localized></th>
+                </tr>
+              </thead>
+              <tbody>
+                {balanceSheet.rows.map((row) => (
+                  <tr key={row.accountId}>
+                    <td className="general-ledger-code">{row.accountCode}</td>
+                    <td>{row.accountName}</td>
+                    <td>
+                      <Localized id={ACCOUNT_TYPE_LABEL[row.accountType] ?? 'settings-ledger-type-asset'}>
+                        {row.accountType}
+                      </Localized>
+                    </td>
+                    <td className="general-ledger-amount">{money(row.balanceMinor, row.currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row" colSpan={3}><Localized id="settings-ledger-assets-total">Total assets</Localized></th>
+                  <td className="general-ledger-amount">
+                    {money(balanceSheet.totalAssetsMinor, balanceSheet.currency)}
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row" colSpan={3}><Localized id="settings-ledger-liabilities-total">Total liabilities</Localized></th>
+                  <td className="general-ledger-amount">
+                    {money(balanceSheet.totalLiabilitiesMinor, balanceSheet.currency)}
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row" colSpan={3}><Localized id="settings-ledger-equity-total">Total equity</Localized></th>
+                  <td className="general-ledger-amount">
+                    {money(balanceSheet.totalEquityMinor, balanceSheet.currency)}
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row" colSpan={3}>
+                    <Localized id="settings-ledger-liabilities-equity-total">Liabilities, equity, and net income</Localized>
+                  </th>
+                  <td className="general-ledger-amount">
+                    {money(balanceSheet.totalLiabilitiesAndEquityMinor, balanceSheet.currency)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+            <p className="general-ledger-hint" role="status">
+              {balanceSheet.totalAssetsMinor === balanceSheet.totalLiabilitiesAndEquityMinor ? (
+                <Localized id="settings-ledger-balance-balanced">
+                  Assets equal liabilities plus equity. The books balance.
+                </Localized>
+              ) : (
+                <Localized id="settings-ledger-balance-unbalanced">
+                  Assets do not equal liabilities plus equity — inspect the journals.
+                </Localized>
               )}
             </p>
           </>
