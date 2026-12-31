@@ -918,3 +918,42 @@ fn get_customer_never_returns_an_erased_customer() {
     assert_eq!(name, "Erased customer");
     assert_eq!(erased_at.as_deref(), Some("2026-01-01T00:00:00.000Z"));
 }
+
+/// Coherence is judged in the canonical millisecond space the stamps are
+/// stored in, not at the supplied precision: a restore carrying
+/// microsecond stamps (the PostgreSQL twin precision) whose pair
+/// canonicalises to one instant is coherent and plants, even when the
+/// supplied updated instant precedes the supplied created instant by
+/// less than a millisecond. A pair still inverted after canonicalisation
+/// refuses by field name.
+#[test]
+fn create_judges_stamp_coherence_in_canonical_millis() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let mut sub_ms = make_customer("cust-stamp-sub-ms", "SubMs");
+    sub_ms.created_at = "2025-01-02T03:04:05.123999Z".into();
+    sub_ms.updated_at = "2025-01-02T03:04:05.123001Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &sub_ms).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-stamp-sub-ms").unwrap().unwrap();
+    assert_eq!(loaded.created_at, "2025-01-02T03:04:05.123Z");
+    assert_eq!(loaded.updated_at, loaded.created_at);
+
+    let mut inverted = make_customer("cust-stamp-sub-ms-inverted", "SubMsInverted");
+    inverted.created_at = "2025-01-02T03:04:05.124000Z".into();
+    inverted.updated_at = "2025-01-02T03:04:05.123999Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo.create_customer_tx(&tx, &inverted).unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "updated_at"),
+        "expected Validation on updated_at, got {err:?}"
+    );
+    drop(tx);
+    assert!(
+        repo.get_customer("cust-stamp-sub-ms-inverted")
+            .unwrap()
+            .is_none()
+    );
+}

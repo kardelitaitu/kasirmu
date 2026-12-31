@@ -190,9 +190,16 @@ impl<'a> CrmRepository<'a> {
                         ),
                     ));
                 }
+                // Coherence is judged on the canonical instant that is
+                // stored, not the supplied precision: a microsecond pair
+                // canonicalising to one millisecond is coherent, and
+                // comparing raw instants would refuse it while naming two
+                // identical canonical stamps as inverted.
+                let canonical = chrono::DateTime::from_timestamp_millis(instant.timestamp_millis())
+                    .unwrap_or(instant);
                 Ok(Some((
-                    instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    instant,
+                    canonical.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    canonical,
                 )))
             } else {
                 Err(CrmError::validation(
