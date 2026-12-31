@@ -469,3 +469,65 @@ fn announced_lease_ttl_matches_the_granted_lease() {
         assert_eq!(held[0].expires_at_epoch_ms, NOW_MS + granted_ttl_ms);
     }
 }
+
+#[test]
+fn garbled_label_renewal_drops_label_but_keeps_lease_and_granted_ttl() {
+    // Renewal is the re-broadcast shape: the holder re-announces the
+    // same lease (equal stamp, heartbeat resend) and the replica
+    // replaces the stored lease wholesale. A garbled label arriving
+    // on that renewal must not resurrect in the stored lease or the
+    // announcement just because a legitimate label was there before,
+    // and the announced ttl must stay the granted ttl (zero defaults,
+    // over-long clamps), not the wire value. The lease itself still
+    // holds and refuses rivals throughout.
+    let mut tracker = TableLeaseTracker::new();
+    let mut acquire = lock_event("terminal-a");
+    if let TableSyncEvent::LockAcquired(lock) = &mut acquire {
+        lock.terminal_label = Some("Waiter Tablet 1".to_string());
+    }
+    let announced = apply_table_lease_event(&mut tracker, &acquire, NOW_MS);
+    let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+        panic!("the initial acquire must be announced");
+    };
+    assert_eq!(lock.terminal_label.as_deref(), Some("Waiter Tablet 1"));
+
+    for (offset_ms, garbled, wire_ttl_ms, granted_ttl_ms) in [
+        (1_000, "Counter\n1 is free", u64::MAX, 600_000),
+        (2_000, "   ", 0, 300_000),
+    ] {
+        let mut renewal = lock_event("terminal-a");
+        if let TableSyncEvent::LockAcquired(lock) = &mut renewal {
+            lock.terminal_label = Some(garbled.to_string());
+            lock.lease_ttl_ms = wire_ttl_ms;
+        }
+        let announced = apply_table_lease_event(&mut tracker, &renewal, NOW_MS + offset_ms);
+        let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+            panic!("a garbled label must not refuse the renewal");
+        };
+        assert_eq!(
+            lock.terminal_label, None,
+            "renewal garbled label drops to absent, not the prior label"
+        );
+        assert_eq!(
+            lock.lease_ttl_ms, granted_ttl_ms,
+            "renewal announces the granted ttl, not wire ttl {wire_ttl_ms}"
+        );
+        let held = tracker.active_leases(NOW_MS + offset_ms);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].terminal_label, None);
+        assert_eq!(held[0].lease_ttl_ms, granted_ttl_ms);
+        assert_eq!(
+            held[0].expires_at_epoch_ms,
+            NOW_MS + offset_ms + granted_ttl_ms
+        );
+        assert_eq!(
+            apply_table_lease_event(
+                &mut tracker,
+                &lock_event("terminal-b"),
+                NOW_MS + offset_ms + 1,
+            ),
+            None,
+            "the renewed lease still refuses a rival"
+        );
+    }
+}
