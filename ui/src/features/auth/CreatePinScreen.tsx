@@ -3,7 +3,7 @@ import { useToast } from '@/components/Toast';
 import { bootstrapOwner } from '@/api/staff';
 import { useAuth } from '@/contexts/AuthContext';
 import { Localized, useLocalization } from '@fluent/react';
-import { l10nErrorMessage } from '@/utils/app-error';
+import { l10nErrorMessage, rejectionText } from '@/utils/app-error';
 import { PIN_MAX_LENGTH, PIN_MIN_LENGTH } from '@/utils/pin-length';
 import './CreatePinScreen.css';
 
@@ -69,17 +69,6 @@ function validateCreatePin(
     };
   }
   return { kind: 'ok' };
-}
-
-// skipcq: JS-0067 -- ES module scope, not the global scope
-function rawCreatePinError(err: unknown): string {
-  return typeof err === 'string'
-    ? err
-    : err instanceof Error
-      ? err.message
-      : err && typeof err === 'object' && 'message' in err
-        ? String((err as Record<string, unknown>)['message'])
-        : '';
 }
 
 /** Create owner PIN screen — bootstraps the first owner account on a fresh installation. */
@@ -157,7 +146,7 @@ export default function CreatePinScreen({ onCreated }: CreatePinScreenProps) {
       } catch (err: unknown) {
         // The "already exists" redirect needs the raw backend text; everything
         // displayed goes through the localized user-safe mapper.
-        const rawMessage = rawCreatePinError(err);
+        const rawMessage = rejectionText(err);
         // Users already exist — someone else set up already, go to login.
         if (rawMessage.toLowerCase().includes('already exist')) {
           onCreated();

@@ -44,14 +44,24 @@ const DINE_IN = "orderType === 'dine_in'";
 describe('the dine-in rule is applied at every consumer of cart identity state', () => {
   it('table CLAIM — both checkout paths (cash/QRIS and card/terminal)', () => {
     // Two paths, and fixing only one leaves the defect reachable by switching
-    // tender. That asymmetry was the round-40 finding.
+    // tender. That asymmetry was the round-40 finding. Since the 7700c33f9
+    // extraction both paths share ONE helper (claimTableAndRunKds) carrying
+    // the single guard, so the partial-application shape to pin is now: the
+    // guard exists once, and BOTH paths still call the helper with their
+    // orderType. Dropping either call — or its orderType — leaves that
+    // tender's claim unguarded exactly as the round-40 asymmetry did.
     const guards = PAYMENT_MODAL.match(
       /if \(sessionToken && tableNumber && orderType === 'dine_in'\)/g,
     ) ?? [];
     expect(
       guards.length,
-      'both assignment paths must carry the guard — found ' + guards.length + ' of 2. ' +
-        'A single-path fix leaves the other reachable.',
+      'the shared claim helper must carry the guard — found ' + guards.length + ' of 1.',
+    ).toBe(1);
+    const calls = PAYMENT_MODAL.match(/await claimTableAndRunKds\(\{[^}]*orderType,/g) ?? [];
+    expect(
+      calls.length,
+      'both assignment paths must route through the guarded helper — found ' +
+        calls.length + ' of 2. A single-path fix leaves the other reachable.',
     ).toBe(2);
   });
 

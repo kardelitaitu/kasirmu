@@ -2706,8 +2706,15 @@ jobs:
       # Floors + protocol: scripts/go-coverage-floors.json.
       - name: Go coverage floors self-test
         run: python3 scripts/verify/verify-go-coverage-floors.py --self-test
+      # -timeout 20m, not go test's 10m default: the suite outgrew the
+      # default (325s when this job split out; ~8m45s-9m05s job-total on
+      # the 2026-12-31 runs sampled, and run 52924895387 hit the 10m
+      # panic at 97.9% coverage with the running test 1s in — total work,
+      # not a hang: uniform per-minute throughput, 187 goroutines alive).
+      # 20m sits inside this job's 30m budget with the floors steps after
+      # it; a genuine hang still fails, just at the sized bound.
       - name: Go test (short)
-        run: go -C apps/license-server test -short -coverprofile="$RUNNER_TEMP/go-coverage.out" ./...
+        run: go -C apps/license-server test -short -timeout 20m -coverprofile="$RUNNER_TEMP/go-coverage.out" ./...
       # Report-only DeepSource upload of the same profile the floors
       # step below grades (no second suite run), mirroring the Rust/UI
       # jobs: report first so coverage lands even when floors go red.

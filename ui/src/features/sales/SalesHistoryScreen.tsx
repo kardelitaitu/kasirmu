@@ -1488,12 +1488,17 @@ function SalesDetailEfakturSection({
                   {detail.fakturPajak.status === '00' ? 'Normal' : `Pengganti (${detail.fakturPajak.status})`}
                 </Badge>
                 <span className="sales-history-efaktur-meta">
-                  NSFP: {detail.fakturPajak.nsfp} | Kode: {detail.fakturPajak.kodeTransaksi}
+                  <Localized
+                    id="sales-history-efaktur-meta"
+                    vars={{ nsfp: detail.fakturPajak.nsfp, kode: detail.fakturPajak.kodeTransaksi }}
+                  >
+                    <span>NSFP: {detail.fakturPajak.nsfp} | Kode: {detail.fakturPajak.kodeTransaksi}</span>
+                  </Localized>
                 </span>
               </div>
             ) : (
               <div className="sales-history-efaktur-empty">
-                Belum ada e-Faktur (Unstamped)
+                <Localized id="sales-history-efaktur-empty"><span>Belum ada e-Faktur (Unstamped)</span></Localized>
               </div>
             )}
           </div>
@@ -1512,14 +1517,14 @@ function SalesDetailEfakturSection({
                   onClick={handleCreatePengganti}
                   loading={penggantiLoading}
                 >
-                  Create Faktur Pengganti
+                  <Localized id="sales-history-efaktur-create-pengganti"><span>Create Faktur Pengganti</span></Localized>
                 </Button>
               ) : (
                 <Button
                   variant="secondary"
                   onClick={handleOpenStamp}
                 >
-                  Input e-Faktur NSFP
+                  <Localized id="sales-history-efaktur-input-nsfp"><span>Input e-Faktur NSFP</span></Localized>
                 </Button>
               )}
             </div>
@@ -1550,15 +1555,19 @@ function SalesDetailStatutorySection({
       <div className="sales-history-statutory-invoice-section">
         <div className="sales-history-statutory-invoice-header">
           <div>
-            <div className="sales-history-statutory-invoice-title">Statutory Tax Invoice</div>
+            <div className="sales-history-statutory-invoice-title">
+              <Localized id="sales-history-statutory-title"><span>Statutory Tax Invoice</span></Localized>
+            </div>
             {detail.statutoryNumber ? (
               <div className="sales-history-statutory-invoice-content">
                 <span className="sales-history-statutory-invoice-code">{detail.statutoryNumber}</span>
-                <Badge variant="success">Issued</Badge>
+                <Badge variant="success">
+                  <Localized id="sales-history-statutory-issued-badge"><span>Issued</span></Localized>
+                </Badge>
               </div>
             ) : (
               <div className="sales-history-statutory-invoice-empty">
-                No statutory tax invoice issued
+                <Localized id="sales-history-statutory-empty"><span>No statutory tax invoice issued</span></Localized>
               </div>
             )}
           </div>
@@ -1569,7 +1578,7 @@ function SalesDetailStatutorySection({
                 onClick={handleIssueTaxInvoice}
                 loading={issuingInvoice}
               >
-                Issue Tax Invoice
+                <Localized id="sales-history-statutory-issue"><span>Issue Tax Invoice</span></Localized>
               </Button>
             </div>
           )}

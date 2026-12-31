@@ -542,6 +542,36 @@ function cardCanComplete(args: CanCompletePaymentParams): boolean {
   return true;
 }
 // skipcq: JS-0067 -- ES module scope, not the global scope
+function openBillCanComplete(args: CanCompletePaymentParams): boolean {
+  // ⚠️ The table arm is DINE-IN ONLY. It was unconditional, so on a takeaway a
+  // stray table number alone armed Complete — and since 795fc18d4 the payload
+  // no longer carries that table (correctly), leaving a tab with NO name and
+  // NO table: `heldCartLabel` falls back to "Open Bill #<timestamp>" and the
+  // cashier cannot tell whose bill it is. That fix made the record honest and
+  // this path anonymous, so the gate has to require something the tab can
+  // actually be identified by. A customer name still works on any order type.
+  if (args.customerName.trim().length > 0) return true;
+  return args.orderType === 'dine_in' && args.tableNumber != null && args.tableNumber.trim().length > 0;
+}
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function giftCardCanComplete(args: CanCompletePaymentParams): boolean {
+  return (
+    args.giftCardApplied !== null &&
+    args.giftCardApplied.amountMinor >= Number(args.effectiveTotalInCartCurrency)
+  );
+}
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function tenderCanComplete(args: CanCompletePaymentParams): boolean {
+  // F23 (closed 2026-10-14): a switch-off core rail cannot be tendered even
+  // if a stale selection survives — the guard is the backstop behind the filter
+  // and the reset effect, and it is what makes the withholding actual.
+  if (args.method === 'cash') return args.sufficient && args.cashOffered;
+  if (args.method === 'qris') return args.qrReference.length > 0;
+  if (args.method === 'card') return cardCanComplete(args);
+  if (args.method === 'gift_card') return giftCardCanComplete(args);
+  return true;
+}
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function canCompletePayment(args: CanCompletePaymentParams): boolean {
   const { method } = args;
   // CUR-02: settling in a charge currency records `tender_rate_millionths`
@@ -568,32 +598,10 @@ function canCompletePayment(args: CanCompletePaymentParams): boolean {
     return args.splitComplete;
   }
   if (method === 'other' && !args.otherLabel.trim()) return false;
-  if (method === 'open_bill') {
-    // ⚠️ The table arm is DINE-IN ONLY. It was unconditional, so on a takeaway a
-    // stray table number alone armed Complete — and since 795fc18d4 the payload
-    // no longer carries that table (correctly), leaving a tab with NO name and
-    // NO table: `heldCartLabel` falls back to "Open Bill #<timestamp>" and the
-    // cashier cannot tell whose bill it is. That fix made the record honest and
-    // this path anonymous, so the gate has to require something the tab can
-    // actually be identified by. A customer name still works on any order type.
-    if (args.customerName.trim().length > 0) return true;
-    return args.orderType === 'dine_in' && args.tableNumber != null && args.tableNumber.trim().length > 0;
-  }
+  if (method === 'open_bill') return openBillCanComplete(args);
   if (method === 'credit') return creditCanComplete(args);
   if (method === 'pay_later') return payLaterCanComplete(args);
-  // F23 (closed 2026-10-14): a switch-off core rail cannot be tendered even
-  // if a stale selection survives — the guard is the backstop behind the filter
-  // and the reset effect, and it is what makes the withholding actual.
-  if (method === 'cash') return args.sufficient && args.cashOffered;
-  if (method === 'qris') return args.qrReference.length > 0;
-  if (method === 'card') return cardCanComplete(args);
-  if (method === 'gift_card') {
-    return (
-      args.giftCardApplied !== null &&
-      args.giftCardApplied.amountMinor >= Number(args.effectiveTotalInCartCurrency)
-    );
-  }
-  return true;
+  return tenderCanComplete(args);
 }
 interface BuildOpenBillCartDataParams {
   lineItems: CartLine[];
