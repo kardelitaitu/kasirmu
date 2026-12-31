@@ -2033,16 +2033,44 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     async (secName: string) => {
       if (!sessionToken || secName === 'Main') return;
       const tablesInSection = tables.filter((t) => (t.section || 'Main') === secName);
+      // Rows that DID move before a refusal are tracked and moved back,
+      // whichever write was refused — the same rollback
+      // `handleRenameSection` performs. Without it a refused delete
+      // restored the section chip while its tables stayed in Main: the
+      // operator was told the delete failed, yet the section came back
+      // empty on reload and abandoning the retry left the tables
+      // permanently re-homed by a delete that never persisted.
+      const movedTables: Table[] = [];
+      const moveRowsBack = async () => {
+        if (movedTables.length === 0) return;
+        // Best-effort behind the reported refusal, like rename's: a row
+        // whose move-back is also refused stays in Main, and the retry
+        // the restored section offers re-moves it either way.
+        await Promise.allSettled(
+          movedTables.map((t) =>
+            updateTableScoped(sessionToken, { ...t, section: secName }),
+          ),
+        );
+      };
       if (tablesInSection.length > 0) {
-        try {
-          await Promise.all(
-            tablesInSection.map((t) =>
-              updateTableScoped(sessionToken, { ...t, section: 'Main' }),
-            ),
-          );
-        } catch (err) {
+        // allSettled, not all: `all` rejects on the first refusal while
+        // sibling writes are still landing, so which rows moved would be
+        // unknowable and the move-back could miss one.
+        const results = await Promise.allSettled(
+          tablesInSection.map((t) =>
+            updateTableScoped(sessionToken, { ...t, section: 'Main' }),
+          ),
+        );
+        for (const result of results) {
+          if (result.status === 'fulfilled') movedTables.push(result.value);
+        }
+        const refused = results.find(
+          (r): r is PromiseRejectedResult => r.status === 'rejected',
+        );
+        if (refused) {
+          await moveRowsBack();
           addToast({
-            message: l10nErrorMessage(err, l10n, 'tables-action-error'),
+            message: l10nErrorMessage(refused.reason, l10n, 'tables-action-error'),
             type: 'error',
           });
           return;
@@ -2078,14 +2106,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // PUT THE SECTION BACK. It was removed optimistically above, so a
         // refused write left it deleted only on this screen while this
         // handler never persisted the deletion: absent an intervening
-        // section-list write it resurrects empty on reload (its tables
-        // already moved to Main), and with the row gone there was no retry
-        // the toast could invite to make the deletion converge. Restore functionally at its old position
+        // section-list write it resurrects on reload, and with the row
+        // gone there was no retry the toast could invite to make the
+        // deletion converge. Its rows move back first (moveRowsBack
+        // above), or the restored section returns empty with its tables
+        // stranded in Main. Restore functionally at its old position
         // — and only if it is still absent — so a section added (or this
         // name re-added) while the write was in flight is not clobbered or
         // duplicated by the rollback. Same guard shape as the arrange
         // geometry rollback and `handleAddSection` above.
         if (!persisted) {
+          await moveRowsBack();
           setSections((prev) => {
             if (prev.includes(secName)) return prev;
             const at = Math.min(Math.max(removedIndex, 0), prev.length);
