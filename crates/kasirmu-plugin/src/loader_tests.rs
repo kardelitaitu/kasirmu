@@ -645,3 +645,42 @@ fn dangling_symlink_plugins_root_errors_instead_of_empty_registry() {
         "a dangling plugins-root symlink must refuse, not read as no plugins"
     );
 }
+
+/// A plugins-root entry that is a dangling symlink is a broken
+/// install, not a non-plugin file to skip: `Path::is_dir` follows
+/// the link, so a plugin directory link whose target was moved or
+/// deleted read as "not a directory" and the plugin silently
+/// vanished, leaving a healthy registry without its merchant
+/// rules. Regular files in the root (the grants store) and links
+/// to them still skip; only a link whose target cannot be resolved
+/// at all refuses.
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_plugin_entry_fails_the_load_instead_of_vanishing() {
+    let dir = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(
+        dir.path().join("moved-away-plugin"),
+        dir.path().join("broken-one"),
+    )
+    .unwrap();
+    let err = load_plugins(dir.path())
+        .expect_err("a dangling plugin-entry symlink must refuse, not skip the plugin");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}
+
+/// The healthy neighbours of the dangling-entry refusal: a root
+/// symlink to a regular file (the shape of a linked grants store)
+/// is not a plugin directory and still skips quietly.
+#[cfg(unix)]
+#[test]
+fn symlink_to_regular_file_in_plugins_root_still_skips() {
+    let dir = kasirmu_test_support::tempdir();
+    let grants = dir.path().join("elsewhere.json");
+    std::fs::write(&grants, "{}").unwrap();
+    std::os::unix::fs::symlink(&grants, dir.path().join("plugin-grants.json")).unwrap();
+    let registry = load_plugins(dir.path()).unwrap();
+    assert!(registry.is_empty());
+}
