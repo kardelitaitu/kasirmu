@@ -30,8 +30,6 @@
 // so they are cfg(test) and stay out of the production shell count.
 #[cfg(test)]
 use kasirmu_core::db::Store;
-#[cfg(test)]
-use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use kasirmu_core::tax_rate::RoundingMode;
