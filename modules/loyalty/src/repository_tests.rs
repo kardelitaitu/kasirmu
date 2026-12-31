@@ -992,3 +992,91 @@ fn terminal_state_cards_still_report_their_remaining_balance() {
     assert_eq!(stale.current_balance_minor, 2_500);
     assert_eq!(stale.expiry_date.as_deref(), Some("2020-06-01"));
 }
+
+// ── Invariant: a non-integer stored balance is corruption, not a balance ─
+//
+// The columns are INTEGER but the table is not STRICT and carries no
+// typeof CHECK, so sync/import corruption can store a REAL in a balance
+// column (INTEGER affinity only converts values that convert losslessly).
+// A REAL balance has no exact points/minor-unit meaning: projecting it
+// through an i64 read would silently truncate 500.9 to 500, and a huge
+// REAL (1e30) would saturate to i64::MAX — minting a spendable balance
+// out of corrupt storage. Like the unreadable-text pin above, every
+// balance column must surface this as an error, never as a number.
+#[test]
+fn non_integer_stored_balance_propagates_as_error() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-real-points", "Real Points");
+    seed_customer(&conn, "cust-real-lifetime", "Real Lifetime");
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-real-points', 'cust-real-points', 500.9, 2000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-real-lifetime', 'cust-real-lifetime', 500, 2000.9)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-real-initial', 'GC-REAL-INITIAL', 9000.9, 4000, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-real-current', 'GC-REAL-CURRENT', 9000, 1e30, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+
+    // The seeds really are stored as REAL, or this test proves nothing.
+    for (table, column, id) in [
+        ("loyalty_accounts", "points", "acct-real-points"),
+        ("loyalty_accounts", "lifetime_points", "acct-real-lifetime"),
+        ("gift_cards", "initial_balance_minor", "gc-real-initial"),
+        ("gift_cards", "current_balance_minor", "gc-real-current"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                &format!("SELECT typeof({column}) FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, "real", "{table}.{column} seed must store REAL");
+    }
+
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-real-points"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "REAL points must error, not truncate to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-real-lifetime"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "REAL lifetime_points must error, not truncate to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-REAL-INITIAL"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "REAL initial balance must error, not truncate to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-REAL-CURRENT"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "huge REAL current balance must error, not saturate to i64::MAX"
+    );
+}
