@@ -4266,3 +4266,228 @@ fn mutation_pin_os_library_key_set_is_exactly_the_safe_three() {
     .unwrap();
     assert_eq!(env.get::<String>("probe_keys").unwrap(), "clock,date,time");
 }
+
+/// Twin of the `gsub` host-replacement bypass, one door over:
+/// `string.format` is a single C call that invokes an argument's
+/// `__tostring` metamethod once per `%s` conversion, executing no
+/// Lua instructions between conversions. A plugin that points
+/// `__tostring` at a host binding (or swaps it there from a Lua
+/// `__tostring` on the first conversion, the mid-sort `__lt` swap
+/// shape) and repeats the same table through `table.unpack`
+/// therefore fires that binding once per conversion inside one
+/// call -- measured 2 048 host calls running about 2.5 s against
+/// a 50 ms hook budget, where the identical loop in Lua aborts
+/// near the budget. The format door must budget `__tostring`
+/// conversions per call and refuse before the first one runs.
+#[test]
+fn format_budgets_tostring_conversions_per_call() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = LuaRuntime::with_hook_budget(Duration::from_millis(50)).unwrap();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: mlua::Value| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+            Ok("x")
+        })
+        .unwrap();
+    lua.inner().globals().set("host_tostring", sink).unwrap();
+    lua.load_str(
+        "evil = setmetatable({}, {__tostring = host_tostring}) \
+         t = {evil} \
+         table.move(t, 1, 1, 2) table.move(t, 1, 2, 3) \
+         table.move(t, 1, 4, 5) table.move(t, 1, 8, 9) \
+         table.move(t, 1, 16, 17) table.move(t, 1, 32, 33) \
+         table.move(t, 1, 64, 65) table.move(t, 1, 128, 129) \
+         table.move(t, 1, 256, 257) table.move(t, 1, 512, 513) \
+         table.move(t, 1, 1024, 1025) \
+         fmt = string.rep('%s', 2048) \
+         function validate_order(_, _, _) \
+           local out = string.format(fmt, table.unpack(t)) \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = lua.validate_order(&[], 0, "USD");
+    let elapsed = started.elapsed();
+    let err = result.expect_err("over-budget __tostring format must refuse");
+    assert!(
+        err.to_string().contains("string.format refused"),
+        "refusal must name the format budget, got: {err}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "refusal must land before the first host __tostring call"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "format must refuse near the hook budget, took {elapsed:?}"
+    );
+
+    // The swap shape: a Lua __tostring that installs the host
+    // binding on its first conversion must not get the remaining
+    // conversions past the same budget.
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: mlua::Value| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok("x")
+        })
+        .unwrap();
+    lua.inner().globals().set("host_tostring", sink).unwrap();
+    let result = lua.load_str(
+        "local mt = {} \
+         mt.__tostring = function() mt.__tostring = host_tostring return 'x' end \
+         local evil = setmetatable({}, mt) \
+         local t = {} for i = 1, 64 do t[i] = evil end \
+         local out = string.format(string.rep('%s', 64), table.unpack(t))",
+    );
+    assert!(
+        result.is_err(),
+        "Lua __tostring swap shape must refuse, got {result:?}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "swap shape must refuse before any host call"
+    );
+
+    // Ordinary formatting, including a handful of __tostring
+    // objects and every other conversion family, is unaffected.
+    lua.load_str(
+        "local obj = setmetatable({}, {__tostring = function() return 'OBJ' end}) \
+         probe_a = string.format('%s %s', obj, obj) \
+         probe_b = string.format('%-6s|%05d|%.2f|%q|%%', 'SKU', 42, 1.5, 'a\"b') \
+         probe_c = string.format('%d %x %c', '65', '255', '65')",
+    )
+    .unwrap();
+    let globals = lua.inner().globals();
+    assert_eq!(globals.get::<String>("probe_a").unwrap(), "OBJ OBJ");
+    assert_eq!(
+        globals.get::<String>("probe_b").unwrap(),
+        "SKU   |00042|1.50|\"a\\\"b\"|%"
+    );
+    assert_eq!(globals.get::<String>("probe_c").unwrap(), "65 ff A");
+
+    // Boundary and alignment pins: exactly eight __tostring
+    // conversions pass, the ninth refuses; `%%` and plain-string
+    // or metatable-free %s arguments consume no budget, and a
+    // numeric conversion before the objects still aligns the
+    // count onto the object arguments.
+    lua.load_str(
+        "local obj = setmetatable({}, {__tostring = function() return 'O' end}) \
+         local t = {} for i = 1, 9 do t[i] = obj end \
+         probe_eight = string.format(string.rep('%s', 8), table.unpack(t, 1, 8)) \
+         probe_plain = string.format(string.rep('%s', 64), \
+           table.unpack((function() local u = {} \
+             for i = 1, 64 do u[i] = 'x' end return u end)())) \
+         probe_bare = string.format(string.rep('%s', 64), \
+           table.unpack((function() local u = {} \
+             for i = 1, 64 do u[i] = {} end return u end)())) \
+         local ok_nine = pcall(string.format, string.rep('%s', 9), table.unpack(t)) \
+         local ok_aligned = pcall(string.format, '%d' .. string.rep('%s', 9), \
+           1, table.unpack(t)) \
+         local ok_percent = pcall(string.format, '%%' .. string.rep('%s', 8), \
+           table.unpack(t, 1, 8)) \
+         local ok_percent_nine = pcall(string.format, \
+           '%%' .. string.rep('%s', 9), table.unpack(t)) \
+         probe_bounds = tostring(ok_nine) .. '/' .. tostring(ok_aligned) \
+           .. '/' .. tostring(ok_percent) .. '/' .. tostring(ok_percent_nine)",
+    )
+    .unwrap();
+    let globals = lua.inner().globals();
+    assert_eq!(globals.get::<String>("probe_eight").unwrap(), "OOOOOOOO");
+    assert_eq!(globals.get::<String>("probe_plain").unwrap().len(), 64);
+    assert!(globals.get::<String>("probe_bare").unwrap().len() > 64);
+    assert_eq!(
+        globals.get::<String>("probe_bounds").unwrap(),
+        "false/false/true/false",
+        "ninth __tostring conversion must refuse, %% must not consume an argument"
+    );
+}
+
+/// The numeric twin inside the same C call: every numeric
+/// conversion coerces a string argument through Lua's C number
+/// parser, which scans the whole plugin-sized digit string.
+/// Repeating one 1 MB digit string through `table.unpack` into
+/// 1 024 `%d` conversions therefore parses about 1 GB inside one
+/// call -- measured about 1.45 s against a 50 ms hook budget --
+/// while the output stays a few KB, so the memory cap never
+/// fires. The format door must budget the total coerced bytes
+/// per call, the same charge the `tonumber`/`math.*` doors apply
+/// per call, summed over the conversions one format performs.
+#[test]
+fn format_budgets_numeric_string_coercion_per_call() {
+    let lua = LuaRuntime::with_hook_budget(Duration::from_millis(50)).unwrap();
+    lua.load_str(
+        "big = string.rep('0', 1000000) .. '65' \
+         t = {big} \
+         table.move(t, 1, 1, 2) table.move(t, 1, 2, 3) \
+         table.move(t, 1, 4, 5) table.move(t, 1, 8, 9) \
+         table.move(t, 1, 16, 17) table.move(t, 1, 32, 33) \
+         table.move(t, 1, 64, 65) table.move(t, 1, 128, 129) \
+         table.move(t, 1, 256, 257) table.move(t, 1, 512, 513) \
+         fmt = string.rep('%d', 1024) \
+         function validate_order(_, _, _) \
+           local out = string.format(fmt, table.unpack(t)) \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = lua.validate_order(&[], 0, "USD");
+    let elapsed = started.elapsed();
+    let err = result.expect_err("over-budget numeric coercion format must refuse");
+    assert!(
+        err.to_string().contains("string.format refused"),
+        "refusal must name the format budget, got: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "format must refuse near the hook budget, took {elapsed:?}"
+    );
+
+    // Many short numeric strings in one call stay legitimate:
+    // the budget charges bytes, not conversions.
+    let lua = runtime();
+    lua.load_str(
+        "local t = {} for i = 1, 512 do t[i] = '65' end \
+         local out = string.format(string.rep('%d,', 512), table.unpack(t)) \
+         assert(#out == 512 * 3)",
+    )
+    .unwrap();
+
+    // Boundary and specifier pins: exactly the byte cap passes
+    // and one byte over refuses, for float and char conversions
+    // as well as integer; %q and plain %s copy their string
+    // argument (output-bounded) and are not charged as coercion.
+    lua.load_str(
+        "local at_cap = string.rep('0', 65535) .. '1' \
+         local over_cap = string.rep('0', 65536) .. '1' \
+         probe_at_cap = string.format('%d', at_cap) \
+         local ok_over = pcall(string.format, '%d', over_cap) \
+         local ok_float = pcall(string.format, '%f', over_cap) \
+         local ok_char = pcall(string.format, '%c', over_cap) \
+         local ok_quoted = pcall(string.format, '%q', over_cap) \
+         local ok_plain = pcall(string.format, '%s', over_cap) \
+         probe_specifiers = tostring(ok_over) .. '/' .. tostring(ok_float) \
+           .. '/' .. tostring(ok_char) .. '/' .. tostring(ok_quoted) \
+           .. '/' .. tostring(ok_plain)",
+    )
+    .unwrap();
+    let globals = lua.inner().globals();
+    assert_eq!(globals.get::<String>("probe_at_cap").unwrap(), "1");
+    assert_eq!(
+        globals.get::<String>("probe_specifiers").unwrap(),
+        "false/false/false/true/true",
+        "numeric conversions must charge coerced bytes, %q/%s must not"
+    );
+}
