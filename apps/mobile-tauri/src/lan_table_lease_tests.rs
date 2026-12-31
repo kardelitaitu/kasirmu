@@ -21,6 +21,17 @@ fn lock_event(terminal_id: &str) -> TableSyncEvent {
     })
 }
 
+fn lock_event_for(table_id: &str, terminal_id: &str, cart_id: &str) -> TableSyncEvent {
+    TableSyncEvent::LockAcquired(TableLockAcquired {
+        table_id: table_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        terminal_label: None,
+        held_cart_id: Some(cart_id.to_string()),
+        lease_ttl_ms: 300_000,
+        acquired_at: "2026-12-29T07:00:00Z".to_string(),
+    })
+}
+
 fn release_event(table_id: &str, terminal_id: &str) -> TableSyncEvent {
     TableSyncEvent::LockReleased(TableLockReleased {
         table_id: table_id.to_string(),
@@ -235,4 +246,103 @@ fn discovery_snapshot_announces_remaining_ttl_not_the_original_full_ttl() {
         "announced ttl is clamped to the tracker ceiling"
     );
     assert_eq!(far.expires_at_epoch_ms, NOW_MS + 1_000 + 600_000);
+}
+
+#[test]
+fn cart_keyed_release_matching_two_tables_is_refused_as_ambiguous() {
+    // One terminal can hold the same cart against two tables (the tab was
+    // claimed again under a second table key without the first lease being
+    // released). A cart-keyed release then names no single lease: picking
+    // the first tracker match would free an arbitrary table (tracker
+    // iteration order is hash order) and announce a release while the
+    // other lease still refuses the next holder. Refuse the ambiguous
+    // frame whole; a table-keyed release still clears its exact lease.
+    let mut tracker = TableLeaseTracker::new();
+    for table_id in ["table-lease-1", "table-lease-2"] {
+        assert!(matches!(
+            apply_table_lease_event(
+                &mut tracker,
+                &lock_event_for(table_id, "terminal-a", "cart-1"),
+                NOW_MS,
+            ),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+    assert_eq!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("cart-1", "terminal-a"),
+            NOW_MS + 1_000,
+        ),
+        None,
+        "an ambiguous cart-keyed release must not be announced"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 1_000).len(),
+        2,
+        "an ambiguous cart-keyed release clears neither lease"
+    );
+    assert!(matches!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("table-lease-1", "terminal-a"),
+            NOW_MS + 2_000,
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+    let leases = tracker.active_leases(NOW_MS + 2_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].table_id, "table-lease-2");
+}
+
+#[test]
+fn cart_fallback_never_announces_a_release_for_a_live_foreign_table() {
+    // `held_cart_id` is wire-supplied and unvalidated at acquire, so a
+    // peer can claim its own table while naming the victim's table id as
+    // its held cart. Its release frame for that id is refused exact
+    // (foreign holder) but the cart fallback used to match the peer's
+    // own lease, clear it, and announce Released for the victim's table
+    // -- clearing the holder's conflict warning on screen while the
+    // victim lease stays live. When the id names a live table lease,
+    // the exact judgement stands and no cart reinterpretation happens.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert!(matches!(
+        apply_table_lease_event(
+            &mut tracker,
+            &lock_event_for("table-lease-2", "terminal-b", "table-lease-1"),
+            NOW_MS,
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("table-lease-1", "terminal-b"),
+            NOW_MS + 1_000,
+        ),
+        None,
+        "a release naming a live foreign table must not be announced via the cart fallback"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 1_000).len(),
+        2,
+        "neither lease is cleared by the reinterpreted release"
+    );
+    // The peer can still release its own lease by its exact table key,
+    // and the victim holder is untouched.
+    assert!(matches!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("table-lease-2", "terminal-b"),
+            NOW_MS + 2_000,
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+    let leases = tracker.active_leases(NOW_MS + 2_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].terminal_id, "terminal-a");
 }

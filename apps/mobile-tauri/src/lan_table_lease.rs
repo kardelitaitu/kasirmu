@@ -71,6 +71,19 @@ pub(crate) fn apply_table_lease_event(
 /// that shape to the tracked table before releasing, or a legitimate
 /// holder release would be refused as foreign and the lease would linger
 /// in the replica until TTL expiry, refusing the next holder meanwhile.
+///
+/// The cart resolution must name exactly ONE lease, and the frame id
+/// must not name a live table lease. One terminal can hold the same cart
+/// against two tables (claimed again under a second table key), where
+/// picking the first tracker match would free an arbitrary table in
+/// hash order and announce a release while the other lease still
+/// refuses the next holder. And `held_cart_id` is wire-supplied, so a
+/// peer can claim its own table while naming a victim's table id as its
+/// held cart: reinterpreting its refused foreign release as a cart
+/// release would announce `Released` for the victim's table and clear
+/// the holder's conflict warning while that lease stays live. An
+/// ambiguous or colliding frame is refused whole; the leases linger
+/// until a table-keyed release or TTL expiry, the safe side.
 fn release_tracked_lease(
     tracker: &mut TableLeaseTracker,
     rel: &TableLockReleased,
@@ -79,19 +92,30 @@ fn release_tracked_lease(
     if tracker.release(rel) {
         return true;
     }
-    let Some(held_table_id) = tracker
-        .active_leases(now_ms)
-        .into_iter()
-        .find(|lease| {
-            lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
-                && lease.terminal_id == rel.terminal_id
-        })
-        .map(|lease| lease.table_id)
-    else {
+    let active = tracker.active_leases(now_ms);
+    if active.iter().any(|lease| lease.table_id == rel.table_id) {
+        // The id names a live table lease the exact release just
+        // refused (foreign holder, or a stale-stamped replay): that
+        // judgement stands, never reinterpret the frame as a cart id.
+        return false;
+    }
+    let mut matches = active.into_iter().filter(|lease| {
+        lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
+            && lease.terminal_id == rel.terminal_id
+    });
+    let Some(held) = matches.next() else {
         return false;
     };
+    if matches.next().is_some() {
+        tracing::warn!(
+            cart_id = %rel.table_id,
+            terminal = %rel.terminal_id,
+            "refusing an ambiguous cart-keyed table release matching multiple leases"
+        );
+        return false;
+    }
     tracker.release(&TableLockReleased {
-        table_id: held_table_id,
+        table_id: held.table_id,
         terminal_id: rel.terminal_id.clone(),
         released_at: rel.released_at.clone(),
     })
