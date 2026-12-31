@@ -516,12 +516,16 @@ per mapping: an active revenue mapping posts sale journals (tender then
 fail-closed), both `expense` and `cash` mappings active post cash-payout
 journals (either alone posts nothing, no refusal), and an active
 `receivable`/`payable` control mapping posts settlement journals (tender
-then fail-closed, rolling the settlement back).
+then fail-closed, rolling the settlement back). With sale posting on, an
+active `cogs`+`inventory` pair adds the cost pair (exactly one active
+refuses and rolls the sale back) and an active `tax` mapping splits
+recorded tax out of the revenue credit; without a `tax` mapping revenue
+is credited gross.
 
 - **`list_ledger_accounts_scoped`** [D+T] — List the chart of accounts for the store currency. Requires `settings:read`.
 - **`seed_ledger_chart_scoped`** [D+T] — Seed the standard chart of accounts; idempotent, existing accounts are preserved, returns the number created by this call. Requires `settings:edit`.
 - **`list_ledger_mappings_scoped`** [D+T] — List posting mappings for the store currency, inactive included. Requires `settings:read`.
-- **`upsert_ledger_mapping_scoped`** [D+T] — Create or replace one posting mapping (`purpose`: `revenue`, `returns`, `tender`, `expense`, `cash`, `receivable`, or `payable`; `method` required for `tender` and refused otherwise; unknown purposes refuse `Invalid`). The mapping is written active, so upserting a disabled mapping re-enables it. Requires `settings:edit`.
+- **`upsert_ledger_mapping_scoped`** [D+T] — Create or replace one posting mapping (`purpose`: `revenue`, `returns`, `tender`, `expense`, `cash`, `receivable`, `payable`, `cogs`, `inventory`, or `tax`; `method` required for `tender` and refused otherwise; unknown purposes refuse `Invalid`). The mapping is written active, so upserting a disabled mapping re-enables it. Requires `settings:edit`.
 - **`set_ledger_mapping_active_scoped`** [D+T] — Enable or disable one posting mapping; returns `false` when no such mapping exists. Requires `settings:edit`.
 - **`get_ledger_trial_balance_scoped`** [D+T] — Debit and credit totals per account, all posted journals, minor units. Requires `settings:read`.
 - **`get_ledger_income_statement_scoped`** [D+T] — Income statement for an inclusive `YYYY-MM-DD` period, interpreted as UTC days; an end before the start refuses `Invalid`. Requires `settings:read`.
