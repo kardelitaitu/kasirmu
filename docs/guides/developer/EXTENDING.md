@@ -535,6 +535,11 @@ handler's terminal-identity check is its gate).
   create whose pair is the same currency after case normalization
   (`usd`→`USD`) is refused 400 (`from_currency and to_currency must
   differ`) and stores nothing, on both the Postgres and SQLite paths.
+  Reads never serve a stored non-positive rate: a legacy/foreign
+  `rate_millionths <= 0` row reads as absent in history, latest-per-pair,
+  and pair lookup — a newer zero does not shadow the pair's valid rate,
+  and a pair with only non-positive rows 404s — on the Postgres path as
+  on SQLite.
 - **Timestamps** ISO-8601 / RFC-3339. **IDs** UUID v7 strings.
 - **Errors are currently flat:** `{"error": "machine_readable_or_message"}`,
   with `required` on scope refusals and `rejected` on mint refusals (§4.1/§5).

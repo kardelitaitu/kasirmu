@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1676,
+   "lines": 1681,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amount amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential cursor data days default delete delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable host http identity images invalid kasirmu kategori keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never nothing openapi operations operator opname order pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type unknown updated v1 v7 validation view writes",
+   "keywords": "above address against amount amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential data days default delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable host http identity images invalid kasirmu kategori keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never non nothing openapi operations operator opname order pair pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type unknown updated v1 v7 validation view writes",
    "audited": "2026-12-09"
   },
   {

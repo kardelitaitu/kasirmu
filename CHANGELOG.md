@@ -52,6 +52,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Cloud exchange-rate reads never serve legacy non-positive rates**: a stored `rate_millionths <= 0` row (schema default 0, no CHECK) now reads as absent on the Postgres history/latest/pair paths, matching SQLite — a newer zero no longer shadows the valid rate and a non-positive-only pair answers 404 instead of converting money at a zero or negative rate.
+
 - **Zero-padded crypto envelope versions survey malformed, not v2**: `kasirmu.v02.…`/`v002` rows classify `Malformed`, refuse in every family, and read `Unreadable` to a rotation sweep instead of surveying as current v2 rows a sweep could tally as converted; `v03` still surveys as unknown version 3.
 
 - **Email analytics filter clears category sections**: the scheduled-report filter now clears unselected `category_popularity`/`category_forecast` like every other section, so a filtered bundle never carries unselected data; the emailed report is unchanged (the sections are not rendered).
@@ -153,7 +155,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **QRIS parse refuses empty known optional sub-tags**: a zero-length merchant PAN/criteria or known additional-data label refuses as `InvalidTagValue` at parse, matching validate/builder; unknown sub-tags are unaffected.
 - **Receipts print no balance-due marker when settled**: `BALANCE DUE:` prints only for a strictly positive balance due; zero/negative balances print no marker, and a zero-cell truncation budget yields empty text instead of an ellipsis.
 - **Plugin archives refuse uncreatable entry components**: `.kasirpkg` entry components over 255 UTF-8 bytes and superscript reserved device names (`COM¹`–`COM³`, `LPT¹`–`LPT³`) are refused at open instead of failing part-way through extraction.
-- **Admin renew refuses malformed fields instead of granting a default year**: only an empty body or `{}` means +365 days; an unknown/misspelled field, explicit `null`, `days:0`, or empty `expires_at` answers 400 and leaves the subscription untouched.
+- **Admin renew refuses malformed fields instead of granting a default year**: only an empty body or `{}` means +365 days; an unknown/misspelled field, explicit `null`, a duplicate key, `days:0`, or empty `expires_at` answers 400 and leaves the subscription untouched.
 - **Enterprise code mint refuses malformed fields**: an unknown/misspelled field, explicit `null`, or whitespace-only `email`/`prospect_name`/`custom_code` answers 400 naming the field and mints nothing; empty body, `{}`, or explicit empty fields still mint a random code.
 - **QRIS expense notifications never auto-confirm**: `pengeluaran`/`pengeluaranmu`/`pengeluarannya` and `berkurang` (balance-decrease) phrasing refuses in both the Android parser and its Rust twin and falls back to manual confirmation.
 - **Dangling plugin-directory links refuse plugin load**: a symlink inside the plugins root whose target was moved or deleted now aborts plugin loading naming the entry, instead of that plugin silently vanishing; links to real plugin directories and regular files in the root behave as before.
