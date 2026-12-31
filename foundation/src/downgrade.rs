@@ -192,20 +192,16 @@ impl QuotaCounts {
             QuotaDimension::Warehouses => self.warehouses,
             QuotaDimension::Staff => self.staff,
             QuotaDimension::Products => self.products,
-            // No field to read. A tenant-global count of KDS screens is not a
-            // meaningful quantity (the cap is per location), and the rows live in
-            // each store's own database rather than this one, so there is nothing
-            // `QuotaCounts` could hold. 0 is the honest empty answer for a
-            // structure that never carries this dimension; `evaluate` cannot reach
-            // it because `DIMENSION_ORDER` omits it.
-            QuotaDimension::KdsScreens => 0,
-            // Same reasoning as KdsScreens: there is no tenant-global count
-            // field — each store's non-archived instance count lives in that
-            // store's own database and is gathered by the read fan-out. 0 is
-            // the honest empty answer for a structure that never carries this
-            // dimension; `evaluate` cannot reach it because `DIMENSION_ORDER`
-            // omits it.
-            QuotaDimension::TopologyNodes => 0,
+            // No field to read for either. A tenant-global count of KDS
+            // screens is not a meaningful quantity (the cap is per location)
+            // and the rows live in each store's own database rather than this
+            // one; likewise each store's non-archived instance count for
+            // topology nodes lives in that store's own database and is
+            // gathered by the read fan-out. So there is nothing `QuotaCounts`
+            // could hold for either dimension, and 0 is the honest empty
+            // answer for a structure that never carries them; `evaluate`
+            // cannot reach either because `DIMENSION_ORDER` omits both.
+            QuotaDimension::KdsScreens | QuotaDimension::TopologyNodes => 0,
         }
     }
 }

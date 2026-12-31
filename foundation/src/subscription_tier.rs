@@ -46,12 +46,15 @@ impl SubscriptionTier {
     /// Parse from the database TEXT column.
     pub fn from_db(s: &str) -> Self {
         match s.to_lowercase().as_str() {
-            "free" | "trial" => Self::Free,
             "one_time" | "perpetual" | "one-time" | "onetime" => Self::OneTime,
             "plus" | "standard" => Self::Plus, // "standard" is a legacy alias for Plus
             "pro" => Self::Pro,
             "premium" => Self::Premium,
             "enterprise" => Self::Enterprise,
+            // "free" and "trial" land here too: trial-ness is carried as
+            // data alongside the tier, not as a tier of its own, so it
+            // collapses to Free exactly like any unrecognised value
+            // (fail-closed for entitlements).
             _ => Self::Free,
         }
     }

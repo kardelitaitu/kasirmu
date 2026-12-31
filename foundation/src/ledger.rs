@@ -359,7 +359,7 @@ pub fn sale_journal_with_adjustments(
     if tax_minor > 0 {
         let tax = tax.expect("a positive tax amount came from a tax pair");
         lines.push(JournalLine {
-            account_id: tax.tax_account_id.to_owned(),
+            account_id: tax.tax_account_id.clone(),
             currency: currency.to_owned(),
             amount_minor: tax_minor,
             direction: EntryDirection::Credit,
@@ -376,13 +376,13 @@ pub fn sale_journal_with_adjustments(
     if let Some(cost) = cost {
         if cost.cost_minor > 0 {
             lines.push(JournalLine {
-                account_id: cost.cogs_account_id.to_owned(),
+                account_id: cost.cogs_account_id.clone(),
                 currency: currency.to_owned(),
                 amount_minor: cost.cost_minor,
                 direction: EntryDirection::Debit,
             });
             lines.push(JournalLine {
-                account_id: cost.inventory_account_id.to_owned(),
+                account_id: cost.inventory_account_id.clone(),
                 currency: currency.to_owned(),
                 amount_minor: cost.cost_minor,
                 direction: EntryDirection::Credit,
@@ -515,13 +515,13 @@ pub fn refund_journal_with_cost(
     if let Some(cost) = cost {
         if cost.cost_minor > 0 {
             lines.push(JournalLine {
-                account_id: cost.inventory_account_id.to_owned(),
+                account_id: cost.inventory_account_id.clone(),
                 currency: currency.to_owned(),
                 amount_minor: cost.cost_minor,
                 direction: EntryDirection::Debit,
             });
             lines.push(JournalLine {
-                account_id: cost.cogs_account_id.to_owned(),
+                account_id: cost.cogs_account_id.clone(),
                 currency: currency.to_owned(),
                 amount_minor: cost.cost_minor,
                 direction: EntryDirection::Credit,
