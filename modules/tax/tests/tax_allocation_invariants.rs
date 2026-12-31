@@ -748,3 +748,88 @@ fn refused_tax_computation_leaves_total_unchanged_and_retry_conserves() {
     assert_eq!(sale.total.minor_units, 22_000);
     assert_conservation(&sale, 20_000, 0, 0);
 }
+
+// ── 7. HAZARD PIN: cart preview payable under mixed rates ────────────
+
+/// HAZARD (open bug, fix owned by the core/UI lanes — this crate owns
+/// neither `CartTaxResult` nor its consumers): the cart preview
+/// contract is "add `tax_minor` to the payable total ONLY when
+/// `has_exclusive` is true", but `tax_minor` is the TOTAL tax
+/// (inclusive + exclusive) while `has_exclusive` is a bare boolean.
+/// Under mixed rates the add-on therefore includes the inclusive
+/// portion a second time — it is already embedded in the price — so
+/// the preview/payment payable exceeds what `compute_sale_tax` folds
+/// into `sale.total` by exactly the inclusive tax. A boolean cannot
+/// express the split; the fix is an exclusive-only amount on the
+/// result (or equivalent) consumed by the POS screens, at which
+/// point this pin must invert to assert preview add-on == sale
+/// exclusive add-on. Until then it pins the divergence exactly so it
+/// cannot silently grow or shrink unnoticed.
+#[test]
+fn hazard_cart_preview_payable_double_adds_inclusive_tax_under_mixed_rates() {
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    // Default exclusive 11% prices the plain line.
+    store
+        .create_tax_rate("Default VAT", 1100, true, false)
+        .unwrap();
+    // Product line carries an inclusive 5% rate instead.
+    let inclusive = store
+        .create_tax_rate("Inclusive levy", 500, false, true)
+        .unwrap();
+    store
+        .create_product(
+            "SKU-INC",
+            "Inclusive Item",
+            money(1000),
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+    store
+        .set_product_tax_rates("SKU-INC", &[inclusive.id])
+        .unwrap();
+
+    let spec: [(&str, i64); 2] = [("SKU-INC", 10_000), ("SKU-PLAIN", 10_000)];
+    let subtotal = 20_000;
+    let mut sale = make_sale(&spec, subtotal, 0, 0);
+    store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    let sale_exclusive_addon = sale.total.minor_units - subtotal;
+    assert_eq!(sale_exclusive_addon, 1100, "sale adds only exclusive tax");
+    assert_eq!(
+        i128::from(sale.tax_total.minor_units),
+        1100 + oracle_tax(10_000, 500, true, RoundingMode::HalfUp),
+        "sale tax_total carries both portions for reporting"
+    );
+
+    let cart_lines: Vec<CartLineTaxInput> = spec
+        .iter()
+        .map(|(sku, base)| CartLineTaxInput {
+            sku: (*sku).into(),
+            qty: 1,
+            unit_price_minor: *base,
+        })
+        .collect();
+    let preview = store
+        .compute_cart_tax(&cart_lines, idr(), RoundingMode::HalfUp)
+        .unwrap();
+    assert!(preview.has_exclusive, "an exclusive rate applied");
+    assert_eq!(
+        i128::from(preview.tax_minor),
+        i128::from(sale.tax_total.minor_units),
+        "preview tax_minor is the total tax, inclusive portion included"
+    );
+    // The documented consumer rule (add tax_minor when has_exclusive)
+    // overstates the payable by exactly the inclusive tax: 476 here.
+    let preview_addon = preview.tax_minor;
+    assert_eq!(
+        i128::from(preview_addon - sale_exclusive_addon),
+        oracle_tax(10_000, 500, true, RoundingMode::HalfUp),
+        "HAZARD: preview payable add-on exceeds the sale exclusive \
+         add-on by the inclusive tax (double-added)"
+    );
+}
