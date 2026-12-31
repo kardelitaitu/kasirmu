@@ -52,6 +52,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Arrange inspector steps tapped before a redraw both count**: rapid width/height (or shape) taps in arrange mode now build on the previous tap's size instead of the pre-tap row, so two quick width steps move a table two steps instead of silently losing one.
+
 - **Cloud exchange-rate reads never serve legacy non-positive rates**: a stored `rate_millionths <= 0` row (schema default 0, no CHECK) now reads as absent on the Postgres history/latest/pair paths, matching SQLite — a newer zero no longer shadows the valid rate and a non-positive-only pair answers 404 instead of converting money at a zero or negative rate.
 
 - **Zero-padded crypto envelope versions survey malformed, not v2**: `kasirmu.v02.…`/`v002` rows classify `Malformed`, refuse in every family, and read `Unreadable` to a rotation sweep instead of surveying as current v2 rows a sweep could tally as converted; `v03` still surveys as unknown version 3.

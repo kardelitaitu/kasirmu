@@ -3616,7 +3616,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 120,
+   "lines": 121,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3634,7 +3634,7 @@
     "Terminal status",
     "LAN terminal approval"
    ],
-   "keywords": "again another back bill cannot cashier change customer decision edit enter label lanjutkan last min minutes name never open pelanggan pembayaran pengguna penjualan print produk read refund refused resume retur saved screen section stamp stays still stored tab table tap tender time",
+   "keywords": "another back bill cannot cashier counts customer decision edit enter label lanjutkan last min minutes name never open pelanggan pembayaran pengguna penjualan print produk read refund refused repeated resume retur saved screen section size stamp stays still stored tab table tap tender",
    "audited": "2026-10-11"
   },
   {
