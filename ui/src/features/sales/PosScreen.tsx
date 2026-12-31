@@ -1097,6 +1097,15 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     // render in the language the cashier was NOT using after a locale switch.
   }, [resetCart, tableNumber, orderType, setTableNumber, setCustomerName, setGuestCount, customerDisplayPaymentComplete, activeOpenBillId, loadOpenBills, addToast, l10n, sessionToken, deductionLocationIdRef, setActiveOpenBillId, setCartId, setDeductionLocationName, setDeductionOverridden, soundChime, playSuccess, releaseLease, ACTIVE_DRAFT_KEY]);
 
+  // Synchronous re-entry latch for Print Bill, same shape as the
+  // send-to-kitchen guard below. The button carries no disabled state and
+  // the Shift+P shortcut reaches this handler directly, so without a latch
+  // a second tap while the printer is still answering queues a duplicate
+  // check on paper. A ref, not state: state only disables a control once
+  // React re-renders, and there is no control state to drive here anyway.
+  // Released in `finally` so a failed print can be retried deliberately.
+  const printingBillRef = useRef(false);
+
   const handlePrintBill = useCallback(async () => {
     if (lines.length === 0 || !total) return;
     if (!sessionToken) {
@@ -1110,6 +1119,11 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     // takeaway with a stray number in the Table field printed a check naming a table
     // it does not have. The button gate in CartActionBar now agrees with this.
     const billTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';
+    // Latch only after validation has passed: the ref is released in the
+    // `finally` below, so latching before a refusal would wedge Print Bill
+    // for the rest of the session.
+    if (printingBillRef.current) return;
+    printingBillRef.current = true;
     try {
       const receipt = buildPreCheckoutBillReceipt({
         billNumber: `BILL-${bareTableNumber(billTable) || 'CHECK'}-${Date.now().toString().slice(-4)}`,
@@ -1143,6 +1157,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         message: l10nErrorMessage(err, l10n, 'pos-toast-bill-print-failed'),
         type: 'error',
       });
+    } finally {
+      printingBillRef.current = false;
     }
       // orderType gates the table this prints, so it must be listed.
     // The printed date line reads the store offset and the operator locale.

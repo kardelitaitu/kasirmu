@@ -5113,6 +5113,60 @@ describe('PosScreen — splitting a bill and printing the check', () => {
     ).not.toMatch(/bill printed for/i);
     expect(vi.mocked(salesApi.printSalesReceipt)).toHaveBeenCalledTimes(1);
   });
+
+  it('latches Print Bill while a print is in flight and releases it after a failure', async () => {
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([HELD_TAB] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(HELD_TAB as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await resumeTab();
+
+    // AFTER the render helper, for the reason the failure case above records:
+    // the helper answers the print itself, so a pending print queued before it
+    // would be overwritten. The printer simply has not answered yet.
+    let rejectPrint!: (err: Error) => void;
+    vi.mocked(salesApi.printSalesReceipt).mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectPrint = reject;
+        }) as never,
+    );
+
+    const printBtn = await waitFor(() => {
+      const btn = screen.getByTestId('pos-cart-print-bill-btn');
+      expect(btn).toBeInTheDocument();
+      return btn;
+    });
+    await user.click(printBtn);
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.printSalesReceipt)).toHaveBeenCalledTimes(1);
+    });
+
+    // A second tap while the first print is still in flight must not queue a
+    // duplicate check on paper. The button carries no disabled state and the
+    // Shift+P shortcut reaches the same handler, so the latch has to live in
+    // the handler itself, synchronously — the send-to-kitchen shape.
+    await user.click(printBtn);
+    expect(
+      vi.mocked(salesApi.printSalesReceipt),
+      'a second Print Bill tap printed a duplicate check while the first was in flight',
+    ).toHaveBeenCalledTimes(1);
+
+    // The latch is released when the print settles — here by failing — so a
+    // deliberate reprint after the operator hears about the failure still
+    // reaches the printer instead of being swallowed for the session.
+    vi.mocked(salesApi.printSalesReceipt).mockResolvedValue({ printed: true });
+    await act(async () => {
+      rejectPrint(new Error('printer offline'));
+    });
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/failed to print bill/i);
+    });
+    await user.click(printBtn);
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.printSalesReceipt)).toHaveBeenCalledTimes(2);
+    });
+  });
 });
 
 // ── The two guards that decide whether the till may act at all ───────────
