@@ -254,7 +254,7 @@ The audit doors enforce the Premium+ audit tier, then `audit:view` (list/securit
 
 ### `commands::browser` (2)
 
-Both shells gate the opener door the same way: only an absolute `https` URL with a non-empty host, no embedded credentials, and no whitespace/control characters is handed to the OS opener (canonical parser spelling); anything else is refused and the refused URL is never echoed in the error. That covers the server-supplied device-link consent URL as well as product-image search.
+Both shells gate the opener door the same way: only an absolute `https` URL on a public host, with no embedded credentials and no whitespace/control characters, is handed to the OS opener (canonical parser spelling). Loopback/LAN/link-local/metadata IP literals (including numeric and IPv4-mapped spellings), `localhost` names, single-label names, and `.local`/`.internal`/`.home.arpa` names are refused; anything else is refused too, and the refused URL is never echoed in the error. That covers the server-supplied device-link consent URL as well as product-image search.
 
 - **`open_product_images`** [T] — Open a Google Images search for a product in the default browser.
 - **`open_product_images_scoped`** [D] — Open a Google Images search for a product in the default browser. Requires `products:read` (`products:update` alone is refused `PermissionDenied` before any lookup, so the door cannot be used as a catalog probe); a blank/unknown token refuses `InvalidSession`, a trashed or deactivated holder `PermissionDenied`, and an unknown SKU refuses `NotFound` ("product {sku} not found") before the opener runs.
