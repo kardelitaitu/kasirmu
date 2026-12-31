@@ -57,6 +57,8 @@ pub mod kds;
 pub mod kds_device;
 /// KDS routing rules — ADR #49 shims over `kasirmu_bridge::kds_routing`.
 pub mod kds_routing;
+/// General-ledger commands (chart of accounts, mappings, statements).
+pub mod ledger;
 /// Organization/Tenant Legal Entity commands.
 pub mod legal_entities;
 /// Read-only licence commands (the tablet's half of the licence surface).

@@ -158,6 +158,8 @@ pub mod features;
 pub mod health;
 /// Sales-history command bodies (list, get, export summaries) (Wave F). Stub: the bodies land with its lane.
 pub mod history;
+/// General-ledger command bodies (chart of accounts, mappings, statements).
+pub mod ledger;
 /// Legal-entity command bodies (Wave F).
 pub mod legal_entities;
 /// Local payment-method command bodies (the market rail surface) (Wave F). Stub: the bodies land with its lane.
