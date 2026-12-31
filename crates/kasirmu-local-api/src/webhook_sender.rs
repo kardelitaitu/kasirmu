@@ -252,7 +252,10 @@ pub fn verify_signature(secret: &str, body: &[u8], header: &str, now: DateTime<U
     let (Some(t), Some(v1)) = (t, v1) else {
         return false;
     };
-    if (now.timestamp() - t).abs() > SIGNATURE_WINDOW_SECS {
+    // abs_diff, never subtraction: t is attacker-controlled and
+    // t=i64::MIN overflows `now - t` under the release profile's
+    // overflow-checks — a malformed header must refuse, not panic.
+    if now.timestamp().abs_diff(t) > SIGNATURE_WINDOW_SECS as u64 {
         return false;
     }
     let expected = signature_header(secret, body, DateTime::from_timestamp(t, 0).unwrap_or(now));

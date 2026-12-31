@@ -380,6 +380,10 @@ fn verify_signature_rejects_malformed_headers_and_window_edges() {
         format!("t={},v1={}00", now().timestamp(), v1), // long v1
         // A later unparseable t overwrites the good one: refuse.
         format!("t={},v1={v1},t=oops", now().timestamp()),
+        // Extreme timestamps refuse, never overflow the window
+        // subtraction (release overflow-checks panicked on it).
+        format!("t={},v1={v1}", i64::MIN),
+        format!("t={},v1={v1}", i64::MAX),
     ] {
         assert!(
             !verify_signature("whsec_test", b"body", &bad, now()),
