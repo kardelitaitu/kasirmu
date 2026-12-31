@@ -146,6 +146,10 @@ fn map_products_to_dtos_maps_every_field_and_per_sku_tax_assignments() {
     assert_eq!(latte.product_type, "retail");
     let images = latte.images.as_ref().unwrap();
     assert_eq!(images.len(), 2);
+    // Order is part of the contract (slot ASC, primary first): a
+    // reversed vec would promote the alternative image to primary.
+    let image_order: Vec<&str> = images.iter().map(|i| i.hash.as_str()).collect();
+    assert_eq!(image_order, vec!["hash-primary", "hash-alt"]);
     let primary = images.iter().find(|i| i.hash == "hash-primary").unwrap();
     assert_eq!((primary.slot, primary.position), (1, 7));
     let alt = images.iter().find(|i| i.hash == "hash-alt").unwrap();
@@ -437,4 +441,92 @@ fn map_dto_refuses_non_finite_or_negative_popularity_score() {
         .unwrap()
         .expect("a zero score must still map");
     assert_eq!(dto.popularity_score, 0.0);
+}
+
+/// Mutation pin (2026-12-31, Coding Agent #3): bypassing the
+/// currency parse and forwarding the raw UTF-8 bytes survived the
+/// suite, because the only invalid-currency fixture was non-UTF-8
+/// (which the bypass still refuses). A caller-constructed code with
+/// a digit would then reach the wire as a price currency, and a
+/// lowercase code would cross un-normalised, splitting one currency
+/// into two spellings downstream. The parse must refuse the digit
+/// code by field name on both paths and canonicalise lowercase.
+#[test]
+fn map_dto_refuses_a_digit_currency_and_canonicalises_lowercase() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.price.currency = foundation::Currency(*b"US1");
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a digit-bearing currency code must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "the refusal must be a typed Validation naming currency, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse the same shape");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "the batch refusal must name currency, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.price.currency = foundation::Currency(*b"usd");
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a lowercase currency code must still map");
+    assert_eq!(
+        dto.price.currency, "USD",
+        "the wire currency must be the canonical uppercase code"
+    );
+}
+
+/// Mutation pin (2026-12-31, Coding Agent #3): deriving `in_stock`
+/// as "untracked type OR qty > 0" (the foundation twin's shape)
+/// survived the suite, because every untracked fixture carried no
+/// stock row. The core `ProductWithDetails::is_in_stock` this mapper
+/// must agree with treats an explicit stock row on an untracked item
+/// as authoritative: a meal tracked at zero is sold out, not
+/// orderable. A tracked item at exactly zero is likewise out of
+/// stock with the zero preserved.
+#[test]
+fn map_dto_in_stock_follows_an_explicit_stock_row_on_untracked_items() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    // Tracked at exactly zero: out of stock, zero not fabricated away.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.stock_qty = Some(0);
+    let dto = map_pwd_to_dto(&store, Some(pwd)).unwrap().unwrap();
+    assert_eq!(dto.stock_qty, Some(0));
+    assert!(!dto.in_stock, "tracked at zero must read out of stock");
+
+    // Untracked type with an explicit zero row: sold out.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.product_type = crate::models::ProductType::Restaurant;
+    pwd.stock_qty = Some(0);
+    let dto = map_pwd_to_dto(&store, Some(pwd)).unwrap().unwrap();
+    assert_eq!(dto.stock_qty, Some(0));
+    assert!(
+        !dto.in_stock,
+        "an untracked item with an explicit zero stock row must read sold out"
+    );
+
+    // The same untracked item with stock on hand stays orderable,
+    // and with no stock row at all it stays orderable too.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.product_type = crate::models::ProductType::Restaurant;
+    pwd.stock_qty = Some(2);
+    let dto = map_pwd_to_dto(&store, Some(pwd)).unwrap().unwrap();
+    assert!(dto.in_stock);
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.product_type = crate::models::ProductType::Restaurant;
+    pwd.stock_qty = None;
+    let dto = map_pwd_to_dto(&store, Some(pwd)).unwrap().unwrap();
+    assert_eq!(dto.stock_qty, None);
+    assert!(dto.in_stock);
 }
