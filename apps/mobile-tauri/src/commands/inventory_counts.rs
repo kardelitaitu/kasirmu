@@ -32,8 +32,10 @@
 //! and §4 requires it be preserved and reported rather than smoothed over by an
 //! extraction.
 //!
-//! **Test seams.** `validate_quantity` and `difference` survive under `#[cfg(test)]`
-//! because `inventory_counts_tests.rs` drives them through `use super::*`. The
+//! **Test seams.** `validate_quantity` and `difference` survive in a
+//! `#[cfg(test)]` module because `inventory_counts_tests.rs` drives them
+//! through `use super::*` (a lone `#[cfg(test)]` fn still counts against
+//! the shell ceiling, so the seams live in a module, as in refunds.rs). The
 //! first is a forwarder, so the test exercises the bridge's real implementation;
 //! the second has no bridge counterpart to forward to, because the bridge inlines
 //! that rule inside `update_count_line_scoped`.
@@ -56,36 +58,47 @@ pub use kasirmu_bridge::inventory_counts::{
     StockAdjustmentDto, StockCountDto, StockCountLineDto, UpdateCountLineArgs,
 };
 
-/// Test seam for the bridge's quantity guard.
-///
-/// ADR #49: the body is the bridge's, so the three cases in
-/// `inventory_counts_tests.rs` exercise the implementation production uses rather
-/// than a local copy of it.
+// Test-seam adapters: the sibling inventory_counts_tests.rs is their
+// only caller, so they live in a cfg(test) module instead of the
+// production shell count (a lone #[cfg(test)] fn still counts), the
+// same pattern as refunds.rs/settings.rs. Names, parameter lists and
+// `Result<_, AppError>` types are unchanged.
 #[cfg(test)]
-fn validate_quantity(field: &'static str, quantity: i64) -> Result<(), AppError> {
-    Ok(kasirmu_bridge::inventory_counts::validate_quantity(
-        field, quantity,
-    )?)
+mod test_seams {
+    use super::*;
+
+    /// Test seam for the bridge's quantity guard.
+    ///
+    /// ADR #49: the body is the bridge's, so the three cases in
+    /// `inventory_counts_tests.rs` exercise the implementation production uses rather
+    /// than a local copy of it.
+    pub(super) fn validate_quantity(field: &'static str, quantity: i64) -> Result<(), AppError> {
+        Ok(kasirmu_bridge::inventory_counts::validate_quantity(
+            field, quantity,
+        )?)
+    }
+
+    /// Test seam for the counted-vs-expected difference.
+    ///
+    /// ADR #49: the bridge has no function of this name — it inlines the rule inside
+    /// `update_count_line_scoped` (`crates/kasirmu-bridge/src/inventory_counts.rs:466-474`),
+    /// which is the same `checked_sub` → `counted_qty difference overflow` →
+    /// `unwrap_or(0)` sequence kept here. So this pins the *rule*, not the bridge's
+    /// copy of it; the overflow case is the one worth keeping either way.
+    pub(super) fn difference(counted_qty: Option<i64>, expected_qty: i64) -> Result<i64, AppError> {
+        counted_qty
+            .map(|quantity| {
+                quantity
+                    .checked_sub(expected_qty)
+                    .ok_or_else(|| AppError::Invalid("counted_qty difference overflow".into()))
+            })
+            .transpose()
+            .map(|value| value.unwrap_or(0))
+    }
 }
 
-/// Test seam for the counted-vs-expected difference.
-///
-/// ADR #49: the bridge has no function of this name — it inlines the rule inside
-/// `update_count_line_scoped` (`crates/kasirmu-bridge/src/inventory_counts.rs:466-474`),
-/// which is the same `checked_sub` → `counted_qty difference overflow` →
-/// `unwrap_or(0)` sequence kept here. So this pins the *rule*, not the bridge's
-/// copy of it; the overflow case is the one worth keeping either way.
 #[cfg(test)]
-fn difference(counted_qty: Option<i64>, expected_qty: i64) -> Result<i64, AppError> {
-    counted_qty
-        .map(|quantity| {
-            quantity
-                .checked_sub(expected_qty)
-                .ok_or_else(|| AppError::Invalid("counted_qty difference overflow".into()))
-        })
-        .transpose()
-        .map(|value| value.unwrap_or(0))
-}
+use test_seams::{difference, validate_quantity};
 
 /// Read a count, requiring only that it exists.
 fn get_count(store: &Store<'_>, id: &str) -> Result<StockCount, AppError> {
