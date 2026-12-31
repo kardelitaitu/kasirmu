@@ -280,8 +280,10 @@ const FROM_PATTERN: &str =
 const JOIN_PATTERN: &str = r"(?i)\bJOIN\s+([A-Za-z_][A-Za-z0-9_]*)";
 /// `INTO <table>` (INSERT INTO).
 const INTO_PATTERN: &str = r"(?i)\bINTO\s+([A-Za-z_][A-Za-z0-9_]*)";
-/// `UPDATE <table>`.
-const UPDATE_PATTERN: &str = r"(?i)\bUPDATE\s+([A-Za-z_][A-Za-z0-9_]*)";
+/// `UPDATE [OR <conflict>] <table>` — the optional conflict clause
+/// (OR IGNORE/REPLACE/ABORT/FAIL/ROLLBACK) is not the table name.
+const UPDATE_PATTERN: &str =
+    r"(?i)\bUPDATE\s+(?:OR\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)\s+)?([A-Za-z_][A-Za-z0-9_]*)";
 /// `TABLE <table>` (CREATE TABLE / DROP TABLE), skipping `IF [NOT] EXISTS`.
 const TABLE_PATTERN: &str = r"(?i)\bTABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)";
 /// `INSERT INTO <table>`.

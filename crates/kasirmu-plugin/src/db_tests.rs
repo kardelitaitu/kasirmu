@@ -1570,3 +1570,29 @@ fn validate_sql_prefix_check_is_case_insensitive() {
         );
     }
 }
+
+// ── UPDATE OR <conflict> names its table after the clause ──────────
+
+/// SQLite allows `UPDATE OR IGNORE|REPLACE|ABORT|FAIL|ROLLBACK
+/// <table> SET ...`. The conflict clause is not the table: the
+/// prefixed form is legitimate plugin SQL, and the core form must
+/// refuse for naming the core table — not slip through because the
+/// extractor read `OR` as the table name and stopped there.
+#[test]
+fn validate_sql_update_or_conflict_clause_names_the_real_table() {
+    let prefix = "plugin_test_";
+    for clause in ["IGNORE", "REPLACE", "ABORT", "FAIL", "ROLLBACK"] {
+        let sql = format!("UPDATE OR {clause} plugin_test_items SET id = 1");
+        validate_sql(&sql, prefix)
+            .unwrap_or_else(|e| panic!("prefixed UPDATE OR {clause} must pass: {e:?}"));
+        let sql = format!("update or {} sales set id = 1", clause.to_lowercase());
+        let err = validate_sql(&sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "core UPDATE OR {clause} must refuse: {err:?}"
+        );
+    }
+    // A table actually named like a clause word stays prefix-checked.
+    let err = validate_sql("UPDATE OR IGNORE ignore SET id = 1", prefix).unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)));
+}
