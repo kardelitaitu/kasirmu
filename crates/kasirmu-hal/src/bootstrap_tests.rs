@@ -1120,3 +1120,34 @@ async fn skipped_report_keys_name_the_category() {
         ]
     );
 }
+
+#[tokio::test]
+async fn control_bearing_display_and_drawer_ids_are_not_echoed_in_skipped_keys() {
+    // Printer/terminal skips collapse a garbled id to "category:"; the
+    // display/drawer arms echoed the raw trimmed id, control character
+    // included, into the report the startup log prints.
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        displays: vec![DisplayConfig {
+            id: "po\u{7}le".into(),
+            port: "COM2".into(),
+            baud: 9600,
+            info: info("pole"),
+        }],
+        drawers: vec![DrawerConfig {
+            id: "ti\u{7}ll".into(),
+            port: "COM4".into(),
+            baud: 9600,
+            info: info("till"),
+        }],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 0, "{report}");
+    assert_eq!(
+        report.skipped,
+        vec!["display:".to_string(), "drawer:".into()]
+    );
+    assert!(reg.display_ids().await.is_empty());
+    assert!(reg.drawer_ids().await.is_empty());
+}
