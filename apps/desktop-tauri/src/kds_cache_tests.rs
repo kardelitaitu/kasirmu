@@ -125,3 +125,28 @@ fn foreign_ticket_sharing_a_line_id_with_a_later_ticket_drops() {
         carried.iter().map(|t| &t.order.id).collect::<Vec<_>>()
     );
 }
+
+/// An unresolvable session preserves nothing -- and that must cover
+/// reuse, not just carry-over. Without a session the scan cannot
+/// tell this store's tickets from a foreign store's, so classifying
+/// every cached ticket as reusable let a same-id foreign ticket
+/// lend another store's lines and station routing to a live order
+/// (the exact lending the foreign arm exists to refuse), while the
+/// foreign ticket itself was evicted. The caller re-reads lines
+/// live on a miss, so returning no reuse is the safe heal.
+#[test]
+fn unresolvable_session_reuses_and_carries_nothing() {
+    let own = ticket("kds-a", "line-a", "store-a");
+    let foreign = ticket("kds-foreign", "line-f1", "other-store");
+    let live = vec![own.order.clone(), foreign.order.clone()];
+    let (reusable, carried) = scan_cached_kds_snapshot(&cache(vec![own, foreign]), None, &live);
+    assert!(
+        reusable.is_empty(),
+        "no cached ticket may be a reuse source without a session, got: {:?}",
+        reusable.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        carried.is_empty(),
+        "an unresolvable session preserves nothing"
+    );
+}
