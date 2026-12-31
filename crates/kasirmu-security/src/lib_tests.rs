@@ -801,3 +801,27 @@ fn trait_rotate_key_repairs_legacy_blank_entry() {
         "a blank current value is unconfigured: nothing to archive"
     );
 }
+
+/// The store holds live secret material, so its `Debug` must redact
+/// like `InstallKeyResolution` does: a derived `Debug` prints every
+/// stored name and value into any log line, panic message or `dbg!`
+/// that formats the keyring; values must never appear.
+#[test]
+fn in_memory_debug_redacts_stored_secrets() {
+    let k = InMemoryKeyring::new();
+    k.set_secret("api-key", "sk-live-do-not-print-me").unwrap();
+    k.set_secret("other", "second-secret-value").unwrap();
+    let rendered = format!("{k:?}");
+    assert!(
+        !rendered.contains("sk-live-do-not-print-me"),
+        "Debug printed a stored secret: {rendered}"
+    );
+    assert!(
+        !rendered.contains("second-secret-value"),
+        "Debug printed a stored secret: {rendered}"
+    );
+    assert!(
+        rendered.contains("<redacted>"),
+        "Debug must show secrets are present without showing them: {rendered}"
+    );
+}
