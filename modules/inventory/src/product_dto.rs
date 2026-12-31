@@ -31,9 +31,10 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// read fails; a failed read must not degrade into empty
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
-/// code rather than relabelling the price, and a negative price
-/// or cost, a non-finite/negative popularity score, or an image
-/// slot outside 1..=5 / claimed twice, rather than laundering
+/// code rather than relabelling the price, and a negative or
+/// over-ceiling price or a negative cost, a
+/// non-finite/negative popularity score, or an image slot
+/// outside 1..=5 / claimed twice, rather than laundering
 /// any of them onto the wire (see [`product_dto`]).
 pub fn map_products_to_dtos(
     store: &Store<'_>,
@@ -61,8 +62,9 @@ pub fn map_products_to_dtos(
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
-/// price currency, a negative price/cost, a
-/// non-finite/negative popularity score, or an out-of-range /
+/// price currency, a negative or over-ceiling price, a
+/// negative cost, a non-finite/negative popularity score, or
+/// an out-of-range /
 /// duplicate image slot the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
@@ -80,9 +82,10 @@ pub fn map_pwd_to_dto(
 ///
 /// # Errors
 ///
-/// Refuses with [`CoreError::Validation`] naming `price` or
-/// `cost_minor` when either is negative, naming
-/// `popularity_score` when it is non-finite or negative, naming
+/// Refuses with [`CoreError::Validation`] naming `price` when it is
+/// negative or over the money ceiling, naming `cost_minor`
+/// when it is negative, naming `popularity_score` when it is
+/// non-finite or negative, naming
 /// `images` when an image slot is outside 1..=5 or claimed
 /// twice, and naming `currency` when the price currency bytes
 /// are not a valid currency code. The
@@ -110,6 +113,23 @@ fn product_dto(
             message: format!(
                 "product price must be non-negative, got {}",
                 pwd.product.price.minor_units
+            ),
+        });
+    }
+    // Ceiling twin of the sign guard above: every write door
+    // refuses a price above `MAX_MINOR_UNITS` (MONEY-BOUNDS)
+    // because a crafted catalog price at i64::MAX poisons every
+    // later qty multiplication and report, but the column CHECK
+    // is only `price_minor >= 0`, so a restored/imported row (or
+    // a caller-constructed input) can still carry one. The
+    // boundary stays legitimate.
+    if pwd.product.price.minor_units > foundation::money::MAX_MINOR_UNITS {
+        return Err(CoreError::Validation {
+            field: "price",
+            message: format!(
+                "product price {} exceeds the maximum of {} minor units",
+                pwd.product.price.minor_units,
+                foundation::money::MAX_MINOR_UNITS
             ),
         });
     }

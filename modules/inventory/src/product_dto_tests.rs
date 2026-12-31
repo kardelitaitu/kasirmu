@@ -606,3 +606,39 @@ fn map_dto_refuses_out_of_range_or_duplicate_image_slots() {
     let slots: Vec<i32> = dto.images.unwrap().iter().map(|i| i.slot).collect();
     assert_eq!(slots, vec![1, 5]);
 }
+
+/// Money-ceiling twin of the negative-price refusal above: every
+/// product write door refuses a price above `MAX_MINOR_UNITS`
+/// (MONEY-BOUNDS), but this mapper sign-checked only, so a
+/// caller-constructed or restored-row price at i64::MAX reached
+/// the wire as a sellable catalog price and would poison every
+/// later qty multiplication. Both mappers must refuse by field
+/// name; the ceiling boundary itself stays legitimate.
+#[test]
+fn map_dto_refuses_an_over_ceiling_price_instead_of_laundering_it() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.price.minor_units = foundation::money::MAX_MINOR_UNITS + 1;
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("an over-ceiling price must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the refusal must be a typed Validation naming price, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse an over-ceiling price too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the batch refusal must name price, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.price.minor_units = foundation::money::MAX_MINOR_UNITS;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("the ceiling boundary price must still map");
+    assert_eq!(dto.price.minor_units, foundation::money::MAX_MINOR_UNITS);
+}

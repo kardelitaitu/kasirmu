@@ -800,3 +800,43 @@ fn get_product_refuses_two_rows_sharing_one_id() {
         700
     );
 }
+
+/// Money-ceiling twin of the negative-price refusal above: every
+/// product write door (create, update, snapshot sync-apply) refuses
+/// a price above `MAX_MINOR_UNITS` because a crafted catalog price
+/// at i64::MAX poisons every later qty multiplication and report
+/// (MONEY-BOUNDS / MONEY-AMOUNT-CEILING-01), but the column CHECK
+/// is only `price_minor >= 0`, so a restored/imported row can still
+/// carry an over-ceiling price. This mapper sign-checked only and
+/// forwarded it as a sellable product. The ceiling boundary itself
+/// stays legitimate.
+#[test]
+fn get_product_refuses_an_over_ceiling_stored_price() {
+    let conn = fresh();
+    seed_product(&conn, "p-big-price", "BIG-PRICE-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET price_minor = ?1 WHERE id = 'p-big-price'",
+        rusqlite::params![foundation::money::MAX_MINOR_UNITS + 1],
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+
+    let err = repo
+        .get_product("p-big-price")
+        .expect_err("an over-ceiling stored price must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "price_minor"),
+        "the refusal must be a typed Validation naming price_minor, got: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE products SET price_minor = ?1 WHERE id = 'p-big-price'",
+        rusqlite::params![foundation::money::MAX_MINOR_UNITS],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-big-price")
+        .unwrap()
+        .expect("the ceiling boundary price must still read back");
+    assert_eq!(p.price.minor_units, foundation::money::MAX_MINOR_UNITS);
+}

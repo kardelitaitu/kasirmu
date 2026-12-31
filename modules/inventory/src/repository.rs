@@ -109,6 +109,22 @@ impl<'a> InventoryRepository<'a> {
                     format!("price must be non-negative, got {price}"),
                 ));
             }
+            // Ceiling twin of the sign guard above: every write door
+            // (create, update, snapshot sync-apply) refuses a price
+            // above `MAX_MINOR_UNITS` (MONEY-BOUNDS) because a
+            // crafted catalog price at i64::MAX poisons every later
+            // qty multiplication and report, but the column CHECK
+            // is only `price_minor >= 0`, so a restored/imported
+            // row can still carry one. The boundary stays legitimate.
+            price if price > foundation::money::MAX_MINOR_UNITS => {
+                return Err(InventoryError::validation(
+                    "price_minor",
+                    format!(
+                        "price {price} exceeds the maximum of {} minor units",
+                        foundation::money::MAX_MINOR_UNITS
+                    ),
+                ));
+            }
             price => price,
         };
         let sku_str: String = row.get(1)?;
