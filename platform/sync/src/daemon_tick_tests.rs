@@ -133,6 +133,48 @@ fn a_poisoned_previous_anchor_is_not_preserved() {
     }
 }
 
+/// The plausibility gate accepts every RFC 3339 offset and the legacy
+/// SQLite naive shape, so the anchor comparison must be by INSTANT,
+/// not by spelling: lexicographic max reads a `+14:00` stamp as newer
+/// than every real `Z` stamp for the next fourteen hours, and the
+/// stored anchor then strands those rows behind it (the server
+/// filters `created_at >= since` as text). The stored anchor is the
+/// canonical UTC millisecond spelling, the shape producers mint.
+#[test]
+fn an_offset_spelled_stamp_advances_the_anchor_by_instant_not_spelling() {
+    // 2026-12-23T00:30+14:00 is 2026-12-22T10:30Z: OLDER than the
+    // captured anchor, however its spelling sorts.
+    let page = [item("a", "2026-12-23T00:30:00+14:00")];
+    assert_eq!(
+        monotonic_anchor(Some("2026-12-22T11:00:00.000Z"), &page).as_deref(),
+        Some("2026-12-22T11:00:00.000Z"),
+        "an offset stamp older by instant must not become the anchor"
+    );
+    // 2026-12-22T06:30-05:00 is 11:30Z: NEWER than the anchor,
+    // however its spelling sorts, and it lands canonicalised.
+    let page = [item("a", "2026-12-22T06:30:00-05:00")];
+    assert_eq!(
+        monotonic_anchor(Some("2026-12-22T11:00:00.000Z"), &page).as_deref(),
+        Some("2026-12-22T11:30:00.000Z"),
+        "an offset stamp newer by instant must advance the anchor"
+    );
+    // The legacy naive shape reads as UTC and canonicalises the same
+    // way; its space separator sorts before every `T` stamp.
+    let page = [item("a", "2026-12-22 11:30:00")];
+    assert_eq!(
+        monotonic_anchor(Some("2026-12-22T11:00:00.000Z"), &page).as_deref(),
+        Some("2026-12-22T11:30:00.000Z"),
+        "a naive stamp newer by instant must advance the anchor"
+    );
+    // A previous anchor already durable in offset spelling is
+    // canonicalised, not preserved verbatim to strand later rows.
+    assert_eq!(
+        monotonic_anchor(Some("2026-12-23T00:30:00+14:00"), &[]).as_deref(),
+        Some("2026-12-22T10:30:00.000Z"),
+        "a stored offset anchor must be canonicalised"
+    );
+}
+
 // ── CRL poll cadence ─────────────────────────────────────────
 //
 // `should_poll_crl` gates the licence ride-along's revocation-list download.

@@ -476,6 +476,38 @@ fn anchor_expiry_is_skipped_for_current_or_cursor_pulls() {
     );
 }
 
+#[test]
+fn anchor_expiry_compares_instants_not_spellings() {
+    // The durable anchor can carry an offset spelling (the
+    // plausibility gate accepts any RFC 3339 offset): as text
+    // `2026-02-02T00:00:00+14:00` sorts after the oldest retained
+    // row, but by instant it is 2026-02-01T10:00Z, BEFORE it, so
+    // the gap rows were pruned and expiry must fire. Reading the
+    // spelling instead pulled from the anchor and silently skipped
+    // the pruned gap.
+    let result = classify_anchor_expiry(
+        Some("2026-02-02T00:00:00+14:00"),
+        None,
+        Some("2026-02-01T12:00:00.000Z"),
+    );
+    assert!(
+        matches!(result, Some(SyncError::AnchorExpired { .. })),
+        "an anchor older by instant than the oldest retained row is expired, got {result:?}"
+    );
+    // The converse spelling must not manufacture an expiry:
+    // 2026-01-31T20:00-05:00 is 2026-02-01T01:00Z, after the
+    // oldest retained row below.
+    assert!(
+        classify_anchor_expiry(
+            Some("2026-01-31T20:00:00-05:00"),
+            None,
+            Some("2026-02-01T00:00:00.000Z"),
+        )
+        .is_none(),
+        "an anchor newer by instant than the oldest retained row is not expired"
+    );
+}
+
 // ── Composite (created_at, id) cursor ──────────────────────────────
 #[test]
 fn decode_pull_cursor_splits_on_pipe() {

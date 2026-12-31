@@ -98,6 +98,26 @@ pub(crate) fn anchorable_created_at(created_at: &str) -> bool {
     refuse_implausible_created_at(created_at).is_ok()
 }
 
+/// The canonical spelling an anchor stamp is stored and compared in:
+/// UTC, millisecond precision, `Z` — the shape producers mint.
+///
+/// The plausibility gate accepts every RFC 3339 offset and the
+/// legacy SQLite naive shape, so an anchorable stamp is not
+/// necessarily a canonical one. Comparing or storing the verbatim
+/// spelling made the anchor a spelling contest: a `+14:00` stamp
+/// sorts after every real `Z` stamp for fourteen hours, so it won
+/// the monotonic max while naming an older instant, and the stored
+/// anchor then stranded the intervening rows behind the server's
+/// textual `created_at >= since` filter. Canonicalising first makes
+/// lexicographic order chronological again. Sub-millisecond digits
+/// truncate, so the canonical anchor never names an instant after
+/// the row it came from — that row simply re-serves and the receipt
+/// ledger absorbs it. `None` is a stamp the gate refuses (garbage
+/// or far-future), which names no anchor at all.
+pub(crate) fn canonical_anchor_stamp(created_at: &str) -> Option<String> {
+    normalised_stamp(created_at).ok()
+}
+
 /// The anchor a snapshot recovery may persist from the server's
 /// `oldest_available` boundary.
 ///
@@ -113,9 +133,13 @@ pub(crate) fn anchorable_created_at(created_at: &str) -> bool {
 /// recovery door must apply the same verdict. A refused boundary
 /// clears the anchor (`None`), exactly like an omitted one: the
 /// next pull is a full one and the receipt ledger absorbs replay.
-pub(crate) fn recovery_anchor(oldest_available: Option<&str>) -> Option<&str> {
+pub(crate) fn recovery_anchor(oldest_available: Option<&str>) -> Option<String> {
     match oldest_available {
-        Some(stamp) if anchorable_created_at(stamp) => Some(stamp),
+        // Canonical, not verbatim: an offset-spelled boundary stored
+        // as-is strands later rows behind the textual since filter
+        // exactly as an offset page stamp does (see
+        // `canonical_anchor_stamp`).
+        Some(stamp) if anchorable_created_at(stamp) => canonical_anchor_stamp(stamp),
         Some(stamp) => {
             tracing::warn!(
                 oldest_available = stamp,
