@@ -21,7 +21,6 @@ use super::test_adapters::{
     run_lookup_product_by_sku,
 };
 use super::*;
-use kasirmu_core::Store;
 use kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
 use kasirmu_core::migrations;
 use kasirmu_core::session::SessionContext;
