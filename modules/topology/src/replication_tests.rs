@@ -1718,3 +1718,29 @@ fn canonical_delimiter_repartition_cannot_transplant_signature_across_tenant_org
         "refusal must not advance the watermark"
     );
 }
+
+#[test]
+fn watermark_clamps_a_negative_stored_revision_to_zero() {
+    // Manual-mutant survivor (2026-12-31, Agent #3): dropping the
+    // `.max(0)` clamp passed the suite. A corrupt/legacy negative
+    // revision cast straight to u64 becomes a near-infinite
+    // watermark, and every legitimate remote revision then reads
+    // as already-applied and is skipped forever.
+    let conn = fresh_conn();
+    conn.execute(
+        "INSERT INTO topology_revisions
+            (id, branch_id, revision, contract_schema_version, published_at, published_by)
+         VALUES ('neg-1', 'branch-main', -5, 2, '2026-01-01T00:00:00Z', 'tester')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0
+    );
+    // A branch with no rows at all is also zero, not an error.
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-other").unwrap(),
+        0
+    );
+}
