@@ -987,3 +987,101 @@ fn discover_caps_are_inclusive_at_the_peer_limits() {
         serde_json::from_str(&build_discover_str(&empty)).expect("discover JSON");
     assert!(sent["device_id"].is_null(), "empty device_id sent");
 }
+
+/// Dropping every handle clone without `stop()` must end the client:
+/// the watch sender is gone, so `changed()` answers `Err` immediately
+/// and forever. Treating that as "no shutdown" left the biased
+/// select spinning on the always-ready shutdown arm, starving the
+/// read arm — the terminal stopped receiving events and burned a
+/// core while the socket stayed open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_last_client_handle_disconnects_instead_of_spinning() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let (eof_tx, eof_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept client");
+        let mut reader = BufReader::new(stream);
+        let mut discover = String::new();
+        reader
+            .read_line(&mut discover)
+            .await
+            .expect("read discover");
+        assert!(discover.contains("\"op\":\"discover\""), "got {discover}");
+        reader
+            .get_mut()
+            .write_all(
+                b"{\"restaurant_pos_id\":\"pos-1\",\"devices\":[],\"version\":\"0.0.44\",\"transports\":[\"noise-psk-v2\"]}\n",
+            )
+            .await
+            .expect("write discovery");
+        // The client must close the socket once its last handle is
+        // dropped; report EOF (or a reset) to the test body.
+        let mut buf = [0u8; 64];
+        loop {
+            match tokio::io::AsyncReadExt::read(&mut reader, &mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        let _ = eof_tx.send(());
+    });
+
+    let config = LanClientConfig {
+        server_addr: addr,
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-drop".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, mut event_rx) = start_lan_client(config);
+    let first = timeout(Duration::from_secs(5), event_rx.recv())
+        .await
+        .expect("timed out waiting for discovery")
+        .expect("channel error");
+    assert!(
+        matches!(first, LanEvent::Discovery(_)),
+        "expected discovery, got {first:?}"
+    );
+
+    drop(handle);
+    timeout(Duration::from_secs(5), eof_rx)
+        .await
+        .expect("client kept the socket open after its last handle was dropped")
+        .expect("server task died before reporting EOF");
+}
+
+/// Twin of the drop test above for the reconnect backoff: dropping
+/// the last handle while the client sleeps between refused dials
+/// must end the task, not fall through the always-ready `Err` arm
+/// and redial forever with no backoff.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_last_client_handle_during_backoff_ends_the_client() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    drop(listener);
+
+    let config = LanClientConfig {
+        server_addr: addr,
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-down-drop".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, mut event_rx) = start_lan_client(config);
+    // Refused dials at ~0/0.2/0.6s; at 0.7s the client is inside a
+    // backoff sleep (or between dials — either path must end it).
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    drop(handle);
+    let closed = timeout(Duration::from_secs(2), event_rx.recv()).await;
+    assert!(
+        matches!(closed, Ok(Err(broadcast::error::RecvError::Closed))),
+        "client task must end when its last handle drops during backoff, got {closed:?}"
+    );
+}
