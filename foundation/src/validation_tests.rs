@@ -634,3 +634,73 @@ fn validate_sku_counts_characters_not_bytes() {
         err.message
     );
 }
+
+// ── Mutation survivors + unordered-range refusal (2026-12-31) ──
+
+#[test]
+fn min_length_padding_does_not_count_toward_minimum() {
+    // Survivor: dropping the trim in validate_min_length passed because
+    // the only trim case padded a value that already met the minimum.
+    // Padding must not satisfy a PIN-style minimum.
+    let err = validate_min_length("pin", "  12  ", 4).unwrap_err();
+    assert!(err.message.contains("(got 2)"), "{}", err.message);
+}
+
+#[test]
+fn sku_padding_does_not_count_toward_max_length() {
+    // Survivor: counting the untrimmed value in validate_sku passed
+    // because no case padded a max-length SKU. The sub-validators trim,
+    // so the length check must grade the same trimmed value.
+    let padded = format!("  {}  ", "X".repeat(MAX_SKU_LENGTH));
+    assert!(validate_sku("sku", &padded).is_ok());
+}
+
+#[test]
+fn email_requires_a_dotted_domain() {
+    // Survivor: making the domain dot-group optional (`+` -> `*`)
+    // accepted a bare host. The documented shape is user@domain.tld.
+    let err = validate_email("email", "alice@localhost").unwrap_err();
+    assert!(err.message.contains("valid email"));
+}
+
+#[test]
+fn email_domain_labels_cap_at_63_characters() {
+    // Survivor: shrinking the label interior {0,61} -> {0,60} passed
+    // because no case used a maximal DNS label (1 + 61 + 1 = 63).
+    let label63 = "b".repeat(63);
+    let label64 = "b".repeat(64);
+    assert!(validate_email("email", &format!("a@{label63}.com")).is_ok());
+    assert!(validate_email("email", &format!("a@{label64}.com")).is_err());
+    assert!(validate_email("email", &format!("a@example.{label63}")).is_ok());
+    assert!(validate_email("email", &format!("a@example.{label64}")).is_err());
+}
+
+#[test]
+fn phone_accepts_exactly_seven_digits_and_caps_total_length() {
+    // Survivors: `digit_count <= 7` and shrinking the regex tail
+    // {5,19} -> {5,18} both passed; no case sat on either boundary.
+    assert!(validate_phone("phone", "1234567").is_ok());
+    assert!(validate_phone("phone", &"1".repeat(20)).is_ok());
+    assert!(validate_phone("phone", &"1".repeat(21)).is_err());
+}
+
+#[test]
+fn money_range_rejects_one_above_max() {
+    // Survivor: delegating with max + 1 passed because the only
+    // above-max case was far above the cap, not one minor unit over.
+    let err = validate_money_range("price", 1_000_001, 0, 1_000_000).unwrap_err();
+    assert!(err.message.contains("must be between"));
+}
+
+#[test]
+fn range_refuses_unordered_float_values_and_bounds() {
+    // A NaN value compares false against both bounds, so the
+    // `value < min || value > max` form admitted it into any range —
+    // a fail-open validator for the float callers it documents.
+    assert!(validate_range("discount", f64::NAN, 0.0, 100.0).is_err());
+    assert!(validate_range("discount", 50.0, f64::NAN, 100.0).is_err());
+    assert!(validate_range("discount", 50.0, 0.0, f64::NAN).is_err());
+    assert!(validate_range("discount", 50.0, 0.0, 100.0).is_ok());
+    assert!(validate_range("discount", f64::INFINITY, 0.0, 100.0).is_err());
+    assert!(validate_range("discount", f64::NEG_INFINITY, 0.0, 100.0).is_err());
+}
