@@ -28,6 +28,7 @@ pub enum SubscriptionTier {
     /// Deprecated: kept only for database back-compat (`from_db("one_time")`).
     /// Do not use for new code — the canonical lineup is Free / Plus / Pro / Premium / Enterprise.
     #[deprecated(
+        since = "0.0.44",
         note = "legacy perpetual license — kept only for database back-compat; do not use for new code"
     )]
     OneTime,
@@ -100,7 +101,7 @@ impl SubscriptionTier {
     /// Deprecated compatibility alias, retained through the staged
     /// migration; the last caller is gone — use
     /// [`max_locations`](Self::max_locations).
-    #[deprecated(note = "use max_locations")]
+    #[deprecated(since = "0.0.44", note = "use max_locations")]
     pub fn max_stores(&self) -> Option<i64> {
         self.max_locations()
     }
