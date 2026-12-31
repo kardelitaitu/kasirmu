@@ -78,7 +78,7 @@ Navigate to **Admin → Reports** for:
 - **Sales Report**: Daily/weekly revenue, top products, category breakdown
 - **EOD Report**: End-of-day summary with payments, taxes, discounts
 - **Menu Engineering**: Profitability vs popularity analysis
-- **Custom Report**: Build your own reports by selecting columns and date ranges. Money columns carry a selectable Currency column beside them — include it whenever the store trades in more than one currency. A start date after the end date is refused with an error rather than showing an empty report
+- **Custom Report**: Build your own reports by selecting columns and date ranges. Money columns carry a selectable Currency column beside them — include it whenever the store trades in more than one currency. A start date after the end date is refused with an error rather than showing an empty report. Inventory, staff and tax-rate reports have no date range — supplying one is refused rather than ignored
 - **Inventory Report**: Stock levels, low stock alerts, stock value
 
 ### General ledger (opt-in)

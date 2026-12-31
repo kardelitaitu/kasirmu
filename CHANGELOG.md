@@ -54,6 +54,14 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Arrange inspector steps tapped before a redraw both count**: rapid width/height (or shape) taps in arrange mode now build on the previous tap's size instead of the pre-tap row, so two quick width steps move a table two steps instead of silently losing one.
 
+- **Custom-report date bounds on dateless datasets refuse**: supplying `start_date`/`end_date` for inventory, staff or tax-rate reports refuses `Validation` naming the bound instead of exporting the whole table as if date-scoped.
+
+- **A rejected scheduled-report recipient no longer starves later recipients**: later recipients are still attempted and ledger-recorded, the first failure returns after the list, and the next poll retries only unrecorded recipients.
+
+- **EOD currency spelling variants are one currency**: `usd`/`USD` fold together for the headline, totals, voids, collections and the hourly body instead of reading as a mixed-currency day.
+
+- **Menu-engineering currency spelling variants are one currency**: sale and refund aggregates group on the normalised code, so variants merge and cross-spelling refunds net.
+
 - **Sync engine surfaces an empty pull page with a cursor as a stall**: `SyncEngine` now matches both daemons — a garbled empty page carrying a `next_cursor` returns a `Transport` error with the durable pull anchor retained and the cursor never persisted, instead of following it into a possible row-skip or an endless pull loop; a genuinely empty page stays a clean cycle.
 
 - **Cloud exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: Postgres history/latest/pair reads now also skip stored same-currency rows (any case spelling) and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate — a garbage date can no longer shadow the current rate as "latest" forever, and a same-currency-only pair answers 404.

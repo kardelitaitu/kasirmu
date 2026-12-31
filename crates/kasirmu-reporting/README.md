@@ -10,7 +10,7 @@ Report engines for kasir.mu — menu engineering, margin and the end-of-day shee
 
 Implemented — three report engines live in `src/`:
 
-- `menu_engineering.rs` — menu engineering analysis; refund-day netting can make a row negative, and only an all-zero (volume/revenue/margin) row is dropped, so negative rows still feed the medians; a reversed date range (`start_date` after `end_date`) refuses `Validation` on `end_date` instead of reporting zero medians over days that traded; a real calendar day whose store-local edge has no representable UTC instant in the stored `YYYY-MM-DDTHH:MM:SS.sssZ` shape (the half-open end of `9999-12-31` in a UTC store, the start of `0000-01-01` in a +07:00 store) likewise refuses `Validation` naming that bound, instead of surfacing a database error or silently widening the window
+- `menu_engineering.rs` — menu engineering analysis; refund-day netting can make a row negative, and only an all-zero (volume/revenue/margin) row is dropped, so negative rows still feed the medians; a reversed date range (`start_date` after `end_date`) refuses `Validation` on `end_date` instead of reporting zero medians over days that traded; a real calendar day whose store-local edge has no representable UTC instant in the stored `YYYY-MM-DDTHH:MM:SS.sssZ` shape (the half-open end of `9999-12-31` in a UTC store, the start of `0000-01-01` in a +07:00 store) likewise refuses `Validation` naming that bound, instead of surfacing a database error or silently widening the window; currency identity is trim/case-insensitive — sale and refund aggregates group on `UPPER(TRIM(currency))`, so `usd`/` USD ` sales merge into one `USD` row and a refund in another spelling nets against it
 - `margin.rs` — margin computation; `margin_percent` reports `0.0` for a non-positive line total (fully discounted or negative stored total), so a loss line can never sign-flip into a positive percent
 - `eod.rs` — end-of-day sheet types and builder (moved from the bridge
   history module 2026-12-28; the bridge re-exports and delegates); the
@@ -19,7 +19,7 @@ Implemented — three report engines live in `src/`:
   sale slice (fully discounted/free) does not headline over receivable
   collections in another currency, a negative-total slice does, and only
   when no slice qualifies does the largest collection currency (or, with
-  no collections, the largest slice) headline
+  no collections, the largest slice) headline; stored currency codes are trimmed and uppercased before headline selection, per-currency totals, and void/collection filtering, and the hourly body folds to one row per (hour, currency) with checked sums — spelling variants of one currency never read as a mixed-currency day
 - `history.rs` — sales-history list/detail DTOs and sale mapping (same move)
 
 `ReportingError` is defined in `error.rs`.
