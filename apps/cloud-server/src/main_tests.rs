@@ -1307,6 +1307,9 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
     let webhook_payload = serde_json::json!({
         "id": "evt_lifecycle_test",
         "type": "customer.subscription.created",
+        // Stripe stamps every real event; undated subscription events
+        // are refused (74f05c0b0), so the fixture carries the stamp.
+        "created": 1_700_000_000,
         "data": { "object": {
             "id": "sub_lifecycle",
             "customer": "cus_lifecycle",
