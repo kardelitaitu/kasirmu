@@ -901,6 +901,55 @@ fn a_status_change_for_an_unknown_table_announces_nothing() {
 }
 
 #[test]
+fn a_status_change_for_a_table_two_stores_claim_applies_to_neither() {
+    use kasirmu_lan::TableStatusChanged;
+
+    // The status frame carries no store key, so a table id two open
+    // stores both hold names two rows with one identity -- the same
+    // ambiguity table discovery refuses by publishing neither copy.
+    // Applying the transition to every holder let one store's peer
+    // move the other store's table, and announced whichever copy
+    // landed last. An ambiguous id must move neither row.
+    let probe = UplinkProbe::new();
+    for store_id in ["store-a", "store-b"] {
+        let conn = probe.manager.open_store(store_id).expect("open a store");
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::db::Store::new(&db)
+            .create_table(&lan_table("T-shared", "Shared"))
+            .expect("create the table");
+    }
+    let mut remote = lan_table("T-shared", "Shared");
+    remote.status = "reserved".to_string();
+    let occurred_at = (chrono::Utc::now() + chrono::Duration::seconds(60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: remote,
+            occurred_at,
+        }))
+        .expect("wire form"),
+    );
+
+    assert!(
+        probe.emit_names().is_empty(),
+        "an ambiguous table id must not be announced, got {:?}",
+        probe.emit_names()
+    );
+    for store_id in ["store-a", "store-b"] {
+        let conn = probe.manager.open_store(store_id).expect("reopen a store");
+        let db = conn.lock().expect("lock the store");
+        let row = kasirmu_core::db::Store::new(&db)
+            .get_table("T-shared")
+            .expect("read back")
+            .expect("the row exists");
+        assert_eq!(
+            row.status, "available",
+            "{store_id} must not take a transition that names no store"
+        );
+    }
+}
+
+#[test]
 fn a_crdt_batch_the_store_cannot_write_is_not_announced() {
     // The tenant gate passes and the write still fails: the arm must
     // report the failure instead of announcing a replication that did

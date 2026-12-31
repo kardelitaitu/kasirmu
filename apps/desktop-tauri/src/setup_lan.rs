@@ -505,32 +505,67 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                     // already has is updated -- the event carries no store
                     // key, so creating an unknown row here would guess which
                     // store DB it belongs to; creation travels with the
-                    // discovery handshake instead.
+                    // discovery handshake instead. The same missing key
+                    // makes a table id two open stores both hold
+                    // ambiguous: applying to every holder let one store's
+                    // peer move the other store's table and announced
+                    // whichever copy landed last, so -- like table
+                    // discovery, which publishes neither copy of a
+                    // duplicated id -- an ambiguous id moves neither row.
+                    // A store that cannot be read withholds only itself,
+                    // matching discovery's partial-union rule.
+                    let mut holders = Vec::new();
+                    for store_id in ctx.db_manager.open_store_ids() {
+                        let holder = ctx.db_manager.open_store(&store_id).ok().and_then(|conn| {
+                            conn.lock().ok().map(|db| {
+                                kasirmu_core::db::Store::new(&db).get_table(&change.table.id)
+                            })
+                        });
+                        match holder {
+                            Some(Ok(Some(_))) => holders.push(store_id),
+                            Some(Ok(None)) => {}
+                            Some(Err(e)) => tracing::warn!(
+                                error = %e,
+                                store = %store_id,
+                                table_id = %change.table.id,
+                                "could not check a store for a replicated table status transition"
+                            ),
+                            None => tracing::warn!(
+                                store = %store_id,
+                                table_id = %change.table.id,
+                                "a store was unavailable while checking a replicated table status transition"
+                            ),
+                        }
+                    }
                     let mut applied = None;
                     let mut outcomes = Vec::new();
-                    for store_id in ctx.db_manager.open_store_ids() {
-                        if let Ok(conn) = ctx.db_manager.open_store(&store_id)
-                            && let Ok(db) = conn.lock()
-                        {
-                            let store = kasirmu_core::db::Store::new(&db);
-                            match store
-                                .apply_remote_table_status(&change.table, &change.occurred_at)
-                            {
-                                Ok(Some(table)) => {
-                                    applied = Some(table);
-                                    outcomes.push(TableStatusStoreOutcome::Applied);
-                                }
-                                Ok(None) => {
-                                    outcomes.push(TableStatusStoreOutcome::NotApplied);
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        error = %e,
-                                        table_id = %change.table.id,
-                                        "failed to apply a remote table status transition"
-                                    );
-                                    outcomes.push(TableStatusStoreOutcome::ApplyFailed);
-                                }
+                    if holders.len() > 1 {
+                        tracing::warn!(
+                            table_id = %change.table.id,
+                            holders = holders.len(),
+                            "refusing a replicated table status transition: the table id is claimed by two stores and the frame names no store"
+                        );
+                        outcomes.push(TableStatusStoreOutcome::NotApplied);
+                    } else if let Some(store_id) = holders.first()
+                        && let Ok(conn) = ctx.db_manager.open_store(store_id)
+                        && let Ok(db) = conn.lock()
+                    {
+                        let store = kasirmu_core::db::Store::new(&db);
+                        match store.apply_remote_table_status(&change.table, &change.occurred_at) {
+                            Ok(Some(table)) => {
+                                applied = Some(table);
+                                outcomes.push(TableStatusStoreOutcome::Applied);
+                            }
+                            Ok(None) => {
+                                outcomes.push(TableStatusStoreOutcome::NotApplied);
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    table_id = %change.table.id,
+                                    "failed to apply a remote table status transition"
+                                );
+                                outcomes.push(TableStatusStoreOutcome::ApplyFailed);
                             }
                         }
                     }
