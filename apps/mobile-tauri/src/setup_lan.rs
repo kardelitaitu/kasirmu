@@ -251,13 +251,13 @@ pub(crate) fn configure<R: tauri::Runtime>(
                             kasirmu_lan::TableSyncEvent::ClaimRequested(claim),
                         ) => {
                             // Announce only a claim that names a table, a
-                            // requester, and a parseable request time, like
+                            // requester, and a believable request time, like
                             // the desktop uplink arm: this emit used to run
                             // unconditionally, so an implausible claim
                             // announced a handover nobody could act on.
                             // The decision lives in
                             // `table_claim_should_announce` below.
-                            if table_claim_should_announce(&claim) {
+                            if table_claim_should_announce(&claim, now_epoch_ms()) {
                                 let _ = lan_app_handle.emit("tables:claim-requested", &claim);
                             } else {
                                 tracing::warn!(
@@ -722,15 +722,21 @@ fn run_crdt_delta_counting<E>(
 /// the UI (`tables:claim-requested`): only when it names a table
 /// and a requesting terminal in the producer identity shape
 /// (matched verbatim downstream, so a blank or padded spelling
-/// names nothing a holder can act on) and carries a parseable
+/// names nothing a holder can act on) and carries a believable
 /// request time. A claim is a request, not a state change, so no
 /// tracker or store verdict applies -- plausibility is the whole
 /// gate, mirroring the desktop uplink arm, and an implausible
-/// claim announces nothing whatever server relayed it.
-fn table_claim_should_announce(claim: &kasirmu_lan::TableClaimRequested) -> bool {
+/// claim announces nothing whatever server relayed it. Believable
+/// is the lease doors' bound: parseable, at or after the stamp
+/// floor, and no more than five minutes ahead of this clock -- a
+/// far-future or pre-floor claim is not a request anyone minted
+/// honestly, and announcing it raises a handover nobody can act on.
+fn table_claim_should_announce(claim: &kasirmu_lan::TableClaimRequested, now_ms: u64) -> bool {
     foundation::identity::classify_identity(&claim.table_id).is_ok()
         && foundation::identity::classify_identity(&claim.requester_terminal_id).is_ok()
-        && foundation::timestamp::parse_stamp(&claim.requested_at).is_some()
+        && chrono::DateTime::from_timestamp_millis(now_ms as i64).is_some_and(|now| {
+            foundation::timestamp::bounded_stamp_at(&claim.requested_at, now, 300).is_ok()
+        })
 }
 
 /// Judge a replicated table-lease frame's stamp, then apply it to

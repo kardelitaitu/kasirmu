@@ -220,8 +220,9 @@ fn a_replayed_or_empty_crdt_batch_is_not_announced_as_received() {
 /// lease arms announce only tracker-accepted transitions and the
 /// CRDT/status/KDS arms only what this store applied, but a
 /// `ClaimRequested` frame was emitted to the UI unconditionally, so
-/// a claim naming no table, no requester, or no parseable request
-/// time still announced a handover nobody could act on. The desktop
+/// a claim naming no table, no requester, or no believable request
+/// time (garbled, pre-floor, or far-future -- the lease doors' bound)
+/// still announced a handover nobody could act on. The desktop
 /// uplink judges plausibility before announcing and re-broadcasting
 /// (`table_claim_should_announce` there); the tablet mirrors that
 /// verdict so an implausible claim announces nothing here either,
@@ -235,10 +236,13 @@ fn an_implausible_table_claim_is_not_announced() {
             requested_at: requested_at.to_string(),
         }
     };
-    assert!(
-        table_claim_should_announce(&claim("tbl-7", "term-b", "2026-12-30T03:00:00.000Z")),
-        "a producer-shaped claim announces"
-    );
+    const NOW_MS: u64 = 1_800_000_000_000; // 2027-01-15T08:00:00Z
+    for requested_at in ["2026-12-30T03:00:00.000Z", "2027-01-15T08:04:00.000Z"] {
+        assert!(
+            table_claim_should_announce(&claim("tbl-7", "term-b", requested_at), NOW_MS),
+            "a producer-shaped claim inside the skew tolerance announces"
+        );
+    }
     for implausible in [
         claim("", "term-b", "2026-12-30T03:00:00.000Z"),
         claim("   ", "term-b", "2026-12-30T03:00:00.000Z"),
@@ -246,9 +250,11 @@ fn an_implausible_table_claim_is_not_announced() {
         claim("tbl-7", "", "2026-12-30T03:00:00.000Z"),
         claim("tbl-7", " term-b ", "2026-12-30T03:00:00.000Z"),
         claim("tbl-7", "term-b", "not-a-timestamp"),
+        claim("tbl-7", "term-b", "2999-01-01T00:00:00.000Z"),
+        claim("tbl-7", "term-b", "1999-12-31T23:59:59.000Z"),
     ] {
         assert!(
-            !table_claim_should_announce(&implausible),
+            !table_claim_should_announce(&implausible, NOW_MS),
             "an implausible claim must announce nothing: {implausible:?}"
         );
     }
