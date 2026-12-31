@@ -270,3 +270,99 @@ async fn content_write_fails_closed_without_a_linked_entity() {
 
     assert!(result.is_err());
 }
+
+/// ADR #47 parity with the bridge doors the desktop shell delegates
+/// to: `settings:edit` on the session alone does not authorise
+/// writing a sibling location's workspace layout layer, nor the
+/// statutory content of a primary location outside the caller's
+/// assignment. The covering location writes normally on both doors.
+#[tokio::test]
+async fn receipt_writes_deny_locations_outside_the_assignment() {
+    let conn = migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    seed_owner(&conn);
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-elsewhere', 'elsewhere', 'hash', 'Elsewhere', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner', 'role-owner', 'global', 'all', 'all', 'location', 'default'),
+                ('user-elsewhere', 'role-owner', 'global', 'all', 'all', 'location', 'elsewhere-location');",
+    )
+    .unwrap();
+    let state = flow_state(conn);
+    owner_session(&state, "owner-tok");
+    state.session_store.write().unwrap().insert(
+        "elsewhere-tok".into(),
+        SessionContext::new(
+            "user-elsewhere".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "default".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    {
+        let store_conn = state.db_manager.open_store("default").unwrap();
+        let guard = store_conn.lock().unwrap();
+        guard
+            .execute(
+                "UPDATE locations SET is_primary = 1 WHERE id = 'default'",
+                [],
+            )
+            .unwrap();
+    }
+    let app = mock_app(state);
+    let layout = || ReceiptLayoutArgs {
+        paper_width_mm: Some(80),
+        margin_top_mm: None,
+        margin_bottom_mm: None,
+        margin_left_mm: None,
+        margin_right_mm: None,
+        show_logo: None,
+        print_copies: None,
+        show_table_number: None,
+        footer_note: Some("sibling write".into()),
+    };
+
+    // The owner's assignment covers 'default' only: naming a sibling
+    // workspace layer must deny, the covered layer must write.
+    let sibling = set_receipt_layout_scoped(
+        layout(),
+        "sibling-location".into(),
+        "owner-tok".into(),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(sibling, Err(AppError::PermissionDenied(_))),
+        "a sibling workspace layer write must deny: {sibling:?}"
+    );
+    set_receipt_layout_scoped(layout(), "default".into(), "owner-tok".into(), app.state())
+        .await
+        .unwrap();
+
+    // Statutory content resolves through the primary location
+    // ('default'): a caller assigned elsewhere must deny even though
+    // they hold settings:edit; the covered caller writes.
+    let content = || ReceiptContentArgs {
+        required_fields: vec!["store_name".into()],
+        footer_text: "statutory footer".into(),
+        show_tax: true,
+        show_currency: false,
+        decimal_separator: "comma".into(),
+        tax_id_label: None,
+        tax_regime: None,
+    };
+    let elsewhere =
+        set_receipt_content_scoped(content(), "elsewhere-tok".into(), app.state()).await;
+    assert!(
+        matches!(elsewhere, Err(AppError::PermissionDenied(_))),
+        "statutory content outside the assignment must deny: {elsewhere:?}"
+    );
+    set_receipt_content_scoped(content(), "owner-tok".into(), app.state())
+        .await
+        .unwrap();
+}
