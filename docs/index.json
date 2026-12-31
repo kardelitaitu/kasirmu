@@ -4032,7 +4032,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 584,
+   "lines": 585,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -4048,7 +4048,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added adr advisory android apps audit bak bindings block blocking build cargo checker cli comment commit coverage deploy desktop dev dispatch dmg docker drift every fails file floors fmt github guard ipc json key kuota list live main manifest migration never nextest nightly nothing opname parity path push quota read records release required retired row run rust self shell sideload sideloading specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added advisory android apps audit bak bindings block blocking build cargo checker cli comment commit coverage deploy desktop dev dispatch dmg docker drift every fails file floors fmt github guard ipc json key kuota list live main manifest migration never nextest nightly nothing opname parity path push quota read records release required retired row run rust scan self shell sideload sideloading specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -4268,7 +4268,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1989,
+   "lines": 1987,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",

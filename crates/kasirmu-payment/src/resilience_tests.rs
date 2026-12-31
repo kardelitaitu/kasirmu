@@ -12,6 +12,8 @@ use crate::processor::PaymentProcessor;
 
 use crate::types::{PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
+type RefundCall = (String, Option<i64>, Option<String>);
+
 struct FlakyMockProcessor {
     call_count: AtomicU32,
     /// Counts for the keyless-parameter methods, which have no key to key on.
@@ -20,7 +22,7 @@ struct FlakyMockProcessor {
     refund_count: AtomicU32,
     receipt_count: AtomicU32,
     /// (transaction_id, amount minor units, key) of every refund attempt.
-    refund_calls: std::sync::Mutex<Vec<(String, Option<i64>, Option<String>)>>,
+    refund_calls: std::sync::Mutex<Vec<RefundCall>>,
     /// Receipts refuse Unsupported unless a test opts into a working read.
     receipt_succeeds: bool,
     fail_until_attempt: u32,

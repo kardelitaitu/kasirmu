@@ -2951,12 +2951,133 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       if (!parseHeldCartRecord(full.cart_data)) {
         // Refuse before any write: holding a replacement built from an
         // unreadable record and deleting the original loses the lines.
+        addToast({ message: l10n.getString('tables-toast-tab-unreadable'), type: 'error' });
+        return;
+      }
+
+      // CREATE FIRST, DELETE SECOND — the order is the whole fix.
+      //
+      // This read DELETE-then-HOLD, and the delete is what loses the bill: if the
+      // hold then rejected (locked DB, dropped connection, lapsed session), the catch
+      // below toasted "move failed" while the merchant's only copy of that open bill
+      // was already gone. There is no undo for a held cart, so this is unrecoverable.
+      //
+      // `usePosHeldCarts` already resolved the same two-write problem in the safe
+      // direction for the same data (see its "does NOT report a tab as updated when
+      // deleting the previous record FAILS" case), so this matches the established
+      // shape rather than inventing one. A duplicate open bill on a failed move is a
+      // recoverable mess the operator can resolve by hand; a deleted one is not.
+      await holdCartScoped(sessionToken, movedBillHold(full, destTable, storeCurrency));
+
+      // Only now is it safe to remove the old record: the bill exists under the new
+      // table, so a failure here leaves two rows rather than none.
+      await deleteHeldCartScoped(sessionToken, activeBill.id);
+
+      await releaseTableScoped(sessionToken, moveTableModal.id);
+      await occupyOrAvailable(sessionToken, destTable.id);
+      await loadTables();
+
+      addToast({
+        message: l10n.getString('tables-toast-moved', { from: moveTableModal.name, to: destTable.name }),
+        type: 'success',
+      });
+      setMoveTableModal(null);
+      closeDetail();
+    } catch (err) {
+      // A partial failure is the WORST state to leave the dialog open in.
+      //
+      // The writes are sequential (hold → delete → release → status), so this catch
+      // can fire AFTER the destination bill already exists: the hold succeeded and
+      // only the delete/release/status step failed. `loadTables()` sat on the success
+      // path only, so the floor plan kept rendering the PRE-move state — the
+      // operator was told "move failed" while looking at a plan that no longer
+      // described the data, with the dialog still open over it. Retrying against that
+      // stale plan is what turns one duplicate bill into two.
+      //
+      // Refreshing makes the plan tell the truth even here, and closing the dialog
+      // stops a second attempt being issued from a view the backend has moved on from.
+      // The duplicate itself is the documented, hand-resolvable trade of the
+      // create-first order — this is about not hiding it.
+      try {
+        await loadTables();
+      } catch {
+        // The refresh is best-effort; the toast below already reports the failure.
+      }
+      setMoveTableModal(null);
+      closeDetail();
+      addToast({
+        message: l10nErrorMessage(err, l10n, 'tables-toast-move-failed'),
+        type: 'error',
+      });
+    } finally {
+      movingTableRef.current = false;
+      setMovingTable(false);
+    }
+  }, [moveTableModal, selectedDestTableId, sessionToken, activeTableList, getTableBill, loadTables, addToast, l10n, closeDetail, storeCurrency]);
+
+  const handleOpenMergeTable = useCallback((t: Table) => {
+    const candidates = activeTableList.filter(
+      (tbl) => tbl.id !== t.id && Boolean(getTableBill(tbl.name)),
+    );
+    setSelectedMergeDestTableId(candidates[0]?.id ?? '');
+    setMergeTableModal(t);
+  }, [activeTableList, getTableBill]);
+
+  const handleConfirmMergeTable = useCallback(async () => {
+    if (!sessionToken) {
+      // Reported, not dropped. See handleConfirmMoveTable above.
+      addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
+      return;
+    }
+    if (!mergeTableModal || !selectedMergeDestTableId) return;
+    const destTable = activeTableList.find((t) => t.id === selectedMergeDestTableId);
+    if (!destTable) return;
+    const srcBill = getTableBill(mergeTableModal.name);
+    const destBill = getTableBill(destTable.name);
+    if (!srcBill || !destBill) return;
+
+    // Re-entry guard, AFTER every refusal. Two runs read the same source bill, build the
+    // merged cart twice and hold it twice; the delete of the source is then issued against
+    // an id the first run already removed, so the second reports a failure over a merge
+    // that landed.
+    if (mergingTableRef.current) return;
+    mergingTableRef.current = true;
+    setMergingTable(true);
+    try {
+      const [srcFull, destFull] = await Promise.all([
+        getHeldCartScoped(sessionToken, srcBill.id),
+        getHeldCartScoped(sessionToken, destBill.id),
+      ]);
+      if (!srcFull || !destFull) throw new Error('Held carts not found');
+      if (!parseHeldCartRecord(srcFull.cart_data) || !parseHeldCartRecord(destFull.cart_data)) {
+        // Refuse before any write: merging from an unreadable record
+        // drops that tab's lines and deletes both originals.
+        addToast({ message: l10n.getString('tables-toast-tab-unreadable'), type: 'error' });
+        return;
+      }
+
+      // PRICE FIRST, BEFORE ANY WRITE. A merge keeps only the DESTINATION tab's
+      // percentage configuration (destParsed below), so two tabs that price
+      // differently cannot become one honestly: the source's 10 % discount would
+      // vanish, or a service charge it never ran would appear on its lines. There is
+      // no field for two configurations, so refuse and name the setting — the source
+      // tab stays untouched and the cashier can settle one side first. Placed before
+      // the parse/write block so a refusal cannot leave a half-built payload behind.
+      const priceConflict = mergePriceConflict(
+        { currency: destFull.currency, cartData: destFull.cart_data },
+        { currency: srcFull.currency, cartData: srcFull.cart_data },
+      );
+      if (priceConflict) {
         addToast({
-          message: l10n.getString('tables-toast-tab-unreadable'),
-          type: 'error',
+          message: l10n.getString(MERGE_PRICE_CONFLICT_IDS[priceConflict], {
+            from: mergeTableModal.name,
+            to: destTable.name,
+          }),
+          type: 'warning',
         });
         return;
       }
+
       // CREATE FIRST, DELETE SECOND — same fix as handleMoveTable above.
       //
       // Here it mattered MORE: the old order deleted BOTH bills before creating the
@@ -3003,6 +3124,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       setMergingTable(false);
     }
   }, [mergeTableModal, selectedMergeDestTableId, sessionToken, activeTableList, getTableBill, loadTables, addToast, l10n, closeDetail, storeCurrency]);
+
 
   const handleConfirmReservation = useCallback(
     async (e: React.FormEvent) => {

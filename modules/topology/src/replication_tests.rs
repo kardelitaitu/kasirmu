@@ -1481,7 +1481,8 @@ fn same_revision_mutated_unsigned_attribution_is_refused_not_skipped_as_duplicat
 
     // Each persisted-but-unsigned field, mutated alone, signature
     // untouched (it still verifies: none of these are signed).
-    let mutations: Vec<(&str, Box<dyn Fn(&mut RemoteTopologyRevision)>)> = vec![
+    type Mutation = Box<dyn Fn(&mut RemoteTopologyRevision)>;
+    let mutations: Vec<(&str, Mutation)> = vec![
         ("actor", Box::new(|r| r.actor = "mallory".to_string())),
         (
             "published_by",

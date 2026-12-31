@@ -23,11 +23,11 @@ use proptest::prelude::*;
 fn has_canonical_date_prefix(raw: &str) -> bool {
     let b = raw.as_bytes();
     b.len() >= 10
-        && b[..4].iter().all(|c| c.is_ascii_digit())
+        && b[..4].iter().all(u8::is_ascii_digit)
         && b[4] == b"-"[0]
-        && b[5..7].iter().all(|c| c.is_ascii_digit())
+        && b[5..7].iter().all(u8::is_ascii_digit)
         && b[7] == b"-"[0]
-        && b[8..10].iter().all(|c| c.is_ascii_digit())
+        && b[8..10].iter().all(u8::is_ascii_digit)
 }
 
 /// One generated spelling plus the instant it denotes and its field
@@ -222,10 +222,10 @@ proptest! {
         let ab = choose_ledger_max(Some(parseable.clone()), Some(garbage.clone()));
         let ba = choose_ledger_max(Some(garbage), Some(parseable));
         prop_assert_eq!(&ab, &ba);
-        if let Some(rendered) = ab {
-            if let Some(parsed) = parse_ledger_stamp(&rendered) {
-                prop_assert_eq!(parsed, instant);
-            }
+        if let Some(rendered) = ab
+            && let Some(parsed) = parse_ledger_stamp(&rendered)
+        {
+            prop_assert_eq!(parsed, instant);
         }
     }
 }

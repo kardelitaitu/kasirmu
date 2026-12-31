@@ -234,10 +234,11 @@ fn remember_lease_table(terminal_id: &str, tab_id: &str, table_id: &str) {
     // instead of the claimed table key, so the peer lease lingers
     // to TTL. A re-claim needs no eviction; a new claim at the
     // bound evicts a single entry.
-    if keys.len() >= 512 && !keys.contains_key(&key) {
-        if let Some(evicted) = keys.keys().next().cloned() {
-            keys.remove(&evicted);
-        }
+    if keys.len() >= 512
+        && !keys.contains_key(&key)
+        && let Some(evicted) = keys.keys().next().cloned()
+    {
+        keys.remove(&evicted);
     }
     keys.insert(key, table_id.to_string());
 }

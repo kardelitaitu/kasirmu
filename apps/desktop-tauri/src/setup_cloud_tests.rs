@@ -146,6 +146,8 @@ fn configure_survives_an_unreadable_settings_table() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("a broken settings table must not fail the boot");
+    // A broken settings table must not fail the boot: configure is
+    // infallible and degrades instead of refusing to start.
+    configure(&mut app);
     assert!(app.try_state::<AppState>().is_some());
 }

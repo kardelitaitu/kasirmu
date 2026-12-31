@@ -289,7 +289,7 @@ fn jpeg_output_is_three_component_not_four() {
         assert_eq!(out[i], 0xFF, "marker prefix at {i}");
         let marker = out[i + 1];
         let len = u16::from_be_bytes([out[i + 2], out[i + 3]]) as usize;
-        if matches!(marker, 0xC0 | 0xC1 | 0xC2) {
+        if matches!(marker, 0xC0..=0xC2) {
             // SOF: length(2) precision(1) height(2) width(2) then the
             // component count.
             break out[i + 2 + 2 + 1 + 2 + 2];

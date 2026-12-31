@@ -182,7 +182,7 @@ with the rest of the admin surface in `apps/license-server/main.go`.
 
 > ⚠️ **Do not use `POST /api/v1/license/status` with `revoke: true` for this — a trap this table
 > recommended until 2026-12-09.** That call is the wrong tool twice over. It authenticates with the
-> **tenant's own** `Authorization: Bearer <api_key>` (`apps/license-server/status.go:197`), i.e. the
+> **tenant's own** `Authorization: Bearer <api_key>` (`apps/license-server/status.go:234`), i.e. the
 > very credential an incident is trying to retire — so an operator without it cannot call it, and
 > an attacker holding it can. And its `revoke: true` branch stamps `revoked_at` on the **one**
 > machine the request body names — the device-revoke arm of the status handler
