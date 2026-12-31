@@ -3009,6 +3009,24 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     );
   });
 
+  it('counts both width steps when two taps land before a re-render', async () => {
+    await enterArrange(makeTable({ shape: 'rectangle', width: 8, height: 10 }));
+    mockUpdateTable.mockClear();
+    const inc = screen.getByTestId('tables-arrange-width-inc');
+    // Two dispatches with no await between them: the second handler runs
+    // before React re-renders the first step's optimistic width, so it can
+    // only build on that step if the handler mirrors it synchronously.
+    // Reading the stale row instead sends the same width twice and one of
+    // the operator's two steps is silently lost.
+    await act(async () => {
+      fireEvent.click(inc);
+      fireEvent.click(inc);
+    });
+    await waitFor(() => expect(mockUpdateTable).toHaveBeenCalledTimes(2));
+    expect(mockUpdateTable.mock.calls.map(([t]) => (t as Table).width)).toEqual([10, 12]);
+    await waitFor(() => expect(tableButton().style.width).toBe('12%'));
+  });
+
   it('clamps the rectangle and booth shapes to their minimum footprints', async () => {
     await enterArrange(makeTable({ shape: 'circle', width: 8, height: 10 }));
     await userEvent.click(screen.getByTestId('tables-arrange-shape-rectangle'));

@@ -1613,6 +1613,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
     setTables((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     setTablePool((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    // Mirror synchronously (see handleAdjustArrangeSize): a second inspector
+    // tap dispatched before the re-render reads tablesRef, not state.
+    tablesRef.current = tablesRef.current.map((item) => (item.id === updated.id ? updated : item));
     try {
       await updateTableScoped(sessionToken, updated);
     } catch (err) {
@@ -1635,6 +1638,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const updated: Table = { ...currentTable, width: newW, height: newH };
     setTables((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     setTablePool((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    // Mirror the optimistic step into tablesRef NOW, not on the re-render
+    // that assigns it from state: the next tap reads its base width from
+    // tablesRef, so two taps dispatched before that render both stepped
+    // from the same stale row, sent the identical width twice, and one
+    // step was silently lost. rollbackArrangeGeometry already restores
+    // the ref the same way when a write is refused.
+    tablesRef.current = tablesRef.current.map((item) => (item.id === updated.id ? updated : item));
     try {
       await updateTableScoped(sessionToken, updated);
     } catch (err) {
