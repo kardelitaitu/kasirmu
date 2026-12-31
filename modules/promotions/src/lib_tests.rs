@@ -1,7 +1,7 @@
 //! Tests for the promotions module stub lifecycle.
 
 use super::*;
-use platform_kernel::Kernel;
+use platform_kernel::{Kernel, KernelError};
 
 /// Minimal stand-in for a dependency the kernel must resolve.
 #[derive(Debug)]
@@ -69,7 +69,13 @@ fn missing_dependency_is_rejected() {
     kernel
         .register(Box::new(PromotionsModule::new()))
         .expect("register promotions");
-    assert!(kernel.load_all().is_err());
+    match kernel.load_all() {
+        Err(KernelError::MissingDependency { module, dep }) => {
+            assert_eq!(module, "promotions");
+            assert_eq!(dep, "sales");
+        }
+        other => panic!("expected MissingDependency, got {other:?}"),
+    }
 }
 
 #[test]
@@ -78,7 +84,10 @@ fn duplicate_registration_fails() {
     kernel
         .register(Box::new(PromotionsModule::new()))
         .expect("first registration");
-    assert!(kernel.register(Box::new(PromotionsModule::new())).is_err());
+    match kernel.register(Box::new(PromotionsModule::new())) {
+        Err(KernelError::DuplicateModule(id)) => assert_eq!(id, "promotions"),
+        other => panic!("expected DuplicateModule, got {other:?}"),
+    }
 }
 
 #[test]
@@ -131,4 +140,76 @@ fn manifest_permissions_and_capabilities_are_exactly_the_declared_surface() {
         strings("capabilities"),
         ["read:promotions", "read:sales", "write:promotions"]
     );
+}
+
+/// Error constructors must preserve the exact variant and fields callers
+/// match on: a validation refusal for an out-of-range discount must not be
+/// silently reclassified (for example as `NotFound`, which callers may
+/// treat as "no such promotion" and skip), and a lookup miss must keep the
+/// entity/id pair intact for the operator-facing report.
+#[test]
+fn error_variants_preserve_exact_fields() {
+    match PromotionsError::validation("discount_bps", "must be between 0 and 10000") {
+        PromotionsError::Validation { field, message } => {
+            assert_eq!(field, "discount_bps");
+            assert_eq!(message, "must be between 0 and 10000");
+        }
+        other => panic!("expected Validation, got {other:?}"),
+    }
+
+    let err = PromotionsError::NotFound {
+        entity: "promotion",
+        id: "promo-42".to_string(),
+    };
+    match &err {
+        PromotionsError::NotFound { entity, id } => {
+            assert_eq!(*entity, "promotion");
+            assert_eq!(id, "promo-42");
+        }
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert!(std::error::Error::source(&err).is_none());
+}
+
+/// A database failure converts into the `Db` variant with the underlying
+/// rusqlite error preserved as the source, so `?` in a future repository
+/// layer cannot silently downgrade it to a validation-style refusal that
+/// callers might retry or swallow differently.
+#[test]
+fn db_error_converts_with_source_preserved() {
+    let err: PromotionsError = rusqlite::Error::InvalidQuery.into();
+    assert!(matches!(
+        err,
+        PromotionsError::Db(rusqlite::Error::InvalidQuery)
+    ));
+    assert!(std::error::Error::source(&err).is_some());
+}
+
+/// Deterministic seeded lifecycle sequence: the stub holds no state, so
+/// any interleaving of load/start/stop hooks (including repeats and
+/// out-of-order stops a partial kernel shutdown could produce) must stay
+/// `Ok` and must never mutate the declared identity or dependency set the
+/// kernel ordered it by.
+#[test]
+fn seeded_lifecycle_sequence_never_fails_or_mutates_identity() {
+    let mut module = PromotionsModule::default();
+    let mut state: u64 = 0x0753_2026_1231;
+    for step in 0..256 {
+        // Numerical Recipes LCG constants; fixed seed, no entropy source.
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let result = match (state >> 33) % 3 {
+            0 => module.on_load(),
+            1 => module.on_start(),
+            _ => module.on_stop(),
+        };
+        assert!(result.is_ok(), "step {step} hook failed: {result:?}");
+        assert_eq!(module.id(), MODULE_ID, "step {step} mutated id");
+        assert_eq!(
+            module.dependencies(),
+            &["sales"],
+            "step {step} mutated dependencies"
+        );
+    }
 }
