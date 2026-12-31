@@ -146,7 +146,11 @@ impl<'a> SettingsRepository<'a> {
     /// transaction exactly as the tracked funnel asks it
     /// (`Settings::settings_capacity_refusal`): a table at its key,
     /// namespace, or total-bytes cap refuses growth here, while
-    /// overwriting an existing row still lands. The synthetic
+    /// overwriting an existing row still lands. Manager-owned keys
+    /// (`local_api.*`, `lan_server.*`, the audit-sweep marker) refuse
+    /// on write too, asking platform-core's
+    /// `manager_owned_key_refusal` exactly as the generic doors on
+    /// both shells do. The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write
@@ -184,6 +188,22 @@ impl<'a> SettingsRepository<'a> {
     /// atomic in autocommit too and no runtime assertion can tell them apart.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SettingsError> {
         Self::validate_key(key)?;
+        // Manager-owned keys refuse on write, as on every generic
+        // settings door on both shells: the rule and its wording are
+        // platform-core's (`manager_owned_key_refusal`), asked here
+        // rather than restated. Writing `local_api.enabled` behind
+        // its manager is a fail-open intent, `lan_server.bind`
+        // widens a listener with no PSK change, and the audit-sweep
+        // marker row is what lets the immutable-audit trigger allow
+        // deletes — none may land through this mirror. After
+        // `validate_key`, so a manager-owned credential keeps the
+        // credential refusal; reads are unaffected, matching the
+        // bridge read door.
+        if let Some(refusal) =
+            platform_core::settings::Settings::manager_owned_key_refusal(key, None)
+        {
+            return Err(SettingsError::validation("key", refusal));
+        }
         let value =
             kasirmu_core::settings::Settings::validated_value(key, value, "settings-mirror")
                 .map_err(|err| match err {

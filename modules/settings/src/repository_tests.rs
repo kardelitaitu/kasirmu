@@ -1066,3 +1066,64 @@ fn typed_key_case_variants_refuse_on_both_doors() {
         .unwrap();
     assert_eq!(rows, 1, "no variant row may land");
 }
+
+/// Manager-owned keys are refused by every generic settings door on
+/// both shells (`manager_owned_key_refusal` in platform-core): writing
+/// `local_api.enabled` behind the Local API manager is a fail-open
+/// intent, `lan_server.bind` widens a listener with no PSK change,
+/// and the audit-sweep marker row is what lets the immutable-audit
+/// trigger allow deletes. The mirror asked the credential and
+/// typed-value questions but not this one, so all three landed here.
+/// Reads stay as the bridge read door has them: a manager-owned
+/// non-credential row seeded by its manager still reads back.
+#[test]
+fn set_refuses_manager_owned_keys_but_get_still_reads_them() {
+    use kasirmu_core::settings::keys::{AUDIT_SWEEP_MARKER_KEY, LAN_SERVER_BIND};
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    // Seeded by the owning manager, not through this door.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, 'false')",
+        rusqlite::params!["local_api.enabled"],
+    )
+    .unwrap();
+
+    for key in [
+        "local_api.enabled",
+        LAN_SERVER_BIND,
+        AUDIT_SWEEP_MARKER_KEY,
+        // The shared fold: a case variant names the same manager key
+        // to the refusal, even though storage would keep it distinct.
+        "Local_API.Enabled",
+        "LAN_SERVER.BIND",
+        "AUDIT.RETENTION_SWEEP_ACTIVE",
+    ] {
+        let err = repo
+            .set(key, "true")
+            .expect_err("manager-owned key must refuse on the mirror write door");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {key}, got {err:?}"
+        );
+    }
+
+    // Nothing landed and the manager-seeded row is untouched.
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no manager-owned row may land through the mirror");
+    assert_eq!(
+        repo.get("local_api.enabled").unwrap().as_deref(),
+        Some("false"),
+        "manager-owned non-credential rows still read back, as on the bridge door"
+    );
+
+    // The prefix boundary is exact: a merely similar ordinary key is
+    // not manager-owned and still writes.
+    repo.set("local_api_x.enabled", "true").unwrap();
+    assert_eq!(
+        repo.get("local_api_x.enabled").unwrap().as_deref(),
+        Some("true")
+    );
+}
