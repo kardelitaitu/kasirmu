@@ -7,7 +7,10 @@ package main
 // change anyway: a misspelled or null reason silently dropped the
 // audit trail, an unknown extra field (e.g. months) was ignored
 // while the operator believed the override constrained, and a
-// whitespace-only reason recorded an audit entry that says nothing.
+// whitespace-only reason recorded an audit entry that says nothing,
+// and duplicate keys silently resolved last-wins (tier_key plus then
+// enterprise granted enterprise, a duplicated reason kept only the
+// second audit entry).
 // A misspelled, null, empty or missing tier_key already refused via
 // the empty check; those refusals must name the field. Such bodies
 // must refuse 400 and leave the subscription untouched, because a
@@ -44,6 +47,8 @@ func TestAdminTierOverride_MisspelledOrNullFieldRefusesInsteadOfApplying(t *test
 		{`null`, "invalid JSON body"},
 		{``, "invalid JSON body"},
 		{`{"tier_key":"premium","reason":"paid upgrade"} {"tier_key":"enterprise"}`, "invalid JSON body"},
+		{`{"tier_key":"plus","tier_key":"enterprise","reason":"paid upgrade"}`, "duplicate field tier_key"},
+		{`{"tier_key":"premium","reason":"paid upgrade","reason":"gift"}`, "duplicate field reason"},
 	}
 	for _, tc := range cases {
 		rec := doJSON(mux, http.MethodPost, url, auth, tc.body)
