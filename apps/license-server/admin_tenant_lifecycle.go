@@ -676,9 +676,12 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 		// days) was ignored while the operator believed the
 		// grant constrained, null months/expires_at decoded to
 		// the zero value and granted the default term, and an
-		// explicit months:0 or empty expires_at did the same.
-		// Presence is checked on the raw object because null
-		// and absent decode identically into the struct, and
+		// explicit months:0 or empty expires_at did the same, and
+		// duplicate keys silently resolved last-wins (months 1 then
+		// 120 granted the 120-month term, tier_key pro then
+		// enterprise granted enterprise). Presence is checked on
+		// the raw object because null and absent decode
+		// identically into the struct, and
 		// unmarshalling the whole body also refuses a second
 		// trailing JSON object. Mirrors the admin tier-override
 		// / renew field refusals.
@@ -702,6 +705,11 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 			if string(fields[name]) == "null" {
 				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
 			}
+		}
+		if dup := duplicateJSONKey(raw); dup != "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "duplicate field " + dup + " in grant-subscription body",
+			})
 		}
 		dec := json.NewDecoder(strings.NewReader(string(raw)))
 		dec.DisallowUnknownFields()
