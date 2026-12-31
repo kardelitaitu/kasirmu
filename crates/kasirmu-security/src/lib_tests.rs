@@ -825,3 +825,28 @@ fn in_memory_debug_redacts_stored_secrets() {
         "Debug must show secrets are present without showing them: {rendered}"
     );
 }
+
+/// The in-memory override must match the trait default here: a legacy
+/// blank current entry is unconfigured, so rotation archives nothing —
+/// archiving the blank would clobber a real `-prev` archive with a
+/// value that reads back as absent, destroying the only copy of the
+/// outgoing key.
+#[test]
+fn in_memory_rotate_does_not_archive_blank_over_prev() {
+    let k = InMemoryKeyring::new();
+    k.set_secret("enc-key-prev", "real-archive").unwrap();
+    k.secrets
+        .lock()
+        .unwrap()
+        .insert("enc-key".into(), "   ".into());
+    let info = k
+        .rotate_key("enc-key")
+        .expect("rotation must repair a legacy blank entry, not refuse");
+    assert_eq!(info.key_bytes, 32);
+    assert_eq!(k.get_secret("enc-key").unwrap().unwrap().len(), 64);
+    assert_eq!(
+        k.get_secret("enc-key-prev").unwrap(),
+        Some("real-archive".into()),
+        "a blank current value must not clobber the archived key"
+    );
+}

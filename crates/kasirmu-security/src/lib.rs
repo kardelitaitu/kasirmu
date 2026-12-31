@@ -416,8 +416,16 @@ impl Keyring for InMemoryKeyring {
             .lock()
             .map_err(|e| SecurityError::KeyUnavailable(format!("lock poisoned: {e}")))?;
 
-        // Archive existing key as prev (clone to release borrow before mutating)
-        if let Some(existing) = map.get(name).cloned() {
+        // Archive existing key as prev (clone to release borrow before
+        // mutating). A blank current value is a legacy unconfigured
+        // entry: archiving it would clobber a real `-prev` archive
+        // with a value that reads back as absent — the trait default
+        // filters it for the same reason.
+        if let Some(existing) = map
+            .get(name)
+            .filter(|existing| !existing.trim().is_empty())
+            .cloned()
+        {
             map.insert(format!("{name}-prev"), existing);
         }
 
