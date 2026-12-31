@@ -403,7 +403,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`export_eod_report_scoped`** [D+T] — Fetch the full EOD report for the store resolved from a session token. Payment and receivable breakdowns fold to one row per tender (method trimmed and lowercased, blank filed under `other` for sales and `cash` for collections), ordered largest total first; a fold overflow refuses rather than wrapping.
 - **`export_sales_by_hour_scoped`** [D+T] — Fetch sales-by-hour breakdown for the store resolved from a session token.
 - **`get_sale_scoped`** [D+T] — Fetch a single sale by ID from the store resolved from a session token.
-- **`list_sales_scoped`** [D+T] — List all sales for the store resolved from a session token.
+- **`list_sales_scoped`** [D+T] — List all sales for the store resolved from a session token, capped to the tier history window (`salesHistoryCapped` flags the cap); rows carry `displayCode` and, when stamped, `fakturPajak` on both shells.
 
 - **`create_faktur_pengganti_scoped`** [D+T] — Create a Faktur Pengganti for an existing e-Faktur on a completed sale.
 - **`stamp_faktur_pajak_scoped`** [D+T] — Stamp a DJP-approved NSFP onto a completed sale.
