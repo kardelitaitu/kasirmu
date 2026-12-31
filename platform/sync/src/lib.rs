@@ -161,15 +161,17 @@ pub struct SyncEngine {
 pub const MAX_BATCH_BYTES: usize = 64 * 1024;
 
 /// Per-item constant in the batch size estimate: the JSON envelope a queue
-/// item carries AROUND its payload — field names, the id, the action, the
-/// status/tenant/timestamp fields, one timestamp and up to one error string.
+/// item carries AROUND its string fields — the field names, punctuation,
+/// the status/priority spellings, the two numbers (`retry_count`, `v`) and
+/// the `null`s. Every string field is charged separately at its escaped
+/// size (see [`estimate_item_bytes`]), so nothing in this constant has to
+/// guess how long a stored `last_error` or a peer-minted id can be.
 ///
-/// 1024 is not a guess. An item with an empty payload and a one-character
-/// action serialises to 249 bytes and one with `{"total":150000}` to 279, so
-/// this constant leaves a 4x margin over the real envelope of a measured
-/// item. It also covers the payload of an item that carries several long
-/// strings, measured at 1010 bytes of JSON: a 200-character action, a
-/// 500-character `last_error` and a 64-character `origin_terminal_id`.
+/// 1024 is not a guess. The fixed skeleton — thirteen field names with
+/// their quotes and colons, commas and braces, an enum spelling each for
+/// status and priority, at most 20 digits of `retry_count` and 10 of `v`,
+/// and up to four `null`s — is under 300 bytes however the item is
+/// populated, so this leaves a 3x margin over the part that cannot grow.
 /// See [`estimate_item_bytes`] for the bound this constant is part of.
 const BATCH_ITEM_ENVELOPE_BYTES: usize = 1024;
 
@@ -211,7 +213,9 @@ const STAMP_GROWTH_BYTES: usize = 128;
 /// # The bound, and why each term is safe
 ///
 /// ```text
-/// estimate = payload.len() * 6 + action.len() + 1024
+/// estimate = payload.len() * 6
+///          + sum of the exact escaped size of every other string field
+///          + 1024
 /// ```
 ///
 /// The 6 is [`JSON_MAX_ESCAPE_EXPANSION`]: the most one payload byte can
@@ -232,11 +236,20 @@ const STAMP_GROWTH_BYTES: usize = 128;
 ///   as described above. This is the term that cannot be shaved: 2x is
 ///   enough for quotes (4096 -> 8441 bytes) and NOT enough for control
 ///   characters (4480 -> 24329 bytes).
-/// * `action.len()` — the action string rides the wire too. An action is a
-///   short constant name (`complete_sale`), never payload text, so it is
-///   charged its own length rather than the escape multiplier.
-/// * [`BATCH_ITEM_ENVELOPE_BYTES`] — the rest of the envelope, which is
-///   independent of the payload.
+/// * Every other string field (`id`, `action`, `last_error`, `tenant_id`,
+///   `created_at`, `synced_at`, `origin_terminal_id`, `sale_id`) at its
+///   exact escaped size. These fields are unbounded — a rejection reason
+///   stored in `last_error`, a peer-minted tenant/terminal/sale id, an
+///   action carrying characters JSON must escape — so no constant can
+///   cover them: charging only `action.len()` and letting the envelope
+///   absorb the rest under-counted a long `last_error` outright
+///   (measured 2026-12-31: estimate 1024 against 4746 serialised bytes),
+///   and the batch that was supposed to fit the body limit did not.
+///   The exact scan is cheap for these fields because they are short in
+///   the common case, and it is exact for every input, not sampled.
+/// * [`BATCH_ITEM_ENVELOPE_BYTES`] — the fixed skeleton that remains:
+///   field names, punctuation, enum spellings, numbers and `null`s,
+///   none of which grows with the item.
 ///
 /// # The cost, stated plainly
 ///
@@ -272,7 +285,42 @@ pub fn estimate_item_bytes(item: &kasirmu_core::offline::OfflineQueueItem) -> us
     // this is very pessimistic for ordinary text; that is the price of a
     // bound no payload can beat.
     let payload = item.payload.len();
-    payload * crate::JSON_MAX_ESCAPE_EXPANSION + item.action.len() + BATCH_ITEM_ENVELOPE_BYTES
+    let other_strings = [
+        Some(item.id.as_str()),
+        Some(item.action.as_str()),
+        item.last_error.as_deref(),
+        Some(item.tenant_id.as_str()),
+        Some(item.created_at.as_str()),
+        item.synced_at.as_deref(),
+        item.origin_terminal_id.as_deref(),
+        item.sale_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(json_string_bytes)
+    .sum::<usize>();
+    payload * crate::JSON_MAX_ESCAPE_EXPANSION + other_strings + BATCH_ITEM_ENVELOPE_BYTES
+}
+
+/// The exact number of bytes `serde_json` writes for one JSON string
+/// value, quotes included: `"` and `\` and the short escapes
+/// (`\b`, `\f`, `\n`, `\r`, `\t`) cost two bytes, every other
+/// control character costs the six-byte `\u00XX` form, and every
+/// other byte — including each byte of a multi-byte UTF-8 sequence —
+/// passes through as itself. A byte scan, no allocation; the
+/// property test `estimate_never_under_counts_any_string_field`
+/// checks this against the real serialiser over arbitrary field
+/// contents, so a future `serde_json` escaping change that broke
+/// the agreement would fail there, not on a live queue.
+fn json_string_bytes(value: &str) -> usize {
+    2 + value
+        .bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1f => JSON_MAX_ESCAPE_EXPANSION,
+            _ => 1,
+        })
+        .sum::<usize>()
 }
 
 /// Bytes of slack a caller must subtract from [`MAX_BATCH_BYTES`], per planned
@@ -1493,3 +1541,7 @@ impl SyncEngine {
 #[allow(clippy::unnecessary_literal_unwrap)]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "lib_proptests.rs"]
+mod proptests;
