@@ -1075,3 +1075,355 @@ fn mutation_pin_no_omitted_note_when_every_error_is_retained() {
         "nothing was omitted, so no omitted note: {msg}"
     );
 }
+
+// ── Mutation-hunt pins (Coding Agent #3, 2026-12-31 bridge) ───────
+
+/// Dispatch runs in registration order, and the aggregated
+/// all-fail error keeps that order. Every older multi-callback
+/// test only counted firings or checked error presence, so a
+/// reversed snapshot survived them all.
+#[test]
+fn mutation_pin_dispatch_runs_in_registration_order() {
+    let lua = make_lua();
+    lua.globals().set("order", "").unwrap();
+    let mut bridge = LuaEventBridge::new();
+    for tag in ["a", "b", "c"] {
+        let func = lua
+            .load(&format!("return function() order = order .. '{tag}' end"))
+            .eval::<Function>()
+            .unwrap();
+        bridge.register(&lua, "evt".into(), func).unwrap();
+    }
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(lua.globals().get::<String>("order").unwrap(), "abc");
+
+    let mut bridge = LuaEventBridge::new();
+    for tag in ["first-err", "second-err"] {
+        let func = lua
+            .load(&format!("return function() error('{tag}') end"))
+            .eval::<Function>()
+            .unwrap();
+        bridge.register(&lua, "evt".into(), func).unwrap();
+    }
+    let msg = bridge
+        .fire(&lua, "evt", Value::Nil)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        msg.find("first-err").unwrap() < msg.find("second-err").unwrap(),
+        "aggregated errors must keep registration order: {msg}"
+    );
+}
+
+/// Dedupe scans every registration for the event, not just the
+/// first: re-registering a function whose entry sits behind
+/// another callback of the same owner is still a no-op.
+#[test]
+fn mutation_pin_dedupe_scans_past_other_registrations() {
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let first = counting_callback(&lua);
+    let second = counting_callback(&lua);
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), first)
+        .unwrap();
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), second.clone())
+        .unwrap();
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), second)
+        .unwrap();
+    assert_eq!(bridge.callback_count(), 2, "duplicate behind another entry");
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 2, "each callback fires exactly once");
+}
+
+/// The per-owner cap binds the system (empty) owner too — it is a
+/// registry-growth bound, not a plugin-only rule — and removing
+/// callbacks frees cap slots, so a plugin reload cycle
+/// (remove_owner, re-register) is never refused by its own
+/// previous registrations. `clear` likewise frees everything and
+/// the same function may register and fire again.
+#[test]
+fn mutation_pin_system_owner_is_capped_and_removal_frees_slots() {
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    for _ in 0..128 {
+        let func = lua.create_function(|_, ()| Ok(())).unwrap();
+        bridge.register(&lua, "evt.a".into(), func).unwrap();
+    }
+    let extra = lua.create_function(|_, ()| Ok(())).unwrap();
+    assert!(
+        bridge.register(&lua, "evt.a".into(), extra).is_err(),
+        "129th system callback must be refused"
+    );
+    assert_eq!(bridge.callback_count(), 128);
+
+    bridge.off("evt.a");
+    let func = counting_callback(&lua);
+    bridge.register(&lua, "evt.a".into(), func.clone()).unwrap();
+    bridge.clear();
+    assert_eq!(bridge.callback_count(), 0);
+    bridge.register(&lua, "evt.a".into(), func).unwrap();
+    bridge.fire(&lua, "evt.a", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1, "re-register after clear fires");
+
+    // Reload cycle for a named owner at the cap.
+    let mut bridge = LuaEventBridge::new();
+    for i in 0..128 {
+        let func = lua.create_function(|_, ()| Ok(())).unwrap();
+        let event = if i % 2 == 0 { "evt.a" } else { "evt.b" };
+        bridge
+            .register_for("plug".into(), &lua, event.into(), func)
+            .unwrap();
+    }
+    bridge.remove_owner("plug");
+    assert_eq!(bridge.callback_count(), 0);
+    let func = lua.create_function(|_, ()| Ok(())).unwrap();
+    bridge
+        .register_for("plug".into(), &lua, "evt.a".into(), func)
+        .unwrap();
+    assert_eq!(bridge.callback_count(), 1);
+}
+
+/// A clone refusal counts as a failure of every callback it
+/// blocks, not just the first: dispatch must not stop accounting
+/// at the first un-copyable event table, and a retrieval failure
+/// alongside it is counted too.
+#[test]
+fn mutation_pin_clone_failure_counts_every_callback() {
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    bridge
+        .register(&lua, "evt".into(), counting_callback(&lua))
+        .unwrap();
+    bridge
+        .register(&lua, "evt".into(), counting_callback(&lua))
+        .unwrap();
+    let args = lua.create_table().unwrap();
+    args.set("self", args.clone()).unwrap();
+    let msg = bridge
+        .fire(&lua, "evt", Value::Table(args.clone()))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        msg.contains("all 2 callbacks for 'evt' failed"),
+        "both callbacks must be accounted: {msg}"
+    );
+    assert_eq!(fire_count(&lua), 0, "no callback may run");
+
+    let snapshot = vec![
+        Err("failed to retrieve callback for 'evt': gone".to_string()),
+        Ok(counting_callback(&lua)),
+    ];
+    let msg = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Table(args))
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("all 2 callbacks"), "{msg}");
+    assert!(msg.contains("gone"), "retrieval error retained: {msg}");
+    assert!(msg.contains("too large"), "clone error retained: {msg}");
+    assert_eq!(fire_count(&lua), 0);
+}
+
+/// Owner identity is exact: owners differing only by case are
+/// different owners for dedupe, `remove_owner`, and `off_for`, so
+/// one plugin can never unsubscribe a case-variant of itself.
+#[test]
+fn mutation_pin_owner_identity_is_case_sensitive() {
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let func = counting_callback(&lua);
+    bridge
+        .register_for("Plug".into(), &lua, "evt".into(), func.clone())
+        .unwrap();
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), func)
+        .unwrap();
+    assert_eq!(bridge.callback_count(), 2, "case variants are distinct");
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 2);
+
+    bridge.remove_owner("plug");
+    assert_eq!(
+        bridge.callback_count(),
+        1,
+        "only the exact owner is removed"
+    );
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 3, "case-variant owner still fires");
+
+    bridge.off_for("PLUG", "evt");
+    assert_eq!(bridge.callback_count(), 1, "off_for is exact too");
+    bridge.off_for("Plug", "evt");
+    assert_eq!(bridge.callback_count(), 0);
+}
+
+/// Exactly one omitted error is still reported as omitted: with
+/// 17 failures the first 16 are retained and the note names the
+/// single omission. The older tests probed 0 and 84 omitted, so
+/// an `omitted > 1` threshold survived them.
+#[test]
+fn mutation_pin_exactly_one_omitted_error_is_reported() {
+    let lua = make_lua();
+    let snapshot: Vec<Result<Function, String>> =
+        (0..17).map(|i| Err(format!("err-{i}:"))).collect();
+    let msg = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil)
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("all 17 callbacks"), "{msg}");
+    assert!(msg.contains("err-15:"), "16th error retained: {msg}");
+    assert!(!msg.contains("err-16:"), "17th error omitted: {msg}");
+    assert!(
+        msg.contains("1 more error(s) omitted"),
+        "single omission must be named: {msg}"
+    );
+}
+
+/// Registering under an exhausted VM memory cap eventually
+/// refuses and stores nothing for the refused registration,
+/// instead of panicking on the registry write; registration
+/// succeeds again once the cap is lifted. (The first writes may
+/// fit in already-allocated registry capacity, so the pin drives
+/// registrations until refusal rather than naming an exact count.)
+#[test]
+fn mutation_pin_register_under_exhausted_memory_refuses_and_stores_nothing() {
+    let lua = make_lua();
+    let mut bridge = LuaEventBridge::new();
+    let funcs: Vec<Function> = (0..64)
+        .map(|_| lua.create_function(|_, ()| Ok(())).unwrap())
+        .collect();
+
+    lua.set_memory_limit(1).unwrap();
+    let mut refused_at = None;
+    for (i, func) in funcs.iter().enumerate() {
+        if bridge
+            .register_for(format!("owner-{i}"), &lua, "evt".into(), func.clone())
+            .is_err()
+        {
+            refused_at = Some(i);
+            break;
+        }
+    }
+    let refused_at = refused_at.expect("registry growth past the cap must refuse");
+    assert_eq!(
+        bridge.callback_count(),
+        refused_at,
+        "the refused registration stores nothing"
+    );
+
+    lua.set_memory_limit(0).unwrap();
+    bridge
+        .register_for(
+            format!("owner-{refused_at}"),
+            &lua,
+            "evt".into(),
+            funcs[refused_at].clone(),
+        )
+        .unwrap();
+    assert_eq!(bridge.callback_count(), refused_at + 1);
+}
+
+/// The clone preserves every key type as itself (integer, string,
+/// and boolean keys that spell alike stay distinct entries),
+/// copies scalar values exactly, shares function values by
+/// identity (capabilities, not data), and drops metatables at
+/// every level so an `__index` ghost key never materialises.
+#[test]
+fn mutation_pin_clone_preserves_key_types_and_drops_nested_metatables() {
+    let lua = make_lua();
+    let tbl: mlua::Table = lua
+        .load(
+            "return { [1] = 'int', ['1'] = 'str', [true] = 'bool', \
+             ratio = 1.5, neg = -7, \
+             nested = setmetatable({ x = 1 }, \
+               { __index = function() return 'ghost' end }) }",
+        )
+        .eval()
+        .unwrap();
+    let orig_fn = lua.create_function(|_, ()| Ok(())).unwrap();
+    tbl.set("fn", orig_fn.clone()).unwrap();
+    let key_tbl = lua.create_table().unwrap();
+    key_tbl.set("marker", "tkey").unwrap();
+    tbl.set(key_tbl, "table-key").unwrap();
+
+    let cloned = clone_value(&lua, &Value::Table(tbl)).unwrap();
+    let Value::Table(copy) = cloned else {
+        panic!("clone of a table must be a table, got {cloned:?}");
+    };
+    assert_eq!(copy.raw_get::<String>(1i64).unwrap(), "int");
+    assert_eq!(copy.raw_get::<String>("1").unwrap(), "str");
+    assert_eq!(copy.raw_get::<String>(true).unwrap(), "bool");
+    assert_eq!(copy.raw_get::<f64>("ratio").unwrap(), 1.5);
+    assert_eq!(copy.raw_get::<i64>("neg").unwrap(), -7);
+    assert_eq!(
+        copy.raw_get::<Function>("fn").unwrap(),
+        orig_fn,
+        "function values are shared by identity"
+    );
+    let nested: mlua::Table = copy.raw_get("nested").unwrap();
+    assert!(nested.metatable().is_none(), "nested metatable dropped");
+    assert!(matches!(
+        nested.raw_get::<Value>("missing").unwrap(),
+        Value::Nil
+    ));
+    let mut table_key_value = None;
+    for pair in copy.clone().pairs::<Value, Value>() {
+        let (k, v) = pair.unwrap();
+        if let Value::Table(k) = k {
+            assert_eq!(k.raw_get::<String>("marker").unwrap(), "tkey");
+            table_key_value = Some(v);
+        }
+    }
+    assert!(matches!(
+        table_key_value,
+        Some(Value::String(ref s)) if s.to_str().unwrap() == "table-key"
+    ));
+}
+
+/// A shared subtable is copied (and node-counted) per occurrence:
+/// aliasing cannot amplify one small table into an unbounded
+/// per-plugin copy past the node cap, and within the cap each
+/// occurrence is an independent copy.
+#[test]
+fn mutation_pin_clone_refuses_shared_subtable_amplification() {
+    let lua = make_lua();
+    let shared = lua.create_table().unwrap();
+    for i in 0..100i64 {
+        shared.set(i, i).unwrap();
+    }
+
+    let wide = lua.create_table().unwrap();
+    for i in 0..30i64 {
+        wide.set(i, shared.clone()).unwrap();
+    }
+    assert!(
+        clone_value(&lua, &Value::Table(wide)).is_err(),
+        "30 occurrences of a 100-entry table exceed the node cap"
+    );
+
+    let narrow = lua.create_table().unwrap();
+    for i in 0..10i64 {
+        narrow.set(i, shared.clone()).unwrap();
+    }
+    let cloned = clone_value(&lua, &Value::Table(narrow)).unwrap();
+    let Value::Table(copy) = cloned else {
+        panic!("clone of a table must be a table, got {cloned:?}");
+    };
+    let first: mlua::Table = copy.raw_get(0i64).unwrap();
+    first.set(0i64, 999i64).unwrap();
+    let second: mlua::Table = copy.raw_get(1i64).unwrap();
+    assert_eq!(
+        second.raw_get::<i64>(0i64).unwrap(),
+        0,
+        "occurrences are independent copies"
+    );
+    assert_eq!(
+        shared.raw_get::<i64>(0i64).unwrap(),
+        0,
+        "the original is untouched"
+    );
+}
