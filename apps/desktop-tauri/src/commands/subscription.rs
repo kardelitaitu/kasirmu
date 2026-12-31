@@ -19,9 +19,12 @@
 use tauri::State;
 
 use kasirmu_core::availability::FeatureVerdict;
-use kasirmu_core::downgrade::{OverQuotaMarker, OverQuotaReport, QuotaDimension};
+use kasirmu_core::downgrade::OverQuotaReport;
+#[cfg(test)]
+use kasirmu_core::downgrade::{OverQuotaMarker, QuotaDimension};
+#[cfg(test)]
 use kasirmu_core::subscription::SubscriptionTier;
-
+#[cfg(test)]
 use platform_core::StoreDatabaseManager;
 
 use crate::error::AppError;
@@ -122,80 +125,98 @@ pub async fn get_over_quota_report_scoped(
         .map_err(Into::into)
 }
 
-// ── AppError adapters over the moved production bodies ──────────────
+// Test-only AppError adapters over the moved bridge bodies: the
+// sibling *_tests.rs is their only caller, so they live in a
+// cfg(test) module instead of the production shell count.
+#[cfg(test)]
+mod test_adapters {
+    use super::*;
 
-/// Adapter over [`kasirmu_bridge::subscription::load_capabilities`].
-#[allow(dead_code)] // sibling *_tests.rs is its only caller
-fn load_capabilities(db: &rusqlite::Connection) -> Result<SubscriptionCapabilitiesDto, AppError> {
-    kasirmu_bridge::subscription::load_capabilities(
-        db,
-        kasirmu_bridge::subscription::SubscriptionReadPolicy::DESKTOP,
-    )
-    .map_err(Into::into)
+    // ── AppError adapters over the moved production bodies ──────────────
+
+    /// Test-only adapter over [`kasirmu_bridge::subscription::load_capabilities`]
+    /// (sibling *_tests.rs is its only caller; cfg(test) keeps it out of
+    /// the production shell-size count).
+    #[cfg(test)]
+    pub(super) fn load_capabilities(
+        db: &rusqlite::Connection,
+    ) -> Result<SubscriptionCapabilitiesDto, AppError> {
+        kasirmu_bridge::subscription::load_capabilities(
+            db,
+            kasirmu_bridge::subscription::SubscriptionReadPolicy::DESKTOP,
+        )
+        .map_err(Into::into)
+    }
+
+    /// Adapter over [`kasirmu_bridge::subscription::load_feature_verdict`].
+    #[cfg(test)]
+    pub(super) fn load_feature_verdict(
+        db: &rusqlite::Connection,
+        user_id: &str,
+        feature_key: &str,
+        branch: &str,
+        workspace: &str,
+    ) -> Result<FeatureVerdict, AppError> {
+        kasirmu_bridge::subscription::load_feature_verdict(
+            db,
+            user_id,
+            feature_key,
+            branch,
+            workspace,
+            kasirmu_bridge::subscription::SubscriptionReadPolicy::DESKTOP,
+        )
+        .map_err(Into::into)
+    }
+
+    /// Adapter over [`kasirmu_bridge::subscription::load_over_quota_report`].
+    #[cfg(test)]
+    pub(super) fn load_over_quota_report(
+        db: &rusqlite::Connection,
+    ) -> Result<(OverQuotaReport, SubscriptionTier), AppError> {
+        kasirmu_bridge::subscription::load_over_quota_report(db).map_err(Into::into)
+    }
+
+    /// Adapter over [`kasirmu_bridge::subscription::per_location_over_quota_rows`].
+    #[cfg(test)]
+    pub(super) fn per_location_over_quota_rows(
+        locations: &[(String, String)],
+        manager: &StoreDatabaseManager,
+        tier: &SubscriptionTier,
+    ) -> Vec<OverQuotaMarker> {
+        kasirmu_bridge::subscription::per_location_over_quota_rows(locations, manager, tier)
+    }
+
+    /// Adapter over [`kasirmu_bridge::subscription::push_dim_row`].
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
+    pub(super) fn push_dim_row(
+        rows: &mut Vec<OverQuotaMarker>,
+        now: &str,
+        store_id: &str,
+        resource_type: &str,
+        dimension: QuotaDimension,
+        limit: Option<i64>,
+        current: i64,
+        suspended: i64,
+    ) {
+        kasirmu_bridge::subscription::push_dim_row(
+            rows,
+            now,
+            store_id,
+            resource_type,
+            dimension,
+            limit,
+            current,
+            suspended,
+        );
+    }
 }
 
-/// Adapter over [`kasirmu_bridge::subscription::load_feature_verdict`].
-#[allow(dead_code)] // sibling *_tests.rs is its only caller
-fn load_feature_verdict(
-    db: &rusqlite::Connection,
-    user_id: &str,
-    feature_key: &str,
-    branch: &str,
-    workspace: &str,
-) -> Result<FeatureVerdict, AppError> {
-    kasirmu_bridge::subscription::load_feature_verdict(
-        db,
-        user_id,
-        feature_key,
-        branch,
-        workspace,
-        kasirmu_bridge::subscription::SubscriptionReadPolicy::DESKTOP,
-    )
-    .map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::subscription::load_over_quota_report`].
-#[allow(dead_code)] // sibling *_tests.rs is its only caller
-fn load_over_quota_report(
-    db: &rusqlite::Connection,
-) -> Result<(OverQuotaReport, SubscriptionTier), AppError> {
-    kasirmu_bridge::subscription::load_over_quota_report(db).map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::subscription::per_location_over_quota_rows`].
-#[allow(dead_code)] // sibling *_tests.rs is its only caller
-fn per_location_over_quota_rows(
-    locations: &[(String, String)],
-    manager: &StoreDatabaseManager,
-    tier: &SubscriptionTier,
-) -> Vec<OverQuotaMarker> {
-    kasirmu_bridge::subscription::per_location_over_quota_rows(locations, manager, tier)
-}
-
-/// Adapter over [`kasirmu_bridge::subscription::push_dim_row`].
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // sibling *_tests.rs is its only caller
-fn push_dim_row(
-    rows: &mut Vec<OverQuotaMarker>,
-    now: &str,
-    store_id: &str,
-    resource_type: &str,
-    dimension: QuotaDimension,
-    limit: Option<i64>,
-    current: i64,
-    suspended: i64,
-) {
-    kasirmu_bridge::subscription::push_dim_row(
-        rows,
-        now,
-        store_id,
-        resource_type,
-        dimension,
-        limit,
-        current,
-        suspended,
-    );
-}
+#[cfg(test)]
+use test_adapters::{
+    load_capabilities, load_feature_verdict, load_over_quota_report, per_location_over_quota_rows,
+    push_dim_row,
+};
 
 #[cfg(test)]
 #[path = "subscription_tests.rs"]
